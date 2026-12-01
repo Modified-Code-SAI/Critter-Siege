@@ -2,7 +2,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { WebSocketServer, type RawData } from "ws";
+import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { GAME_TITLE } from "@critter/shared";
 import {
   RoomManager,
@@ -11,6 +11,11 @@ import {
 } from "./roomManager.js";
 
 export { RoomManager, type ClientSocketLike, type RoomManagerOptions };
+
+/** Options accepted by startServer, extending RoomManagerOptions with keepalive settings. */
+export interface StartServerOptions extends RoomManagerOptions {
+  heartbeatIntervalMs?: number;
+}
 
 /** Handle returned by startServer for inspecting the bound port and cleanly shutting down. */
 export interface RunningServer {
@@ -42,7 +47,10 @@ function handleHttpRequest(req: IncomingMessage, res: ServerResponse): void {
   const urlPath = (req.url ?? "/").split("?")[0];
 
   if (method === "GET" && urlPath === "/health") {
-    res.writeHead(200, { "Content-Type": "application/json" });
+    res.writeHead(200, {
+      "Content-Type": "application/json",
+      "Access-Control-Allow-Origin": "*",
+    });
     res.end(JSON.stringify({ ok: true, title: GAME_TITLE }));
     return;
   }
@@ -57,13 +65,25 @@ function handleHttpRequest(req: IncomingMessage, res: ServerResponse): void {
  */
 export function startServer(
   port: number,
-  options?: RoomManagerOptions,
+  options?: StartServerOptions,
 ): Promise<RunningServer> {
   const manager = new RoomManager(options);
   const server = http.createServer(handleHttpRequest);
   const wss = new WebSocketServer({ server, path: "/ws" });
+  const aliveSockets = new WeakMap<WebSocket, boolean>();
+  const requestedHeartbeat = options?.heartbeatIntervalMs;
+  const heartbeatIntervalMs = Math.max(
+    20,
+    typeof requestedHeartbeat === "number" && Number.isFinite(requestedHeartbeat)
+      ? requestedHeartbeat
+      : 25_000,
+  );
 
   wss.on("connection", (ws) => {
+    aliveSockets.set(ws, true);
+    ws.on("pong", () => {
+      aliveSockets.set(ws, true);
+    });
     ws.on("message", (data) => {
       manager.handleMessage(ws, rawDataToString(data));
     });
@@ -75,12 +95,25 @@ export function startServer(
     });
   });
 
+  const heartbeatTimer = setInterval(() => {
+    for (const client of wss.clients) {
+      if (aliveSockets.get(client) === false) {
+        client.terminate();
+        continue;
+      }
+      aliveSockets.set(client, false);
+      client.ping();
+    }
+  }, heartbeatIntervalMs);
+  heartbeatTimer.unref?.();
+
   let closed = false;
   const close = (): Promise<void> => {
     if (closed) {
       return Promise.resolve();
     }
     closed = true;
+    clearInterval(heartbeatTimer);
     manager.dispose();
     for (const client of wss.clients) {
       client.terminate();
@@ -105,6 +138,7 @@ export function startServer(
 
   return new Promise<RunningServer>((resolve, reject) => {
     const onError = (err: Error): void => {
+      clearInterval(heartbeatTimer);
       manager.dispose();
       reject(err);
     };

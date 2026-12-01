@@ -1094,4 +1094,35 @@ describe("authoritative WebSocket room server", () => {
     },
     30000,
   );
+
+  it("serves CORS-enabled GET /health and sends WebSocket keepalive pings", async () => {
+    server = await startServer(0, { heartbeatIntervalMs: 40 });
+
+    // (a) Verify GET /health returns 200 with CORS header and expected JSON payload
+    const healthRes = await fetch(`http://127.0.0.1:${server.port}/health`);
+    expect(healthRes.status).toBe(200);
+    expect(healthRes.headers.get("access-control-allow-origin")).toBe("*");
+    const healthJson = (await healthRes.json()) as {
+      ok: boolean;
+      title: string;
+    };
+    expect(healthJson).toEqual({ ok: true, title: "Critter Siege" });
+
+    // (b) Verify connected ws client receives keepalive ping within 1000ms and stays open after auto-pong
+    const client = await trackClient(server.port);
+    const pingReceived = await new Promise<boolean>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error("Timed out waiting for WebSocket keepalive ping after 1000ms"));
+      }, 1000);
+      client.ws.once("ping", () => {
+        clearTimeout(timer);
+        resolve(true);
+      });
+    });
+    expect(pingReceived).toBe(true);
+
+    // Wait past an additional heartbeat cycle so automatic pong response is verified by the server
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(client.ws.readyState).toBe(WebSocket.OPEN);
+  });
 });

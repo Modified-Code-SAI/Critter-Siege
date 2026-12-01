@@ -878,6 +878,7 @@ class CritterSiegeApp {
           return;
         }
         const p = this.progression.getProfile();
+        this.hud.showToast("Connecting to room server...", "info");
         this.gameClient.connectAndCreateRoom(
           wsUrl,
           p.displayName,
@@ -904,6 +905,9 @@ class CritterSiegeApp {
           return;
         }
         const p = this.progression.getProfile();
+        if (/^[A-Z]{4}$/.test(roomCode.trim().toUpperCase())) {
+          this.hud.showToast("Connecting to room server...", "info");
+        }
         this.gameClient.connectAndJoinRoom(
           wsUrl,
           roomCode,
