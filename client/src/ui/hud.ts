@@ -27,6 +27,7 @@ import {
 } from "@critter/shared";
 import type { AnnouncerCaption } from "../audio/announcer.js";
 import type { CameraMode } from "../game/cameraRig.js";
+import { buildDailySiegePuzzle } from "../game/dailySiegePuzzle.js";
 import type { DronePlayerMarkerData } from "../game/droneProjection.js";
 import type { LobbyViewState } from "../net/gameClient.js";
 import {
@@ -106,6 +107,9 @@ export interface HudCallbacks {
   onRoundClockChange?: (clock: RoundClockChoice) => void;
   onBotCountChange: (count: number) => void;
   onPlaySandbox: () => void;
+  onPlayDailyPuzzle?: () => void;
+  onExportProfileCode?: () => string;
+  onImportProfileCode?: (code: string) => void;
   onCreateRoom: () => void;
   onJoinRoom: (roomCode: string) => void;
   onStartOnlineMatch: () => void;
@@ -150,6 +154,7 @@ export interface HudFrameState {
   compass?: HudCompassState;
   pointerLocked?: boolean;
   canFire?: boolean;
+  shotPlaybackActive?: boolean;
   localMoveStamina?: number;
   droneMarkers?: readonly DronePlayerMarkerData[];
 }
@@ -377,6 +382,7 @@ export class HudController {
   private readonly narratorMuteBtnEl: HTMLButtonElement;
   private readonly muteBtnEl: HTMLButtonElement;
   private readonly floodAlertEl: HTMLDivElement;
+  private readonly chipcamBadgeEl: HTMLDivElement;
 
   private readonly turnBannerEl: HTMLDivElement;
   private readonly turnBannerAvatarEl: HTMLImageElement;
@@ -425,6 +431,9 @@ export class HudController {
 
   private multiplayerOpen = false;
   private shopOpen = false;
+  private backupOpen = false;
+  private exportedCodePreview = "";
+  private lastChipcamActive = false;
   private loadoutOpen = false;
   private helpOpen = false;
   private standingsOpen = true;
@@ -542,6 +551,11 @@ export class HudController {
     this.floodAlertEl.className = "cs-flood-alert cs-hidden";
     this.floodAlertEl.innerHTML = `${getUiIcon("flood", 18)}<span>CATACLYSM DELUGE — THE OCEAN IS RISING!</span>`;
     this.gameLayer.appendChild(this.floodAlertEl);
+
+    this.chipcamBadgeEl = document.createElement("div");
+    this.chipcamBadgeEl.className = "cs-chipcam-badge cs-glass cs-hidden";
+    this.chipcamBadgeEl.innerHTML = `<span class="cs-chipcam-dot" aria-hidden="true"></span><span>CHIPCAM · FINAL KO · SLOW-MO</span>`;
+    this.gameLayer.appendChild(this.chipcamBadgeEl);
 
     // Sleek Quick-Reference Controls Card toggled by `?`
     this.helpCardEl = document.createElement("div");
@@ -991,6 +1005,15 @@ export class HudController {
   }
 
   /** Display a short translucent toast notification. */
+  /** Toggle the live Final-KO Chipcam broadcast slow-motion pill without 60Hz DOM churn. */
+  public setChipcamActive(active: boolean): void {
+    if (active === this.lastChipcamActive) {
+      return;
+    }
+    this.lastChipcamActive = active;
+    this.chipcamBadgeEl.classList.toggle("cs-hidden", !active);
+  }
+
   public showToast(message: string, tone: "info" | "success" | "error" = "info"): void {
     this.toastEl.textContent = message;
     this.toastEl.className = `cs-toast cs-toast-${tone}`;
@@ -1109,6 +1132,7 @@ export class HudController {
     this.draftModal.classList.add("cs-hidden");
     this.matchOverModal.classList.add("cs-hidden");
     this.floodAlertEl.classList.add("cs-hidden");
+    this.setChipcamActive(false);
     this.broadcastTickerEl.classList.add("cs-hidden");
     this.broadcastTickerEl.classList.remove("cs-bt-anim");
     if (this.broadcastTimer !== null) {
@@ -1136,6 +1160,8 @@ export class HudController {
       onlineLobby,
       multiplayerOpen: this.multiplayerOpen,
       shopOpen: this.shopOpen,
+      backupOpen: this.backupOpen,
+      exportedCodePreview: this.exportedCodePreview,
       loadoutOpen: this.loadoutOpen,
     });
     if (sig === this.lastLobbySig) {
@@ -1479,9 +1505,15 @@ export class HudController {
     this.syncStandingsDom(matchState, localPlayerId);
 
     // Mutation Draft Modal, Anytime Armory Modal & Match Over Summary Modal
-    this.syncDraftModal(matchState, localPlayerId);
+    // Hold round-end / match-over overlays until active shot & Final-KO Chipcam finish!
+    if (frame.shotPlaybackActive) {
+      this.draftModal.classList.add("cs-hidden");
+      this.matchOverModal.classList.add("cs-hidden");
+    } else {
+      this.syncDraftModal(matchState, localPlayerId);
+      this.syncMatchOverModal(matchState, localPlayerId, frame.essenceBreakdown);
+    }
     this.syncArmoryModal(matchState, localCritter);
-    this.syncMatchOverModal(matchState, localPlayerId, frame.essenceBreakdown);
   }
 
   /** Clean up timers and detach HUD DOM. */
@@ -2010,6 +2042,34 @@ export class HudController {
       `
       : "";
 
+    const dailyPuzzle = buildDailySiegePuzzle(undefined, profile.displayName);
+    const dailyThemeMeta = THEME_META.find((t) => t.id === dailyPuzzle.theme);
+    const dailySpeciesMeta = SPECIES_BADGE_META[dailyPuzzle.playerSpecies];
+    const backupSectionHtml = `
+      <div class="cs-backup-card">
+        <div class="cs-backup-note">Export a signed <strong>CS1.*</strong> save token to back up or move your Siege Essence and unlocks across browsers.</div>
+        <div class="cs-backup-row">
+          <input type="text" class="cs-input cs-backup-input" data-ref="profile-export-code" readonly value="${escapeHtml(this.exportedCodePreview)}" placeholder="Click Copy Code to generate CS1.* token" aria-label="Exported Profile Backup Code" />
+          <button type="button" class="cs-btn cs-btn-secondary" data-action="export-profile-code">Copy Code</button>
+        </div>
+        <div class="cs-backup-row">
+          <input type="text" class="cs-input cs-backup-input" data-ref="profile-import-code" placeholder="Paste CS1.* backup code..." aria-label="Import Profile Backup Code" />
+          <button type="button" class="cs-btn cs-btn-primary" data-action="import-profile-code">Restore</button>
+        </div>
+      </div>
+    `;
+    const backupDrawerHtml = this.backupOpen
+      ? `
+        <aside class="cs-shop-drawer cs-glass">
+          <div class="cs-shop-head">
+            <span class="cs-shop-head-title">${getUiIcon("shield", 16)}<span>Profile Backup &amp; Transfer</span></span>
+            <button type="button" class="cs-close-btn" data-action="close-backup" aria-label="Close Profile Backup">×</button>
+          </div>
+          ${backupSectionHtml}
+        </aside>
+      `
+      : "";
+
     const activeSpecDef = SPECIES_CATALOG[profile.selectedSpecies];
     const activeSpecMeta = SPECIES_BADGE_META[profile.selectedSpecies];
 
@@ -2048,6 +2108,19 @@ export class HudController {
             `
             }
           </div>
+          ${
+            isOnlineRoom
+              ? ""
+              : `
+            <button type="button" class="cs-daily-puzzle-btn" data-action="play-daily-puzzle" title="Play today's seeded 1-Round Blitz challenge (${escapeHtml(dailyPuzzle.dateKey)})">
+              <span class="cs-daily-left">
+                <span class="cs-daily-tag">★ Daily Siege · ${escapeHtml(dailyPuzzle.dateKey)}</span>
+                <span class="cs-daily-title">${escapeHtml(dailyPuzzle.title)}</span>
+              </span>
+              <span class="cs-daily-meta">${escapeHtml(dailySpeciesMeta.shortName)} · ${escapeHtml(dailyThemeMeta?.shortLabel ?? "Spire")}</span>
+            </button>
+          `
+          }
 
           ${multiplayerDrawerHtml}
 
@@ -2096,14 +2169,20 @@ export class HudController {
               <input type="text" maxlength="18" class="cs-input cs-name-input" data-ref="player-name" value="${escapeHtml(profile.displayName)}" placeholder="Name" aria-label="Player Name" />
               <div class="cs-swatches">${colorSwatchesHtml}</div>
             </div>
-            <button type="button" class="cs-shop-toggle ${this.shopOpen ? "cs-active" : ""}" data-action="toggle-shop">
-              ${getUiIcon("essence", 14)}<span>Shop</span>${canAffordAnything ? `<span class="cs-notif-dot"></span>` : ""}
-            </button>
+            <div class="cs-footer-actions">
+              <button type="button" class="cs-shop-toggle cs-backup-toggle ${this.backupOpen ? "cs-active" : ""}" data-action="toggle-backup" title="Export or Restore Profile Save Code">
+                <span>Backup</span>
+              </button>
+              <button type="button" class="cs-shop-toggle ${this.shopOpen ? "cs-active" : ""}" data-action="toggle-shop">
+                ${getUiIcon("essence", 14)}<span>Shop</span>${canAffordAnything ? `<span class="cs-notif-dot"></span>` : ""}
+              </button>
+            </div>
           </footer>
         </div>
 
         ${loadoutDrawerHtml}
         ${shopDrawerHtml}
+        ${backupDrawerHtml}
       </div>
 
       <div class="cs-hero-stage-badge cs-glass">
@@ -2275,6 +2354,7 @@ export class HudController {
       this.loadoutOpen = !this.loadoutOpen;
       if (this.loadoutOpen) {
         this.shopOpen = false;
+        this.backupOpen = false;
       }
       this.lastLobbySig = "";
       this.showLobby(profile, selection, onlineLobby);
@@ -2310,6 +2390,7 @@ export class HudController {
       this.shopOpen = !this.shopOpen;
       if (this.shopOpen) {
         this.loadoutOpen = false;
+        this.backupOpen = false;
       }
       this.lastLobbySig = "";
       this.showLobby(profile, selection, onlineLobby);
@@ -2321,6 +2402,65 @@ export class HudController {
       this.lastLobbySig = "";
       this.showLobby(profile, selection, onlineLobby);
     });
+
+    const toggleBackupBtn = this.lobbyLayer.querySelector('[data-action="toggle-backup"]');
+    toggleBackupBtn?.addEventListener("click", () => {
+      this.backupOpen = !this.backupOpen;
+      if (this.backupOpen) {
+        this.shopOpen = false;
+        this.loadoutOpen = false;
+        if (this.callbacks.onExportProfileCode) {
+          this.exportedCodePreview = this.callbacks.onExportProfileCode();
+        }
+      }
+      this.lastLobbySig = "";
+      this.showLobby(profile, selection, onlineLobby);
+    });
+
+    const closeBackupBtn = this.lobbyLayer.querySelector('[data-action="close-backup"]');
+    closeBackupBtn?.addEventListener("click", () => {
+      this.backupOpen = false;
+      this.lastLobbySig = "";
+      this.showLobby(profile, selection, onlineLobby);
+    });
+
+    const exportProfileBtn = this.lobbyLayer.querySelector('[data-action="export-profile-code"]');
+    exportProfileBtn?.addEventListener("click", () => {
+      const code = this.callbacks.onExportProfileCode?.() ?? "";
+      if (!code) {
+        return;
+      }
+      this.exportedCodePreview = code;
+      const outInput = this.lobbyLayer.querySelector<HTMLInputElement>('[data-ref="profile-export-code"]');
+      if (outInput) {
+        outInput.value = code;
+        outInput.focus();
+        outInput.select();
+      }
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(code).catch(() => {});
+      }
+      this.showToast("Backup code copied to clipboard!", "success");
+    });
+
+    const importProfileBtn = this.lobbyLayer.querySelector('[data-action="import-profile-code"]');
+    importProfileBtn?.addEventListener("click", () => {
+      const inEl = this.lobbyLayer.querySelector<HTMLInputElement>('[data-ref="profile-import-code"]');
+      const rawCode = inEl?.value.trim() ?? "";
+      if (!rawCode) {
+        this.showToast("Paste a CS1.* backup code first.", "error");
+        return;
+      }
+      this.callbacks.onImportProfileCode?.(rawCode);
+      if (this.callbacks.onExportProfileCode) {
+        this.exportedCodePreview = this.callbacks.onExportProfileCode();
+      }
+      this.lastLobbySig = "";
+      this.showLobby(profile, selection, onlineLobby);
+    });
+
+    const dailyBtn = this.lobbyLayer.querySelector('[data-action="play-daily-puzzle"]');
+    dailyBtn?.addEventListener("click", () => this.callbacks.onPlayDailyPuzzle?.());
 
     const playBtn = this.lobbyLayer.querySelector('[data-action="play-sandbox"]');
     playBtn?.addEventListener("click", () => this.callbacks.onPlaySandbox());

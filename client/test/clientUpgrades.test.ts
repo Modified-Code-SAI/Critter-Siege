@@ -117,3 +117,83 @@ describe("client upgrades: tamper-signed progression, replay codec, chipcam, dai
     renderer.dispose();
   });
 });
+
+import { GameClient, type LobbyViewState } from "../src/net/gameClient.js";
+import { isFinalKoShot } from "../src/game/replaySystem.js";
+import type { MatchState } from "@critter/shared";
+
+describe("HUD-wired gameplay triggers: Daily Siege sandbox launch & Final-KO Chipcam detection", () => {
+  it("launches a playable 1-round Blitz Daily Siege match via GameClient.startDailyPuzzle with deterministic seed", () => {
+    const puzzle = buildDailySiegePuzzle("2026-12-02", "Commander");
+    let capturedLobby: LobbyViewState | null = null;
+    let capturedState: MatchState | null = null;
+
+    const client = new GameClient({
+      onLobbyUpdate: (l) => {
+        capturedLobby = l;
+      },
+      onStateSnapshot: (s) => {
+        capturedState = s;
+      },
+      onEngineEvents: () => {},
+      onError: () => {},
+    });
+
+    client.startDailyPuzzle(puzzle, "#22d3ee", ["gale_mortar", "vine_grapple"]);
+    expect(capturedLobby).not.toBeNull();
+    expect(capturedState).not.toBeNull();
+    expect(capturedState?.seed).toBe(puzzle.seed);
+    expect(capturedState?.maxRounds).toBe(1);
+    expect(capturedState?.critters).toHaveLength(3);
+    expect(capturedState?.critters[0]?.species).toBe(puzzle.playerSpecies);
+    client.disconnect();
+  });
+
+  it("triggers Final-KO Chipcam only on round/match-winning rival KOs and never on mid-round KOs or self-KOs", () => {
+    const critters = [
+      { id: "p1", team: null, alive: true },
+      { id: "b1", team: null, alive: true },
+      { id: "b2", team: null, alive: true },
+    ];
+
+    // Mid-round KO where b2 is still alive -> false
+    expect(
+      isFinalKoShot({
+        shooterId: "p1",
+        hits: [{ critterId: "b1", knockedOut: true }],
+        critters,
+        mode: "ffa",
+        hasBatchRoundOrMatchEnd: false,
+      }),
+    ).toBe(false);
+
+    // Final rival knocked out (b2 already KO'd, shot KOs b1) -> true!
+    expect(
+      isFinalKoShot({
+        shooterId: "p1",
+        hits: [{ critterId: "b1", knockedOut: true }],
+        critters: [
+          { id: "p1", team: null, alive: true },
+          { id: "b1", team: null, alive: true },
+          { id: "b2", team: null, alive: false },
+        ],
+        mode: "ffa",
+        hasBatchRoundOrMatchEnd: false,
+      }),
+    ).toBe(true);
+
+    // Self-KO alone -> false
+    expect(
+      isFinalKoShot({
+        shooterId: "p1",
+        hits: [{ critterId: "p1", knockedOut: true }],
+        critters: [
+          { id: "p1", team: null, alive: true },
+          { id: "b1", team: null, alive: true },
+        ],
+        mode: "ffa",
+        hasBatchRoundOrMatchEnd: true,
+      }),
+    ).toBe(false);
+  });
+});

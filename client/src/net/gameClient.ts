@@ -1,3 +1,4 @@
+import type { DailySiegePuzzleSpec } from "../game/dailySiegePuzzle.js";
 import {
   MatchEngine,
   MUTATION_CATALOG,
@@ -356,6 +357,92 @@ export class GameClient {
       bonusGadget: config.bonusGadget,
       ...(config.startingLoadout !== undefined
         ? { startingLoadout: [...config.startingLoadout] }
+        : {}),
+      connected: true,
+      error: null,
+    };
+
+    this.callbacks.onLobbyUpdate(this.lobbyView);
+    this.emitSandboxSnapshot();
+
+    this.sandboxLastTickMs = Date.now();
+    this.sandboxLastSnapMs = this.sandboxLastTickMs;
+    this.sandboxTickTimer = setInterval(() => {
+      this.tickSandbox();
+    }, 60);
+
+    this.syncSandboxBots();
+  }
+
+  /** Start today's deterministic 1-round Blitz Daily Siege puzzle locally in Sandbox mode. */
+  public startDailyPuzzle(
+    puzzle: DailySiegePuzzleSpec,
+    playerColor = "#f97316",
+    startingLoadout?: GadgetId[],
+  ): void {
+    this.cleanupSession(false);
+
+    this.mode = "sandbox";
+    this.playerId = "p1";
+
+    const seededPlayers: MatchPlayerSeed[] = puzzle.matchConfig.players.map(
+      (seedPlayer, idx) => {
+        if (!seedPlayer.isBot) {
+          return {
+            ...seedPlayer,
+            color: playerColor || seedPlayer.color,
+            bonusGadget: null,
+            ...(startingLoadout !== undefined
+              ? { startingLoadout: [...startingLoadout] }
+              : {}),
+          };
+        }
+        const fallbackColor =
+          PLAYER_COLOR_PALETTE[(idx + 1) % PLAYER_COLOR_PALETTE.length] ??
+          "#38bdf8";
+        const rawBotColor = seedPlayer.color ?? fallbackColor;
+        return {
+          ...seedPlayer,
+          color:
+            rawBotColor.toLowerCase() === playerColor.toLowerCase()
+              ? fallbackColor
+              : rawBotColor,
+          bonusGadget: null,
+          startingLoadout: chooseBotStartingLoadout(seedPlayer.species),
+        };
+      },
+    );
+
+    this.sandboxEngine = new MatchEngine({
+      ...puzzle.matchConfig,
+      players: seededPlayers,
+    });
+
+    this.lobbyView = {
+      mode: "sandbox",
+      roomCode: "DALY",
+      playerId: "p1",
+      hostId: "p1",
+      gameMode: puzzle.matchConfig.mode,
+      theme: puzzle.theme,
+      mapScale: puzzle.matchConfig.mapScale ?? "duel",
+      roundClock: puzzle.matchConfig.roundClock ?? "blitz",
+      botCount: seededPlayers.filter((pl) => pl.isBot).length,
+      players: seededPlayers.map((pl, idx) => ({
+        id: pl.id,
+        name: pl.name,
+        species: pl.species,
+        team: pl.team === "B" ? 1 : 0,
+        color:
+          pl.color ??
+          PLAYER_COLOR_PALETTE[idx % PLAYER_COLOR_PALETTE.length] ??
+          "#f97316",
+        isBot: Boolean(pl.isBot),
+        connected: true,
+      })),
+      bonusGadget: null,
+      ...(startingLoadout !== undefined
+        ? { startingLoadout: [...startingLoadout] }
         : {}),
       connected: true,
       error: null,
