@@ -4872,4 +4872,107 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
     );
     expect(nearNapalmPlan.gadgetId).toBe("napalm_bomb");
   });
+
+  it("maintains exact SIM_DT step parity between sampleAimArc and simulateShot over carved crater rims and interpolates exact waterLevel entry", () => {
+    const world = new SdfWorld(818, "emerald_spire", "duel");
+    const sp = world.findSpawnPoints(1)[0] ?? {
+      x: world.centerX,
+      y: 12,
+      z: world.centerZ,
+    };
+
+    // Carve a crater leaving a thin lip right in front of the shooter
+    world.applyCarve({
+      shape: "sphere",
+      center: { x: sp.x, y: sp.y + 0.4, z: sp.z },
+      radius: 2.6,
+    });
+    const floorY = world.getSurfaceY(sp.x, sp.z) ?? sp.y - 1.5;
+    const origin = { x: sp.x, y: floorY + 0.75, z: sp.z };
+    const wind = { x: 1.4, y: 0, z: -0.9 };
+    const waterLevel = 2.4;
+
+    // Sweep grazing angles across the crater lip and verify preview endpoint matches authoritative simulation
+    for (let pitchDeg = 6; pitchDeg <= 36; pitchDeg += 5) {
+      const pitchRad = (pitchDeg * Math.PI) / 180;
+      const direction = {
+        x: Math.cos(pitchRad),
+        y: Math.sin(pitchRad),
+        z: 0.15,
+      };
+      const arc = sampleAimArc(
+        world,
+        {
+          gadgetId: "gale_mortar",
+          origin,
+          direction,
+          power: 0.65,
+          waterLevel,
+        },
+        wind,
+        false,
+        [],
+        "shooter-1",
+        waterLevel,
+      );
+      const sim = simulateShot(
+        world,
+        [],
+        {
+          shooterId: "shooter-1",
+          gadgetId: "gale_mortar",
+          origin,
+          direction,
+          power: 0.65,
+          species: "mole",
+          equipped: {},
+          apex: null,
+        },
+        wind,
+        waterLevel,
+        [],
+      );
+      const previewEnd = arc[arc.length - 1];
+      const simEnd =
+        sim.impacts[0]?.position ?? sim.path[sim.path.length - 1];
+      expect(previewEnd).toBeDefined();
+      expect(simEnd).toBeDefined();
+      if (previewEnd && simEnd) {
+        const err = Math.hypot(
+          previewEnd.x - simEnd.x,
+          previewEnd.y - simEnd.y,
+          previewEnd.z - simEnd.z,
+        );
+        expect(err).toBeLessThan(0.5);
+      }
+    }
+
+    // Fire an ocean-miss shot near the island perimeter so it plunges straight into waterLevel
+    const oceanOrigin = { x: 4.0, y: 9.5, z: 4.0 };
+    const oceanDir = { x: -0.5, y: -0.65, z: -0.5 };
+    const oceanSim = simulateShot(
+      world,
+      [],
+      {
+        shooterId: "shooter-1",
+        gadgetId: "gale_mortar",
+        origin: oceanOrigin,
+        direction: oceanDir,
+        power: 0.45,
+        species: "mole",
+        equipped: {},
+        apex: null,
+      },
+      { x: 0, y: 0, z: 0 },
+      waterLevel,
+      [],
+    );
+    expect(oceanSim.impacts).toHaveLength(0);
+    const waterEntryPt = oceanSim.path[oceanSim.path.length - 1];
+    expect(waterEntryPt).toBeDefined();
+    expect(waterEntryPt?.y).toBeCloseTo(waterLevel, 5);
+    for (const pt of oceanSim.path) {
+      expect(pt.y).toBeGreaterThanOrEqual(waterLevel - 1e-5);
+    }
+  });
 });

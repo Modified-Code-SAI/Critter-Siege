@@ -80,6 +80,7 @@ export class CameraRig {
   public readonly camera: THREE.PerspectiveCamera;
 
   private mode: CameraMode = "over_shoulder";
+  private lastUpdatedMode: CameraMode | null = null;
   private firstPersonRequested = false;
   private droneReconRequested = false;
   private spectatorOverride = false;
@@ -182,11 +183,24 @@ export class CameraRig {
     this.syncImmediateMode();
   }
 
-  /** Force or clear temporary projectile shot-cam mode. */
-  public setShotCamActive(active: boolean): void {
+  /** Force or clear temporary projectile shot-cam mode, optionally seeding horizontal travel direction. */
+  public setShotCamActive(active: boolean, initialDir?: Vec3): void {
     this.shotCamActive = active;
-    if (!active) {
-      this.hasLastShotPos = false;
+    this.hasLastShotPos = false;
+    if (
+      active &&
+      initialDir &&
+      Number.isFinite(initialDir.x) &&
+      Number.isFinite(initialDir.z)
+    ) {
+      const horizLen = Math.hypot(initialDir.x, initialDir.z);
+      if (horizLen > 1e-3) {
+        this.shotTravelDir.set(
+          initialDir.x / horizLen,
+          0,
+          initialDir.z / horizLen,
+        );
+      }
     }
     this.syncImmediateMode();
   }
@@ -228,18 +242,27 @@ export class CameraRig {
     const targetY = finiteOr(ctx.targetPos.y, centerY);
     const targetZ = finiteOr(ctx.targetPos.z, ctx.world.centerZ);
 
-    // Leaving RESOLVING into RETREAT or ACTIVE clears temporary shot_cam and drone_recon
+    // Leaving RESOLVING into RETREAT or ACTIVE clears drone_recon, and clears shot_cam once shotPos is null
     if (
       this.prevPhase === "RESOLVING" &&
       (ctx.phase === "RETREAT" || ctx.phase === "ACTIVE")
     ) {
-      this.shotCamActive = false;
       this.droneReconRequested = false;
+      if (ctx.shotPos === null) {
+        this.shotCamActive = false;
+        this.hasLastShotPos = false;
+      }
+    } else if (
+      this.shotCamActive &&
+      ctx.shotPos === null &&
+      ctx.phase !== "RESOLVING"
+    ) {
+      this.shotCamActive = false;
       this.hasLastShotPos = false;
     }
     this.prevPhase = ctx.phase;
 
-    const prevMode = this.mode;
+    const prevMode = this.lastUpdatedMode ?? this.mode;
     this.mode = this.resolveMode(ctx);
 
     let snapImmediate = !this.initialized;
@@ -251,7 +274,7 @@ export class CameraRig {
       dampRate = 4.5;
       this.computeFloodCamPose(ctx.world, safeDt, targetY, ctx.waterLevel);
     } else if (this.mode === "shot_cam") {
-      dampRate = 9.0;
+      dampRate = 13.5;
       this.computeShotCamPose(ctx.shotPos, ctx.world);
     } else if (this.mode === "spectator_drone" || this.mode === "drone_recon") {
       dampRate = 8.5;
@@ -276,6 +299,22 @@ export class CameraRig {
       this.currentPos.copy(this.desiredPos);
       this.currentLookAt.copy(this.desiredLookAt);
       this.initialized = true;
+    } else if (
+      this.mode === "shot_cam" &&
+      prevMode !== "shot_cam" &&
+      this.currentPos.distanceTo(this.desiredPos) > 16.0
+    ) {
+      this.currentPos.lerp(this.desiredPos, 0.82);
+      this.currentLookAt.copy(this.desiredLookAt);
+      if (
+        ctx.world.isSolid(
+          this.currentPos.x,
+          this.currentPos.y,
+          this.currentPos.z,
+        )
+      ) {
+        this.currentPos.copy(this.desiredPos);
+      }
     } else {
       const alpha = safeDt > 0 ? 1 - Math.exp(-dampRate * safeDt) : 1;
       if (obstructPulledIn) {
@@ -384,13 +423,14 @@ export class CameraRig {
       }
     }
     this.camera.lookAt(this.currentLookAt);
+    this.lastUpdatedMode = this.mode;
   }
 
   private resolveMode(ctx: CameraUpdateContext): CameraMode {
     if (ctx.phase === "FINAL_FLOOD") {
       return "flood_cam";
     }
-    if ((ctx.phase === "RESOLVING" && ctx.shotPos !== null) || this.shotCamActive) {
+    if (ctx.shotPos !== null || this.shotCamActive) {
       return "shot_cam";
     }
     if ((!ctx.localAlive && ctx.phase !== "LOBBY") || this.spectatorOverride) {

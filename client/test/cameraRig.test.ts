@@ -146,6 +146,81 @@ describe("CameraRig", () => {
     expect(rig.getMode()).toBe("over_shoulder");
   });
 
+  it("stays in shot_cam across RESOLVING -> RETREAT while shotPos is non-null, fast-jumps from drone_recon with initialDir, and returns to over_shoulder once shotPos clears", () => {
+    const world = new SdfWorld(309, "emerald_spire");
+    const rig = new CameraRig(16 / 9);
+
+    // Orbit up high in drone_recon (>35m away from the upcoming shot origin)
+    rig.toggleDroneRecon();
+    for (let i = 0; i < 20; i++) {
+      rig.update(makeContext(world, { phase: "ACTIVE", dtSec: 0.05 }));
+    }
+    expect(rig.getMode()).toBe("drone_recon");
+
+    const shotOrigin: Vec3 = { x: 24, y: 18, z: 30 };
+    expect(
+      rig.camera.position.distanceTo(
+        new THREE.Vector3(shotOrigin.x, shotOrigin.y, shotOrigin.z),
+      ),
+    ).toBeGreaterThan(20);
+
+    // Activate Shot Cam seeded with +X horizontal travel direction before STATE_SNAPSHOT arrives (phase still "ACTIVE")
+    rig.setShotCamActive(true, { x: 1, y: 0.25, z: 0 });
+    rig.update(
+      makeContext(world, {
+        phase: "ACTIVE",
+        shotPos: shotOrigin,
+        dtSec: 0.016,
+      }),
+    );
+    expect(rig.getMode()).toBe("shot_cam");
+    // Fast 0.82 jump immediately brings camera close to the projectile on frame 1!
+    expect(
+      rig.camera.position.distanceTo(
+        new THREE.Vector3(shotOrigin.x, shotOrigin.y, shotOrigin.z),
+      ),
+    ).toBeLessThan(14);
+
+    // Even with stationary shotOrigin (zero delta between frames), seeded +X initialDir places camera behind shotOrigin (-X side)
+    rig.update(
+      makeContext(world, {
+        phase: "ACTIVE",
+        shotPos: shotOrigin,
+        dtSec: 0.05,
+      }),
+    );
+    expect(rig.camera.position.x).toBeLessThan(shotOrigin.x);
+
+    // Advance into RESOLVING, then transition early to RETREAT while shotPlayback is still active (shotPos !== null)
+    rig.update(
+      makeContext(world, {
+        phase: "RESOLVING",
+        shotPos: { x: 25.2, y: 18.1, z: 30 },
+        dtSec: 0.016,
+      }),
+    );
+    expect(rig.getMode()).toBe("shot_cam");
+
+    rig.update(
+      makeContext(world, {
+        phase: "RETREAT",
+        shotPos: { x: 26.4, y: 17.8, z: 30 },
+        dtSec: 0.016,
+      }),
+    );
+    expect(rig.getMode()).toBe("shot_cam");
+
+    // Once shotPlayback finishes (shotPos becomes null), CameraRig exits cleanly to over_shoulder (clearing prior drone_recon)
+    rig.update(
+      makeContext(world, {
+        phase: "RETREAT",
+        shotPos: null,
+        dtSec: 0.016,
+      }),
+    );
+    expect(rig.getMode()).toBe("over_shoulder");
+  });
+
   it("switches to spectator_drone when localAlive is false outside RESOLVING", () => {
     const world = new SdfWorld(404, "twin_pillars");
     const rig = new CameraRig(16 / 9);

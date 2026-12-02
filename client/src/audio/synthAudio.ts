@@ -1,4 +1,5 @@
 import type { GadgetId, ImpactKind, ThemeId } from "@critter/shared";
+import type { AnnouncerAudioPlayer } from "./announcer.js";
 import {
   MusicEngine,
   type MusicGameplayContext,
@@ -37,6 +38,7 @@ export class SynthAudio {
   private disposed = false;
   private musicAutoStarted = false;
   private readonly music: MusicEngine;
+  private readonly announcerPlayers = new Set<AnnouncerAudioPlayer>();
 
   public constructor() {
     this.music = new MusicEngine(
@@ -49,6 +51,11 @@ export class SynthAudio {
   public setMuted(muted: boolean): void {
     this.muted = muted;
     this.music.setMasterMuted(muted);
+    if (muted) {
+      for (const player of this.announcerPlayers) {
+        player.stop();
+      }
+    }
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(
         muted ? 0 : 0.45,
@@ -132,6 +139,200 @@ export class SynthAudio {
     }
     this.ensureContext();
     this.music.playStinger(kind, apexBonus);
+  }
+
+  /**
+   * Create a WebAudio-backed announcer clip player routed through the shared
+   * unlocked AudioContext and safety limiter bus so clips play reliably inside
+   * requestAnimationFrame and WebSocket callbacks without HTMLAudioElement NotAllowedError.
+   */
+  public createAnnouncerAudioPlayer(): AnnouncerAudioPlayer {
+    const decodedBuffers = new Map<string, AudioBuffer>();
+    const inflightLoads = new Map<string, Promise<AudioBuffer>>();
+    let activeSource: AudioBufferSourceNode | null = null;
+    let activeGain: GainNode | null = null;
+    let playSeq = 0;
+    let loadingPlaySeq: number | null = null;
+    let playerDisposed = false;
+
+    const loadBuffer = (ctx: AudioContext, url: string): Promise<AudioBuffer> => {
+      const cached = decodedBuffers.get(url);
+      if (cached) {
+        return Promise.resolve(cached);
+      }
+      const existing = inflightLoads.get(url);
+      if (existing) {
+        return existing;
+      }
+      const loadPromise = (async (): Promise<AudioBuffer> => {
+        const res = await fetch(url);
+        if (!res.ok) {
+          throw new Error(`Announcer clip HTTP ${res.status}`);
+        }
+        const arrayBuffer = await res.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(arrayBuffer);
+        if (!this.disposed && !playerDisposed) {
+          decodedBuffers.set(url, decoded);
+        }
+        return decoded;
+      })().finally(() => {
+        inflightLoads.delete(url);
+      });
+      inflightLoads.set(url, loadPromise);
+      return loadPromise;
+    };
+
+    const stop = (): void => {
+      playSeq += 1;
+      loadingPlaySeq = null;
+      const src = activeSource;
+      const gain = activeGain;
+      activeSource = null;
+      activeGain = null;
+      if (src) {
+        src.onended = null;
+        try {
+          src.stop();
+        } catch {
+          // Safe cleanup if source already ended
+        }
+        try {
+          src.disconnect();
+        } catch {
+          // Safe cleanup in restricted environments
+        }
+      }
+      if (gain) {
+        try {
+          gain.disconnect();
+        } catch {
+          // Safe cleanup in restricted environments
+        }
+      }
+    };
+
+    const startDecodedBuffer = (
+      ctx: AudioContext,
+      buffer: AudioBuffer,
+      seq: number,
+      onFallback?: () => void,
+    ): void => {
+      const bus = this.outputBus;
+      if (!bus || this.disposed || playerDisposed || this.muted || seq !== playSeq) {
+        return;
+      }
+      try {
+        const source = ctx.createBufferSource();
+        const gain = ctx.createGain();
+        source.buffer = buffer;
+        gain.gain.value = 0.96;
+        source.connect(gain);
+        gain.connect(bus);
+        activeSource = source;
+        activeGain = gain;
+        source.onended = () => {
+          if (activeSource === source) {
+            activeSource = null;
+          }
+          if (activeGain === gain) {
+            activeGain = null;
+          }
+          try {
+            source.disconnect();
+          } catch {
+            // Safe cleanup in restricted environments
+          }
+          try {
+            gain.disconnect();
+          } catch {
+            // Safe cleanup in restricted environments
+          }
+        };
+        source.start(0);
+      } catch {
+        activeSource = null;
+        activeGain = null;
+        if (seq === playSeq && !this.disposed && !playerDisposed && !this.muted) {
+          onFallback?.();
+        }
+      }
+    };
+
+    const player: AnnouncerAudioPlayer = {
+      play: (url: string, onFallback?: () => void): void => {
+        stop();
+        if (this.disposed || playerDisposed || this.muted) {
+          return;
+        }
+        const ctx = this.ensureContext();
+        if (
+          !ctx ||
+          !this.outputBus ||
+          typeof ctx.decodeAudioData !== "function" ||
+          typeof fetch !== "function"
+        ) {
+          onFallback?.();
+          return;
+        }
+
+        const seq = ++playSeq;
+        const cached = decodedBuffers.get(url);
+        if (cached) {
+          startDecodedBuffer(ctx, cached, seq, onFallback);
+          return;
+        }
+
+        loadingPlaySeq = seq;
+        void loadBuffer(ctx, url).then(
+          (buffer) => {
+            if (loadingPlaySeq === seq) {
+              loadingPlaySeq = null;
+            }
+            if (seq !== playSeq || this.disposed || playerDisposed || this.muted) {
+              return;
+            }
+            startDecodedBuffer(ctx, buffer, seq, onFallback);
+          },
+          () => {
+            if (loadingPlaySeq === seq) {
+              loadingPlaySeq = null;
+            }
+            if (seq === playSeq && !this.disposed && !playerDisposed && !this.muted) {
+              onFallback?.();
+            }
+          },
+        );
+      },
+      stop,
+      preload: (urls: readonly string[]): void => {
+        if (this.disposed || playerDisposed || typeof fetch !== "function") {
+          return;
+        }
+        const ctx = this.ensureContext();
+        if (!ctx || typeof ctx.decodeAudioData !== "function") {
+          return;
+        }
+        for (const url of urls) {
+          void loadBuffer(ctx, url).catch(() => undefined);
+        }
+      },
+      dispose: (): void => {
+        playerDisposed = true;
+        stop();
+        decodedBuffers.clear();
+        inflightLoads.clear();
+        this.announcerPlayers.delete(player);
+      },
+      isPlaying: (): boolean => loadingPlaySeq !== null || activeSource !== null,
+    };
+
+    if (!this.disposed) {
+      this.announcerPlayers.add(player);
+    } else {
+      playerDisposed = true;
+    }
+
+    return player;
   }
 
   /** Rising charge whine tick while holding shot power. */
@@ -853,6 +1054,10 @@ export class SynthAudio {
       return;
     }
     this.disposed = true;
+    for (const player of Array.from(this.announcerPlayers)) {
+      player.dispose?.();
+    }
+    this.announcerPlayers.clear();
     this.music.dispose();
 
     const masterGain = this.masterGain;

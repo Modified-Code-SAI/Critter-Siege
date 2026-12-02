@@ -44,6 +44,7 @@ import {
   isShotVisualFreezeActive,
   releaseShotVisualFreeze,
   resolveCritterVisualState,
+  shouldCompleteShotPlayback,
   type PreImpactCritterSnapshot,
 } from "./game/shotVisualFreeze.js";
 import {
@@ -187,7 +188,6 @@ interface ShotPlayback {
   superPopupShown?: boolean;
   hitStopSec?: number;
   isPrismIntercept?: boolean;
-  allowOutsideResolving?: boolean;
   seekerTargetPos?: Vec3 | null;
   boreCapsule?: {
     center: Vec3;
@@ -685,6 +685,7 @@ class CritterSiegeApp {
     this.progression = new ProgressionStore();
     this.audio = new SynthAudio();
     this.announcer = new SarcasticAnnouncer({
+      audioPlayer: this.audio.createAnnouncerAudioPlayer(),
       onCaption: (caption) => this.hud.showBroadcastCaption(caption),
       onSpeechStart: (durationSec) =>
         this.audio.duckMusic(0.32, Math.min(4.8, Math.max(1.8, durationSec))),
@@ -1559,9 +1560,6 @@ class CritterSiegeApp {
         e.type === "SHOT_RESOLVED" &&
         (e.simulation.shatteredPrismWallIds?.length ?? 0) > 0,
     );
-    const entersResolving = events.some(
-      (e) => e.type === "PHASE_CHANGED" && e.phase === "RESOLVING",
-    );
     const hasBatchShot = events.some((e) => e.type === "SHOT_RESOLVED");
     const hasBatchRoundEnd = events.some(
       (e) => e.type === "ROUND_ENDED" || e.type === "MATCH_ENDED",
@@ -1596,6 +1594,14 @@ class CritterSiegeApp {
                 actor: prevCritter?.name ?? (prevActiveName || "Contender"),
               });
             }
+          }
+          if (this.matchState) {
+            this.matchState = {
+              ...this.matchState,
+              phase: ev.phase,
+              activePlayerId: ev.activePlayerId,
+              activeCritterId: ev.activePlayerId,
+            };
           }
           this.lastTurnPhase = ev.phase;
           if (ev.phase === "ACTIVE") {
@@ -1707,6 +1713,11 @@ class CritterSiegeApp {
               ? buildScatterPlaybackState(path, sim.impacts)
               : undefined;
 
+          if (this.shotPlayback && this.matchState) {
+            releaseShotVisualFreeze(this.shotPlayback);
+            this.flushPendingCarves(this.matchState);
+          }
+
           const preImpactCritters = capturePreImpactCritters(
             this.matchState?.critters ?? [],
             this.collectLiveCritterPositions(),
@@ -1720,7 +1731,7 @@ class CritterSiegeApp {
             aimDir,
             durationSec,
             elapsedSec: 0,
-            holdAfterSec: 0.45,
+            holdAfterSec: 0.6,
             impacts: sim.impacts.map((imp) => ({ ...imp, triggered: false })),
             drownedPositions,
             splashesDone: false,
@@ -1737,8 +1748,6 @@ class CritterSiegeApp {
             superPopupShown: false,
             hitStopSec: 0,
             isPrismIntercept: (sim.shatteredPrismWallIds?.length ?? 0) > 0,
-            allowOutsideResolving:
-              !entersResolving && this.matchState?.phase !== "RESOLVING",
             seekerTargetPos,
             boreCapsule,
             ...(scatterState ? { scatterState } : {}),
@@ -1748,11 +1757,15 @@ class CritterSiegeApp {
           };
 
           if (ev.gadgetId === "quake_club") {
-            // Stay in Over-the-Shoulder / First Person to see Gale Scatter's wind-shotgun blast directly!
+            // Local shooter stays in Over-the-Shoulder / First Person; opposing players cut to Shot Cam!
             this.vfx.spawnWindShotgunBlast(origin, aimDir, GALE_SCATTER_REACH);
             this.cameraRig.triggerShake(0.32, 0.22);
+            if (ev.shooterId !== localId) {
+              this.cameraRig.setShotCamActive(true, aimDir);
+            }
           } else {
-            this.cameraRig.setShotCamActive(true);
+            this.vfx.spawnExplosion(origin, 0.48, false);
+            this.cameraRig.setShotCamActive(true, aimDir);
           }
           break;
         }
@@ -2761,8 +2774,7 @@ class CritterSiegeApp {
           ? activeGlidePositions.get(focusCritter.id) ??
             (focusVisual ? focusVisual.position : focusCritter.position)
           : { x: this.activeWorld.centerX, y: 9, z: this.activeWorld.centerZ };
-    this.shadowFocusPos =
-      state.phase === "RESOLVING" && shotPos ? shotPos : focusPos;
+    this.shadowFocusPos = shotPos ?? focusPos;
     const viewerYaw = canMove ? moveInput.yaw : focusCritter?.yaw ?? 0;
 
     this.cameraRig.update({
@@ -3184,8 +3196,13 @@ class CritterSiegeApp {
       }
     }
 
+    const localPlayerId = this.gameClient.getPlayerId();
     let shotCamTarget: Vec3 | null =
-      pb.gadgetId === "quake_club" ? null : currentPos;
+      pb.gadgetId === "quake_club"
+        ? pb.shooterId !== localPlayerId
+          ? (pb.impacts[0]?.position ?? currentPos)
+          : null
+        : currentPos;
 
     if (pb.gadgetId === "spore_burst" && pb.scatterState) {
       const scatter = pb.scatterState;
@@ -3513,6 +3530,18 @@ class CritterSiegeApp {
           triggerImpact(imp);
         }
       }
+      if (pb.impacts.length === 0 && !pb.isPrismIntercept) {
+        const lastPt = pb.path[pb.path.length - 1];
+        if (lastPt && lastPt.y <= state.waterLevel + 0.35) {
+          this.vfx.spawnSplash({
+            x: lastPt.x,
+            y: state.waterLevel,
+            z: lastPt.z,
+          });
+          this.audio.playSplash();
+          this.cameraRig.triggerShake(0.22, 0.2);
+        }
+      }
       emitHitPopups();
       announceShotOutcome();
       for (const dp of pb.drownedPositions) {
@@ -3521,10 +3550,7 @@ class CritterSiegeApp {
       }
     }
 
-    if (
-      pb.elapsedSec >= pb.durationSec + pb.holdAfterSec ||
-      (!pb.allowOutsideResolving && state.phase !== "RESOLVING")
-    ) {
+    if (shouldCompleteShotPlayback(pb, state.phase)) {
       releaseImpactFreeze();
       emitHitPopups();
       announceShotOutcome();

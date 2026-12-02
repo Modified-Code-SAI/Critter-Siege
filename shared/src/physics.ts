@@ -502,8 +502,8 @@ export function sampleAimArc(
     params.power,
     world.mapScale,
   );
-  const dt = 0.045;
-  const maxSimSteps = 160;
+  const dt = SIM_DT;
+  const maxSimSteps = world.mapScale === "grand" ? 340 : 220;
 
   const rawPoints: Vec3[] = [{ ...params.origin }];
   const pos: Vec3 = { ...params.origin };
@@ -968,13 +968,30 @@ export function simulateShot(
       };
     }
 
-    if (Math.round(t / SIM_DT) % 2 === 0) {
-      path.push({ ...pos });
+    if (pos.y <= waterLevel) {
+      if (prevPos.y > waterLevel && prevPos.y !== pos.y) {
+        const frac = Math.max(
+          0,
+          Math.min(1, (prevPos.y - waterLevel) / (prevPos.y - pos.y)),
+        );
+        path.push({
+          x: prevPos.x + (pos.x - prevPos.x) * frac,
+          y: waterLevel,
+          z: prevPos.z + (pos.z - prevPos.z) * frac,
+        });
+      } else {
+        path.push({ x: pos.x, y: waterLevel, z: pos.z });
+      }
+      break;
     }
 
-    if (pos.y <= waterLevel || isOutOfBounds(world, pos)) {
+    if (isOutOfBounds(world, pos)) {
       path.push({ ...pos });
       break;
+    }
+
+    if (Math.round(t / SIM_DT) % 2 === 0) {
+      path.push({ ...pos });
     }
 
     const hitCritter = findCritterCollision(critters, pos, params.shooterId, t);

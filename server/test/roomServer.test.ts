@@ -328,12 +328,23 @@ describe("authoritative WebSocket room server", () => {
       power: 0.5,
     });
 
-    const fireErr = await inactiveClient.waitFor(
-      (m): m is Extract<ServerMessage, { type: "ERROR" }> => m.type === "ERROR",
-      15000,
-      errStartIdx,
-    );
-    expect(fireErr.code).toBeTruthy();
+    const [fireErr, resyncSnap] = await Promise.all([
+      inactiveClient.waitFor(
+        (m): m is Extract<ServerMessage, { type: "ERROR" }> => m.type === "ERROR",
+        15000,
+        errStartIdx,
+      ),
+      inactiveClient.waitFor(
+        (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
+          m.type === "STATE_SNAPSHOT",
+        15000,
+        errStartIdx,
+      ),
+    ]);
+    expect(fireErr.code).toBe("NOT_YOUR_TURN");
+    expect(resyncSnap.state.turnNumber).toBe(startSnap.state.turnNumber);
+    expect(resyncSnap.state.phase).toBe("ACTIVE");
+    expect(resyncSnap.state.activePlayerId).not.toBe(inactiveId);
 
     // Ensure turn did NOT advance and inactive player is still not active
     const latestHostSnap = [...host.messages]
@@ -345,6 +356,38 @@ describe("authoritative WebSocket room server", () => {
     expect(latestHostSnap?.state.turnNumber).toBe(startSnap.state.turnNumber);
     expect(latestHostSnap?.state.phase).toBe("ACTIVE");
     expect(latestHostSnap?.state.activePlayerId).not.toBe(inactiveId);
+
+    // Active player firing with a new direction updates shooter yaw/pitch in STATE_SNAPSHOT at zero stamina cost
+    const activeClient =
+      startSnap.state.activePlayerId === hostJoined.playerId ? host : guest;
+    const activeId = startSnap.state.activePlayerId ?? hostJoined.playerId;
+    const preFireCritter = startSnap.state.critters.find((c) => c.id === activeId);
+    const fireDir = { x: -0.8, y: 0.35, z: 0.45 };
+    const guestIdxBeforeFire = guest.messages.length;
+    activeClient.send({
+      type: "FIRE_ACTION",
+      gadgetId: "gale_mortar",
+      origin: preFireCritter?.position ?? { x: 30, y: 10, z: 30 },
+      direction: fireDir,
+      power: 0.55,
+    });
+    const postFireSnap = await guest.waitFor(
+      (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
+        m.type === "STATE_SNAPSHOT" && m.state.phase === "RESOLVING",
+      15000,
+      guestIdxBeforeFire,
+    );
+    const updatedShooter = postFireSnap.state.critters.find(
+      (c) => c.id === activeId,
+    );
+    const expectedYaw = Math.atan2(fireDir.x, fireDir.z);
+    const expectedPitch = Math.atan2(
+      fireDir.y,
+      Math.hypot(fireDir.x, fireDir.z),
+    );
+    expect(updatedShooter?.yaw).toBeCloseTo(expectedYaw, 4);
+    expect(updatedShooter?.pitch).toBeCloseTo(expectedPitch, 4);
+    expect(updatedShooter?.moveStamina).toBe(preFireCritter?.moveStamina ?? 100);
   });
 
   it(

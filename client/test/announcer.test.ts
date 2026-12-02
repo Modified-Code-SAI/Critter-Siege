@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { OverdriveGadgetId } from "@critter/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  ANNOUNCER_AUDIO_VERSION,
   ANNOUNCER_CLIP_IDS,
   ANNOUNCER_EVENT_KINDS,
   ANNOUNCER_TAG,
@@ -16,6 +17,7 @@ import {
   type SpeechSynthesisLike,
   type SpeechUtteranceLike,
 } from "../src/audio/announcer.js";
+import { SynthAudio } from "../src/audio/synthAudio.js";
 
 interface MockSpeechHarness {
   synth: SpeechSynthesisLike;
@@ -342,18 +344,22 @@ describe("SarcasticAnnouncer live broadcast engine", () => {
     expect(headlessCaptions.length).toBe(1);
   });
 
-  it("resolves announcer clip URLs cleanly under root and subpath bases with zero double slashes", () => {
+  it("resolves announcer clip URLs cleanly under root and subpath bases with cache-busting query and zero double slashes", () => {
+    expect(ANNOUNCER_AUDIO_VERSION).toBe("v2");
     expect(getAnnouncerClipUrl("match_start_01", "/")).toBe(
-      "/audio/announcer/match_start_01.mp3",
+      `/audio/announcer/match_start_01.mp3?v=${ANNOUNCER_AUDIO_VERSION}`,
     );
     expect(getAnnouncerClipUrl("match_start_01", "/Critter-Siege/")).toBe(
-      "/Critter-Siege/audio/announcer/match_start_01.mp3",
+      `/Critter-Siege/audio/announcer/match_start_01.mp3?v=${ANNOUNCER_AUDIO_VERSION}`,
     );
     expect(getAnnouncerClipUrl("ko_04", "/Critter-Siege")).toBe(
-      "/Critter-Siege/audio/announcer/ko_04.mp3",
+      `/Critter-Siege/audio/announcer/ko_04.mp3?v=${ANNOUNCER_AUDIO_VERSION}`,
     );
     expect(getAnnouncerClipUrl("whiff_02", "")).toBe(
-      "/audio/announcer/whiff_02.mp3",
+      `/audio/announcer/whiff_02.mp3?v=${ANNOUNCER_AUDIO_VERSION}`,
+    );
+    expect(getAnnouncerClipUrl("/whiff_02", "/")).toBe(
+      `/audio/announcer/whiff_02.mp3?v=${ANNOUNCER_AUDIO_VERSION}`,
     );
     expect(getAnnouncerClipUrl("match_start_01", "/Critter-Siege/")).not.toContain(
       "//",
@@ -547,5 +553,458 @@ describe("SarcasticAnnouncer live broadcast engine", () => {
         makeVoice("Google US English", "en-US"),
       ]),
     ).toBe("Google US English");
+  });
+});
+
+interface MockWebAudioParam {
+  value: number;
+  setValueAtTime: ReturnType<typeof vi.fn>;
+  linearRampToValueAtTime: ReturnType<typeof vi.fn>;
+  exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
+  setTargetAtTime: ReturnType<typeof vi.fn>;
+  cancelScheduledValues: ReturnType<typeof vi.fn>;
+}
+
+interface MockWebAudioGainNode {
+  gain: MockWebAudioParam;
+  connect: ReturnType<typeof vi.fn>;
+  disconnect: ReturnType<typeof vi.fn>;
+}
+
+interface MockWebAudioCompressorNode {
+  threshold: MockWebAudioParam;
+  knee: MockWebAudioParam;
+  ratio: MockWebAudioParam;
+  attack: MockWebAudioParam;
+  release: MockWebAudioParam;
+  connect: ReturnType<typeof vi.fn>;
+  disconnect: ReturnType<typeof vi.fn>;
+}
+
+interface MockWebAudioBufferSourceNode {
+  buffer: AudioBuffer | null;
+  loop: boolean;
+  onended: (() => void) | null;
+  connect: ReturnType<typeof vi.fn>;
+  disconnect: ReturnType<typeof vi.fn>;
+  start: ReturnType<typeof vi.fn>;
+  stop: ReturnType<typeof vi.fn>;
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolveFn!: (value: T) => void;
+  let rejectFn!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolveFn = res;
+    rejectFn = rej;
+  });
+  return { promise, resolve: resolveFn, reject: rejectFn };
+}
+
+function createMockWebAudioParam(initial: number): MockWebAudioParam {
+  const param: MockWebAudioParam = {
+    value: initial,
+    setValueAtTime: vi.fn((val: number) => {
+      param.value = val;
+    }),
+    linearRampToValueAtTime: vi.fn((val: number) => {
+      param.value = val;
+    }),
+    exponentialRampToValueAtTime: vi.fn((val: number) => {
+      param.value = val;
+    }),
+    setTargetAtTime: vi.fn((val: number) => {
+      param.value = val;
+    }),
+    cancelScheduledValues: vi.fn(),
+  };
+  return param;
+}
+
+interface MockAnnouncerWebAudioHarness {
+  gains: MockWebAudioGainNode[];
+  compressors: MockWebAudioCompressorNode[];
+  bufferSources: MockWebAudioBufferSourceNode[];
+  decodeAudioDataSpy: ReturnType<typeof vi.fn>;
+  resumeSpy: ReturnType<typeof vi.fn>;
+  closeSpy: ReturnType<typeof vi.fn>;
+}
+
+function installMockAudioContext(
+  customDecode?: (data: ArrayBuffer) => Promise<AudioBuffer>,
+): MockAnnouncerWebAudioHarness {
+  const gains: MockWebAudioGainNode[] = [];
+  const compressors: MockWebAudioCompressorNode[] = [];
+  const bufferSources: MockWebAudioBufferSourceNode[] = [];
+  const destination = { maxChannelCount: 2 } as unknown as AudioDestinationNode;
+
+  const decodeAudioDataSpy = vi.fn(
+    (data: ArrayBuffer): Promise<AudioBuffer> => {
+      if (customDecode) {
+        return customDecode(data);
+      }
+      const fakeBuffer = {
+        duration: 2.4,
+        length: Math.max(1, data.byteLength),
+        numberOfChannels: 1,
+        sampleRate: 44_100,
+      } as unknown as AudioBuffer;
+      return Promise.resolve(fakeBuffer);
+    },
+  );
+  const resumeSpy = vi.fn(() => Promise.resolve());
+  const closeSpy = vi.fn(() => Promise.resolve());
+
+  class FakeAudioContext {
+    public currentTime = 0;
+    public sampleRate = 44_100;
+    public state: AudioContextState = "running";
+    public readonly destination = destination;
+
+    public createGain(): GainNode {
+      const node: MockWebAudioGainNode = {
+        gain: createMockWebAudioParam(1),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      gains.push(node);
+      return node as unknown as GainNode;
+    }
+
+    public createDynamicsCompressor(): DynamicsCompressorNode {
+      const comp: MockWebAudioCompressorNode = {
+        threshold: createMockWebAudioParam(-24),
+        knee: createMockWebAudioParam(30),
+        ratio: createMockWebAudioParam(12),
+        attack: createMockWebAudioParam(0.003),
+        release: createMockWebAudioParam(0.25),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      compressors.push(comp);
+      return comp as unknown as DynamicsCompressorNode;
+    }
+
+    public createBufferSource(): AudioBufferSourceNode {
+      const src: MockWebAudioBufferSourceNode = {
+        buffer: null,
+        loop: false,
+        onended: null,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+      };
+      bufferSources.push(src);
+      return src as unknown as AudioBufferSourceNode;
+    }
+
+    public decodeAudioData(data: ArrayBuffer): Promise<AudioBuffer> {
+      return decodeAudioDataSpy(data);
+    }
+
+    public resume(): Promise<void> {
+      return resumeSpy();
+    }
+
+    public close(): Promise<void> {
+      return closeSpy();
+    }
+  }
+
+  vi.stubGlobal("AudioContext", FakeAudioContext);
+
+  return {
+    gains,
+    compressors,
+    bufferSources,
+    decodeAudioDataSpy,
+    resumeSpy,
+    closeSpy,
+  };
+}
+
+async function flushMicrotasks(ticks = 6): Promise<void> {
+  for (let i = 0; i < ticks; i++) {
+    await Promise.resolve();
+  }
+}
+
+describe("SynthAudio.createAnnouncerAudioPlayer WebAudio clip bus", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("fetches, decodes, plays through GainNode(0.96) -> safety limiter, caches AudioBuffers, and deduplicates concurrent loads", async () => {
+    const webAudio = installMockAudioContext();
+    const fetchSpy = vi.fn((_url: string) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        arrayBuffer: () => Promise.resolve(new ArrayBuffer(128)),
+      } as unknown as Response),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const audio = new SynthAudio();
+    const player = audio.createAnnouncerAudioPlayer();
+    const fallbackSpy = vi.fn();
+    const clipUrl = getAnnouncerClipUrl("match_start_01", "/");
+
+    expect(player.isPlaying?.()).toBe(false);
+
+    player.play(clipUrl, fallbackSpy);
+    expect(player.isPlaying?.()).toBe(true);
+
+    await flushMicrotasks();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith(clipUrl);
+    expect(webAudio.decodeAudioDataSpy).toHaveBeenCalledTimes(1);
+    expect(webAudio.bufferSources.length).toBe(1);
+    expect(fallbackSpy).not.toHaveBeenCalled();
+
+    const firstSource = webAudio.bufferSources[0];
+    expect(firstSource?.start).toHaveBeenCalledWith(0);
+    expect(player.isPlaying?.()).toBe(true);
+
+    // Verify routing: source -> clipGain (0.96) -> safety limiter -> destination
+    const clipGain = webAudio.gains.find(
+      (g) => Math.abs(g.gain.value - 0.96) < 1e-6,
+    );
+    expect(clipGain).toBeDefined();
+    expect(firstSource?.connect).toHaveBeenCalledWith(clipGain);
+    expect(webAudio.compressors.length).toBe(1);
+    expect(clipGain?.connect).toHaveBeenCalledWith(webAudio.compressors[0]);
+
+    // Ending playback clears activeSource and disconnects nodes
+    firstSource?.onended?.();
+    expect(player.isPlaying?.()).toBe(false);
+    expect(firstSource?.disconnect).toHaveBeenCalled();
+    expect(clipGain?.disconnect).toHaveBeenCalled();
+
+    // Playing the same URL a second time uses cached AudioBuffer with zero extra fetch or decode
+    player.play(clipUrl, fallbackSpy);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(webAudio.decodeAudioDataSpy).toHaveBeenCalledTimes(1);
+    expect(webAudio.bufferSources.length).toBe(2);
+    expect(webAudio.bufferSources[1]?.start).toHaveBeenCalledWith(0);
+    expect(player.isPlaying?.()).toBe(true);
+    webAudio.bufferSources[1]?.onended?.();
+    expect(player.isPlaying?.()).toBe(false);
+
+    // Concurrent preload + play for an uncached clip deduplicates inflightLoads to 1 fetch
+    const koUrl = getAnnouncerClipUrl("ko_01", "/");
+    const pendingFetch = createDeferred<Response>();
+    fetchSpy.mockImplementationOnce(() => pendingFetch.promise);
+
+    player.preload?.([koUrl]);
+    player.play(koUrl, fallbackSpy);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(player.isPlaying?.()).toBe(true);
+
+    pendingFetch.resolve({
+      ok: true,
+      status: 200,
+      arrayBuffer: () => Promise.resolve(new ArrayBuffer(256)),
+    } as unknown as Response);
+    await flushMicrotasks();
+
+    expect(webAudio.decodeAudioDataSpy).toHaveBeenCalledTimes(2);
+    expect(webAudio.bufferSources.length).toBe(3);
+    expect(webAudio.bufferSources[2]?.start).toHaveBeenCalledWith(0);
+
+    audio.dispose();
+  });
+
+  it("reports isPlaying() and interrupts both in-flight async loads and active AudioBufferSourceNode playback on stop() or newer play()", async () => {
+    const webAudio = installMockAudioContext();
+    const pendingFirst = createDeferred<Response>();
+    const pendingSecond = createDeferred<Response>();
+    let callIndex = 0;
+    const fetchSpy = vi.fn(() => {
+      callIndex += 1;
+      if (callIndex === 1) return pendingFirst.promise;
+      if (callIndex === 2) return pendingSecond.promise;
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        arrayBuffer: () => Promise.resolve(new ArrayBuffer(64)),
+      } as unknown as Response);
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const audio = new SynthAudio();
+    const player = audio.createAnnouncerAudioPlayer();
+    const fallbackFirst = vi.fn();
+    const fallbackSecond = vi.fn();
+    const fallbackThird = vi.fn();
+
+    const urlA = getAnnouncerClipUrl("whiff_01", "/");
+    const urlB = getAnnouncerClipUrl("big_hit_01", "/");
+    const urlC = getAnnouncerClipUrl("ko_02", "/");
+
+    // 1. Start urlA, then call stop() while fetch is still in flight
+    player.play(urlA, fallbackFirst);
+    expect(player.isPlaying?.()).toBe(true);
+
+    player.stop();
+    expect(player.isPlaying?.()).toBe(false);
+
+    // Resolving stale urlA after stop() must NOT start playback or fire fallback
+    pendingFirst.resolve({
+      ok: true,
+      status: 200,
+      arrayBuffer: () => Promise.resolve(new ArrayBuffer(64)),
+    } as unknown as Response);
+    await flushMicrotasks();
+
+    expect(webAudio.bufferSources.length).toBe(0);
+    expect(fallbackFirst).not.toHaveBeenCalled();
+    expect(player.isPlaying?.()).toBe(false);
+
+    // 2. Start urlB, then supersede it with urlC while urlB is still in flight
+    player.play(urlB, fallbackSecond);
+    expect(player.isPlaying?.()).toBe(true);
+
+    player.play(urlC, fallbackThird);
+    expect(player.isPlaying?.()).toBe(true);
+    await flushMicrotasks();
+
+    // urlC should now be actively playing
+    expect(webAudio.bufferSources.length).toBe(1);
+    const sourceC = webAudio.bufferSources[0];
+    expect(sourceC?.start).toHaveBeenCalledTimes(1);
+    expect(player.isPlaying?.()).toBe(true);
+
+    // Even if stale urlB rejects now, fallbackSecond must NOT fire and sourceC stays playing
+    pendingSecond.reject(new Error("Stale network abort"));
+    await flushMicrotasks();
+    expect(fallbackSecond).not.toHaveBeenCalled();
+    expect(fallbackThird).not.toHaveBeenCalled();
+    expect(player.isPlaying?.()).toBe(true);
+
+    // 3. Calling stop() while sourceC is actively playing stops and disconnects it immediately
+    player.stop();
+    expect(player.isPlaying?.()).toBe(false);
+    expect(sourceC?.stop).toHaveBeenCalledTimes(1);
+    expect(sourceC?.disconnect).toHaveBeenCalled();
+
+    audio.dispose();
+  });
+
+  it("invokes onFallback when fetch or decodeAudioData fails, and suppresses onFallback when stopped, muted, or disposed", async () => {
+    let failDecode = false;
+    installMockAudioContext((data) => {
+      if (failDecode) {
+        return Promise.reject(new Error("Corrupt MP3 frame"));
+      }
+      return Promise.resolve({
+        duration: 1.8,
+        length: Math.max(1, data.byteLength),
+        numberOfChannels: 1,
+        sampleRate: 44_100,
+      } as unknown as AudioBuffer);
+    });
+
+    const audio = new SynthAudio();
+    const player = audio.createAnnouncerAudioPlayer();
+
+    // Case 1: HTTP 404 (res.ok === false) triggers onFallback
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: false,
+          status: 404,
+          arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
+        } as unknown as Response),
+      ),
+    );
+    const fallback404 = vi.fn();
+    player.play(getAnnouncerClipUrl("whiff_03", "/"), fallback404);
+    await flushMicrotasks();
+    expect(fallback404).toHaveBeenCalledTimes(1);
+    expect(player.isPlaying?.()).toBe(false);
+
+    // Case 2: Network rejection triggers onFallback
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))),
+    );
+    const fallbackNetwork = vi.fn();
+    player.play(getAnnouncerClipUrl("whiff_04", "/"), fallbackNetwork);
+    await flushMicrotasks();
+    expect(fallbackNetwork).toHaveBeenCalledTimes(1);
+    expect(player.isPlaying?.()).toBe(false);
+
+    // Case 3: decodeAudioData rejection triggers onFallback
+    failDecode = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          arrayBuffer: () => Promise.resolve(new ArrayBuffer(32)),
+        } as unknown as Response),
+      ),
+    );
+    const fallbackDecode = vi.fn();
+    player.play(getAnnouncerClipUrl("self_hit_01", "/"), fallbackDecode);
+    await flushMicrotasks();
+    expect(fallbackDecode).toHaveBeenCalledTimes(1);
+    expect(player.isPlaying?.()).toBe(false);
+    failDecode = false;
+
+    // Case 4: Stopping an in-flight failing fetch suppresses onFallback
+    const deferredReject = createDeferred<Response>();
+    vi.stubGlobal("fetch", vi.fn(() => deferredReject.promise));
+    const fallbackStopped = vi.fn();
+    player.play(getAnnouncerClipUrl("self_hit_02", "/"), fallbackStopped);
+    player.stop();
+    deferredReject.reject(new Error("Network down"));
+    await flushMicrotasks();
+    expect(fallbackStopped).not.toHaveBeenCalled();
+
+    // Case 5: Muting SynthAudio before or during in-flight load stops playback & suppresses onFallback
+    const deferredMute = createDeferred<Response>();
+    vi.stubGlobal("fetch", vi.fn(() => deferredMute.promise));
+    const fallbackMutedDuringLoad = vi.fn();
+    player.play(getAnnouncerClipUrl("self_hit_03", "/"), fallbackMutedDuringLoad);
+    expect(player.isPlaying?.()).toBe(true);
+
+    audio.setMuted(true);
+    expect(player.isPlaying?.()).toBe(false);
+
+    deferredMute.reject(new Error("Offline while muted"));
+    await flushMicrotasks();
+    expect(fallbackMutedDuringLoad).not.toHaveBeenCalled();
+
+    const fallbackWhileAlreadyMuted = vi.fn();
+    player.play(getAnnouncerClipUrl("self_hit_04", "/"), fallbackWhileAlreadyMuted);
+    await flushMicrotasks();
+    expect(fallbackWhileAlreadyMuted).not.toHaveBeenCalled();
+
+    // Case 6: Unmuting restores normal fallback when WebAudio/fetch is missing, and dispose() silences everything
+    audio.setMuted(false);
+    const deferredDispose = createDeferred<Response>();
+    vi.stubGlobal("fetch", vi.fn(() => deferredDispose.promise));
+    const fallbackDisposed = vi.fn();
+    player.play(getAnnouncerClipUrl("ko_03", "/"), fallbackDisposed);
+    expect(player.isPlaying?.()).toBe(true);
+
+    audio.dispose();
+    expect(player.isPlaying?.()).toBe(false);
+
+    deferredDispose.reject(new Error("Disposed"));
+    await flushMicrotasks();
+    expect(fallbackDisposed).not.toHaveBeenCalled();
   });
 });

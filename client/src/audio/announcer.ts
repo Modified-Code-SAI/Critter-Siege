@@ -138,6 +138,9 @@ export const TONE_SPEECH_SETTINGS: Readonly<
   normal: { rate: 1.03, pitch: 0.98 },
 };
 
+/** Cache-busting query string version for pre-rendered neural announcer MP3 clips. */
+export const ANNOUNCER_AUDIO_VERSION = "v2";
+
 /** Resolve the pre-rendered neural announcer MP3 URL for any clip ID. */
 export function getAnnouncerClipUrl(
   clipId: string,
@@ -146,7 +149,7 @@ export function getAnnouncerClipUrl(
   const raw = (baseOverride ?? import.meta.env?.BASE_URL ?? "/").trim();
   const base = !raw ? "/" : raw.endsWith("/") ? raw : `${raw}/`;
   const cleanId = clipId.replace(/^\/+/, "");
-  return `${base}audio/announcer/${cleanId}.mp3`;
+  return `${base}audio/announcer/${cleanId}.mp3?v=${ANNOUNCER_AUDIO_VERSION}`;
 }
 
 const EVENT_TONES: Readonly<Record<AnnouncerEventKind, AnnouncerTone>> = {

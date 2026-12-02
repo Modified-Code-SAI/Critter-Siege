@@ -11,6 +11,7 @@ import {
   isShotVisualFreezeActive,
   releaseShotVisualFreeze,
   resolveCritterVisualState,
+  shouldCompleteShotPlayback,
 } from "../src/game/shotVisualFreeze.js";
 
 function makeCritter(
@@ -171,5 +172,23 @@ describe("Shot pre-impact visual freeze helper", () => {
     const untracked = resolveCritterVisualState(postBlast, null);
     expect(untracked.frozen).toBe(false);
     expect(untracked.position).toEqual(postBlast.position);
+  });
+
+  it("never aborts active shot playback early on split-packet ACTIVE or early RETREAT transitions", () => {
+    const midFlight = { elapsedSec: 0.016, durationSec: 0.85, holdAfterSec: 0.6 };
+    expect(shouldCompleteShotPlayback(midFlight, "ACTIVE")).toBe(false);
+    expect(shouldCompleteShotPlayback(midFlight, "RESOLVING")).toBe(false);
+    expect(shouldCompleteShotPlayback(midFlight, "RETREAT")).toBe(false);
+    expect(shouldCompleteShotPlayback(midFlight, "DRAFT_IF_READY")).toBe(false);
+    expect(shouldCompleteShotPlayback(midFlight, "ROUND_DRAFT")).toBe(false);
+
+    // Aborts immediately only if Final Deluge starts
+    expect(shouldCompleteShotPlayback(midFlight, "FINAL_FLOOD")).toBe(true);
+
+    // Completes cleanly once durationSec + holdAfterSec elapses
+    const finished = { elapsedSec: 1.46, durationSec: 0.85, holdAfterSec: 0.6 };
+    expect(shouldCompleteShotPlayback(finished, "RESOLVING")).toBe(true);
+    expect(shouldCompleteShotPlayback(finished, "RETREAT")).toBe(true);
+    expect(shouldCompleteShotPlayback(finished, "ACTIVE")).toBe(true);
   });
 });

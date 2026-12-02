@@ -1,4 +1,4 @@
-import type { CritterState, Vec3 } from "@critter/shared";
+import type { CritterState, TurnPhase, Vec3 } from "@critter/shared";
 
 /** Frozen pre-impact visual snapshot for a single critter captured at shot launch. */
 export interface PreImpactCritterSnapshot {
@@ -107,4 +107,24 @@ export function resolveCritterVisualState(
     alive: critter.alive,
     frozen: false,
   };
+}
+
+/**
+ * Determine whether an active client ShotPlayback has completed and should be cleaned up.
+ * Shot playback always finishes `durationSec + holdAfterSec` without aborting early when
+ * `phase !== "RESOLVING"` (preventing WebSocket split-packet and early-resolve races),
+ * clearing early only when the Round 5 `"FINAL_FLOOD"` deluge begins.
+ */
+export function shouldCompleteShotPlayback(
+  playback: {
+    readonly elapsedSec: number;
+    readonly durationSec: number;
+    readonly holdAfterSec: number;
+  },
+  phase: TurnPhase,
+): boolean {
+  if (phase === "FINAL_FLOOD") {
+    return true;
+  }
+  return playback.elapsedSec >= playback.durationSec + playback.holdAfterSec;
 }

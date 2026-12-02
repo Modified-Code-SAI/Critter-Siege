@@ -746,7 +746,38 @@ export class RoomManager {
         "NOT_YOUR_TURN",
         "Only the active critter can fire during ACTIVE phase.",
       );
+      this.sendMessage(socket, {
+        type: "STATE_SNAPSHOT",
+        state: this.buildMatchSnapshot(room),
+      });
       return;
+    }
+
+    const activeCritter = snap.critters.find((c) => c.id === seat.id);
+    let moveEvents: EngineEvent[] = [];
+    if (
+      activeCritter &&
+      Number.isFinite(msg.direction.x) &&
+      Number.isFinite(msg.direction.y) &&
+      Number.isFinite(msg.direction.z)
+    ) {
+      const horizLen = Math.hypot(msg.direction.x, msg.direction.z);
+      const totalLen = Math.hypot(horizLen, msg.direction.y);
+      if (totalLen > 1e-6) {
+        const yawFromDir =
+          horizLen > 1e-6
+            ? Math.atan2(msg.direction.x, msg.direction.z)
+            : activeCritter.yaw;
+        const pitchFromDir = Math.atan2(msg.direction.y, horizLen);
+        if (Number.isFinite(yawFromDir) && Number.isFinite(pitchFromDir)) {
+          moveEvents = engine.applyMove(
+            seat.id,
+            activeCritter.position,
+            yawFromDir,
+            pitchFromDir,
+          );
+        }
+      }
     }
 
     const events = engine.applyFire(seat.id, {
@@ -762,10 +793,17 @@ export class RoomManager {
         "INVALID_FIRE_ACTION",
         "Shot could not be fired (insufficient charges or invalid gadget).",
       );
+      this.sendMessage(socket, {
+        type: "STATE_SNAPSHOT",
+        state: this.buildMatchSnapshot(room),
+      });
       return;
     }
 
-    this.publishEngineUpdate(room, events);
+    this.publishEngineUpdate(
+      room,
+      moveEvents.length > 0 ? [...moveEvents, ...events] : events,
+    );
   }
 
   private handleBuyAbility(
