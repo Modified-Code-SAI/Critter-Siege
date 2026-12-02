@@ -1,3 +1,4 @@
+import { clamp } from "@critter/shared";
 import type { ThemeId } from "@critter/shared";
 import { AmbienceEngine } from "./ambienceEngine.js";
 import { createStudioAudioBus, type StudioAudioBus } from "./musicEffects.js";
@@ -55,9 +56,6 @@ const IMMEDIATE_TRANSITION_MOODS: ReadonlySet<MusicMood> = new Set<MusicMood>([
   "defeat",
 ]);
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
 
 function safeClamp(
   value: number | undefined,

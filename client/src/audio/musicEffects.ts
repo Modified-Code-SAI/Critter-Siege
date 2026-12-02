@@ -1,4 +1,7 @@
-import { createSeededRng } from "@critter/shared";
+import {
+  clamp,
+  createSeededRng,
+} from "@critter/shared";
 
 export interface StudioAudioBus {
   readonly ctx: AudioContext;
@@ -32,9 +35,6 @@ const VALLEY_IR_SEED = 0x43726974; // deterministic valley reflection seed
 // Cached stereo valley impulse responses keyed per AudioContext so they auto-GC cleanly
 const VALLEY_IR_CACHE = new WeakMap<AudioContext, AudioBuffer>();
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
 
 function safeClamp(
   value: number,

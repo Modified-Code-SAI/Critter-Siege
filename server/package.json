@@ -5,7 +5,7 @@
   "type": "module",
   "main": "./dist/server/src/index.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node -e \"const fs=require('node:fs');fs.mkdirSync('dist/server/src',{recursive:true});fs.writeFileSync('dist/server/src/index.js','export * from \\\"../../index.js\\\";\\n');\"",
     "start": "node dist/server/src/index.js"
   },
   "dependencies": {

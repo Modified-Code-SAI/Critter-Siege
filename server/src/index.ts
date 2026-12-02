@@ -12,9 +12,17 @@ import {
 
 export { RoomManager, type ClientSocketLike, type RoomManagerOptions };
 
-/** Options accepted by startServer, extending RoomManagerOptions with keepalive settings. */
+/** Default maximum WebSocket frame payload (64 KiB) preventing heap exhaustion on malformed frames. */
+export const DEFAULT_MAX_WS_PAYLOAD_BYTES = 64 * 1024;
+
+/** Default concurrent WebSocket connections permitted per client IP address. */
+export const DEFAULT_MAX_CONNECTIONS_PER_IP = 24;
+
+/** Options accepted by startServer, extending RoomManagerOptions with keepalive and hardening settings. */
 export interface StartServerOptions extends RoomManagerOptions {
   heartbeatIntervalMs?: number;
+  maxPayloadBytes?: number;
+  maxConnectionsPerIp?: number;
 }
 
 /** Handle returned by startServer for inspecting the bound port and cleanly shutting down. */
@@ -42,35 +50,88 @@ function rawDataToString(data: RawData): string {
   return Buffer.from(data).toString("utf8");
 }
 
-function handleHttpRequest(req: IncomingMessage, res: ServerResponse): void {
-  const method = req.method ?? "GET";
-  const urlPath = (req.url ?? "/").split("?")[0];
-
-  if (method === "GET" && urlPath === "/health") {
-    res.writeHead(200, {
-      "Content-Type": "application/json",
-      "Access-Control-Allow-Origin": "*",
-    });
-    res.end(JSON.stringify({ ok: true, title: GAME_TITLE }));
-    return;
+function resolveClientIp(req: IncomingMessage): string {
+  const forwarded = req.headers["x-forwarded-for"];
+  if (typeof forwarded === "string" && forwarded.length > 0) {
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) {
+      return first;
+    }
   }
+  return req.socket.remoteAddress ?? "unknown";
+}
 
-  res.writeHead(404, { "Content-Type": "application/json" });
-  res.end(JSON.stringify({ ok: false, error: "Not Found" }));
+function createHttpHandler(
+  startedAtMs: number,
+  getActiveConnections: () => number,
+): (req: IncomingMessage, res: ServerResponse) => void {
+  return (req: IncomingMessage, res: ServerResponse): void => {
+    const method = req.method ?? "GET";
+    const urlPath = (req.url ?? "/").split("?")[0];
+
+    const baseHeaders: Record<string, string> = {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, OPTIONS",
+    };
+
+    if (method === "OPTIONS") {
+      res.writeHead(204, baseHeaders);
+      res.end();
+      return;
+    }
+
+    if (method === "GET" && urlPath === "/health") {
+      res.writeHead(200, {
+        ...baseHeaders,
+        "X-Uptime-Sec": String(Math.floor((Date.now() - startedAtMs) / 1000)),
+        "X-Active-Connections": String(getActiveConnections()),
+      });
+      res.end(JSON.stringify({ ok: true, title: GAME_TITLE }));
+      return;
+    }
+
+    res.writeHead(404, baseHeaders);
+    res.end(JSON.stringify({ ok: false, error: "Not Found" }));
+  };
 }
 
 /**
  * Start the authoritative Critter Siege HTTP + WebSocket room server.
- * Serves `GET /health` and WebSocket room connections at `/ws`.
+ * Serves `GET /health` and WebSocket room connections at `/ws` with payload & per-IP limits.
  */
 export function startServer(
   port: number,
   options?: StartServerOptions,
 ): Promise<RunningServer> {
+  const startedAtMs = Date.now();
   const manager = new RoomManager(options);
-  const server = http.createServer(handleHttpRequest);
-  const wss = new WebSocketServer({ server, path: "/ws" });
+
+  const maxPayload = Math.max(
+    1024,
+    options?.maxPayloadBytes ?? DEFAULT_MAX_WS_PAYLOAD_BYTES,
+  );
+  const maxConnectionsPerIp = Math.max(
+    1,
+    options?.maxConnectionsPerIp ?? DEFAULT_MAX_CONNECTIONS_PER_IP,
+  );
+
+  let wssRef: WebSocketServer | null = null;
+  const server = http.createServer(
+    createHttpHandler(startedAtMs, () => wssRef?.clients.size ?? 0),
+  );
+  const wss = new WebSocketServer({
+    server,
+    path: "/ws",
+    maxPayload,
+  });
+  wssRef = wss;
+
   const aliveSockets = new WeakMap<WebSocket, boolean>();
+  const ipConnectionCounts = new Map<string, number>();
+
   const requestedHeartbeat = options?.heartbeatIntervalMs;
   const heartbeatIntervalMs = Math.max(
     20,
@@ -79,7 +140,30 @@ export function startServer(
       : 25_000,
   );
 
-  wss.on("connection", (ws) => {
+  wss.on("connection", (ws, req) => {
+    const clientIp = resolveClientIp(req);
+    const activeForIp = ipConnectionCounts.get(clientIp) ?? 0;
+    if (activeForIp >= maxConnectionsPerIp) {
+      ws.close(1008, "Too many concurrent connections from IP.");
+      return;
+    }
+    ipConnectionCounts.set(clientIp, activeForIp + 1);
+
+    let released = false;
+    const releaseConnection = (): void => {
+      if (released) {
+        return;
+      }
+      released = true;
+      const current = ipConnectionCounts.get(clientIp) ?? 1;
+      if (current <= 1) {
+        ipConnectionCounts.delete(clientIp);
+      } else {
+        ipConnectionCounts.set(clientIp, current - 1);
+      }
+      manager.handleDisconnect(ws);
+    };
+
     aliveSockets.set(ws, true);
     ws.on("pong", () => {
       aliveSockets.set(ws, true);
@@ -87,12 +171,8 @@ export function startServer(
     ws.on("message", (data) => {
       manager.handleMessage(ws, rawDataToString(data));
     });
-    ws.on("close", () => {
-      manager.handleDisconnect(ws);
-    });
-    ws.on("error", () => {
-      manager.handleDisconnect(ws);
-    });
+    ws.on("close", releaseConnection);
+    ws.on("error", releaseConnection);
   });
 
   const heartbeatTimer = setInterval(() => {
@@ -115,6 +195,7 @@ export function startServer(
     closed = true;
     clearInterval(heartbeatTimer);
     manager.dispose();
+    ipConnectionCounts.clear();
     for (const client of wss.clients) {
       client.terminate();
     }

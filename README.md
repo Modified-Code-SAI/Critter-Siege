@@ -45,7 +45,7 @@ Start your local room server and expose it over HTTPS/WSS:
 
 ```bash
 npm run build -w shared && npm run build -w server
-node server/dist/server/src/index.js
+node server/dist/index.js
 cloudflared tunnel --url http://localhost:3001
 ```
 

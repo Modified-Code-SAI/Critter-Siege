@@ -1,5 +1,7 @@
 import * as THREE from "three";
 import {
+  clamp01,
+  clamp,
   SDF_DIMS,
   type SdfWorld,
   type ThemeId,
@@ -26,9 +28,6 @@ const SHADOW_MAP_SIZE = 2048;
 const GRAND_FOCUS_SHADOW_HALF = 46.0;
 const SHORELINE_TEX_RES = 128;
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
 
 interface AtmosphereKeyframe {
   readonly zenith: THREE.Color;
@@ -368,9 +367,6 @@ export function computeWorldSceneMetrics(worldSize: number): WorldSceneMetrics {
   };
 }
 
-function clamp01(value: number): number {
-  return value < 0 ? 0 : value > 1 ? 1 : value;
-}
 
 /**
  * Sample the SDF waterline and submerged shelf into a smoothed RGBA lookup buffer

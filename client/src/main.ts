@@ -3,7 +3,7 @@ import {
   GADGET_CATALOG,
   GALE_SCATTER_REACH,
   GRAVITY,
-  SCATTER_BOMB_SPLIT_BASE_SEC,
+  normalizeVec3OrFallback,
   SDF_DIMS,
   SPECIES_CATALOG,
   SdfWorld,
@@ -57,6 +57,35 @@ import { InputController } from "./game/inputController.js";
 import { TrajectoryPreview } from "./game/trajectoryPreview.js";
 import { GameClient, type LobbyViewState } from "./net/gameClient.js";
 import {
+  NO_WS_SERVER_TOAST,
+  WS_SERVER_STORAGE_KEY,
+  buildInviteUrl,
+  normalizeServerWsUrl,
+  readRoomCodeFromUrl,
+  resolveCustomServerUrl,
+  resolveWsUrl,
+  type ResolveWsUrlOptions,
+} from "./net/serverUrl.js";
+import { ServerWarmupController } from "./net/serverWarmup.js";
+import {
+  buildScatterPlaybackState,
+  computeScatterBombletPoses,
+  type ScatterPlaybackState,
+} from "./game/scatterPlayback.js";
+import { ChipcamController } from "./game/replaySystem.js";
+
+export {
+  WS_SERVER_STORAGE_KEY,
+  buildInviteUrl,
+  buildScatterPlaybackState,
+  computeScatterBombletPoses,
+  normalizeServerWsUrl,
+  resolveCustomServerUrl,
+  resolveWsUrl,
+  type ResolveWsUrlOptions,
+  type ScatterPlaybackState,
+};
+import {
   COSMETIC_ACCENT_CATALOG,
   ProgressionStore,
 } from "./profile/progression.js";
@@ -67,7 +96,6 @@ import { TerrainRenderer } from "./scene/terrainRenderer.js";
 import {
   VfxSystem,
   type DroneBeaconInput,
-  type ScatterBombletPose,
 } from "./scene/vfx.js";
 import { WorldScene, getThemeAtmosphere } from "./scene/worldScene.js";
 import {
@@ -161,15 +189,6 @@ function hasMusicContextChanged(
   );
 }
 
-export interface ScatterPlaybackState {
-  splitSec: number;
-  splitOrigin: Vec3;
-  splitTriggered: boolean;
-  bounceSec: number | null;
-  bouncePos: Vec3 | null;
-  bounceTriggered: boolean;
-}
-
 interface ShotPlayback {
   shooterId: string;
   gadgetId: GadgetId;
@@ -203,277 +222,6 @@ interface ShotPlayback {
   impactReleased: boolean;
 }
 
-/** Derive canister bounce & split timing for Scatter Bomb (`spore_burst`) playback. */
-export function buildScatterPlaybackState(
-  path: readonly Vec3[],
-  impacts: readonly ImpactEvent[],
-): ScatterPlaybackState | undefined {
-  const subImpacts = impacts.filter((imp) => imp.isSubSpore);
-  const firstSub = subImpacts[0];
-  if (!firstSub) {
-    return undefined;
-  }
-
-  const minSubTime = Math.min(...subImpacts.map((imp) => imp.time));
-  const splitSec = Math.max(0.08, minSubTime - SCATTER_BOMB_SPLIT_BASE_SEC);
-  const lastPathPt = path[path.length - 1];
-  const splitOrigin: Vec3 = lastPathPt
-    ? { ...lastPathPt }
-    : { ...firstSub.position };
-
-  let bounceSec: number | null = null;
-  let bouncePos: Vec3 | null = null;
-  if (path.length >= 4) {
-    for (let k = 1; k <= path.length - 2; k++) {
-      const pPrev = path[k - 1];
-      const pCurr = path[k];
-      const pNext = path[k + 1];
-      if (!pPrev || !pCurr || !pNext) {
-        continue;
-      }
-      const dyPrev = pCurr.y - pPrev.y;
-      const dyNext = pNext.y - pCurr.y;
-      const dx0 = pCurr.x - pPrev.x;
-      const dz0 = pCurr.z - pPrev.z;
-      const dx1 = pNext.x - pCurr.x;
-      const dz1 = pNext.z - pCurr.z;
-      const len0 = Math.hypot(dx0, dyPrev, dz0);
-      const len1 = Math.hypot(dx1, dyNext, dz1);
-      const dot =
-        len0 > 1e-5 && len1 > 1e-5
-          ? (dx0 * dx1 + dyPrev * dyNext + dz0 * dz1) / (len0 * len1)
-          : 1;
-      if ((dyPrev < -0.02 && dyNext > 0.02) || dot < 0.55) {
-        bounceSec = splitSec * (k / (path.length - 1));
-        bouncePos = { ...pCurr };
-        break;
-      }
-    }
-  }
-
-  return {
-    splitSec,
-    splitOrigin,
-    splitTriggered: false,
-    bounceSec,
-    bouncePos,
-    bounceTriggered: false,
-  };
-}
-
-/** Compute parabolic mini-bomblet poses fanned out from `splitOrigin` to each active sub-impact. */
-export function computeScatterBombletPoses(
-  scatterState: Pick<ScatterPlaybackState, "splitSec" | "splitOrigin">,
-  impacts: readonly Pick<ScheduledImpact, "isSubSpore" | "triggered" | "time" | "position">[],
-  elapsedSec: number,
-): (ScatterBombletPose | null)[] {
-  const subImpacts = impacts.filter((imp) => imp.isSubSpore);
-  const { splitSec, splitOrigin } = scatterState;
-  return subImpacts.map((imp, i) => {
-    if (imp.triggered || elapsedSec >= imp.time) {
-      return null;
-    }
-    const u = Math.max(
-      0,
-      Math.min(1, (elapsedSec - splitSec) / Math.max(0.05, imp.time - splitSec)),
-    );
-    const arcH = 2.6 + (i % 2) * 0.45;
-    return {
-      position: {
-        x: splitOrigin.x + (imp.position.x - splitOrigin.x) * u,
-        y:
-          splitOrigin.y +
-          (imp.position.y - splitOrigin.y) * u +
-          4 * arcH * u * (1 - u),
-        z: splitOrigin.z + (imp.position.z - splitOrigin.z) * u,
-      },
-      spinPhase: elapsedSec * (9 + i * 1.4),
-    };
-  });
-}
-
-/** SessionStorage key preserving ?server= WebSocket URL across page reloads. */
-export const WS_SERVER_STORAGE_KEY = "critter_siege_ws_server_v1";
-
-const NO_WS_SERVER_TOAST =
-  "Play Now works anytime! For online rooms on GitHub Pages, add ?server=wss://your-server-url (or run a Cloudflare tunnel).";
-
-/** Optional environment overrides for deterministic WS URL resolution tests. */
-export interface ResolveWsUrlOptions {
-  search?: string;
-  hostname?: string;
-  locationHost?: string;
-  locationProtocol?: string;
-  envWsUrl?: string;
-  storage?: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null;
-}
-
-/**
- * Normalize a custom multiplayer server URL (`wss://...`, `ws://...`, or `https://...`)
- * into a canonical WebSocket URL appending `/ws` when path is empty or `/`.
- */
-export function normalizeServerWsUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return "";
-  }
-  const withScheme = trimmed.includes("://")
-    ? trimmed
-    : /^(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(trimmed)
-      ? `ws://${trimmed}`
-      : `wss://${trimmed}`;
-
-  let parsed: URL;
-  try {
-    parsed = new URL(withScheme);
-  } catch {
-    return "";
-  }
-
-  if (parsed.protocol === "https:") {
-    parsed.protocol = "wss:";
-  } else if (parsed.protocol === "http:") {
-    parsed.protocol = "ws:";
-  }
-
-  if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
-    return "";
-  }
-
-  if (parsed.pathname === "" || parsed.pathname === "/") {
-    parsed.pathname = "/ws";
-  }
-
-  return parsed.toString();
-}
-
-function isStaticGithubPagesHost(hostname: string): boolean {
-  const lower = hostname.trim().toLowerCase();
-  return lower === "github.io" || lower.endsWith(".github.io");
-}
-
-function readBrowserStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> | null {
-  try {
-    return typeof sessionStorage !== "undefined" ? sessionStorage : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Resolve any explicit custom multiplayer server URL from `?server=`,
- * persisted `sessionStorage`, or build-time `VITE_WS_URL`.
- */
-export function resolveCustomServerUrl(opts?: ResolveWsUrlOptions): string {
-  const search =
-    opts?.search ??
-    (typeof window !== "undefined" ? window.location.search : "");
-  const storage =
-    opts && "storage" in opts ? (opts.storage ?? null) : readBrowserStorage();
-
-  try {
-    const params = new URLSearchParams(search);
-    if (params.has("server")) {
-      const rawParam = params.get("server") ?? "";
-      const normalized = normalizeServerWsUrl(rawParam);
-      if (normalized) {
-        try {
-          storage?.setItem(WS_SERVER_STORAGE_KEY, normalized);
-        } catch {
-          // Ignore storage write errors
-        }
-        return normalized;
-      }
-      if (rawParam.trim() === "") {
-        try {
-          storage?.removeItem(WS_SERVER_STORAGE_KEY);
-        } catch {
-          // Ignore storage remove errors
-        }
-      }
-    }
-  } catch {
-    // Ignore malformed query strings
-  }
-
-  try {
-    const stored = storage?.getItem(WS_SERVER_STORAGE_KEY) ?? "";
-    const normalizedStored = normalizeServerWsUrl(stored);
-    if (normalizedStored) {
-      return normalizedStored;
-    }
-  } catch {
-    // Ignore storage read errors
-  }
-
-  const rawEnv: unknown =
-    opts?.envWsUrl !== undefined ? opts.envWsUrl : import.meta.env?.VITE_WS_URL;
-  if (typeof rawEnv === "string" && rawEnv.trim().length > 0) {
-    const normalizedEnv = normalizeServerWsUrl(rawEnv);
-    if (normalizedEnv) {
-      return normalizedEnv;
-    }
-  }
-
-  return "";
-}
-
-/**
- * Resolve the multiplayer WebSocket URL in priority order:
- * 1. `?server=` query param (persisted to `critter_siege_ws_server_v1`)
- * 2. `import.meta.env.VITE_WS_URL`
- * 3. Same-origin `/ws` on localhost / LAN / custom server, or `""` on `*.github.io`
- */
-export function resolveWsUrl(opts?: ResolveWsUrlOptions): string {
-  const customUrl = resolveCustomServerUrl(opts);
-  if (customUrl) {
-    return customUrl;
-  }
-
-  const hostname =
-    opts?.hostname ??
-    (typeof window !== "undefined" ? window.location.hostname : "localhost");
-  if (isStaticGithubPagesHost(hostname)) {
-    return "";
-  }
-
-  const locationProtocol =
-    opts?.locationProtocol ??
-    (typeof window !== "undefined" ? window.location.protocol : "http:");
-  const locationHost =
-    opts?.locationHost ??
-    (typeof window !== "undefined" ? window.location.host : "localhost:5173");
-  if (!locationHost) {
-    return "";
-  }
-  const proto = locationProtocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${locationHost}/ws`;
-}
-
-/** Build a shareable invite link preserving `?server=` whenever a custom server is active. */
-export function buildInviteUrl(
-  origin: string,
-  pathname: string,
-  roomCode: string,
-  customServerUrl?: string,
-): string {
-  const base = `${origin}${pathname}?room=${encodeURIComponent(roomCode)}`;
-  if (customServerUrl && customServerUrl.trim().length > 0) {
-    return `${base}&server=${encodeURIComponent(customServerUrl)}`;
-  }
-  return base;
-}
-
-function readRoomCodeFromUrl(): string {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const raw = params.get("room")?.trim().toUpperCase() ?? "";
-    return /^[A-Z]{4}$/.test(raw) ? raw : "";
-  } catch {
-    return "";
-  }
-}
-
 function computeAimDirection(yaw: number, pitch: number): Vec3 {
   const cosPitch = Math.cos(pitch);
   return {
@@ -483,16 +231,6 @@ function computeAimDirection(yaw: number, pitch: number): Vec3 {
   };
 }
 
-function normalizeVec3(
-  v: Vec3,
-  fallback: Vec3 = { x: 0, y: 0, z: 1 },
-): Vec3 {
-  const len = Math.hypot(v.x, v.y, v.z);
-  if (!Number.isFinite(len) || len < 1e-5) {
-    return { x: fallback.x, y: fallback.y, z: fallback.z };
-  }
-  return { x: v.x / len, y: v.y / len, z: v.z / len };
-}
 
 function findLocalGroundY(
   world: SdfWorld,
@@ -634,6 +372,8 @@ class CritterSiegeApp {
   private dronePingCritterId: string | null = null;
 
   // Local critter movement kinematics (WASD + Auto-Hop + Double-Tap Space Backflip)
+  private readonly serverWarmup = new ServerWarmupController();
+  private readonly chipcam = new ChipcamController();
   private readonly localPos = new THREE.Vector3(WORLD_CENTER_X, 10, WORLD_CENTER_Z);
   private readonly localVel = new THREE.Vector3(0, 0, 0);
   private localGrounded = true;
@@ -908,6 +648,9 @@ class CritterSiegeApp {
       onCreateRoom: () => {
         this.audio.playUiClick();
         const wsUrl = resolveWsUrl();
+    if (wsUrl) {
+      this.serverWarmup.startWarmup(wsUrl);
+    }
         if (!wsUrl) {
           this.hud.showToast(NO_WS_SERVER_TOAST, "info");
           return;
@@ -1370,6 +1113,11 @@ class CritterSiegeApp {
         this.activeWorld.applyCarve(op);
         this.appliedCarveCount += 1;
       }
+      this.shadowFocusPos = {
+        x: this.activeWorld.centerX,
+        y: 8,
+        z: this.activeWorld.centerZ,
+      };
       this.terrainRenderer.rebuildAll(this.activeWorld);
       this.terrainRenderer.setWaterLevel(state.waterLevel);
       this.worldScene.updateShorelineFromWorld(this.activeWorld, state.waterLevel);
@@ -1672,7 +1420,7 @@ class CritterSiegeApp {
             ? computeAimDirection(shooter.yaw, shooter.pitch)
             : { x: 0, y: 0, z: 1 };
           const aimDir = nextPt
-            ? normalizeVec3(
+            ? normalizeVec3OrFallback(
                 {
                   x: nextPt.x - origin.x,
                   y: nextPt.y - origin.y,
@@ -3109,7 +2857,7 @@ class CritterSiegeApp {
       z: p0.z + (p1.z - p0.z) * frac,
     };
 
-    const dir = normalizeVec3(
+    const dir = normalizeVec3OrFallback(
       {
         x: p1.x - p0.x,
         y: p1.y - p0.y,
@@ -3137,7 +2885,7 @@ class CritterSiegeApp {
       );
       const targetSlice = Math.min(6, Math.floor(boreT * 6) + 1);
       if (targetSlice > cap.slicedCount) {
-        const boreDir = normalizeVec3(
+        const boreDir = normalizeVec3OrFallback(
           {
             x: cap.end.x - cap.center.x,
             y: cap.end.y - cap.center.y,

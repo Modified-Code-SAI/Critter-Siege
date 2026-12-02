@@ -32,4 +32,4 @@ COPY --from=builder /app/server/dist ./server/dist
 
 EXPOSE 8080
 
-CMD ["node", "server/dist/server/src/index.js"]
+CMD ["node", "server/dist/index.js"]

@@ -24,5 +24,25 @@ export default defineConfig({
   build: {
     outDir: path.resolve(__dirname, "dist"),
     emptyOutDir: true,
+    chunkSizeWarningLimit: 650,
+    rollupOptions: {
+      output: {
+        manualChunks(id): string | undefined {
+          if (id.includes("node_modules/three")) {
+            return "vendor-three";
+          }
+          if (id.includes("/shared/src/")) {
+            return "critter-shared";
+          }
+          if (id.includes("/client/src/audio/")) {
+            return "critter-audio";
+          }
+          if (id.includes("/client/src/scene/vfx")) {
+            return "critter-vfx";
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

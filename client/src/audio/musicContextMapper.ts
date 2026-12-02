@@ -1,3 +1,4 @@
+import { clamp } from "@critter/shared";
 import type { MatchState, ThemeId } from "@critter/shared";
 import type { CameraMode } from "../game/cameraRig.js";
 import type { MusicGameplayContext, MusicMood } from "./musicTypes.js";
@@ -15,9 +16,6 @@ export interface MusicContextInput {
   readonly cameraMode: CameraMode;
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
 
 function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;

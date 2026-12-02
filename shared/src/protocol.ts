@@ -570,3 +570,62 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return null;
   }
 }
+
+/**
+ * Strictly validates an untrusted JSON-decoded payload into a typed ServerMessage.
+ * Returns null on malformed, truncated, or unknown payloads rather than throwing.
+ */
+export function parseServerMessage(raw: unknown): ServerMessage | null {
+  if (!isRecord(raw) || typeof raw.type !== "string") {
+    return null;
+  }
+  switch (raw.type) {
+    case "ROOM_JOINED": {
+      if (
+        typeof raw.roomCode !== "string" ||
+        typeof raw.playerId !== "string" ||
+        typeof raw.reconnectToken !== "string" ||
+        typeof raw.hostId !== "string" ||
+        !isRecord(raw.lobby) ||
+        !Array.isArray(raw.lobby.players)
+      ) {
+        return null;
+      }
+      return raw as unknown as ServerMessage;
+    }
+    case "LOBBY_UPDATED": {
+      if (!isRecord(raw.lobby) || !Array.isArray(raw.lobby.players)) {
+        return null;
+      }
+      return raw as unknown as ServerMessage;
+    }
+    case "STATE_SNAPSHOT": {
+      if (
+        !isRecord(raw.state) ||
+        typeof raw.state.seed !== "number" ||
+        !Array.isArray(raw.state.critters)
+      ) {
+        return null;
+      }
+      return raw as unknown as ServerMessage;
+    }
+    case "ENGINE_EVENTS": {
+      if (!Array.isArray(raw.events)) {
+        return null;
+      }
+      return raw as unknown as ServerMessage;
+    }
+    case "ERROR": {
+      if (typeof raw.code !== "string" || typeof raw.message !== "string") {
+        return null;
+      }
+      return {
+        type: "ERROR",
+        code: raw.code,
+        message: raw.message,
+      };
+    }
+    default:
+      return null;
+  }
+}

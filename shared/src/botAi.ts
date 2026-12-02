@@ -1,3 +1,4 @@
+import { clamp } from "./math.js";
 import {
   DEFAULT_STARTING_COINS,
   GADGET_CATALOG,
@@ -105,9 +106,6 @@ const MIN_BOT_POWER = 0.25;
 const MAX_BOT_POWER = 1.0;
 const FALLBACK_DIR: Vec3 = { x: 0.7071, y: 0.7071, z: 0 };
 
-function clamp(val: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, val));
-}
 
 function distToHorizontalSegment(
   px: number,

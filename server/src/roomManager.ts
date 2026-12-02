@@ -75,6 +75,7 @@ interface HumanSeat {
   reconnectToken: string;
   socket: ClientSocketLike | null;
   connected: boolean;
+  connectionEpoch?: number;
 }
 
 interface RoomRecord {
@@ -102,6 +103,7 @@ interface RoomRecord {
 interface SocketBinding {
   roomCode: string;
   playerId: string;
+  epoch?: number;
 }
 
 /**
@@ -295,7 +297,13 @@ export class RoomManager {
     }
 
     const seat = room.humans.find((h) => h.id === binding.playerId);
-    if (!seat || seat.socket !== socket) {
+    if (
+      !seat ||
+      seat.socket !== socket ||
+      (binding.epoch !== undefined &&
+        seat.connectionEpoch !== undefined &&
+        binding.epoch !== seat.connectionEpoch)
+    ) {
       return;
     }
 
@@ -490,16 +498,30 @@ export class RoomManager {
     }
 
     if (seat.socket && seat.socket !== socket) {
-      this.socketBindings.delete(seat.socket);
+      const prevSocket = seat.socket;
+      this.socketBindings.delete(prevSocket);
+      prevSocket.close();
     }
 
+    const nextEpoch = (seat.connectionEpoch ?? 0) + 1;
+    seat.connectionEpoch = nextEpoch;
     seat.socket = socket;
     seat.connected = true;
     room.lastActivityMs = Date.now();
     this.socketBindings.set(socket, {
       roomCode: room.roomCode,
       playerId: seat.id,
+      epoch: nextEpoch,
     });
+
+    if (
+      room.activeTurnTimer !== null &&
+      room.activeTurnAutomationKey?.startsWith(`grace:${seat.id}:`)
+    ) {
+      clearTimeout(room.activeTurnTimer);
+      room.activeTurnTimer = null;
+      room.activeTurnAutomationKey = null;
+    }
 
     const draftTimer = room.draftTimers.get(seat.id);
     if (draftTimer) {

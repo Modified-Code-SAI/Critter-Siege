@@ -1,4 +1,7 @@
-import { createSeededRng } from "@critter/shared";
+import {
+  clamp,
+  createSeededRng,
+} from "@critter/shared";
 import type { StudioAudioBus } from "./musicEffects.js";
 import { midiToFreq } from "./musicTheory.js";
 import type { ChordVoicing, MusicStingerKind } from "./musicTypes.js";
@@ -7,9 +10,6 @@ const NOISE_SEED = 0x51a7c0de;
 const NOISE_DURATION_SEC = 1.2;
 const MIN_EXP_GAIN = 0.0001;
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
 
 function safeClamp(
   value: number,
