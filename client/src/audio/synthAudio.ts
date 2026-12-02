@@ -1,3 +1,4 @@
+import { clamp } from "@critter/shared";
 import type { GadgetId, ImpactKind, ThemeId } from "@critter/shared";
 import type { AnnouncerAudioPlayer } from "./announcer.js";
 import {
@@ -14,9 +15,6 @@ interface WebkitAudioGlobal {
   webkitAudioContext?: typeof AudioContext;
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
 
 function getAudioContextCtor(): (typeof AudioContext) | null {
   const scope = globalThis as unknown as WebkitAudioGlobal;

@@ -1,9 +1,13 @@
 import * as THREE from "three";
 import {
   chunkKey,
+  createSeededRng,
   meshChunkSurfaceNets,
+  type CarveOp,
+  type ChunkMeshData,
   type SdfWorld,
 } from "@critter/shared";
+import { TerrainMeshWorkerClient } from "./terrainMeshWorkerClient.js";
 
 const UV_SCALE = 0.24;
 const PAINT_TEX_SIZE = 512;
@@ -26,16 +30,6 @@ function parseChunkKey(
   return { cx, cy, cz };
 }
 
-/** Deterministic Mulberry32 PRNG for reproducible seamless hand-painted textures. */
-function createSeededRng(seed: number): () => number {
-  let state = seed >>> 0;
-  return (): number => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 /** Draw a canvas shape with automatic 3x3 periodic wrapping so 512x512 tiles stay 100% seamless. */
 function drawTiled(
@@ -754,6 +748,7 @@ export class TerrainRenderer {
   };
   private readonly material: THREE.MeshStandardMaterial;
   private readonly chunkMeshes: Map<string, THREE.Mesh> = new Map();
+  private readonly meshWorker = new TerrainMeshWorkerClient();
 
   public constructor(world: SdfWorld) {
     this.group = new THREE.Group();
@@ -977,7 +972,25 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
   }
 
   /** Dispose all existing chunk geometries and mesh every chunk of the SDF world. */
+  /** Offload crater chunk meshing to the background Web Worker and swap BufferGeometries on arrival. */
+  public async rebuildChunksOffThread(
+    world: SdfWorld,
+    op: CarveOp,
+    dirtyKeysHint?: readonly string[],
+  ): Promise<void> {
+    const chunks = await this.meshWorker.applyCarveAsync(op, world, dirtyKeysHint);
+    for (const item of chunks) {
+      this.applyChunkMeshData(item.key, item.mesh);
+    }
+  }
+
   public rebuildAll(world: SdfWorld): void {
+    this.meshWorker.initWorld(
+      world.seed,
+      world.theme,
+      world.mapScale,
+      world.getCarveLog(),
+    );
     this.clearAllChunks();
     for (const coord of world.getAllChunkCoords()) {
       this.rebuildSingleChunk(world, coord.cx, coord.cy, coord.cz);
@@ -986,6 +999,7 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
 
   /** Dispose all chunk geometries, procedural textures, and the shared terrain material. */
   public dispose(): void {
+    this.meshWorker.dispose();
     this.clearAllChunks();
     this.grassPaintTexture.dispose();
     this.cliffPaintTexture.dispose();
@@ -1010,6 +1024,10 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
   ): void {
     const key = chunkKey(cx, cy, cz);
     const meshData = meshChunkSurfaceNets(world, cx, cy, cz);
+    this.applyChunkMeshData(key, meshData);
+  }
+
+  public applyChunkMeshData(key: string, meshData: ChunkMeshData): void {
     const existing = this.chunkMeshes.get(key);
 
     if (meshData.indices.length === 0 || meshData.positions.length === 0) {

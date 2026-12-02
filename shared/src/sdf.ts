@@ -1972,7 +1972,7 @@ export class SdfWorld {
     const dx = this.sample(x + eps, y, z) - this.sample(x - eps, y, z);
     const dy = this.sample(x, y + eps, z) - this.sample(x, y - eps, z);
     const dz = this.sample(x, y, z + eps) - this.sample(x, y, z - eps);
-    const len = Math.hypot(dx, dy, dz);
+    const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (!Number.isFinite(len) || len < 1e-5) {
       return { x: 0, y: 1, z: 0 };
     }
@@ -2046,8 +2046,6 @@ export class SdfWorld {
           radius: op.radius,
           shape: op.shape,
         };
-    this.carveLog.push(recorded);
-
     const { nx, ny, nz, voxelSize: vs } = this.dims;
     const pad = op.radius + vs * 2;
     const bx = endPoint ? endPoint.x : op.center.x;
@@ -2075,6 +2073,7 @@ export class SdfWorld {
 
     const dirtyChunks = new Set<string>();
     const isCapsule = op.shape === "capsule" && endPoint !== undefined;
+    let modifiedAnyVoxel = false;
 
     for (let iz = minIz; iz <= maxIz; iz++) {
       const wz = iz * vs;
@@ -2083,32 +2082,39 @@ export class SdfWorld {
         const rowBase = nx * (iy + ny * iz);
         for (let ix = minIx; ix <= maxIx; ix++) {
           const wx = ix * vs;
-          const dist = isCapsule
-            ? distToSegment(
-                wx,
-                wy,
-                wz,
-                op.center.x,
-                op.center.y,
-                op.center.z,
-                bx,
-                by,
-                bz,
-              )
-            : Math.hypot(
-                wx - op.center.x,
-                wy - op.center.y,
-                wz - op.center.z,
-              );
-          const carvedVal = op.radius - dist;
+          let dist: number;
+          if (isCapsule) {
+            dist = distToSegment(
+              wx,
+              wy,
+              wz,
+              op.center.x,
+              op.center.y,
+              op.center.z,
+              bx,
+              by,
+              bz,
+            );
+          } else {
+            const dx = wx - op.center.x;
+            const dy = wy - op.center.y;
+            const dz = wz - op.center.z;
+            dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          }
+          const carvedVal = Math.fround(op.radius - dist);
           const idx = ix + rowBase;
           const oldVal = this.values[idx] ?? OUTSIDE_AIR_VALUE;
           if (carvedVal > oldVal) {
             this.values[idx] = carvedVal;
+            modifiedAnyVoxel = true;
             this.markDirtyChunksForVoxel(ix, iy, iz, dirtyChunks);
           }
         }
       }
+    }
+
+    if (modifiedAnyVoxel) {
+      this.carveLog.push(recorded);
     }
 
     return Array.from(dirtyChunks);
@@ -2129,8 +2135,8 @@ export class SdfWorld {
         const rowBase = nx * (iy + ny * iz);
         for (let ix = 1; ix <= nx - 2; ix++) {
           const dx = ix * vs - this.centerX;
-          const radial = Math.hypot(dx, dz);
-          const erodeVal = radial - radius;
+          const radial = Math.sqrt(dx * dx + dz * dz);
+          const erodeVal = Math.fround(radial - radius);
           if (erodeVal <= -1.5) {
             continue;
           }

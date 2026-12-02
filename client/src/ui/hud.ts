@@ -446,6 +446,7 @@ export class HudController {
   private lastArmorySig = "";
   private lastMatchOverSig = "";
   private lastLobbySig = "";
+  private lastTopTelemetrySig = "";
 
   public constructor(root: HTMLElement, callbacks: HudCallbacks) {
     this.root = root;
@@ -1146,9 +1147,11 @@ export class HudController {
 
   /** Update the live in-game HUD, round clock, camera pills, Armory, glowing Power Bar, HOLD TO FIRE button, compass, and modals. */
   public updateGameHud(frame: HudFrameState): void {
-    this.lobbyLayer.classList.add("cs-hidden");
-    this.gameLayer.classList.remove("cs-hidden");
-    this.lastLobbySig = "";
+    if (this.lastLobbySig !== "__in_game__") {
+      this.lobbyLayer.classList.add("cs-hidden");
+      this.gameLayer.classList.remove("cs-hidden");
+      this.lastLobbySig = "__in_game__";
+    }
 
     const { matchState, localPlayerId, cameraMode, selectedGadget } = frame;
     const activeCritter = matchState.critters.find(
@@ -1172,7 +1175,17 @@ export class HudController {
       this.setArmoryOpen(false);
     }
 
-    // Top telemetry pill: Round badge + 5-minute Round Clock + Phase badge + Turn timer
+    // Top telemetry pill: Round badge + 5-minute Round Clock + Phase badge + Turn timer (dirty-gated)
+    const topRoundSec = Math.max(0, Math.ceil(matchState.roundTimeRemainingSec));
+    const topPhaseSec = Math.max(0, Math.ceil(matchState.phaseTimeRemainingSec));
+    const qWindX = Math.round(matchState.wind.x * 20);
+    const qWindZ = Math.round(matchState.wind.z * 20);
+    const topSig = `${matchState.round}/${matchState.maxRounds}|${matchState.phase}|${topRoundSec}|${topPhaseSec}|${matchState.activePlayerId ?? ""}|${localPlayerId ?? ""}|${qWindX},${qWindZ}`;
+    const windSpeed = Math.hypot(matchState.wind.x, matchState.wind.z);
+    const isMyTurn =
+      localPlayerId !== null && matchState.activePlayerId === localPlayerId;
+    if (topSig !== this.lastTopTelemetrySig) {
+      this.lastTopTelemetrySig = topSig;
     this.topRoundEl.textContent = `R${matchState.round}/${matchState.maxRounds}`;
     const isFinalFlood = matchState.phase === "FINAL_FLOOD";
     const roundSec = Math.max(0, Math.ceil(matchState.roundTimeRemainingSec));
@@ -1189,8 +1202,6 @@ export class HudController {
       !isFinalFlood && roundSec > 20 && roundSec <= 60,
     );
 
-    const isMyTurn =
-      localPlayerId !== null && matchState.activePlayerId === localPlayerId;
     const phaseLabel =
       matchState.phase === "RETREAT"
         ? isMyTurn
@@ -1241,7 +1252,6 @@ export class HudController {
 
     this.topActiveEl.textContent = activeCritter ? activeCritter.name : "—";
 
-    const windSpeed = Math.hypot(matchState.wind.x, matchState.wind.z);
     const windAngleDeg =
       (Math.atan2(matchState.wind.x, -matchState.wind.z) * 180) / Math.PI;
     this.windArrowEl.style.transform = `rotate(${windAngleDeg.toFixed(1)}deg)`;
@@ -1250,6 +1260,8 @@ export class HudController {
 
     // Non-blocking top-center Flood Alert overlay during Round 5 FINAL_FLOOD
     this.floodAlertEl.classList.toggle("cs-hidden", !isFinalFlood);
+
+    }
 
     // Camera switcher active highlight
     this.camShoulderBtn.classList.toggle(

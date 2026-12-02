@@ -1,4 +1,8 @@
-import { createSeededRng, type ThemeId } from "@critter/shared";
+import {
+  clamp,
+  createSeededRng,
+  type ThemeId,
+} from "@critter/shared";
 import type {
   BiomePalette,
   ChordVoicing,
@@ -22,9 +26,6 @@ export const MOOD_TARGET_BPM: Readonly<Record<MusicMood, number>> = {
   defeat: 68,
 };
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
 
 function safeClamp(
   value: number,

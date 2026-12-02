@@ -1,3 +1,7 @@
+import { clamp01, smoothstep } from "./math.js";
+
+const REUSABLE_CHUNK_SLAB = new Float32Array(24 * 24 * 24);
+const REUSABLE_CELL_TO_VERT = new Int32Array(20 * 20 * 20);
 import type { SdfWorld } from "./sdf.js";
 import type { CarveOp } from "./types.js";
 
@@ -38,18 +42,7 @@ const CUBE_EDGES: ReadonlyArray<readonly [number, number]> = [
   [3, 7],
 ];
 
-function clamp01(v: number): number {
-  return v < 0 ? 0 : v > 1 ? 1 : v;
-}
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const denom = edge1 - edge0;
-  if (Math.abs(denom) < 1e-8) {
-    return x < edge0 ? 0 : 1;
-  }
-  const t = clamp01((x - edge0) / denom);
-  return t * t * (3 - 2 * t);
-}
 
 function sampleCreviceOcclusionTap(
   world: SdfWorld,
@@ -413,19 +406,39 @@ export function meshChunkSurfaceNets(
   const maxCellY = Math.min(ownedEndY, maxCellLimitY);
   const maxCellZ = Math.min(ownedEndZ, maxCellLimitZ);
 
-  // Fast empty-chunk early-out: skip chunks whose corner voxels all share the same sign
+  const sizeX = maxCellX - startX + 1;
+  const sizeY = maxCellY - startY + 1;
+  const sizeZ = maxCellZ - startZ + 1;
+
+  const slabW = sizeX + 1;
+  const slabH = sizeY + 1;
+  const slabD = sizeZ + 1;
+  const slabWH = slabW * slabH;
+  const neededSlab = slabWH * slabD;
+  const slab =
+    neededSlab <= REUSABLE_CHUNK_SLAB.length
+      ? REUSABLE_CHUNK_SLAB
+      : new Float32Array(neededSlab);
+
+  // Single-pass contiguous chunk slab fetch + simultaneous empty-chunk early-out
   const firstSolid = world.getValue(startX, startY, startZ) < 0;
   let hasSignChange = false;
-  scan: for (let z = startZ; z <= maxCellZ + 1; z++) {
-    for (let y = startY; y <= maxCellY + 1; y++) {
-      for (let x = startX; x <= maxCellX + 1; x++) {
-        if ((world.getValue(x, y, z) < 0) !== firstSolid) {
+  for (let sz = 0; sz < slabD; sz++) {
+    const gz = startZ + sz;
+    const zBase = sz * slabWH;
+    for (let sy = 0; sy < slabH; sy++) {
+      const gy = startY + sy;
+      let slabIdx = zBase + sy * slabW;
+      for (let sx = 0; sx < slabW; sx++) {
+        const val = world.getValue(startX + sx, gy, gz);
+        slab[slabIdx++] = val;
+        if ((val < 0) !== firstSolid) {
           hasSignChange = true;
-          break scan;
         }
       }
     }
   }
+
   if (!hasSignChange) {
     return {
       positions: new Float32Array(0),
@@ -435,12 +448,12 @@ export function meshChunkSurfaceNets(
     };
   }
 
-  const sizeX = maxCellX - startX + 1;
-  const sizeY = maxCellY - startY + 1;
-  const sizeZ = maxCellZ - startZ + 1;
-
-  const cellToVert = new Int32Array(sizeX * sizeY * sizeZ);
-  cellToVert.fill(-1);
+  const totalCells = sizeX * sizeY * sizeZ;
+  const cellToVert =
+    totalCells <= REUSABLE_CELL_TO_VERT.length
+      ? REUSABLE_CELL_TO_VERT
+      : new Int32Array(totalCells);
+  cellToVert.fill(-1, 0, totalCells);
 
   const positions: number[] = [];
   const normals: number[] = [];
@@ -455,7 +468,6 @@ export function meshChunkSurfaceNets(
   const minIz = vs * 2.0;
   const maxIz = (nz - 3.0) * vs;
 
-  // Pre-filter carve ops against this chunk's padded world AABB (zero work on uncarved chunks)
   const allCarves = world.getCarveLog();
   const nearbyCarves =
     allCarves.length > 0
@@ -471,30 +483,49 @@ export function meshChunkSurfaceNets(
       : [];
   const hasNearbyCarves = nearbyCarves.length > 0;
 
-  // Pass 1: Place one smooth dual vertex inside every sign-changing cell
+  // Pass 1: Place one smooth dual vertex inside every sign-changing cell reading directly from slab[]
   for (let lz = 0; lz < sizeZ; lz++) {
     const z = startZ + lz;
+    const slabZ0 = lz * slabWH;
+    const slabZ1 = slabZ0 + slabWH;
     for (let ly = 0; ly < sizeY; ly++) {
       const y = startY + ly;
       const rowOffset = sizeX * (ly + sizeY * lz);
-      for (let lx = 0; lx < sizeX; lx++) {
-        const x = startX + lx;
+      const rowY0 = ly * slabW;
+      const rowY1 = rowY0 + slabW;
 
-        let mask = 0;
-        for (let c = 0; c < 8; c++) {
-          const offset = CORNER_OFFSETS[c];
-          const val = offset
-            ? world.getValue(x + offset[0], y + offset[1], z + offset[2])
-            : 2.0;
-          corners[c] = val;
-          if (val < 0) {
-            mask |= 1 << c;
-          }
-        }
+      for (let lx = 0; lx < sizeX; lx++) {
+        const c0 = slab[slabZ0 + rowY0 + lx] ?? 2.0;
+        const c1 = slab[slabZ0 + rowY0 + lx + 1] ?? 2.0;
+        const c2 = slab[slabZ0 + rowY1 + lx] ?? 2.0;
+        const c3 = slab[slabZ0 + rowY1 + lx + 1] ?? 2.0;
+        const c4 = slab[slabZ1 + rowY0 + lx] ?? 2.0;
+        const c5 = slab[slabZ1 + rowY0 + lx + 1] ?? 2.0;
+        const c6 = slab[slabZ1 + rowY1 + lx] ?? 2.0;
+        const c7 = slab[slabZ1 + rowY1 + lx + 1] ?? 2.0;
+
+        const mask =
+          (c0 < 0 ? 1 : 0) |
+          (c1 < 0 ? 2 : 0) |
+          (c2 < 0 ? 4 : 0) |
+          (c3 < 0 ? 8 : 0) |
+          (c4 < 0 ? 16 : 0) |
+          (c5 < 0 ? 32 : 0) |
+          (c6 < 0 ? 64 : 0) |
+          (c7 < 0 ? 128 : 0);
 
         if (mask === 0 || mask === 255) {
           continue;
         }
+
+        corners[0] = c0;
+        corners[1] = c1;
+        corners[2] = c2;
+        corners[3] = c3;
+        corners[4] = c4;
+        corners[5] = c5;
+        corners[6] = c6;
+        corners[7] = c7;
 
         let sumX = 0;
         let sumY = 0;
@@ -506,18 +537,18 @@ export function meshChunkSurfaceNets(
           if (!edge) {
             continue;
           }
-          const c0 = edge[0];
-          const c1 = edge[1];
-          const v0 = corners[c0] ?? 2.0;
-          const v1 = corners[c1] ?? 2.0;
+          const idx0 = edge[0];
+          const idx1 = edge[1];
+          const v0 = corners[idx0] ?? 2.0;
+          const v1 = corners[idx1] ?? 2.0;
           if ((v0 < 0) === (v1 < 0)) {
             continue;
           }
           const denom = v0 - v1;
           const rawT = Math.abs(denom) > 1e-6 ? v0 / denom : 0.5;
-          const t = Math.max(0, Math.min(1, Number.isFinite(rawT) ? rawT : 0.5));
-          const p0 = CORNER_OFFSETS[c0];
-          const p1 = CORNER_OFFSETS[c1];
+          const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT === rawT ? rawT : 0.5;
+          const p0 = CORNER_OFFSETS[idx0];
+          const p1 = CORNER_OFFSETS[idx1];
           if (!p0 || !p1) {
             continue;
           }
@@ -531,6 +562,7 @@ export function meshChunkSurfaceNets(
           continue;
         }
 
+        const x = startX + lx;
         const invCount = 1 / edgeCount;
         const wx = (x + sumX * invCount) * vs;
         const wy = (y + sumY * invCount) * vs;
@@ -553,7 +585,6 @@ export function meshChunkSurfaceNets(
         let g = rgb[1];
         let b = rgb[2];
 
-        // Scorch freshly carved artillery craters (charred wall + warm toasted-ash outer rim)
         if (hasNearbyCarves) {
           let bestAbsDist = Number.POSITIVE_INFINITY;
           let bestSignedDist = Number.POSITIVE_INFINITY;
@@ -583,7 +614,6 @@ export function meshChunkSurfaceNets(
           }
         }
 
-        // Apply 4-tap baked SDF crevice & sky-openness AO with slightly cool atmospheric shadow tint
         const ao = computeSdfCreviceAo(
           world,
           wx,
@@ -615,62 +645,62 @@ export function meshChunkSurfaceNets(
     }
   }
 
-  const getVert = (lx: number, ly: number, lz: number): number => {
-    return cellToVert[lx + sizeX * (ly + sizeY * lz)] ?? -1;
-  };
-
-  // Pass 2: Emit outward-facing quads across sign-changing interior +X, +Y, +Z edges
+  // Pass 2: Emit outward-facing quads across sign-changing interior +X, +Y, +Z edges using slab[]
   const ownedCountX = ownedEndX - startX;
   const ownedCountY = ownedEndY - startY;
   const ownedCountZ = ownedEndZ - startZ;
+  const cellStrideZ = sizeX * sizeY;
 
   for (let lz = 0; lz < ownedCountZ; lz++) {
-    const z = startZ + lz;
+    const slabZ0 = lz * slabWH;
+    const slabZ1 = slabZ0 + slabWH;
+    const cellZ0 = lz * cellStrideZ;
     for (let ly = 0; ly < ownedCountY; ly++) {
-      const y = startY + ly;
+      const rowY0 = ly * slabW;
+      const rowY1 = rowY0 + slabW;
+      const cellY0 = cellZ0 + ly * sizeX;
       for (let lx = 0; lx < ownedCountX; lx++) {
-        const x = startX + lx;
-        const a = getVert(lx, ly, lz);
+        const a = cellToVert[cellY0 + lx] ?? -1;
         if (a < 0) {
           continue;
         }
 
-        // +X edge: (x, y+1, z+1) -> (x+1, y+1, z+1)
+        // +X edge: (lx, ly+1, lz+1) -> (lx+1, ly+1, lz+1)
         if (ly + 1 < sizeY && lz + 1 < sizeZ) {
-          const v0 = world.getValue(x, y + 1, z + 1);
-          const v1 = world.getValue(x + 1, y + 1, z + 1);
+          const v0 = slab[slabZ1 + rowY1 + lx] ?? 2.0;
+          const v1 = slab[slabZ1 + rowY1 + lx + 1] ?? 2.0;
           if ((v0 < 0) !== (v1 < 0)) {
-            const b = getVert(lx, ly + 1, lz);
-            const c = getVert(lx, ly + 1, lz + 1);
-            const d = getVert(lx, ly, lz + 1);
+            const b = cellToVert[cellY0 + sizeX + lx] ?? -1;
+            const c = cellToVert[cellY0 + cellStrideZ + sizeX + lx] ?? -1;
+            const d = cellToVert[cellY0 + cellStrideZ + lx] ?? -1;
             if (b >= 0 && c >= 0 && d >= 0) {
               emitQuad(indices, positions, a, b, c, d, v0 >= 0);
             }
           }
         }
 
-        // +Y edge: (x+1, y, z+1) -> (x+1, y+1, z+1)
+        // +Y edge: (lx+1, ly, lz+1) -> (lx+1, ly+1, lz+1)
         if (lx + 1 < sizeX && lz + 1 < sizeZ) {
-          const v0 = world.getValue(x + 1, y, z + 1);
-          const v1 = world.getValue(x + 1, y + 1, z + 1);
+          const v0 = slab[slabZ1 + rowY0 + lx + 1] ?? 2.0;
+          const v1 = slab[slabZ1 + rowY1 + lx + 1] ?? 2.0;
           if ((v0 < 0) !== (v1 < 0)) {
-            const b = getVert(lx, ly, lz + 1);
-            const c = getVert(lx + 1, ly, lz + 1);
-            const d = getVert(lx + 1, ly, lz);
+            const b = cellToVert[cellY0 + cellStrideZ + lx] ?? -1;
+            const c = cellToVert[cellY0 + cellStrideZ + lx + 1] ?? -1;
+            const d = cellToVert[cellY0 + lx + 1] ?? -1;
             if (b >= 0 && c >= 0 && d >= 0) {
               emitQuad(indices, positions, a, b, c, d, v0 >= 0);
             }
           }
         }
 
-        // +Z edge: (x+1, y+1, z) -> (x+1, y+1, z+1)
+        // +Z edge: (lx+1, ly+1, lz) -> (lx+1, ly+1, lz+1)
         if (lx + 1 < sizeX && ly + 1 < sizeY) {
-          const v0 = world.getValue(x + 1, y + 1, z);
-          const v1 = world.getValue(x + 1, y + 1, z + 1);
+          const v0 = slab[slabZ0 + rowY1 + lx + 1] ?? 2.0;
+          const v1 = slab[slabZ1 + rowY1 + lx + 1] ?? 2.0;
           if ((v0 < 0) !== (v1 < 0)) {
-            const b = getVert(lx + 1, ly, lz);
-            const c = getVert(lx + 1, ly + 1, lz);
-            const d = getVert(lx, ly + 1, lz);
+            const b = cellToVert[cellY0 + lx + 1] ?? -1;
+            const c = cellToVert[cellY0 + sizeX + lx + 1] ?? -1;
+            const d = cellToVert[cellY0 + sizeX + lx] ?? -1;
             if (b >= 0 && c >= 0 && d >= 0) {
               emitQuad(indices, positions, a, b, c, d, v0 >= 0);
             }

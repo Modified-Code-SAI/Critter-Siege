@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import {
+  clamp,
   SPECIES_CATALOG,
   type CritterState,
   type TeamId,
@@ -35,9 +36,6 @@ export interface DronePlayerMarkerData {
   readonly edgeAngleRad: number;
 }
 
-function clamp(v: number, min: number, max: number): number {
-  return v < min ? min : v > max ? max : v;
-}
 
 /**
  * Project every living critter onto 2D viewport coordinates for Tactical Drone Recon

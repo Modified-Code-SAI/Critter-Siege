@@ -1,6 +1,8 @@
 export const GAME_TITLE: string = "Critter Siege";
 
 export * from "./types.js";
+export * from "./math.js";
+export * from "./carveCompactor.js";
 export * from "./catalog.js";
 export * from "./protocol.js";
 export * from "./rng.js";

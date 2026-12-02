@@ -1,3 +1,4 @@
+import { clamp } from "@critter/shared";
 import * as THREE from "three";
 import type { GadgetId, Vec3 } from "@critter/shared";
 
@@ -112,9 +113,6 @@ const DIGIT_TO_INDEX: Readonly<Record<string, number>> = {
   Digit7: 6,
 };
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!target || typeof target !== "object") {

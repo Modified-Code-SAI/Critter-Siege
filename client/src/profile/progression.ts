@@ -1,4 +1,10 @@
 import {
+  decodeProfileTransferCode,
+  exportProfileTransferCode,
+  serializeSignedProfile,
+  unwrapStoredProfileRecord,
+} from "./profileIntegrity.js";
+import {
   GADGET_CATALOG,
   SPECIES_CATALOG,
   SPECIES_IDS,
@@ -143,9 +149,6 @@ function cloneProfile(profile: PlayerProfile): PlayerProfile {
   };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isValidSpeciesId(value: unknown): value is SpeciesId {
   return (
@@ -177,13 +180,8 @@ function parseStoredProfile(raw: string | null): PlayerProfile {
   if (!raw) {
     return createDefaultProfile();
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return createDefaultProfile();
-  }
-  if (!isRecord(parsed)) {
+  const parsed = unwrapStoredProfileRecord(raw);
+  if (!parsed) {
     return createDefaultProfile();
   }
 
@@ -461,9 +459,36 @@ export class ProgressionStore {
     }
   }
 
+  /** Export a tamper-signed CS1.* backup code for transferring progress across devices. */
+  public exportTransferCode(): string {
+    return exportProfileTransferCode(this.profile);
+  }
+
+  /** Import and verify a CS1.* transfer code, persisting the restored profile on success. */
+  public importTransferCode(code: string): {
+    ok: boolean;
+    reason?: string;
+    profile: PlayerProfile;
+  } {
+    const record = decodeProfileTransferCode(code);
+    if (!record) {
+      return {
+        ok: false,
+        reason: "Invalid or tampered transfer code.",
+        profile: cloneProfile(this.profile),
+      };
+    }
+    this.profile = parseStoredProfile(JSON.stringify(record));
+    this.saveProfile();
+    return {
+      ok: true,
+      profile: cloneProfile(this.profile),
+    };
+  }
+
   private saveProfile(): void {
     try {
-      this.storage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(this.profile));
+      this.storage.setItem(PROFILE_STORAGE_KEY, serializeSignedProfile(this.profile));
     } catch {
       // Ignore quota / restricted storage failures gracefully
     }

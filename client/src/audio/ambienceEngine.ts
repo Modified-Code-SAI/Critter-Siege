@@ -1,4 +1,7 @@
-import { createSeededRng } from "@critter/shared";
+import {
+  clamp,
+  createSeededRng,
+} from "@critter/shared";
 import type { StudioAudioBus } from "./musicEffects.js";
 import type { MusicGameplayContext } from "./musicTypes.js";
 
@@ -20,9 +23,6 @@ const PINK_PCM_CACHE = new Map<number, PinkStereoPcm>();
 // Per-AudioContext AudioBuffer cache keyed by sampleRate so buffers reuse cleanly & auto-GC
 const AUDIO_BUFFER_CACHE = new WeakMap<AudioContext, Map<number, AudioBuffer>>();
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
 
 function safeClamp(
   value: number,

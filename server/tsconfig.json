@@ -1,11 +1,9 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
+    "rootDir": "src",
     "outDir": "dist",
-    "types": ["node"],
-    "paths": {
-      "@critter/shared": ["../shared/src/index.ts"]
-    }
+    "types": ["node"]
   },
   "include": ["src"]
 }

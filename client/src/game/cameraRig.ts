@@ -1,5 +1,11 @@
 import * as THREE from "three";
-import { SDF_DIMS, type SdfWorld, type TurnPhase, type Vec3 } from "@critter/shared";
+import {
+  clamp,
+  SDF_DIMS,
+  type SdfWorld,
+  type TurnPhase,
+  type Vec3,
+} from "@critter/shared";
 
 /** Supported camera perspective modes for Critter Siege gameplay. */
 export type CameraMode =
@@ -63,9 +69,6 @@ const DEFAULT_ISLAND_CENTER = new THREE.Vector3(
   SDF_DIMS.nz * SDF_DIMS.voxelSize * 0.5,
 );
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
 
 function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;

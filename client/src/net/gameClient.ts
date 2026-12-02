@@ -2,6 +2,7 @@ import {
   MatchEngine,
   MUTATION_CATALOG,
   PLAYER_COLOR_PALETTE,
+  parseServerMessage,
   SDF_DIMS,
   chooseBotShopPurchase,
   chooseBotStartingLoadout,
@@ -160,25 +161,11 @@ function clearReconnectSession(): void {
   }
 }
 
-function parseServerMessage(raw: string): ServerMessage | null {
-  let decoded: unknown;
+function decodeServerWireMessage(raw: string): ServerMessage | null {
   try {
-    decoded = JSON.parse(raw);
+    return parseServerMessage(JSON.parse(raw));
   } catch {
     return null;
-  }
-  if (!isRecord(decoded) || typeof decoded.type !== "string") {
-    return null;
-  }
-  switch (decoded.type) {
-    case "ROOM_JOINED":
-    case "LOBBY_UPDATED":
-    case "STATE_SNAPSHOT":
-    case "ENGINE_EVENTS":
-    case "ERROR":
-      return decoded as unknown as ServerMessage;
-    default:
-      return null;
   }
 }
 
@@ -794,7 +781,7 @@ export class GameClient {
   }
 
   private handleServerMessage(raw: string): void {
-    const msg = parseServerMessage(raw);
+    const msg = decodeServerWireMessage(raw);
     if (!msg) {
       return;
     }

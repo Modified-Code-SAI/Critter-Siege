@@ -1,3 +1,4 @@
+import { clamp01 } from "@critter/shared";
 import type { Vec3 } from "@critter/shared";
 import type { CameraMode } from "./cameraRig.js";
 
@@ -22,9 +23,6 @@ export interface GrappleAnimFrame {
   readonly justLatched: boolean;
 }
 
-function clamp01(value: number): number {
-  return value < 0 ? 0 : value > 1 ? 1 : value;
-}
 
 function cloneVec3(v: Vec3): Vec3 {
   return { x: v.x, y: v.y, z: v.z };

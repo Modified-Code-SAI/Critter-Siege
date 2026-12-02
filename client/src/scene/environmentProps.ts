@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import {
+  clamp01,
   createSeededRng,
   type HazardState,
   type SdfWorld,
@@ -62,9 +63,6 @@ export interface AimOcclusionQuery {
   readonly critterPos: Vec3;
 }
 
-function clamp01(v: number): number {
-  return v < 0 ? 0 : v > 1 ? 1 : v;
-}
 
 function isFiniteVec3(v: Vec3): boolean {
   return Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
