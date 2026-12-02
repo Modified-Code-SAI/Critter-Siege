@@ -739,6 +739,45 @@ export function planBotTurn(
   const boreSpeedMin = isGrand ? 20.0 : 15.0;
   const boreSpeedRange = isGrand ? 20.0 : 14.0;
 
+  // 0. Prioritize active Final-Minute Overdrive super-weapon when charged (avoiding point-blank nuke/singularity self-blast)
+  const overdriveId = bot.overdriveGadget;
+  if (
+    overdriveId &&
+    (bot.gadgetCharges[overdriveId] ?? 0) > 0 &&
+    !(
+      (overdriveId === "acorn_nuke" || overdriveId === "singularity_rift") &&
+      dist < 7.5
+    )
+  ) {
+    const overdriveDef = GADGET_CATALOG[overdriveId];
+    const gravScale =
+      overdriveId === "thunder_barrage"
+        ? 0.85
+        : overdriveId === "meteor_swarm"
+          ? 0.88
+          : overdriveId === "acorn_nuke"
+            ? 1.08
+            : 1.0;
+    const solved = solveBallisticAim(
+      world,
+      origin,
+      targetAimPos,
+      state.wind,
+      overdriveDef.windAffected,
+      gravScale,
+      mortarSpeedMin,
+      mortarSpeedRange,
+      obstructed,
+    );
+    return {
+      moveTarget,
+      ...withPreUtilities,
+      gadgetId: overdriveId,
+      direction: solved.direction,
+      power: solved.power,
+    };
+  }
+
   // 1. If obstructed, check for a Blast Barrel along the dividing wall or beside an enemy!
   if (obstructed) {
     const barrelTarget = findTacticalBarrelTarget(

@@ -35,9 +35,9 @@ const WORLD_SPAN_Y = SDF_DIMS.ny * SDF_DIMS.voxelSize;
 const WORLD_SPAN_Z = SDF_DIMS.nz * SDF_DIMS.voxelSize;
 const POLLEN_MOTE_COUNT = 110;
 const WIND_RIBBON_COUNT = 22;
-const INSTANCE_POOL_CAPACITY = 96;
-const GLOW_SPRITE_POOL_CAPACITY = 48;
-const SMOKE_SPRITE_POOL_CAPACITY = 64;
+const INSTANCE_POOL_CAPACITY = 128;
+const GLOW_SPRITE_POOL_CAPACITY = 80;
+const SMOKE_SPRITE_POOL_CAPACITY = 96;
 
 const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
 const WHITE_COLOR = new THREE.Color(0xffffff);
@@ -470,10 +470,12 @@ export class VfxSystem {
     shardDodeca: THREE.DodecahedronGeometry;
     shardTetra: THREE.TetrahedronGeometry;
     droplet: THREE.SphereGeometry;
+    flashSphere: THREE.SphereGeometry;
     shockRing: THREE.TorusGeometry;
     spark: THREE.OctahedronGeometry;
     ribbon: THREE.CylinderGeometry;
     grappleBeam: THREE.CylinderGeometry;
+    energyBeam: THREE.CylinderGeometry;
     hookCollar: THREE.CylinderGeometry;
     hookShankRing: THREE.TorusGeometry;
     hookProngCurve: THREE.TubeGeometry;
@@ -593,10 +595,12 @@ export class VfxSystem {
       shardDodeca: new THREE.DodecahedronGeometry(0.18, 0),
       shardTetra: new THREE.TetrahedronGeometry(0.18, 0),
       droplet: new THREE.SphereGeometry(0.11, 8, 6),
+      flashSphere: new THREE.SphereGeometry(0.5, 16, 12),
       shockRing: new THREE.TorusGeometry(0.5, 0.06, 8, 28),
       spark: new THREE.OctahedronGeometry(0.085, 0),
       ribbon: ribbonGeo,
       grappleBeam: new THREE.CylinderGeometry(0.06, 0.06, 1.0, 8, 1, false),
+      energyBeam: new THREE.CylinderGeometry(0.12, 0.12, 1.0, 8, 1, false),
       hookCollar: new THREE.CylinderGeometry(0.105, 0.082, 0.22, 10),
       hookShankRing: new THREE.TorusGeometry(0.082, 0.022, 6, 14),
       hookProngCurve: new THREE.TubeGeometry(hookCurve, 12, 0.024, 6, false),
@@ -1183,6 +1187,1267 @@ export class VfxSystem {
         sy: 1,
         sz: 1,
         colorHex: i % 2 === 0 ? 0xffc83b : 0xff4b1f,
+      });
+    }
+  }
+
+  /**
+   * Round 1 Overdrive VFX — Napalm Firebomb:
+   * Blazing crimson-orange fireballs, towering rising fiery glow plumes, warm scorch ring, and ember sparks.
+   */
+  public spawnNapalmBurst(pos: Vec3, radius: number): void {
+    const px = Number.isFinite(pos.x) ? pos.x : 0;
+    const py = Number.isFinite(pos.y) ? pos.y : 0;
+    const pz = Number.isFinite(pos.z) ? pos.z : 0;
+    const safeRadius = Number.isFinite(radius) ? Math.max(0.8, radius) : 3.0;
+
+    // Warm crimson-orange scorch shockwave ring hugging the terrain
+    const scorchMat = new THREE.MeshBasicMaterial({
+      color: 0xff4500,
+      transparent: true,
+      opacity: 0.94,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const scorchMesh = new THREE.Mesh(this.sharedGeos.shockRing, scorchMat);
+    scorchMesh.position.set(px, py + 0.14, pz);
+    scorchMesh.rotation.x = Math.PI * 0.5;
+    this.particleGroup.add(scorchMesh);
+    this.particles.push({
+      mesh: scorchMesh,
+      material: scorchMat,
+      velocity: new THREE.Vector3(0, 0.25, 0),
+      spin: new THREE.Vector3(0, 0, 0),
+      gravity: 0,
+      age: 0,
+      maxAge: 0.68,
+      startScale: 0.45,
+      endScale: safeRadius * 2.75,
+      baseScaleVec: new THREE.Vector3(1, 1, 1),
+      baseOpacity: 0.94,
+      kind: "shockwave",
+    });
+
+    // Expanding blazing crimson-orange fireball dome + white-gold incandescent inner core
+    const fireballConfigs: ReadonlyArray<{
+      color: number;
+      maxAge: number;
+      startScale: number;
+      endScale: number;
+      vy: number;
+      opacity: number;
+    }> = [
+      {
+        color: 0xff3b14,
+        maxAge: 0.58,
+        startScale: safeRadius * 0.65,
+        endScale: safeRadius * 2.1,
+        vy: 1.8,
+        opacity: 0.72,
+      },
+      {
+        color: 0xffb703,
+        maxAge: 0.36,
+        startScale: safeRadius * 0.48,
+        endScale: safeRadius * 1.45,
+        vy: 1.2,
+        opacity: 0.88,
+      },
+    ];
+    for (const cfg of fireballConfigs) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: cfg.color,
+        transparent: true,
+        opacity: cfg.opacity,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const sphere = new THREE.Mesh(this.sharedGeos.flashSphere, mat);
+      sphere.position.set(px, py + 0.35, pz);
+      this.particleGroup.add(sphere);
+      this.particles.push({
+        mesh: sphere,
+        material: mat,
+        velocity: new THREE.Vector3(0, cfg.vy, 0),
+        spin: new THREE.Vector3(0, 0, 0),
+        gravity: 0,
+        age: 0,
+        maxAge: cfg.maxAge,
+        startScale: cfg.startScale,
+        endScale: cfg.endScale,
+        baseScaleVec: new THREE.Vector3(1, 1.15, 1),
+        baseOpacity: cfg.opacity,
+        kind: "shockwave",
+      });
+    }
+
+    // Towering rising fiery glow plumes
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + this.nextRand() * 0.4;
+      const spread = (0.15 + this.nextRand() * 0.55) * safeRadius * 0.55;
+      this.emitSpriteFromPool(this.glowSpritePool, {
+        x: px + Math.cos(a) * spread,
+        y: py + 0.35 + i * 0.22,
+        z: pz + Math.sin(a) * spread,
+        vx: Math.cos(a) * (0.45 + this.nextRand() * 0.9),
+        vy: 3.4 + this.nextRand() * 3.8,
+        vz: Math.sin(a) * (0.45 + this.nextRand() * 0.9),
+        gravity: -0.9,
+        maxAge: 0.62 + this.nextRand() * 0.42,
+        startScale: safeRadius * (0.75 + this.nextRand() * 0.35),
+        endScale: safeRadius * (1.85 + this.nextRand() * 0.75),
+        colorHex: i % 3 === 0 ? 0xfde047 : i % 2 === 0 ? 0xff5a1f : 0xdc2626,
+        baseOpacity: 0.85,
+        rotationSpeed: (this.nextRand() - 0.5) * 1.4,
+      });
+    }
+
+    // Billowing soot & fiery ash smoke plumes rising above the flames
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + this.nextRand() * 0.5;
+      const spread = (0.25 + this.nextRand() * 0.6) * safeRadius * 0.5;
+      this.emitSpriteFromPool(this.smokeSpritePool, {
+        x: px + Math.cos(a) * spread,
+        y: py + 0.5 + this.nextRand() * 0.6,
+        z: pz + Math.sin(a) * spread,
+        vx: Math.cos(a) * (0.7 + this.nextRand() * 0.9),
+        vy: 2.8 + this.nextRand() * 2.6,
+        vz: Math.sin(a) * (0.7 + this.nextRand() * 0.9),
+        gravity: -0.75,
+        maxAge: 0.95 + this.nextRand() * 0.55,
+        startScale: 1.0 + safeRadius * 0.25,
+        endScale: 3.2 + safeRadius * 0.65,
+        colorHex: i % 3 === 0 ? 0x5c2b1e : 0x2b2628,
+        baseOpacity: 0.62,
+        rotationSpeed: (this.nextRand() - 0.5) * 1.2,
+      });
+    }
+
+    // Blazing ember sparks & scorched rock chips
+    for (let i = 0; i < 18; i++) {
+      const a = (i / 18) * Math.PI * 2 + this.nextRand() * 0.35;
+      const spd = 3.8 + this.nextRand() * 6.4;
+      this.emitInstanceFromPool(this.sparkPool, {
+        x: px + Math.cos(a) * 0.3,
+        y: py + 0.35,
+        z: pz + Math.sin(a) * 0.3,
+        vx: Math.cos(a) * spd,
+        vy: 4.6 + this.nextRand() * 6.5,
+        vz: Math.sin(a) * spd,
+        spinX: 9,
+        spinY: 11,
+        spinZ: 8,
+        gravity: 9.5,
+        maxAge: 0.65 + this.nextRand() * 0.55,
+        startScale: 1.45,
+        endScale: 0.12,
+        sx: 1,
+        sy: 1.3,
+        sz: 1,
+        colorHex: i % 3 === 0 ? 0xfef08a : i % 2 === 0 ? 0xff6b1a : 0xef4444,
+      });
+    }
+    for (let i = 0; i < 8; i++) {
+      const pool = i % 2 === 0 ? this.dodecaShardPool : this.tetraShardPool;
+      const a = this.nextRand() * Math.PI * 2;
+      const spd = 3.6 + this.nextRand() * 5.2;
+      this.emitInstanceFromPool(pool, {
+        x: px,
+        y: py + 0.2,
+        z: pz,
+        vx: Math.cos(a) * spd,
+        vy: 4.5 + this.nextRand() * 4.5,
+        vz: Math.sin(a) * spd,
+        spinX: (this.nextRand() - 0.5) * 15,
+        spinY: (this.nextRand() - 0.5) * 15,
+        spinZ: (this.nextRand() - 0.5) * 15,
+        gravity: 18.0,
+        maxAge: 0.72 + this.nextRand() * 0.4,
+        startScale: 0.8,
+        endScale: 0.1,
+        sx: 0.65 + this.nextRand() * 0.55,
+        sy: 0.5 + this.nextRand() * 0.55,
+        sz: 0.6 + this.nextRand() * 0.55,
+        colorHex: ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0x9a5938,
+      });
+    }
+  }
+
+  /**
+   * Round 2 Overdrive VFX — Thunderhead Strike:
+   * Dramatic jagged vertical lightning bolt descending from `pos.y + 26` to `pos.y`
+   * (multi-segment CylinderGeometry zigzag beams), blinding cyan-white ground flash,
+   * expanding electric shockwave ring, and crisp blue-gold sparks.
+   */
+  public spawnLightningBolt(pos: Vec3, radius: number): void {
+    const px = Number.isFinite(pos.x) ? pos.x : 0;
+    const py = Number.isFinite(pos.y) ? pos.y : 0;
+    const pz = Number.isFinite(pos.z) ? pos.z : 0;
+    const safeRadius = Number.isFinite(radius) ? Math.max(0.8, radius) : 2.6;
+
+    const boltHeight = 26;
+    const segments = 9;
+    const nodes: THREE.Vector3[] = [];
+    for (let i = 0; i <= segments; i++) {
+      const frac = i / segments; // 0 = sky top (py + 26), 1 = impact ground (py)
+      const jitterWeight = i === 0 || i === segments ? 0 : Math.sin(frac * Math.PI);
+      const jx = (this.nextRand() - 0.5) * 3.1 * jitterWeight;
+      const jz = (this.nextRand() - 0.5) * 3.1 * jitterWeight;
+      nodes.push(new THREE.Vector3(px + jx, py + boltHeight * (1 - frac), pz + jz));
+    }
+
+    const addBoltSegment = (
+      a: THREE.Vector3,
+      b: THREE.Vector3,
+      widthMult: number,
+      maxAge: number,
+    ): void => {
+      const delta = this.tempVec.subVectors(b, a);
+      const len = delta.length();
+      if (!Number.isFinite(len) || len < 0.05) {
+        return;
+      }
+      const dir = this.tempDir.copy(delta).divideScalar(len);
+      const quat = this.tempQuat.setFromUnitVectors(UP_Y, dir);
+      const midX = (a.x + b.x) * 0.5;
+      const midY = (a.y + b.y) * 0.5;
+      const midZ = (a.z + b.z) * 0.5;
+
+      // Outer electric cyan glow cylinder
+      const outerMat = new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.92,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const outerMesh = new THREE.Mesh(this.sharedGeos.energyBeam, outerMat);
+      outerMesh.position.set(midX, midY, midZ);
+      outerMesh.quaternion.copy(quat);
+      outerMesh.scale.set(1.55 * widthMult, len + 0.14, 1.55 * widthMult);
+      this.particleGroup.add(outerMesh);
+      this.particles.push({
+        mesh: outerMesh,
+        material: outerMat,
+        velocity: new THREE.Vector3(0, 0, 0),
+        spin: new THREE.Vector3(0, 0, 0),
+        gravity: 0,
+        age: 0,
+        maxAge,
+        startScale: 1.55 * widthMult,
+        endScale: 0.15 * widthMult,
+        baseScaleVec: new THREE.Vector3(1, len + 0.14, 1),
+        baseOpacity: 0.92,
+        kind: "beam",
+      });
+
+      // Blinding white-hot core cylinder
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xf8fafc,
+        transparent: true,
+        opacity: 0.98,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const coreMesh = new THREE.Mesh(this.sharedGeos.energyBeam, coreMat);
+      coreMesh.position.set(midX, midY, midZ);
+      coreMesh.quaternion.copy(quat);
+      coreMesh.scale.set(0.62 * widthMult, len + 0.1, 0.62 * widthMult);
+      this.particleGroup.add(coreMesh);
+      this.particles.push({
+        mesh: coreMesh,
+        material: coreMat,
+        velocity: new THREE.Vector3(0, 0, 0),
+        spin: new THREE.Vector3(0, 0, 0),
+        gravity: 0,
+        age: 0,
+        maxAge: maxAge * 0.78,
+        startScale: 0.62 * widthMult,
+        endScale: 0.08 * widthMult,
+        baseScaleVec: new THREE.Vector3(1, len + 0.1, 1),
+        baseOpacity: 0.98,
+        kind: "beam",
+      });
+    };
+
+    for (let i = 0; i < segments; i++) {
+      const a = nodes[i];
+      const b = nodes[i + 1];
+      if (!a || !b) continue;
+      addBoltSegment(a, b, 1.0, 0.42);
+      // Forked branch on 2 mid-air vertices
+      if (i === 3 || i === 6) {
+        const forkEnd = new THREE.Vector3(
+          b.x + (this.nextRand() - 0.5) * 4.5,
+          Math.max(py + 0.5, b.y - (2.4 + this.nextRand() * 2.2)),
+          b.z + (this.nextRand() - 0.5) * 4.5,
+        );
+        addBoltSegment(b, forkEnd, 0.52, 0.3);
+      }
+    }
+
+    // Blinding cyan-white ground flash sphere + additive glow bursts
+    const flashMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.96,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const flashSphere = new THREE.Mesh(this.sharedGeos.flashSphere, flashMat);
+    flashSphere.position.set(px, py + 0.35, pz);
+    this.particleGroup.add(flashSphere);
+    this.particles.push({
+      mesh: flashSphere,
+      material: flashMat,
+      velocity: new THREE.Vector3(0, 0.3, 0),
+      spin: new THREE.Vector3(0, 0, 0),
+      gravity: 0,
+      age: 0,
+      maxAge: 0.28,
+      startScale: safeRadius * 0.85,
+      endScale: safeRadius * 2.2,
+      baseScaleVec: new THREE.Vector3(1, 0.85, 1),
+      baseOpacity: 0.96,
+      kind: "shockwave",
+    });
+
+    this.emitSpriteFromPool(this.glowSpritePool, {
+      x: px,
+      y: py + 0.4,
+      z: pz,
+      vx: 0,
+      vy: 0.6,
+      vz: 0,
+      gravity: 0,
+      maxAge: 0.34,
+      startScale: safeRadius * 1.6,
+      endScale: safeRadius * 4.2,
+      colorHex: 0x7dd3fc,
+      baseOpacity: 0.95,
+      rotationSpeed: 0,
+    });
+    this.emitSpriteFromPool(this.glowSpritePool, {
+      x: px,
+      y: py + boltHeight * 0.72,
+      z: pz,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      gravity: 0,
+      maxAge: 0.3,
+      startScale: 2.8,
+      endScale: 5.5,
+      colorHex: 0xbae6fd,
+      baseOpacity: 0.75,
+      rotationSpeed: 0,
+    });
+
+    // Dual expanding electric cyan & gold shockwave rings
+    const ringColors: readonly [number, number, number][] = [
+      [0x38bdf8, 0.48, safeRadius * 2.9],
+      [0xfef08a, 0.36, safeRadius * 2.1],
+    ];
+    for (const [colorHex, maxAge, endScale] of ringColors) {
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const ringMesh = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
+      ringMesh.position.set(px, py + 0.16, pz);
+      ringMesh.rotation.x = Math.PI * 0.5;
+      this.particleGroup.add(ringMesh);
+      this.particles.push({
+        mesh: ringMesh,
+        material: ringMat,
+        velocity: new THREE.Vector3(0, 0.25, 0),
+        spin: new THREE.Vector3(0, 0, 0),
+        gravity: 0,
+        age: 0,
+        maxAge,
+        startScale: 0.35,
+        endScale,
+        baseScaleVec: new THREE.Vector3(1, 1, 1),
+        baseOpacity: 0.95,
+        kind: "shockwave",
+      });
+    }
+
+    // Crisp electric blue-gold sparks bursting out from ground zero
+    for (let i = 0; i < 20; i++) {
+      const a = (i / 20) * Math.PI * 2 + this.nextRand() * 0.35;
+      const spd = 5.2 + this.nextRand() * 7.8;
+      this.emitInstanceFromPool(this.sparkPool, {
+        x: px,
+        y: py + 0.25,
+        z: pz,
+        vx: Math.cos(a) * spd,
+        vy: 3.4 + this.nextRand() * 6.0,
+        vz: Math.sin(a) * spd,
+        spinX: 12,
+        spinY: 14,
+        spinZ: 11,
+        gravity: 13.0,
+        maxAge: 0.34 + this.nextRand() * 0.28,
+        startScale: 1.4,
+        endScale: 0.1,
+        sx: 0.85,
+        sy: 1.8,
+        sz: 0.85,
+        colorHex: i % 3 === 0 ? 0xfde047 : i % 2 === 0 ? 0x38bdf8 : 0xf8fafc,
+      });
+    }
+
+    // Light ionized ozone smoke puffs
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2 + this.nextRand() * 0.5;
+      this.emitSpriteFromPool(this.smokeSpritePool, {
+        x: px + Math.cos(a) * 0.5,
+        y: py + 0.35,
+        z: pz + Math.sin(a) * 0.5,
+        vx: Math.cos(a) * 1.4,
+        vy: 1.9 + this.nextRand() * 1.4,
+        vz: Math.sin(a) * 1.4,
+        gravity: -0.45,
+        maxAge: 0.72 + this.nextRand() * 0.3,
+        startScale: 0.85,
+        endScale: 2.5,
+        colorHex: 0xcbe9ff,
+        baseOpacity: 0.45,
+        rotationSpeed: (this.nextRand() - 0.5) * 1.4,
+      });
+    }
+  }
+
+  /**
+   * Round 3 Overdrive VFX — Meteor Swarm:
+   * Diagonal flaming sky-streak beam plunging into `pos`, incandescent magma flash,
+   * chunky flying rock shards, and billowing ash smoke plumes.
+   */
+  public spawnMeteorImpact(pos: Vec3, radius: number): void {
+    const px = Number.isFinite(pos.x) ? pos.x : 0;
+    const py = Number.isFinite(pos.y) ? pos.y : 0;
+    const pz = Number.isFinite(pos.z) ? pos.z : 0;
+    const safeRadius = Number.isFinite(radius) ? Math.max(1.0, radius) : 3.2;
+
+    // Diagonal flaming sky-streak plunging from orbit straight into impact point
+    const entryAzimuth = this.nextRand() * Math.PI * 2;
+    const lateralDist = 10.5 + this.nextRand() * 4.0;
+    const skyStart = new THREE.Vector3(
+      px + Math.cos(entryAzimuth) * lateralDist,
+      py + 24.0,
+      pz + Math.sin(entryAzimuth) * lateralDist,
+    );
+    const groundEnd = new THREE.Vector3(px, py + 0.15, pz);
+    const delta = this.tempVec.subVectors(groundEnd, skyStart);
+    const streakLen = delta.length();
+    if (Number.isFinite(streakLen) && streakLen > 0.2) {
+      const dir = this.tempDir.copy(delta).divideScalar(streakLen);
+      const quat = this.tempQuat.setFromUnitVectors(UP_Y, dir);
+      const midX = (skyStart.x + groundEnd.x) * 0.5;
+      const midY = (skyStart.y + groundEnd.y) * 0.5;
+      const midZ = (skyStart.z + groundEnd.z) * 0.5;
+
+      const outerMat = new THREE.MeshBasicMaterial({
+        color: 0xff5a1f,
+        transparent: true,
+        opacity: 0.86,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const outerBeam = new THREE.Mesh(this.sharedGeos.energyBeam, outerMat);
+      outerBeam.position.set(midX, midY, midZ);
+      outerBeam.quaternion.copy(quat);
+      outerBeam.scale.set(2.4, streakLen, 2.4);
+      this.particleGroup.add(outerBeam);
+      this.particles.push({
+        mesh: outerBeam,
+        material: outerMat,
+        velocity: new THREE.Vector3(0, 0, 0),
+        spin: new THREE.Vector3(0, 0, 0),
+        gravity: 0,
+        age: 0,
+        maxAge: 0.44,
+        startScale: 2.4,
+        endScale: 0.2,
+        baseScaleVec: new THREE.Vector3(1, streakLen, 1),
+        baseOpacity: 0.86,
+        kind: "beam",
+      });
+
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const coreBeam = new THREE.Mesh(this.sharedGeos.energyBeam, coreMat);
+      coreBeam.position.set(midX, midY, midZ);
+      coreBeam.quaternion.copy(quat);
+      coreBeam.scale.set(0.95, streakLen, 0.95);
+      this.particleGroup.add(coreBeam);
+      this.particles.push({
+        mesh: coreBeam,
+        material: coreMat,
+        velocity: new THREE.Vector3(0, 0, 0),
+        spin: new THREE.Vector3(0, 0, 0),
+        gravity: 0,
+        age: 0,
+        maxAge: 0.3,
+        startScale: 0.95,
+        endScale: 0.1,
+        baseScaleVec: new THREE.Vector3(1, streakLen, 1),
+        baseOpacity: 0.96,
+        kind: "beam",
+      });
+
+      // Trailing sky-entry smoke/ember puffs along lower half of the meteor path
+      for (let i = 1; i <= 4; i++) {
+        const frac = 0.45 + i * 0.12;
+        this.emitSpriteFromPool(this.smokeSpritePool, {
+          x: skyStart.x + (groundEnd.x - skyStart.x) * frac,
+          y: skyStart.y + (groundEnd.y - skyStart.y) * frac,
+          z: skyStart.z + (groundEnd.z - skyStart.z) * frac,
+          vx: (this.nextRand() - 0.5) * 0.9,
+          vy: 0.8 + this.nextRand() * 0.7,
+          vz: (this.nextRand() - 0.5) * 0.9,
+          gravity: -0.25,
+          maxAge: 0.75 + this.nextRand() * 0.3,
+          startScale: 0.95,
+          endScale: 2.6,
+          colorHex: i % 2 === 0 ? 0xff7b1a : 0x4b5563,
+          baseOpacity: 0.52,
+          rotationSpeed: (this.nextRand() - 0.5) * 1.2,
+        });
+      }
+    }
+
+    // Incandescent magma impact dome + expanding shockwave ring
+    const magmaMat = new THREE.MeshBasicMaterial({
+      color: 0xff8a1f,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const magmaDome = new THREE.Mesh(this.sharedGeos.flashSphere, magmaMat);
+    magmaDome.position.set(px, py + 0.28, pz);
+    this.particleGroup.add(magmaDome);
+    this.particles.push({
+      mesh: magmaDome,
+      material: magmaMat,
+      velocity: new THREE.Vector3(0, 0.7, 0),
+      spin: new THREE.Vector3(0, 0, 0),
+      gravity: 0,
+      age: 0,
+      maxAge: 0.46,
+      startScale: safeRadius * 0.7,
+      endScale: safeRadius * 2.25,
+      baseScaleVec: new THREE.Vector3(1, 0.9, 1),
+      baseOpacity: 0.92,
+      kind: "shockwave",
+    });
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0.94,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const ringMesh = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
+    ringMesh.position.set(px, py + 0.16, pz);
+    ringMesh.rotation.x = Math.PI * 0.5;
+    this.particleGroup.add(ringMesh);
+    this.particles.push({
+      mesh: ringMesh,
+      material: ringMat,
+      velocity: new THREE.Vector3(0, 0.25, 0),
+      spin: new THREE.Vector3(0, 0, 0),
+      gravity: 0,
+      age: 0,
+      maxAge: 0.56,
+      startScale: 0.45,
+      endScale: safeRadius * 2.9,
+      baseScaleVec: new THREE.Vector3(1, 1, 1),
+      baseOpacity: 0.94,
+      kind: "shockwave",
+    });
+
+    this.emitSpriteFromPool(this.glowSpritePool, {
+      x: px,
+      y: py + 0.45,
+      z: pz,
+      vx: 0,
+      vy: 0.9,
+      vz: 0,
+      gravity: 0,
+      maxAge: 0.36,
+      startScale: safeRadius * 1.4,
+      endScale: safeRadius * 3.6,
+      colorHex: 0xfde047,
+      baseOpacity: 0.94,
+      rotationSpeed: 0,
+    });
+
+    // Chunky flying molten rock shards
+    for (let i = 0; i < 18; i++) {
+      const pool = i % 2 === 0 ? this.dodecaShardPool : this.tetraShardPool;
+      const theta = (i / 18) * Math.PI * 2 + this.nextRand() * 0.35;
+      const elev = 0.42 + this.nextRand() * 0.85;
+      const speed = 5.5 + this.nextRand() * 7.5;
+      this.emitInstanceFromPool(pool, {
+        x: px + Math.cos(theta) * 0.35,
+        y: py + 0.25,
+        z: pz + Math.sin(theta) * 0.35,
+        vx: Math.cos(theta) * Math.cos(elev) * speed,
+        vy: Math.sin(elev) * speed + 3.8,
+        vz: Math.sin(theta) * Math.cos(elev) * speed,
+        spinX: (this.nextRand() - 0.5) * 16,
+        spinY: (this.nextRand() - 0.5) * 16,
+        spinZ: (this.nextRand() - 0.5) * 16,
+        gravity: 18.5,
+        maxAge: 0.85 + this.nextRand() * 0.5,
+        startScale: 1.15,
+        endScale: 0.2,
+        sx: 0.75 + this.nextRand() * 0.85,
+        sy: 0.65 + this.nextRand() * 0.75,
+        sz: 0.7 + this.nextRand() * 0.8,
+        colorHex:
+          i % 4 === 0
+            ? 0xd9480f
+            : (ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0x7a7673),
+      });
+    }
+
+    // Fiery magma sparks
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2 + this.nextRand() * 0.4;
+      const spd = 4.6 + this.nextRand() * 6.8;
+      this.emitInstanceFromPool(this.sparkPool, {
+        x: px,
+        y: py + 0.3,
+        z: pz,
+        vx: Math.cos(a) * spd,
+        vy: 4.5 + this.nextRand() * 6.0,
+        vz: Math.sin(a) * spd,
+        spinX: 10,
+        spinY: 12,
+        spinZ: 9,
+        gravity: 13.0,
+        maxAge: 0.55 + this.nextRand() * 0.35,
+        startScale: 1.5,
+        endScale: 0.12,
+        sx: 1,
+        sy: 1,
+        sz: 1,
+        colorHex: i % 2 === 0 ? 0xfbbf24 : 0xff5a1f,
+      });
+    }
+
+    // Billowing volcanic ash smoke plumes
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + this.nextRand() * 0.45;
+      const spread = (0.3 + this.nextRand() * 0.65) * safeRadius * 0.55;
+      this.emitSpriteFromPool(this.smokeSpritePool, {
+        x: px + Math.cos(a) * spread,
+        y: py + 0.3 + this.nextRand() * 0.5,
+        z: pz + Math.sin(a) * spread,
+        vx: Math.cos(a) * (1.1 + this.nextRand() * 1.4),
+        vy: 2.2 + this.nextRand() * 2.4,
+        vz: Math.sin(a) * (1.1 + this.nextRand() * 1.4),
+        gravity: -0.6,
+        maxAge: 1.0 + this.nextRand() * 0.45,
+        startScale: 1.2 + safeRadius * 0.25,
+        endScale: 3.6 + safeRadius * 0.65,
+        colorHex: i % 3 === 0 ? 0x57534e : 0x374151,
+        baseOpacity: 0.64,
+        rotationSpeed: (this.nextRand() - 0.5) * 1.1,
+      });
+    }
+  }
+
+  /**
+   * Round 4 Overdrive VFX — Singularity Rift:
+   * - `isPull: true`: collapsing violet-magenta accretion vortex rings + inward-pulling energy flash & sparks.
+   * - `isPull: false`: supernova magenta-cyan blast shockwave dome + radial cosmic sparks & shards.
+   */
+  public spawnSingularityPulse(pos: Vec3, radius: number, isPull: boolean): void {
+    const px = Number.isFinite(pos.x) ? pos.x : 0;
+    const py = Number.isFinite(pos.y) ? pos.y : 0;
+    const pz = Number.isFinite(pos.z) ? pos.z : 0;
+    const safeRadius = Number.isFinite(radius) ? Math.max(1.0, radius) : 4.2;
+
+    if (isPull) {
+      // Collapsing violet-magenta horizontal & tilted accretion vortex rings
+      const vortexConfigs: ReadonlyArray<{
+        color: number;
+        rotX: number;
+        rotZ: number;
+        spinY: number;
+        startScale: number;
+        maxAge: number;
+      }> = [
+        {
+          color: 0xc084fc,
+          rotX: Math.PI * 0.5,
+          rotZ: 0,
+          spinY: 4.5,
+          startScale: safeRadius * 2.8,
+          maxAge: 0.52,
+        },
+        {
+          color: 0xe879f9,
+          rotX: Math.PI * 0.35,
+          rotZ: 0.42,
+          spinY: -5.2,
+          startScale: safeRadius * 2.2,
+          maxAge: 0.46,
+        },
+      ];
+      for (const cfg of vortexConfigs) {
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: cfg.color,
+          transparent: true,
+          opacity: 0.94,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const ringMesh = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
+        ringMesh.position.set(px, py + 0.55, pz);
+        ringMesh.rotation.set(cfg.rotX, 0, cfg.rotZ);
+        this.particleGroup.add(ringMesh);
+        this.particles.push({
+          mesh: ringMesh,
+          material: ringMat,
+          velocity: new THREE.Vector3(0, 0, 0),
+          spin: new THREE.Vector3(0, cfg.spinY, 0),
+          gravity: 0,
+          age: 0,
+          maxAge: cfg.maxAge,
+          startScale: cfg.startScale,
+          endScale: 0.22,
+          baseScaleVec: new THREE.Vector3(1, 1, 1),
+          baseOpacity: 0.94,
+          kind: "shockwave",
+        });
+      }
+
+      // Imploding cosmic gravity core sphere
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0x9333ea,
+        transparent: true,
+        opacity: 0.86,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const coreSphere = new THREE.Mesh(this.sharedGeos.flashSphere, coreMat);
+      coreSphere.position.set(px, py + 0.65, pz);
+      this.particleGroup.add(coreSphere);
+      this.particles.push({
+        mesh: coreSphere,
+        material: coreMat,
+        velocity: new THREE.Vector3(0, 0, 0),
+        spin: new THREE.Vector3(0, 0, 0),
+        gravity: 0,
+        age: 0,
+        maxAge: 0.48,
+        startScale: safeRadius * 1.45,
+        endScale: 0.25,
+        baseScaleVec: new THREE.Vector3(1, 1, 1),
+        baseOpacity: 0.86,
+        kind: "shockwave",
+      });
+
+      this.emitSpriteFromPool(this.glowSpritePool, {
+        x: px,
+        y: py + 0.65,
+        z: pz,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        gravity: 0,
+        maxAge: 0.48,
+        startScale: safeRadius * 2.5,
+        endScale: 0.65,
+        colorHex: 0xd946ef,
+        baseOpacity: 0.9,
+        rotationSpeed: 2.2,
+      });
+
+      // Perimeter cosmic sparks sucked sharply inward toward the singularity core
+      for (let i = 0; i < 20; i++) {
+        const theta = (i / 20) * Math.PI * 2 + this.nextRand() * 0.25;
+        const elev = (this.nextRand() - 0.3) * 0.7;
+        const spawnR = safeRadius * (0.95 + this.nextRand() * 0.55);
+        const sx = Math.cos(theta) * Math.cos(elev) * spawnR;
+        const sy = Math.sin(elev) * spawnR + 0.5;
+        const sz = Math.sin(theta) * Math.cos(elev) * spawnR;
+        const dur = 0.36 + this.nextRand() * 0.16;
+        this.emitInstanceFromPool(this.sparkPool, {
+          x: px + sx,
+          y: py + sy,
+          z: pz + sz,
+          vx: -sx / dur,
+          vy: (0.6 - sy) / dur,
+          vz: -sz / dur,
+          spinX: 11,
+          spinY: 13,
+          spinZ: 9,
+          gravity: 0,
+          maxAge: dur,
+          startScale: 1.35,
+          endScale: 0.2,
+          sx: 1,
+          sy: 1,
+          sz: 1,
+          colorHex: i % 3 === 0 ? 0x38bdf8 : i % 2 === 0 ? 0xe879f9 : 0xa855f7,
+        });
+      }
+      return;
+    }
+
+    // Supernova magenta-cyan shockwave dome + white-hot core dome
+    const supernovaDomes: ReadonlyArray<{
+      color: number;
+      maxAge: number;
+      startScale: number;
+      endScale: number;
+      opacity: number;
+    }> = [
+      {
+        color: 0xd946ef,
+        maxAge: 0.62,
+        startScale: 0.6,
+        endScale: safeRadius * 2.5,
+        opacity: 0.76,
+      },
+      {
+        color: 0x38f5ff,
+        maxAge: 0.42,
+        startScale: 0.5,
+        endScale: safeRadius * 1.9,
+        opacity: 0.9,
+      },
+    ];
+    for (const cfg of supernovaDomes) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: cfg.color,
+        transparent: true,
+        opacity: cfg.opacity,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const dome = new THREE.Mesh(this.sharedGeos.flashSphere, mat);
+      dome.position.set(px, py + 0.4, pz);
+      this.particleGroup.add(dome);
+      this.particles.push({
+        mesh: dome,
+        material: mat,
+        velocity: new THREE.Vector3(0, 0.35, 0),
+        spin: new THREE.Vector3(0, 0, 0),
+        gravity: 0,
+        age: 0,
+        maxAge: cfg.maxAge,
+        startScale: cfg.startScale,
+        endScale: cfg.endScale,
+        baseScaleVec: new THREE.Vector3(1, 1, 1),
+        baseOpacity: cfg.opacity,
+        kind: "shockwave",
+      });
+    }
+
+    // Dual expanding cosmic magenta & cyan shockwave rings
+    const blastRings: ReadonlyArray<readonly [number, number, number]> = [
+      [0xe879f9, 0.6, safeRadius * 3.3],
+      [0x38bdf8, 0.5, safeRadius * 2.7],
+    ];
+    for (const [colorHex, maxAge, endScale] of blastRings) {
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const ring = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
+      ring.position.set(px, py + 0.25, pz);
+      ring.rotation.x = Math.PI * 0.5;
+      this.particleGroup.add(ring);
+      this.particles.push({
+        mesh: ring,
+        material: ringMat,
+        velocity: new THREE.Vector3(0, 0.3, 0),
+        spin: new THREE.Vector3(0, 0, 0),
+        gravity: 0,
+        age: 0,
+        maxAge,
+        startScale: 0.4,
+        endScale,
+        baseScaleVec: new THREE.Vector3(1, 1, 1),
+        baseOpacity: 0.95,
+        kind: "shockwave",
+      });
+    }
+
+    this.emitSpriteFromPool(this.glowSpritePool, {
+      x: px,
+      y: py + 0.5,
+      z: pz,
+      vx: 0,
+      vy: 0.8,
+      vz: 0,
+      gravity: 0,
+      maxAge: 0.44,
+      startScale: safeRadius * 1.5,
+      endScale: safeRadius * 4.4,
+      colorHex: 0x7ef9ff,
+      baseOpacity: 0.94,
+      rotationSpeed: 0,
+    });
+
+    // Radial cosmic sparks & rock shards blasted outward from the supernova
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2 + this.nextRand() * 0.3;
+      const elev = 0.15 + this.nextRand() * 0.95;
+      const spd = 6.2 + this.nextRand() * 8.5;
+      this.emitInstanceFromPool(this.sparkPool, {
+        x: px,
+        y: py + 0.45,
+        z: pz,
+        vx: Math.cos(a) * Math.cos(elev) * spd,
+        vy: Math.sin(elev) * spd + 2.4,
+        vz: Math.sin(a) * Math.cos(elev) * spd,
+        spinX: 12,
+        spinY: 14,
+        spinZ: 10,
+        gravity: 8.5,
+        maxAge: 0.58 + this.nextRand() * 0.42,
+        startScale: 1.55,
+        endScale: 0.12,
+        sx: 1,
+        sy: 1.4,
+        sz: 1,
+        colorHex: i % 3 === 0 ? 0xf8fafc : i % 2 === 0 ? 0x38bdf8 : 0xe879f9,
+      });
+    }
+    for (let i = 0; i < 14; i++) {
+      const pool = i % 2 === 0 ? this.dodecaShardPool : this.tetraShardPool;
+      const theta = (i / 14) * Math.PI * 2 + this.nextRand() * 0.4;
+      const elev = 0.35 + this.nextRand() * 0.9;
+      const speed = 5.4 + this.nextRand() * 6.8;
+      this.emitInstanceFromPool(pool, {
+        x: px,
+        y: py + 0.3,
+        z: pz,
+        vx: Math.cos(theta) * Math.cos(elev) * speed,
+        vy: Math.sin(elev) * speed + 3.2,
+        vz: Math.sin(theta) * Math.cos(elev) * speed,
+        spinX: (this.nextRand() - 0.5) * 16,
+        spinY: (this.nextRand() - 0.5) * 16,
+        spinZ: (this.nextRand() - 0.5) * 16,
+        gravity: 17.5,
+        maxAge: 0.8 + this.nextRand() * 0.45,
+        startScale: 1.0,
+        endScale: 0.15,
+        sx: 0.65 + this.nextRand() * 0.7,
+        sy: 0.55 + this.nextRand() * 0.65,
+        sz: 0.6 + this.nextRand() * 0.7,
+        colorHex:
+          i % 3 === 0
+            ? 0xa855f7
+            : (ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0x7a7673),
+      });
+    }
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2 + this.nextRand() * 0.4;
+      this.emitSpriteFromPool(this.smokeSpritePool, {
+        x: px + Math.cos(a) * 0.6,
+        y: py + 0.4,
+        z: pz + Math.sin(a) * 0.6,
+        vx: Math.cos(a) * 1.8,
+        vy: 1.8 + this.nextRand() * 1.8,
+        vz: Math.sin(a) * 1.8,
+        gravity: -0.45,
+        maxAge: 0.88 + this.nextRand() * 0.38,
+        startScale: 1.1,
+        endScale: 3.4,
+        colorHex: i % 2 === 0 ? 0xd8b4fe : 0xa5f3fc,
+        baseOpacity: 0.5,
+        rotationSpeed: (this.nextRand() - 0.5) * 1.4,
+      });
+    }
+  }
+
+  /**
+   * Round 5 Overdrive VFX — Acorn Nuke:
+   * Blinding golden-white flash sphere, towering rising mushroom cloud (luminous amber stem
+   * sprites + huge billowing crimson/amber/charcoal cap sprites rising high over the blast),
+   * dual expanding shockwave rings, and a massive shower of rock shards!
+   */
+  public spawnAcornNuke(pos: Vec3, radius: number): void {
+    const px = Number.isFinite(pos.x) ? pos.x : 0;
+    const py = Number.isFinite(pos.y) ? pos.y : 0;
+    const pz = Number.isFinite(pos.z) ? pos.z : 0;
+    const safeRadius = Number.isFinite(radius) ? Math.max(1.6, radius) : 5.5;
+
+    // 1. Blinding golden-white flash sphere + blazing amber fireball dome
+    const flashConfigs: ReadonlyArray<{
+      color: number;
+      maxAge: number;
+      startScale: number;
+      endScale: number;
+      vy: number;
+      opacity: number;
+    }> = [
+      {
+        color: 0xfffbeb,
+        maxAge: 0.55,
+        startScale: safeRadius * 0.9,
+        endScale: safeRadius * 2.8,
+        vy: 1.2,
+        opacity: 0.96,
+      },
+      {
+        color: 0xf59e0b,
+        maxAge: 0.95,
+        startScale: safeRadius * 0.75,
+        endScale: safeRadius * 2.4,
+        vy: 2.6,
+        opacity: 0.78,
+      },
+    ];
+    for (const cfg of flashConfigs) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: cfg.color,
+        transparent: true,
+        opacity: cfg.opacity,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const sphere = new THREE.Mesh(this.sharedGeos.flashSphere, mat);
+      sphere.position.set(px, py + 0.5, pz);
+      this.particleGroup.add(sphere);
+      this.particles.push({
+        mesh: sphere,
+        material: mat,
+        velocity: new THREE.Vector3(0, cfg.vy, 0),
+        spin: new THREE.Vector3(0, 0, 0),
+        gravity: 0,
+        age: 0,
+        maxAge: cfg.maxAge,
+        startScale: cfg.startScale,
+        endScale: cfg.endScale,
+        baseScaleVec: new THREE.Vector3(1, 1.05, 1),
+        baseOpacity: cfg.opacity,
+        kind: "shockwave",
+      });
+    }
+
+    // 2. Dual colossal expanding shockwave rings (ground Mach ring + elevated crimson fire ring)
+    const nukeRings: ReadonlyArray<{
+      color: number;
+      yOffset: number;
+      vy: number;
+      maxAge: number;
+      endScale: number;
+    }> = [
+      {
+        color: 0xfef08a,
+        yOffset: 0.22,
+        vy: 0.2,
+        maxAge: 0.92,
+        endScale: safeRadius * 3.9,
+      },
+      {
+        color: 0xff4500,
+        yOffset: 1.4,
+        vy: 2.2,
+        maxAge: 1.05,
+        endScale: safeRadius * 3.1,
+      },
+    ];
+    for (const cfg of nukeRings) {
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: cfg.color,
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const ring = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
+      ring.position.set(px, py + cfg.yOffset, pz);
+      ring.rotation.x = Math.PI * 0.5;
+      this.particleGroup.add(ring);
+      this.particles.push({
+        mesh: ring,
+        material: ringMat,
+        velocity: new THREE.Vector3(0, cfg.vy, 0),
+        spin: new THREE.Vector3(0, 0, 0),
+        gravity: 0,
+        age: 0,
+        maxAge: cfg.maxAge,
+        startScale: 0.65,
+        endScale: cfg.endScale,
+        baseScaleVec: new THREE.Vector3(1, 1, 1),
+        baseOpacity: 0.96,
+        kind: "shockwave",
+      });
+    }
+
+    // 3. Intense core flash glow billboard
+    this.emitSpriteFromPool(this.glowSpritePool, {
+      x: px,
+      y: py + 0.8,
+      z: pz,
+      vx: 0,
+      vy: 1.4,
+      vz: 0,
+      gravity: 0,
+      maxAge: 0.58,
+      startScale: safeRadius * 2.2,
+      endScale: safeRadius * 5.6,
+      colorHex: 0xfff7cc,
+      baseOpacity: 0.98,
+      rotationSpeed: 0,
+    });
+
+    // 4. Towering Mushroom Cloud STEM (luminous amber/orange rising column sprites)
+    for (let i = 0; i < 8; i++) {
+      const frac = i / 7;
+      const jitterX = (this.nextRand() - 0.5) * 0.8;
+      const jitterZ = (this.nextRand() - 0.5) * 0.8;
+      this.emitSpriteFromPool(this.glowSpritePool, {
+        x: px + jitterX,
+        y: py + 0.5 + frac * 4.8,
+        z: pz + jitterZ,
+        vx: jitterX * 0.35,
+        vy: 4.2 + frac * 2.8,
+        vz: jitterZ * 0.35,
+        gravity: -0.5,
+        maxAge: 1.55 + this.nextRand() * 0.55,
+        startScale: 1.7 + frac * 0.6,
+        endScale: 3.4 + frac * 1.1,
+        colorHex: i % 2 === 0 ? 0xff9f1c : 0xff5a1f,
+        baseOpacity: 0.84,
+        rotationSpeed: (this.nextRand() - 0.5) * 0.8,
+      });
+      this.emitSpriteFromPool(this.smokeSpritePool, {
+        x: px + jitterX * 1.1,
+        y: py + 0.4 + frac * 4.4,
+        z: pz + jitterZ * 1.1,
+        vx: jitterX * 0.45,
+        vy: 3.6 + frac * 2.4,
+        vz: jitterZ * 0.45,
+        gravity: -0.45,
+        maxAge: 1.85 + this.nextRand() * 0.6,
+        startScale: 1.9 + frac * 0.5,
+        endScale: 3.9 + frac * 1.2,
+        colorHex: i % 2 === 0 ? 0x92400e : 0x451a03,
+        baseOpacity: 0.66,
+        rotationSpeed: (this.nextRand() - 0.5) * 1.0,
+      });
+    }
+
+    // 5. Huge billowing Mushroom Cloud CAP (crimson, amber, and charcoal crown rising high)
+    for (let i = 0; i < 14; i++) {
+      const angle = (i / 14) * Math.PI * 2 + this.nextRand() * 0.3;
+      const isCrownTop = i >= 10;
+      const capDist = isCrownTop
+        ? (0.4 + this.nextRand() * 1.2)
+        : (1.6 + this.nextRand() * 2.2);
+      const capBaseY = py + (isCrownTop ? 6.8 : 5.2) + this.nextRand() * 1.4;
+      const capColor =
+        i % 3 === 0 ? 0xdc2626 : i % 3 === 1 ? 0xf59e0b : 0x27272a;
+
+      this.emitSpriteFromPool(this.smokeSpritePool, {
+        x: px + Math.cos(angle) * capDist,
+        y: capBaseY,
+        z: pz + Math.sin(angle) * capDist,
+        vx: Math.cos(angle) * (isCrownTop ? 0.8 : 2.1 + this.nextRand() * 1.2),
+        vy: (isCrownTop ? 5.2 : 4.1) + this.nextRand() * 1.6,
+        vz: Math.sin(angle) * (isCrownTop ? 0.8 : 2.1 + this.nextRand() * 1.2),
+        gravity: -0.4,
+        maxAge: 2.1 + this.nextRand() * 0.75,
+        startScale: 2.4 + this.nextRand() * 1.0,
+        endScale: 6.2 + this.nextRand() * 2.2,
+        colorHex: capColor,
+        baseOpacity: 0.76,
+        rotationSpeed: (this.nextRand() - 0.5) * 0.9,
+      });
+
+      if (i % 2 === 0) {
+        this.emitSpriteFromPool(this.glowSpritePool, {
+          x: px + Math.cos(angle) * capDist * 0.85,
+          y: capBaseY + 0.3,
+          z: pz + Math.sin(angle) * capDist * 0.85,
+          vx: Math.cos(angle) * 1.6,
+          vy: 4.5 + this.nextRand() * 1.5,
+          vz: Math.sin(angle) * 1.6,
+          gravity: -0.4,
+          maxAge: 1.55 + this.nextRand() * 0.5,
+          startScale: 2.2,
+          endScale: 5.2,
+          colorHex: i % 4 === 0 ? 0xfde047 : 0xff5a1f,
+          baseOpacity: 0.72,
+          rotationSpeed: (this.nextRand() - 0.5) * 0.7,
+        });
+      }
+    }
+
+    // 6. Massive shower of jagged rock shards & blazing nuclear embers
+    for (let i = 0; i < 28; i++) {
+      const pool = i % 2 === 0 ? this.dodecaShardPool : this.tetraShardPool;
+      const theta = (i / 28) * Math.PI * 2 + this.nextRand() * 0.28;
+      const elev = 0.38 + this.nextRand() * 0.9;
+      const speed = 7.2 + this.nextRand() * 9.5;
+      this.emitInstanceFromPool(pool, {
+        x: px + Math.cos(theta) * 0.55,
+        y: py + 0.35 + this.nextRand() * 0.4,
+        z: pz + Math.sin(theta) * 0.55,
+        vx: Math.cos(theta) * Math.cos(elev) * speed,
+        vy: Math.sin(elev) * speed + 5.2,
+        vz: Math.sin(theta) * Math.cos(elev) * speed,
+        spinX: (this.nextRand() - 0.5) * 18,
+        spinY: (this.nextRand() - 0.5) * 18,
+        spinZ: (this.nextRand() - 0.5) * 18,
+        gravity: 18.0,
+        maxAge: 1.05 + this.nextRand() * 0.65,
+        startScale: 1.25,
+        endScale: 0.18,
+        sx: 0.75 + this.nextRand() * 0.9,
+        sy: 0.65 + this.nextRand() * 0.85,
+        sz: 0.7 + this.nextRand() * 0.85,
+        colorHex:
+          ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0x9a5938,
+      });
+    }
+
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2 + this.nextRand() * 0.3;
+      const spd = 6.2 + this.nextRand() * 9.8;
+      this.emitInstanceFromPool(this.sparkPool, {
+        x: px,
+        y: py + 0.45,
+        z: pz,
+        vx: Math.cos(a) * spd,
+        vy: 6.5 + this.nextRand() * 8.5,
+        vz: Math.sin(a) * spd,
+        spinX: 11,
+        spinY: 13,
+        spinZ: 9,
+        gravity: 11.0,
+        maxAge: 0.85 + this.nextRand() * 0.65,
+        startScale: 1.8,
+        endScale: 0.14,
+        sx: 1,
+        sy: 1.4,
+        sz: 1,
+        colorHex: i % 3 === 0 ? 0xfef08a : i % 2 === 0 ? 0xff6b1a : 0xef4444,
       });
     }
   }
@@ -2410,21 +3675,64 @@ export class VfxSystem {
     this.scatterCanisterGroup.visible = false;
     this.gpsLockBeam.visible = false;
 
-    if (gadgetId === "gale_mortar") {
+    if (
+      gadgetId === "gale_mortar" ||
+      gadgetId === "napalm_bomb" ||
+      gadgetId === "acorn_nuke"
+    ) {
+      const bombScale =
+        gadgetId === "acorn_nuke" ? 1.52 : gadgetId === "napalm_bomb" ? 1.24 : 1.0;
       this.bombGroup.visible = true;
       this.bombGroup.position.set(px, py, pz);
+      this.bombGroup.scale.set(bombScale, bombScale, bombScale);
       if (safeDt > 0) {
-        this.bombGroup.rotation.x += safeDt * 6.5;
-        this.bombGroup.rotation.z += safeDt * 4.2;
+        const spinMult = gadgetId === "acorn_nuke" ? 0.72 : 1.0;
+        this.bombGroup.rotation.x += safeDt * 6.5 * spinMult;
+        this.bombGroup.rotation.z += safeDt * 4.2 * spinMult;
         this.flamePhase += safeDt * 24.0;
         this.bombRotatedThisTick = true;
       }
-      const flicker = 0.56 + Math.sin(this.flamePhase) * 0.14;
+      const flameMult =
+        gadgetId === "acorn_nuke" ? 1.55 : gadgetId === "napalm_bomb" ? 1.32 : 1.0;
+      const flicker = (0.56 + Math.sin(this.flamePhase) * 0.14) * flameMult;
       this.bombFlameSprite.scale.set(flicker, flicker * 1.12, 1);
       this.bombFlameCoreSprite.scale.set(flicker * 0.52, flicker * 0.58, 1);
 
       if (movedEnough) {
         this.spawnBombTrail(px, py, pz);
+        if (gadgetId === "napalm_bomb") {
+          this.emitSpriteFromPool(this.glowSpritePool, {
+            x: px,
+            y: py,
+            z: pz,
+            vx: 0,
+            vy: 0.45,
+            vz: 0,
+            gravity: 0,
+            maxAge: 0.24,
+            startScale: 1.05,
+            endScale: 0.25,
+            colorHex: 0xff4500,
+            baseOpacity: 0.78,
+            rotationSpeed: 0,
+          });
+        } else if (gadgetId === "acorn_nuke") {
+          this.emitSpriteFromPool(this.glowSpritePool, {
+            x: px,
+            y: py,
+            z: pz,
+            vx: 0,
+            vy: 0.5,
+            vz: 0,
+            gravity: 0,
+            maxAge: 0.3,
+            startScale: 1.45,
+            endScale: 0.35,
+            colorHex: 0xfacc15,
+            baseOpacity: 0.88,
+            rotationSpeed: 0,
+          });
+        }
         this.lastProjectilePos = new THREE.Vector3(px, py, pz);
       }
       return;
@@ -2520,17 +3828,80 @@ export class VfxSystem {
       return;
     }
 
-    const color = gadgetColor ?? 0xffb347;
+    const isOverdriveComet =
+      gadgetId === "thunder_barrage" ||
+      gadgetId === "meteor_swarm" ||
+      gadgetId === "singularity_rift";
+    const cometScale =
+      gadgetId === "meteor_swarm"
+        ? 1.5
+        : gadgetId === "singularity_rift"
+          ? 1.42
+          : gadgetId === "thunder_barrage"
+            ? 1.32
+            : 1.0;
+    const color =
+      gadgetId === "thunder_barrage"
+        ? 0x38bdf8
+        : gadgetId === "meteor_swarm"
+          ? 0xff5a1f
+          : gadgetId === "singularity_rift"
+            ? 0xc084fc
+            : (gadgetColor ?? 0xffb347);
+    const ringColor =
+      gadgetId === "thunder_barrage"
+        ? 0xfef08a
+        : gadgetId === "meteor_swarm"
+          ? 0xfacc15
+          : gadgetId === "singularity_rift"
+            ? 0x38f5ff
+            : color;
+
     this.projectileCoreMat.color.setHex(color);
     this.projectileCoreMat.emissive.setHex(color);
-    this.projectileRingMat.color.setHex(color);
+    this.projectileRingMat.color.setHex(ringColor);
     this.projectileHalo.material.color.setHex(color);
 
     this.projectileGroup.visible = true;
     this.projectileGroup.position.set(px, py, pz);
+    this.projectileGroup.scale.set(cometScale, cometScale, cometScale);
 
     if (movedEnough) {
       this.spawnProjectileSpark({ x: px, y: py, z: pz }, color);
+      if (isOverdriveComet) {
+        this.emitSpriteFromPool(this.glowSpritePool, {
+          x: px,
+          y: py,
+          z: pz,
+          vx: (this.nextRand() - 0.5) * 0.6,
+          vy: 0.35,
+          vz: (this.nextRand() - 0.5) * 0.6,
+          gravity: 0,
+          maxAge: 0.28,
+          startScale: 1.25 * cometScale * 0.8,
+          endScale: 0.25,
+          colorHex: ringColor,
+          baseOpacity: 0.85,
+          rotationSpeed: 0,
+        });
+        if (gadgetId === "meteor_swarm") {
+          this.emitSpriteFromPool(this.smokeSpritePool, {
+            x: px,
+            y: py,
+            z: pz,
+            vx: (this.nextRand() - 0.5) * 0.6,
+            vy: 0.5,
+            vz: (this.nextRand() - 0.5) * 0.6,
+            gravity: -0.2,
+            maxAge: 0.52,
+            startScale: 0.55,
+            endScale: 1.55,
+            colorHex: 0x4b5563,
+            baseOpacity: 0.48,
+            rotationSpeed: (this.nextRand() - 0.5) * 1.2,
+          });
+        }
+      }
       this.lastProjectilePos = new THREE.Vector3(px, py, pz);
     }
   }
@@ -2983,10 +4354,12 @@ export class VfxSystem {
     this.sharedGeos.shardDodeca.dispose();
     this.sharedGeos.shardTetra.dispose();
     this.sharedGeos.droplet.dispose();
+    this.sharedGeos.flashSphere.dispose();
     this.sharedGeos.shockRing.dispose();
     this.sharedGeos.spark.dispose();
     this.sharedGeos.ribbon.dispose();
     this.sharedGeos.grappleBeam.dispose();
+    this.sharedGeos.energyBeam.dispose();
     this.sharedGeos.hookCollar.dispose();
     this.sharedGeos.hookShankRing.dispose();
     this.sharedGeos.hookProngCurve.dispose();

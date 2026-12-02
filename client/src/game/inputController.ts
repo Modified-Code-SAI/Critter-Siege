@@ -13,7 +13,7 @@ export interface InputCallbacks {
   onFirstPersonChange: (active: boolean) => void;
 }
 
-/** Per-frame polled movement, aim, backflip, and power-charge snapshot. */
+/** Per-frame polled movement, aim, backflip, and manual distance-dial snapshot. */
 export interface MovementInput {
   forward: number;
   right: number;
@@ -22,6 +22,8 @@ export interface MovementInput {
   glideHeld: boolean;
   yaw: number;
   pitch: number;
+  aimPower: number;
+  distanceAdjustDir: -1 | 0 | 1;
   charging: boolean;
   chargePower: number;
 }
@@ -84,12 +86,13 @@ export type DroneOrbitHandler = (
   deltaZoom: number,
 ) => void;
 
+export const MIN_AIM_POWER = 0.15;
+export const MAX_AIM_POWER = 1.0;
+export const DEFAULT_AIM_POWER = 0.58;
+export const POWER_ADJUST_RATE = 0.55;
+
 const MIN_PITCH = -0.85;
 const MAX_PITCH = 1.15;
-const MIN_CHARGE_POWER = 0.15;
-const MAX_CHARGE_POWER = 1.0;
-const CHARGE_RAMP_SEC = 1.4;
-const CHARGE_RATE = (MAX_CHARGE_POWER - MIN_CHARGE_POWER) / CHARGE_RAMP_SEC;
 
 const AIM_SENSITIVITY = 0.0044;
 const KEY_TURN_SPEED_RAD = 2.15;
@@ -105,6 +108,7 @@ const DIGIT_TO_INDEX: Readonly<Record<string, number>> = {
   Digit4: 3,
   Digit5: 4,
   Digit6: 5,
+  Digit7: 6,
 };
 
 function clamp(value: number, min: number, max: number): number {
@@ -139,16 +143,17 @@ function isUtilityGadget(gadgetId: GadgetId): boolean {
   );
 }
 
-/** Returns true for gadgets that trigger immediately on press without charging (utilities + Gale Scatter). */
+/** Returns true for gadgets that trigger immediately without distance dialing (utilities + Gale Scatter). */
 export function isInstantFireGadget(gadgetId: GadgetId): boolean {
   return isUtilityGadget(gadgetId) || gadgetId === "quake_club";
 }
 
 /**
- * Grandma-friendly classic 3D artillery keyboard + mouse controller for Critter Siege.
- * Supports Pointer Lock free mouse-look with zero-misfire unlocked click/drag fallback,
- * smooth Q/E keyboard turning, double-tap Space backflip detection, accessible UI fire
- * charge methods, and strict listener cleanup in dispose().
+ * Tactile 3D artillery keyboard + mouse controller for Critter Siege.
+ * Supports manual distance dialing (Hold RMB increase / Hold LMB decrease) both locked and
+ * unlocked, unified immediate firing (Shift, Enter, Middle-Click, or HUD FIRE button),
+ * Pointer Lock free mouse-look with zero click-swallowing, Q/E turning, double-tap Space
+ * backflip detection, hotbar slots 1..7, and strict listener cleanup in dispose().
  */
 export class InputController {
   private readonly canvas: InputCanvasTarget;
@@ -174,12 +179,9 @@ export class InputController {
   private backflipQueued = false;
   private spaceTapCooldownSec = 0;
 
-  private charging = false;
-  private chargePower = 0;
-  private chargeSource: "mouse" | "key" | "ui" | null = null;
+  private aimPower = DEFAULT_AIM_POWER;
 
   private firstPersonToggled = false;
-  private rmbEnteredFirstPerson = false;
   private rmbHeld = false;
   private lmbHeld = false;
   private mmbHeld = false;
@@ -284,49 +286,43 @@ export class InputController {
     }
   }
 
-  /** Begin charging a shot from an accessible on-screen HOLD TO FIRE button. */
+  /** Return the current persisted manual aim distance power in [MIN_AIM_POWER, MAX_AIM_POWER]. */
+  public getAimPower(): number {
+    return this.aimPower;
+  }
+
+  /** Set the manual aim distance power, clamped to [MIN_AIM_POWER, MAX_AIM_POWER]. */
+  public setAimPower(power: number): void {
+    if (Number.isFinite(power)) {
+      this.aimPower = clamp(power, MIN_AIM_POWER, MAX_AIM_POWER);
+    }
+  }
+
+  /** Fire the currently selected gadget immediately from an on-screen HUD FIRE button. */
+  public triggerUiFire(): void {
+    this.fireCurrentGadget();
+  }
+
+  /** Legacy UI fire entry point: fires immediately via unified triggerUiFire(). */
   public startUiFireCharge(): void {
-    if (this.disposed || !this.canFire || this.isDroneMode) {
-      return;
-    }
-    if (isInstantFireGadget(this.selectedGadget)) {
-      if (isUtilityGadget(this.selectedGadget)) {
-        this.callbacks.onUtility();
-      } else {
-        this.callbacks.onFire(MAX_CHARGE_POWER);
-      }
-      return;
-    }
-    this.charging = true;
-    this.chargePower = MIN_CHARGE_POWER;
-    this.chargeSource = "ui";
+    this.triggerUiFire();
   }
 
-  /** Release an on-screen HOLD TO FIRE charge and launch the shot at current power. */
+  /** Legacy UI fire release hook: clean no-op under manual distance aiming. */
   public releaseUiFireCharge(): void {
-    if (this.disposed || !this.charging || this.chargeSource !== "ui") {
-      return;
-    }
-    const power = clamp(this.chargePower, MIN_CHARGE_POWER, MAX_CHARGE_POWER);
-    this.cancelCharge();
-    if (this.canFire && !this.isDroneMode) {
-      this.callbacks.onFire(power);
-    }
+    // No-op: firing occurs immediately on triggerUiFire() / Shift / Enter / Middle-Click.
   }
 
-  /** Cancel any active shot charge cleanly with zero misfire. */
+  /** Stop active mouse-button distance dialing cleanly while preserving dialed aimPower. */
   public cancelCharge(): void {
-    this.charging = false;
-    this.chargePower = 0;
-    this.chargeSource = null;
+    this.lmbHeld = false;
+    this.rmbHeld = false;
+    this.unlockedOrbitActive = false;
   }
 
   /** Sync external HUD camera-mode changes so pressing V always toggles cleanly in 1 keypress. */
   public syncFirstPerson(active: boolean): void {
     this.firstPersonToggled = active;
-    if (!active) {
-      this.rmbEnteredFirstPerson = false;
-    }
   }
 
   /** Configure whether the local player can move, fire, or is in drone/spectator mode. */
@@ -343,9 +339,6 @@ export class InputController {
     if (enteringDrone) {
       this.exitPointerLock();
     }
-    if (!this.canFire || this.isDroneMode) {
-      this.cancelCharge();
-    }
     if (!this.canMove || this.isDroneMode) {
       this.jumpQueued = false;
       this.backflipQueued = false;
@@ -358,7 +351,7 @@ export class InputController {
     this.raycastTargets = meshes;
   }
 
-  /** Sync currently selected gadget so utility gadgets fire directly on click. */
+  /** Sync currently selected gadget so utility gadgets and Gale Scatter trigger appropriately. */
   public setSelectedGadget(gadgetId: GadgetId): void {
     this.selectedGadget = gadgetId;
   }
@@ -378,9 +371,11 @@ export class InputController {
     this.droneOrbitHandler = handler;
   }
 
-  /** Advance power charge ramping, Q/E turning, double-tap Space timer, and return movement/aim snapshot. */
+  /** Advance manual distance dial, Q/E turning, double-tap Space timer, and return movement/aim snapshot. */
   public update(dtSec: number): MovementInput {
-    const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.25)) : 0;
+    const safeDt = Number.isFinite(dtSec)
+      ? Math.max(0, Math.min(dtSec, 0.25))
+      : 0;
 
     if (this.spaceTapCooldownSec > 0) {
       this.spaceTapCooldownSec = Math.max(0, this.spaceTapCooldownSec - safeDt);
@@ -397,14 +392,29 @@ export class InputController {
       }
     }
 
-    if (this.charging && this.canFire && !this.isDroneMode) {
-      this.chargePower = Math.min(
-        MAX_CHARGE_POWER,
-        this.chargePower + CHARGE_RATE * safeDt,
-      );
-    } else if (this.charging) {
-      this.cancelCharge();
+    let distanceAdjustDir: -1 | 0 | 1 = 0;
+    if (
+      this.canFire &&
+      !this.isDroneMode &&
+      !isInstantFireGadget(this.selectedGadget)
+    ) {
+      if (this.rmbHeld && !this.lmbHeld) {
+        distanceAdjustDir = 1;
+        this.aimPower = clamp(
+          this.aimPower + POWER_ADJUST_RATE * safeDt,
+          MIN_AIM_POWER,
+          MAX_AIM_POWER,
+        );
+      } else if (this.lmbHeld && !this.rmbHeld) {
+        distanceAdjustDir = -1;
+        this.aimPower = clamp(
+          this.aimPower - POWER_ADJUST_RATE * safeDt,
+          MIN_AIM_POWER,
+          MAX_AIM_POWER,
+        );
+      }
     }
+    const dialing = distanceAdjustDir !== 0;
 
     let forward = 0;
     let right = 0;
@@ -443,8 +453,10 @@ export class InputController {
       glideHeld,
       yaw: this.yaw,
       pitch: this.pitch,
-      charging: this.charging,
-      chargePower: this.chargePower,
+      aimPower: this.aimPower,
+      distanceAdjustDir,
+      charging: dialing,
+      chargePower: this.aimPower,
     };
   }
 
@@ -492,19 +504,37 @@ export class InputController {
 
     this.keysHeld.clear();
     this.raycastTargets = [];
-    this.cancelCharge();
     this.lmbHeld = false;
     this.rmbHeld = false;
     this.mmbHeld = false;
-    this.rmbEnteredFirstPerson = false;
     this.unlockedOrbitActive = false;
     this.jumpQueued = false;
     this.backflipQueued = false;
     this.spaceTapCooldownSec = 0;
   }
 
-  private isFirstPersonActive(): boolean {
-    return this.firstPersonToggled || this.rmbEnteredFirstPerson;
+  private fireCurrentGadget(): void {
+    if (this.disposed || !this.canFire || this.isDroneMode) {
+      return;
+    }
+    if (isUtilityGadget(this.selectedGadget)) {
+      this.callbacks.onUtility();
+    } else if (this.selectedGadget === "quake_club") {
+      this.callbacks.onFire(MAX_AIM_POWER);
+    } else {
+      this.callbacks.onFire(
+        clamp(this.aimPower, MIN_AIM_POWER, MAX_AIM_POWER),
+      );
+    }
+  }
+
+  private isDialingDistance(): boolean {
+    return (
+      this.canFire &&
+      !this.isDroneMode &&
+      !isInstantFireGadget(this.selectedGadget) &&
+      (this.lmbHeld || this.rmbHeld)
+    );
   }
 
   private hasDirectionalMoveHeld(): boolean {
@@ -541,18 +571,8 @@ export class InputController {
     if (this.disposed) {
       return;
     }
-    if (!this.isPointerLocked()) {
-      if (this.charging && this.chargeSource === "mouse") {
-        this.cancelCharge();
-      }
-      if (this.rmbEnteredFirstPerson) {
-        this.rmbEnteredFirstPerson = false;
-        this.rmbHeld = false;
-        if (!this.isFirstPersonActive()) {
-          this.callbacks.onFirstPersonChange(false);
-        }
-      }
-    }
+    // Dropping Pointer Lock NEVER resets aimPower and NEVER cancels dialed distance.
+    this.unlockedOrbitActive = false;
   }
 
   private handleContextMenu(event: Event): void {
@@ -570,33 +590,35 @@ export class InputController {
 
     this.pointerLastX = cx;
     this.pointerLastY = cy;
+    this.pointerDownX = cx;
+    this.pointerDownY = cy;
+    this.pointerDragDist = 0;
+    this.unlockedOrbitActive = false;
+
+    if (button === 1 && !this.isDroneMode && typeof mouse.preventDefault === "function") {
+      mouse.preventDefault();
+    }
+
+    // Non-blocking Pointer Lock request on canvas click — never swallows LMB/RMB dialing or MMB fire!
+    if (
+      (button === 0 || button === 1 || button === 2) &&
+      !this.isPointerLocked() &&
+      (this.canMove || this.canFire) &&
+      !this.isDroneMode
+    ) {
+      this.requestPointerLockSafe();
+    }
 
     if (button === 2) {
-      if (this.charging) {
-        this.cancelCharge();
-      }
       this.rmbHeld = true;
-      this.pointerDownX = cx;
-      this.pointerDownY = cy;
-      this.pointerDragDist = 0;
-      this.unlockedOrbitActive = false;
-
-      if (this.isPointerLocked() && !this.isDroneMode) {
-        const wasActive = this.isFirstPersonActive();
-        this.rmbEnteredFirstPerson = true;
-        if (!wasActive) {
-          this.callbacks.onFirstPersonChange(true);
-        }
-      }
       return;
     }
 
     if (button === 1) {
       this.mmbHeld = true;
-      this.pointerDownX = cx;
-      this.pointerDownY = cy;
-      this.pointerDragDist = 0;
-      this.unlockedOrbitActive = false;
+      if (!this.isDroneMode) {
+        this.fireCurrentGadget();
+      }
       return;
     }
 
@@ -605,36 +627,6 @@ export class InputController {
     }
 
     this.lmbHeld = true;
-    this.pointerDownX = cx;
-    this.pointerDownY = cy;
-    this.pointerDragDist = 0;
-    this.unlockedOrbitActive = false;
-
-    if (this.isDroneMode) {
-      return;
-    }
-
-    // Zero-misfire rule: unlocked click enters Pointer Lock (or orbits on drag) WITHOUT firing!
-    if (!this.isPointerLocked()) {
-      if (this.canMove || this.canFire) {
-        this.requestPointerLockSafe();
-      }
-      return;
-    }
-
-    if (this.canFire) {
-      if (isInstantFireGadget(this.selectedGadget)) {
-        if (isUtilityGadget(this.selectedGadget)) {
-          this.callbacks.onUtility();
-        } else {
-          this.callbacks.onFire(MAX_CHARGE_POWER);
-        }
-        return;
-      }
-      this.charging = true;
-      this.chargePower = MIN_CHARGE_POWER;
-      this.chargeSource = "mouse";
-    }
   }
 
   private handlePointerMove(event: Event): void {
@@ -646,7 +638,10 @@ export class InputController {
     const dragging = this.lmbHeld || this.rmbHeld || this.mmbHeld;
 
     if (!locked && !dragging) {
-      if (typeof mouse.clientX === "number" && typeof mouse.clientY === "number") {
+      if (
+        typeof mouse.clientX === "number" &&
+        typeof mouse.clientY === "number"
+      ) {
         this.pointerLastX = mouse.clientX;
         this.pointerLastY = mouse.clientY;
       }
@@ -690,8 +685,14 @@ export class InputController {
     }
 
     if (!locked) {
-      const cx = typeof mouse.clientX === "number" ? mouse.clientX : this.pointerDownX;
-      const cy = typeof mouse.clientY === "number" ? mouse.clientY : this.pointerDownY;
+      // Do not violently spin camera when dialing distance with LMB/RMB while unlocked
+      if (this.isDialingDistance()) {
+        return;
+      }
+      const cx =
+        typeof mouse.clientX === "number" ? mouse.clientX : this.pointerDownX;
+      const cy =
+        typeof mouse.clientY === "number" ? mouse.clientY : this.pointerDownY;
       const totalDrag = Math.max(
         this.pointerDragDist,
         Math.hypot(cx - this.pointerDownX, cy - this.pointerDownY),
@@ -717,19 +718,17 @@ export class InputController {
 
     if (button === 2 && this.rmbHeld) {
       this.rmbHeld = false;
-      this.unlockedOrbitActive = false;
-      if (this.rmbEnteredFirstPerson) {
-        this.rmbEnteredFirstPerson = false;
-        if (!this.isFirstPersonActive()) {
-          this.callbacks.onFirstPersonChange(false);
-        }
+      if (!this.lmbHeld && !this.mmbHeld) {
+        this.unlockedOrbitActive = false;
       }
       return;
     }
 
     if (button === 1) {
       this.mmbHeld = false;
-      this.unlockedOrbitActive = false;
+      if (!this.lmbHeld && !this.rmbHeld) {
+        this.unlockedOrbitActive = false;
+      }
       return;
     }
 
@@ -738,7 +737,9 @@ export class InputController {
     }
 
     this.lmbHeld = false;
-    this.unlockedOrbitActive = false;
+    if (!this.rmbHeld && !this.mmbHeld) {
+      this.unlockedOrbitActive = false;
+    }
 
     if (this.isDroneMode) {
       const cx =
@@ -751,15 +752,6 @@ export class InputController {
       );
       if (totalMove < DRAG_THRESHOLD_PX) {
         this.tryDronePingRaycast(cx, cy);
-      }
-      return;
-    }
-
-    if (this.charging && this.chargeSource === "mouse") {
-      const power = clamp(this.chargePower, MIN_CHARGE_POWER, MAX_CHARGE_POWER);
-      this.cancelCharge();
-      if (this.canFire) {
-        this.callbacks.onFire(power);
       }
     }
   }
@@ -810,6 +802,14 @@ export class InputController {
       key.preventDefault();
     }
 
+    if (
+      code === "Enter" &&
+      this.canFire &&
+      typeof key.preventDefault === "function"
+    ) {
+      key.preventDefault();
+    }
+
     this.keysHeld.add(code);
 
     if (key.repeat) {
@@ -830,30 +830,14 @@ export class InputController {
       return;
     }
 
-    if (code === "Enter") {
-      if (this.canFire && !this.isDroneMode) {
-        if (isInstantFireGadget(this.selectedGadget)) {
-          if (isUtilityGadget(this.selectedGadget)) {
-            this.callbacks.onUtility();
-          } else {
-            this.callbacks.onFire(MAX_CHARGE_POWER);
-          }
-        } else {
-          this.charging = true;
-          this.chargePower = MIN_CHARGE_POWER;
-          this.chargeSource = "key";
-        }
-      }
+    if (code === "ShiftLeft" || code === "ShiftRight" || code === "Enter") {
+      this.fireCurrentGadget();
       return;
     }
 
     if (code === "KeyV") {
-      const wasActive = this.isFirstPersonActive();
       this.firstPersonToggled = !this.firstPersonToggled;
-      const nowActive = this.isFirstPersonActive();
-      if (wasActive !== nowActive) {
-        this.callbacks.onFirstPersonChange(nowActive);
-      }
+      this.callbacks.onFirstPersonChange(this.firstPersonToggled);
       return;
     }
 
@@ -895,29 +879,14 @@ export class InputController {
     }
 
     this.keysHeld.delete(code);
-
-    if (code === "Enter" && this.charging && this.chargeSource === "key") {
-      const power = clamp(this.chargePower, MIN_CHARGE_POWER, MAX_CHARGE_POWER);
-      this.cancelCharge();
-      if (this.canFire && !this.isDroneMode) {
-        this.callbacks.onFire(power);
-      }
-    }
   }
 
   private handleWindowBlur(): void {
     this.keysHeld.clear();
     this.lmbHeld = false;
+    this.rmbHeld = false;
     this.mmbHeld = false;
     this.unlockedOrbitActive = false;
-    if (this.rmbHeld || this.rmbEnteredFirstPerson) {
-      this.rmbHeld = false;
-      this.rmbEnteredFirstPerson = false;
-      if (!this.isFirstPersonActive()) {
-        this.callbacks.onFirstPersonChange(false);
-      }
-    }
-    this.cancelCharge();
     this.jumpQueued = false;
     this.backflipQueued = false;
     this.spaceTapCooldownSec = 0;

@@ -391,9 +391,13 @@
       }
 
       .cs-sp-chip {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
         font-size: 10px;
         font-weight: 700;
-        padding: 2px 6px;
+        padding: 2px 7px;
         border-radius: 999px;
         background: rgba(255, 255, 255, 0.09);
         color: var(--text-dim);
@@ -401,6 +405,10 @@
       }
 
       .cs-sp-unlock {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
         border: 1px solid rgba(251, 191, 36, 0.55);
         background: rgba(251, 191, 36, 0.2);
         color: #fef3c7;
@@ -525,6 +533,9 @@
 
       .cs-shop-toggle {
         position: relative;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
         border: 1px solid rgba(77, 244, 255, 0.36);
         background: rgba(77, 244, 255, 0.14);
         color: #e0f2fe;
@@ -2102,30 +2113,78 @@
       }
 
       .cs-power-bar-wrap {
-        width: min(440px, calc(100vw - 40px));
-        padding: 10px 14px 11px;
+        width: min(468px, calc(100vw - 40px));
+        padding: 8px 13px 10px;
         border-radius: 16px;
         display: flex;
         flex-direction: column;
-        gap: 7px;
-        background: rgba(9, 19, 36, 0.84);
-        border: 1.5px solid rgba(77, 244, 255, 0.7);
-        box-shadow: 0 0 28px rgba(77, 244, 255, 0.32),
-          0 12px 32px rgba(4, 12, 24, 0.55);
+        gap: 6px;
+        background: rgba(9, 19, 36, 0.78);
+        border: 1.5px solid rgba(77, 244, 255, 0.48);
+        box-shadow: 0 0 22px rgba(77, 244, 255, 0.2),
+          0 10px 28px rgba(4, 12, 24, 0.48);
+        transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+      }
+
+      .cs-power-bar-wrap.cs-power-adjusting {
+        background: rgba(9, 19, 36, 0.9);
+        border-color: rgba(251, 191, 36, 0.85);
+        box-shadow: 0 0 32px rgba(251, 191, 36, 0.34),
+          0 12px 34px rgba(4, 12, 24, 0.6);
       }
 
       .cs-power-bar-head {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 10px;
+        gap: 8px;
+      }
+
+      .cs-power-controls {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        min-width: 0;
+      }
+
+      .cs-power-chip {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 7px;
+        border-radius: 999px;
+        font-size: 10px;
+        font-weight: 900;
+        letter-spacing: 0.04em;
+        background: rgba(255, 255, 255, 0.09);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        color: var(--text-dim);
+        white-space: nowrap;
+        transition: background 0.1s ease, border-color 0.1s ease, color 0.1s ease, box-shadow 0.1s ease, transform 0.1s ease;
+      }
+
+      .cs-power-dec.cs-power-chip-active {
+        background: rgba(56, 245, 255, 0.28);
+        border-color: #38f5ff;
+        color: #ffffff;
+        box-shadow: 0 0 14px rgba(56, 245, 255, 0.6);
+        transform: scale(1.06);
+      }
+
+      .cs-power-inc.cs-power-chip-active {
+        background: rgba(251, 191, 36, 0.3);
+        border-color: #fbbf24;
+        color: #fffbeb;
+        box-shadow: 0 0 14px rgba(251, 191, 36, 0.65);
+        transform: scale(1.06);
       }
 
       .cs-power-bar-label {
-        font-size: 11px;
+        font-size: 10px;
         font-weight: 900;
-        letter-spacing: 0.06em;
+        letter-spacing: 0.05em;
         color: #cffafe;
+        white-space: nowrap;
       }
 
       .cs-power-bar-pct {
@@ -2134,11 +2193,12 @@
         font-variant-numeric: tabular-nums;
         color: #fde68a;
         text-shadow: 0 0 12px rgba(251, 191, 36, 0.65);
+        flex-shrink: 0;
       }
 
       .cs-power-bar-track {
         width: 100%;
-        height: 15px;
+        height: 12px;
         border-radius: 999px;
         background: rgba(255, 255, 255, 0.14);
         overflow: hidden;
@@ -2147,7 +2207,7 @@
 
       .cs-power-bar-fill {
         height: 100%;
-        width: 15%;
+        width: 55%;
         border-radius: 999px;
         background: linear-gradient(90deg, #38f5ff 0%, #34d399 35%, #fbbf24 72%, #fb7185 100%);
         box-shadow: 0 0 16px rgba(251, 191, 36, 0.65);
@@ -2174,10 +2234,15 @@
         font-weight: 900;
         letter-spacing: 0.06em;
         cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        white-space: nowrap;
         box-shadow: 0 8px 24px rgba(14, 165, 233, 0.42),
           0 0 18px rgba(16, 185, 129, 0.28);
         transition: transform 0.1s ease, filter 0.1s ease, box-shadow 0.12s ease;
-        touch-action: none;
+        touch-action: manipulation;
       }
 
       .cs-hold-fire-btn:hover {
@@ -2185,11 +2250,21 @@
         filter: brightness(1.08);
       }
 
+      .cs-hold-fire-btn:active {
+        transform: scale(0.96);
+      }
+
       .cs-hold-fire-btn.cs-charging {
-        transform: scale(0.97);
         border-color: #fde68a;
         background: linear-gradient(135deg, #f59e0b 0%, #f43f5e 100%);
         box-shadow: 0 0 28px rgba(251, 113, 133, 0.65);
+      }
+
+      .cs-hold-fire-btn.cs-overdrive-fire {
+        border-color: #fef08a;
+        background: linear-gradient(135deg, #f97316 0%, #e11d48 55%, #a855f7 100%);
+        box-shadow: 0 0 30px rgba(251, 113, 133, 0.72),
+          0 0 16px rgba(251, 191, 36, 0.55);
       }
 
       /* ── Round Clock, Flood Badge, Music Button & Deluge Alert ───────── */
@@ -2248,24 +2323,14 @@
       }
 
       .cs-music-btn {
-        font-size: 16px;
-        font-weight: 900;
         position: relative;
       }
 
-      .cs-music-btn[data-muted="1"] {
-        color: var(--coral);
-        opacity: 0.82;
-      }
-
-      .cs-music-btn[data-muted="1"]::after {
-        content: "";
-        position: absolute;
-        width: 20px;
-        height: 2px;
-        background: var(--coral);
-        transform: rotate(-38deg);
-        border-radius: 2px;
+      .cs-music-btn[data-muted="1"],
+      .cs-narrator-btn[data-muted="1"] {
+        border-color: rgba(251, 113, 133, 0.55);
+        background: rgba(251, 113, 133, 0.14);
+        opacity: 0.85;
       }
 
       .cs-flood-alert {
@@ -2273,6 +2338,9 @@
         top: 72px;
         left: 50%;
         transform: translateX(-50%);
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
         padding: 9px 22px;
         border-radius: 999px;
         background: linear-gradient(
@@ -3043,11 +3111,228 @@
         flex-shrink: 0;
       }
 
+      /* ── Multi-Tone SVG Helpers, Overdrive Key 7 Slot & Sports Broadcast Ticker ── */
+      .cs-ui-svg {
+        display: inline-block;
+        vertical-align: -0.18em;
+        flex-shrink: 0;
+      }
+
+      .cs-bl-shield,
+      .cs-apex-badge,
+      .cs-loadout-coins,
+      .cs-loadout-toggle,
+      .cs-loadout-price,
+      .cs-coin-badge,
+      .cs-shop-head-title,
+      .cs-shop-trait-line,
+      .cs-hero-stage-chip,
+      .cs-armory-action,
+      .cs-swap-btn,
+      .cs-essence-total span {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .cs-loadout-toggle {
+        justify-content: center;
+        gap: 6px;
+      }
+
+      .cs-armory-sep {
+        opacity: 0.55;
+      }
+
+      .cs-dock-slot.cs-slot-overdrive {
+        margin-left: 4px;
+        border: 1.5px solid #fbbf24;
+        background: linear-gradient(
+          145deg,
+          rgba(249, 115, 22, 0.42) 0%,
+          rgba(225, 29, 72, 0.48) 100%
+        );
+        box-shadow: 0 0 18px rgba(251, 191, 36, 0.52),
+          0 0 28px rgba(251, 113, 133, 0.36);
+        animation: csOverdrivePulse 1.5s ease-in-out infinite;
+      }
+
+      .cs-dock-slot.cs-slot-overdrive:hover {
+        border-color: #fef08a;
+        background: linear-gradient(
+          145deg,
+          rgba(249, 115, 22, 0.62) 0%,
+          rgba(225, 29, 72, 0.66) 100%
+        );
+      }
+
+      .cs-dock-slot.cs-slot-overdrive.cs-slot-active {
+        border-color: #fef08a;
+        box-shadow: 0 0 0 2px #fde047,
+          0 0 26px rgba(251, 113, 133, 0.78);
+      }
+
+      .cs-slot-key-od {
+        color: #fef08a;
+        text-shadow: 0 0 8px rgba(251, 191, 36, 0.85);
+      }
+
+      .cs-slot-charges-od {
+        padding: 0 4px;
+        border-radius: 999px;
+        background: linear-gradient(135deg, #f59e0b, #fb7185);
+        color: #ffffff;
+        font-size: 9px;
+        line-height: 1.35;
+        box-shadow: 0 0 8px rgba(251, 113, 133, 0.65);
+      }
+
+      @keyframes csOverdrivePulse {
+        0%, 100% {
+          box-shadow: 0 0 14px rgba(251, 191, 36, 0.48),
+            0 0 24px rgba(251, 113, 133, 0.32);
+        }
+        50% {
+          box-shadow: 0 0 22px rgba(251, 191, 36, 0.85),
+            0 0 34px rgba(251, 113, 133, 0.62);
+        }
+      }
+
+      /* Live Sarcastic Sports-Broadcast Lower-Third Ticker */
+      .cs-broadcast-ticker {
+        position: fixed;
+        bottom: 186px;
+        left: 50%;
+        transform: translateX(-50%);
+        max-width: min(680px, calc(100vw - 36px));
+        padding: 8px 14px;
+        border-radius: 14px;
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        background: rgba(8, 17, 32, 0.88);
+        border: 1.5px solid rgba(56, 245, 255, 0.5);
+        border-left: 4px solid #38f5ff;
+        box-shadow: 0 12px 32px rgba(4, 10, 22, 0.56),
+          0 0 22px rgba(56, 245, 255, 0.22);
+        pointer-events: none;
+        z-index: 24;
+      }
+
+      .cs-broadcast-ticker[data-tone="deadpan"] {
+        border-color: rgba(192, 132, 252, 0.58);
+        border-left-color: #c084fc;
+        box-shadow: 0 12px 32px rgba(4, 10, 22, 0.58),
+          0 0 22px rgba(192, 132, 252, 0.24);
+      }
+
+      .cs-broadcast-ticker[data-tone="hype"] {
+        border-color: rgba(251, 191, 36, 0.78);
+        border-left-color: #fb7185;
+        background: linear-gradient(
+          115deg,
+          rgba(32, 12, 24, 0.92) 0%,
+          rgba(12, 22, 40, 0.9) 100%
+        );
+        box-shadow: 0 12px 34px rgba(4, 10, 22, 0.62),
+          0 0 28px rgba(251, 113, 133, 0.36);
+      }
+
+      .cs-bt-anim {
+        animation: csBroadcastSlideIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      }
+
+      @keyframes csBroadcastSlideIn {
+        0% {
+          opacity: 0;
+          transform: translate(-50%, 14px) scale(0.96);
+        }
+        100% {
+          opacity: 1;
+          transform: translate(-50%, 0) scale(1);
+        }
+      }
+
+      .cs-bt-tag-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 9px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        flex-shrink: 0;
+      }
+
+      .cs-bt-live-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #fb7185;
+        box-shadow: 0 0 10px #fb7185;
+        animation: csLiveDotPulse 1s ease-in-out infinite;
+        flex-shrink: 0;
+      }
+
+      @keyframes csLiveDotPulse {
+        0%, 100% {
+          opacity: 0.45;
+          transform: scale(0.85);
+        }
+        50% {
+          opacity: 1;
+          transform: scale(1.2);
+        }
+      }
+
+      .cs-bt-mic {
+        display: inline-flex;
+        align-items: center;
+      }
+
+      .cs-bt-tag {
+        font-size: 9.5px;
+        font-weight: 900;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+        color: #fde68a;
+        white-space: nowrap;
+      }
+
+      .cs-broadcast-ticker[data-tone="deadpan"] .cs-bt-tag {
+        color: #e9d5ff;
+      }
+
+      .cs-broadcast-ticker[data-tone="hype"] .cs-bt-tag {
+        color: #fda4af;
+      }
+
+      .cs-bt-text {
+        font-size: 12.5px;
+        font-weight: 700;
+        line-height: 1.32;
+        color: #f8fafc;
+        text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+      }
+
       @media (max-width: 900px) {
         .cs-standings-panel {
           width: 196px;
           top: 62px;
           right: 10px;
+        }
+        .cs-broadcast-ticker {
+          bottom: 174px;
+          padding: 7px 10px;
+          gap: 8px;
+          flex-direction: column;
+          align-items: flex-start;
+        }
+        .cs-bt-text {
+          font-size: 11.5px;
+        }
+        .cs-power-bar-label {
+          display: none;
         }
         .cs-cam-pill span,
         .cs-cam-pill kbd {

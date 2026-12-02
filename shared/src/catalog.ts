@@ -8,16 +8,40 @@ import type {
   MapScale,
   MutationDefinition,
   MutationId,
+  OverdriveGadgetId,
+  RoundClockChoice,
   SpeciesDefinition,
   SpeciesId,
+  StandardGadgetId,
   ThemeId,
 } from "./types.js";
 
 /** Default total rounds played in every Critter Siege match. */
 export const DEFAULT_MAX_ROUNDS = 5;
 
-/** Default per-round combat clock in seconds (5 minutes). */
-export const DEFAULT_ROUND_DURATION_SEC = 300;
+/** Configurable per-round combat clock durations in seconds. */
+export const ROUND_CLOCK_DURATIONS: Readonly<Record<RoundClockChoice, number>> = {
+  blitz: 120,
+  standard: 180,
+  classic: 300,
+};
+
+/** Default per-round combat clock in seconds (3:00 Standard). */
+export const DEFAULT_ROUND_DURATION_SEC = 180;
+
+/** Final-minute Overdrive trigger window in seconds before the round clock hits 0:00. */
+export const FINAL_MINUTE_WINDOW_SEC = 60;
+
+/** Resolve effective round duration in seconds from preset clock choice or explicit override. */
+export function resolveRoundDurationSec(
+  roundClock?: RoundClockChoice,
+  explicitSec?: number,
+): number {
+  if (explicitSec !== undefined && Number.isFinite(explicitSec)) {
+    return Math.max(5, explicitSec);
+  }
+  return ROUND_CLOCK_DURATIONS[roundClock ?? "standard"];
+}
 
 /** Default starting Siege Coins granted to every player at match start. */
 export const DEFAULT_STARTING_COINS = 100;
@@ -312,8 +336,10 @@ export const APEX_CATALOG: Readonly<Record<ApexId, ApexDefinition>> = {
   },
 };
 
-/** Complete 10-ability gadget arsenal purchasable with in-match Siege Coins. */
-export const GADGET_CATALOG: Readonly<Record<GadgetId, GadgetDefinition>> = {
+/** Complete arsenal of 10 standard Siege Coin abilities + 5 escalating Final-Minute Overdrive super-weapons. */
+export const GADGET_CATALOG: Readonly<
+  Record<StandardGadgetId | OverdriveGadgetId, GadgetDefinition>
+> = {
   gale_mortar: {
     id: "gale_mortar",
     name: "Gale Mortar",
@@ -489,6 +515,102 @@ export const GADGET_CATALOG: Readonly<Record<GadgetId, GadgetDefinition>> = {
     carveRadius: 0,
     knockback: 0,
   },
+  napalm_bomb: {
+    id: "napalm_bomb",
+    name: "Napalm Firebomb",
+    description:
+      "Blazing incendiary canister that erupts into a carpet of 6 scorching fireballs across the ridge.",
+    bonusLobbyOnly: false,
+    unlockCost: 0,
+    chargesPerRound: 0,
+    startingCharges: 1,
+    shopCost: 0,
+    refillCost: 0,
+    turnEnding: true,
+    windAffected: true,
+    baseDamage: 24,
+    carveRadius: 2.5,
+    knockback: 10,
+    subSporeCount: 6,
+    isOverdrive: true,
+    overdriveRound: 1,
+  },
+  thunder_barrage: {
+    id: "thunder_barrage",
+    name: "Thunderhead Strike",
+    description:
+      "Calls down 5 sequential high-voltage lightning bolts across the impact zone with electric shockwaves.",
+    bonusLobbyOnly: false,
+    unlockCost: 0,
+    chargesPerRound: 0,
+    startingCharges: 1,
+    shopCost: 0,
+    refillCost: 0,
+    turnEnding: true,
+    windAffected: false,
+    baseDamage: 28,
+    carveRadius: 2.7,
+    knockback: 14,
+    isOverdrive: true,
+    overdriveRound: 2,
+  },
+  meteor_swarm: {
+    id: "meteor_swarm",
+    name: "Meteor Swarm",
+    description:
+      "Rains 7 flaming sky-boulders from orbit across a wide ridge, pulverizing terrain and rivals.",
+    bonusLobbyOnly: false,
+    unlockCost: 0,
+    chargesPerRound: 0,
+    startingCharges: 1,
+    shopCost: 0,
+    refillCost: 0,
+    turnEnding: true,
+    windAffected: false,
+    baseDamage: 30,
+    carveRadius: 3.1,
+    knockback: 16,
+    isOverdrive: true,
+    overdriveRound: 3,
+  },
+  singularity_rift: {
+    id: "singularity_rift",
+    name: "Singularity Rift",
+    description:
+      "Cosmic vortex orb that violently vacuums nearby critters inward before supernova-detonating.",
+    bonusLobbyOnly: false,
+    unlockCost: 0,
+    chargesPerRound: 0,
+    startingCharges: 1,
+    shopCost: 0,
+    refillCost: 0,
+    turnEnding: true,
+    windAffected: true,
+    baseDamage: 52,
+    carveRadius: 4.8,
+    knockback: 22,
+    isOverdrive: true,
+    overdriveRound: 4,
+  },
+  acorn_nuke: {
+    id: "acorn_nuke",
+    name: "Acorn Nuke",
+    description:
+      "Colossal tactical mega-nuke unleashing an island-splitting crater, mushroom cloud, and apocalyptic shockwave.",
+    bonusLobbyOnly: false,
+    unlockCost: 0,
+    chargesPerRound: 0,
+    startingCharges: 1,
+    shopCost: 0,
+    refillCost: 0,
+    turnEnding: true,
+    windAffected: true,
+    baseDamage: 88,
+    carveRadius: 7.5,
+    knockback: 28,
+    isOverdrive: true,
+    overdriveRound: 5,
+  },
 };
 
 export const SPECIES_IDS: readonly SpeciesId[] = Object.keys(
@@ -499,9 +621,42 @@ export const MUTATION_IDS: readonly MutationId[] = Object.keys(
   MUTATION_CATALOG,
 ) as MutationId[];
 
+/** Ordered list of the 10 standard shop/Armory abilities. */
+export const STANDARD_GADGET_IDS: readonly StandardGadgetId[] = [
+  "gale_mortar",
+  "quake_club",
+  "vine_grapple",
+  "spore_burst",
+  "burrow_bore",
+  "seeker_firefly",
+  "gravity_mine",
+  "prism_wall",
+  "shock_magnet",
+  "mend_brew",
+] as const;
+
+/** Ordered list of the 5 escalating Final-Minute Overdrive super-weapons (Rounds 1-5). */
+export const OVERDRIVE_GADGET_IDS: readonly OverdriveGadgetId[] = [
+  "napalm_bomb",
+  "thunder_barrage",
+  "meteor_swarm",
+  "singularity_rift",
+  "acorn_nuke",
+] as const;
+
 export const GADGET_IDS: readonly GadgetId[] = Object.keys(
   GADGET_CATALOG,
 ) as GadgetId[];
+
+/** Return the escalating Final-Minute Overdrive super-weapon for a given round (clamped 1..5). */
+export function getOverdriveGadgetForRound(round: number): OverdriveGadgetId {
+  const safeRound = Number.isFinite(round) ? Math.floor(round) : 1;
+  const idx = Math.max(
+    0,
+    Math.min(OVERDRIVE_GADGET_IDS.length - 1, safeRound - 1),
+  );
+  return OVERDRIVE_GADGET_IDS[idx] ?? "napalm_bomb";
+}
 
 /** Resolves the active Apex synergy from a critter's equipped hardpoints. */
 export function computeApexSynergy(
@@ -625,9 +780,13 @@ export function createDefaultGadgetCharges(
   const charges = {} as Record<GadgetId, number | null>;
   for (const id of GADGET_IDS) {
     const def = GADGET_CATALOG[id];
-    charges[id] = def.chargesPerRound;
+    charges[id] = def.isOverdrive ? 0 : def.chargesPerRound;
   }
-  if (bonusGadget && GADGET_CATALOG[bonusGadget]?.bonusLobbyOnly) {
+  if (
+    bonusGadget &&
+    GADGET_CATALOG[bonusGadget]?.bonusLobbyOnly &&
+    !GADGET_CATALOG[bonusGadget]?.isOverdrive
+  ) {
     charges[bonusGadget] = 1;
   }
   return charges;
@@ -640,7 +799,12 @@ export function createRoundLoadoutCharges(
   const owned = new Set<GadgetId>(loadout);
   const charges = {} as Record<GadgetId, number | null>;
   for (const id of GADGET_IDS) {
-    charges[id] = owned.has(id) ? GADGET_CATALOG[id].startingCharges : 0;
+    const def = GADGET_CATALOG[id];
+    charges[id] = def.isOverdrive
+      ? 0
+      : owned.has(id)
+        ? def.startingCharges
+        : 0;
   }
   return charges;
 }
@@ -660,9 +824,9 @@ const DEFAULT_STARTER_KIT: readonly GadgetId[] = [
 
 /**
  * Validates and builds a critter's starting 1..6 slot loadout within a Siege Coin budget.
- * Always places free `gale_mortar` in slot 1, spends `shopCost` for valid unique abilities,
- * and falls back to the balanced starter kit (`gale_mortar`, `quake_club`, `vine_grapple`)
- * when `requested` is undefined.
+ * Always places free `gale_mortar` in slot 1, spends `shopCost` for valid unique standard abilities,
+ * excludes Overdrive super-weapons, and falls back to the balanced starter kit
+ * (`gale_mortar`, `quake_club`, `vine_grapple`) when `requested` is undefined.
  */
 export function validateAndBuildStartingLoadout(
   requested: readonly GadgetId[] | undefined,
@@ -685,6 +849,9 @@ export function validateAndBuildStartingLoadout(
       continue;
     }
     const def = GADGET_CATALOG[rawId];
+    if (def.isOverdrive) {
+      continue;
+    }
     if (def.shopCost <= remainingCoins) {
       remainingCoins -= def.shopCost;
       loadout.push(rawId);

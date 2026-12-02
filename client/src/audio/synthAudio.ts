@@ -1,4 +1,4 @@
-import type { GadgetId, ThemeId } from "@critter/shared";
+import type { GadgetId, ImpactKind, ThemeId } from "@critter/shared";
 import {
   MusicEngine,
   type MusicGameplayContext,
@@ -218,9 +218,125 @@ export class SynthAudio {
       return;
     }
 
+    if (gadgetId === "napalm_bomb") {
+      // Incendiary mortar thump + roaring pressurized flame ignition
+      this.playTone(ctx, master, "sine", 132, 42, 0.28, 0.42, now);
+      this.playTone(ctx, master, "sawtooth", 240, 88, 0.22, 0.16, now);
+      this.playFilteredNoise(ctx, master, "bandpass", 950, 2200, 0.34, 0.34, 0.9, now);
+      this.playFilteredNoise(ctx, master, "highpass", 1800, 700, 0.28, 0.2, 0.8, now + 0.04);
+      return;
+    }
+
+    if (gadgetId === "thunder_barrage") {
+      // High-voltage storm beacon charge + electric crackle discharge
+      this.playTone(ctx, master, "sawtooth", 310, 1420, 0.22, 0.18, now);
+      this.playTone(ctx, master, "square", 620, 1860, 0.14, 0.11, now + 0.05);
+      this.playFilteredNoise(ctx, master, "bandpass", 3600, 1400, 0.18, 0.28, 2.2, now + 0.07);
+      this.playTone(ctx, master, "sine", 110, 48, 0.26, 0.3, now + 0.08);
+      return;
+    }
+
+    if (gadgetId === "meteor_swarm") {
+      // Orbital strike beacon ping + atmospheric re-entry whistle + deep rumble
+      this.playTone(ctx, master, "sine", 1280, 960, 0.16, 0.2, now);
+      this.playTone(ctx, master, "triangle", 1920, 1440, 0.14, 0.12, now + 0.05);
+      this.playTone(ctx, master, "sine", 150, 44, 0.36, 0.38, now + 0.06);
+      this.playFilteredNoise(ctx, master, "bandpass", 2400, 460, 0.4, 0.28, 1.4, now + 0.04);
+      return;
+    }
+
+    if (gadgetId === "singularity_rift") {
+      // Cosmic gravity-well warp + eerie harmonic phase shimmer
+      this.playTone(ctx, master, "sine", 420, 78, 0.36, 0.34, now);
+      this.playTone(ctx, master, "sawtooth", 215, 490, 0.32, 0.14, now);
+      this.playTone(ctx, master, "triangle", 740, 295, 0.34, 0.15, now + 0.04);
+      this.playFilteredNoise(ctx, master, "bandpass", 1600, 320, 0.36, 0.22, 2.6, now);
+      return;
+    }
+
+    if (gadgetId === "acorn_nuke") {
+      // Tactical silo warning chirp + colossal booster ignition roar
+      this.playTone(ctx, master, "sawtooth", 540, 820, 0.16, 0.2, now);
+      this.playTone(ctx, master, "sine", 105, 34, 0.48, 0.48, now + 0.04);
+      this.playTone(ctx, master, "sawtooth", 145, 52, 0.42, 0.2, now + 0.05);
+      this.playFilteredNoise(ctx, master, "lowpass", 1500, 240, 0.52, 0.42, 0.85, now + 0.04);
+      this.playFilteredNoise(ctx, master, "bandpass", 2200, 680, 0.38, 0.24, 1.1, now + 0.08);
+      return;
+    }
+
     // Bonus gadgets: gravity_mine, prism_wall, shock_magnet
     this.playTone(ctx, master, "sine", 420, 740, 0.18, 0.2, now);
     this.playTone(ctx, master, "triangle", 210, 380, 0.2, 0.14, now + 0.04);
+  }
+
+  /** Dramatic bespoke impact synthesis for all 5 Final-Minute Overdrive super-weapons. */
+  public playSuperImpact(kind: ImpactKind, radius: number): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const now = ctx.currentTime;
+
+    const r = clamp(Number.isFinite(radius) ? radius : 3.5, 1.0, 9.0);
+    const scale = clamp(r / 3.5, 0.72, 1.48);
+
+    if (kind === "napalm") {
+      // Roaring fire crackle + low incendiary thump + sizzling ember wash
+      this.duckMusic(0.38, 0.65);
+      this.playTone(ctx, master, "sine", 118, 36, 0.42 * scale, 0.44 * scale, now);
+      this.playTone(ctx, master, "sawtooth", 168, 54, 0.3 * scale, 0.18 * scale, now);
+      this.playFilteredNoise(ctx, master, "lowpass", 920, 210, 0.65 * scale, 0.36 * scale, 0.9, now);
+      this.playFilteredNoise(ctx, master, "bandpass", 2400, 980, 0.52 * scale, 0.26 * scale, 1.5, now + 0.05);
+      this.playFilteredNoise(ctx, master, "highpass", 3100, 1400, 0.44 * scale, 0.16 * scale, 1.1, now + 0.14);
+      return;
+    }
+
+    if (kind === "lightning") {
+      // Sharp electric snap + ionized crackle + rolling thunder tail
+      this.duckMusic(0.4, 0.7);
+      this.playTone(ctx, master, "square", 1480, 220, 0.085, 0.22, now);
+      this.playTone(ctx, master, "sawtooth", 840, 110, 0.14, 0.2, now + 0.012);
+      this.playFilteredNoise(ctx, master, "highpass", 3800, 1100, 0.15, 0.36, 1.6, now);
+      this.playTone(ctx, master, "sine", 94, 30, 0.62 * scale, 0.42 * scale, now + 0.04);
+      this.playFilteredNoise(ctx, master, "lowpass", 640, 120, 0.78 * scale, 0.34 * scale, 0.85, now + 0.07);
+      return;
+    }
+
+    if (kind === "meteor") {
+      // Heavy rocky crash + seismic boom + cascading boulder debris
+      this.duckMusic(0.45, 0.75);
+      this.playTone(ctx, master, "sine", 128, 28, 0.56 * scale, 0.5 * scale, now);
+      this.playTone(ctx, master, "triangle", 250, 56, 0.36 * scale, 0.26 * scale, now);
+      this.playFilteredNoise(ctx, master, "bandpass", 1650, 320, 0.45 * scale, 0.36 * scale, 1.1, now);
+      this.playFilteredNoise(ctx, master, "lowpass", 880, 140, 0.72 * scale, 0.36 * scale, 0.9, now + 0.06);
+      this.playTone(ctx, master, "triangle", 420, 180, 0.12, 0.14, now + 0.14);
+      return;
+    }
+
+    if (kind === "singularity") {
+      // Deep warping bass drop + vacuum pull + crystalline shimmer shatter
+      this.duckMusic(0.48, 0.85);
+      this.playTone(ctx, master, "sine", 240, 32, 0.68 * scale, 0.5 * scale, now);
+      this.playTone(ctx, master, "sawtooth", 142, 46, 0.54 * scale, 0.2 * scale, now);
+      this.playFilteredNoise(ctx, master, "bandpass", 1900, 260, 0.56 * scale, 0.28 * scale, 2.8, now);
+      // Shimmering rift shatter burst
+      this.playTone(ctx, master, "triangle", 1180, 1760, 0.18, 0.16, now + 0.16);
+      this.playTone(ctx, master, "sine", 1640, 2420, 0.22, 0.14, now + 0.2);
+      this.playFilteredNoise(ctx, master, "highpass", 2800, 1200, 0.32, 0.22, 1.4, now + 0.18);
+      return;
+    }
+
+    // "nuke": massive sub-bass shockwave + long rumbling fallout tail + heavy music duck
+    this.duckMusic(0.65, 1.5);
+    this.playTone(ctx, master, "sine", 108, 24, 0.95 * scale, 0.58, now);
+    this.playTone(ctx, master, "sawtooth", 140, 32, 0.72 * scale, 0.26, now);
+    this.playTone(ctx, master, "triangle", 220, 44, 0.58 * scale, 0.24, now + 0.03);
+    // Primary shockwave blast
+    this.playFilteredNoise(ctx, master, "lowpass", 1450, 180, 0.85 * scale, 0.46, 0.8, now);
+    this.playFilteredNoise(ctx, master, "bandpass", 2400, 420, 0.62 * scale, 0.3, 1.0, now + 0.04);
+    // Secondary rolling fallout rumble tail
+    this.playTone(ctx, master, "sine", 62, 24, 0.95 * scale, 0.36, now + 0.38);
+    this.playFilteredNoise(ctx, master, "lowpass", 520, 95, 1.05 * scale, 0.34, 0.75, now + 0.36);
+    this.playFilteredNoise(ctx, master, "lowpass", 340, 80, 0.9 * scale, 0.22, 0.7, now + 0.78);
   }
 
   /** Layered low-end explosion thump plus smooth crumbling rock debris noise. */
@@ -456,6 +572,281 @@ export class SynthAudio {
     this.playTone(ctx, master, "sine", 660, 880, 0.045, 0.11, now);
   }
 
+  /**
+   * Comedic 4-note descending brassy "wah-wah-wah-waaaah" sad trombone sting
+   * for total whiffs, self-hits, and turn timeouts.
+   */
+  public playSadTrombone(): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const now = ctx.currentTime;
+
+    this.duckMusic(0.25, 1.35);
+
+    const notes: ReadonlyArray<{
+      startFreq: number;
+      endFreq: number;
+      offset: number;
+      duration: number;
+      cutoffStart: number;
+      cutoffEnd: number;
+    }> = [
+      { startFreq: 293.66, endFreq: 289.0, offset: 0.0, duration: 0.25, cutoffStart: 1220, cutoffEnd: 640 },
+      { startFreq: 277.18, endFreq: 272.5, offset: 0.28, duration: 0.25, cutoffStart: 1140, cutoffEnd: 600 },
+      { startFreq: 261.63, endFreq: 257.0, offset: 0.56, duration: 0.26, cutoffStart: 1080, cutoffEnd: 560 },
+      // Final elongated mournful downward slide
+      { startFreq: 246.94, endFreq: 214.0, offset: 0.85, duration: 0.62, cutoffStart: 1120, cutoffEnd: 460 },
+    ];
+
+    for (const note of notes) {
+      const start = now + note.offset;
+      this.playFilteredTone(
+        ctx,
+        master,
+        "sawtooth",
+        note.startFreq,
+        note.endFreq,
+        note.duration,
+        0.16,
+        "lowpass",
+        note.cutoffStart,
+        note.cutoffEnd,
+        2.2,
+        start,
+      );
+      this.playFilteredTone(
+        ctx,
+        master,
+        "triangle",
+        note.startFreq * 0.5,
+        note.endFreq * 0.5,
+        note.duration,
+        0.1,
+        "lowpass",
+        note.cutoffStart * 0.8,
+        note.cutoffEnd * 0.75,
+        1.2,
+        start,
+      );
+    }
+  }
+
+  /**
+   * Classic punchy triple-burst stadium sports airhorn chord
+   * for massive hits, multi-hits, and KOs.
+   */
+  public playAirhorn(): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const now = ctx.currentTime;
+
+    this.duckMusic(0.32, 0.9);
+
+    const bursts: ReadonlyArray<{ offset: number; duration: number; gain: number }> = [
+      { offset: 0.0, duration: 0.13, gain: 0.15 },
+      { offset: 0.17, duration: 0.13, gain: 0.15 },
+      { offset: 0.34, duration: 0.44, gain: 0.18 },
+    ];
+    // Classic hyped brass stadium airhorn harmonic cluster (Bb4 + C#5 + Eb5 + F5 detuned)
+    const chord = [466.16, 554.37, 622.25, 698.46];
+
+    for (const burst of bursts) {
+      const start = now + burst.offset;
+      for (let i = 0; i < chord.length; i++) {
+        const base = chord[i];
+        if (base === undefined) continue;
+        const detuneRatio = i % 2 === 0 ? 1.004 : 0.996;
+        this.playFilteredTone(
+          ctx,
+          master,
+          "sawtooth",
+          base,
+          base * detuneRatio,
+          burst.duration,
+          burst.gain * (i === 0 ? 1.0 : 0.78),
+          "bandpass",
+          1650,
+          1420,
+          1.4,
+          start,
+        );
+      }
+      // Pressurized horn blast transient
+      this.playFilteredNoise(
+        ctx,
+        master,
+        "bandpass",
+        2200,
+        1500,
+        Math.min(0.11, burst.duration),
+        0.13,
+        1.5,
+        start,
+      );
+    }
+  }
+
+  /**
+   * Comical springy cartoon pitch-bend boing plus playful water bubble plops
+   * when a critter gets water-rescued back onto dry land.
+   */
+  public playSplashBoing(): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const now = ctx.currentTime;
+
+    // Cartoon elastic spring boing oscillator with oscillating pitch bends
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(155, now);
+    osc.frequency.exponentialRampToValueAtTime(560, now + 0.09);
+    osc.frequency.exponentialRampToValueAtTime(245, now + 0.19);
+    osc.frequency.exponentialRampToValueAtTime(485, now + 0.29);
+    osc.frequency.exponentialRampToValueAtTime(310, now + 0.42);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.32, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
+
+    osc.connect(gain);
+    gain.connect(master);
+    osc.start(now);
+    osc.stop(now + 0.45);
+
+    // Subtle sine harmonic shimmer for spring resonance
+    this.playTone(ctx, master, "sine", 310, 740, 0.22, 0.14, now + 0.01);
+    // Water splash + comical bubble plops
+    this.playFilteredNoise(ctx, master, "bandpass", 1600, 520, 0.28, 0.22, 1.3, now + 0.02);
+    this.playTone(ctx, master, "sine", 340, 690, 0.085, 0.15, now + 0.12);
+    this.playTone(ctx, master, "sine", 430, 860, 0.08, 0.13, now + 0.22);
+  }
+
+  /**
+   * Sweeping dramatic red-alert warning siren klaxon for Acorn Nuke & Round 5 Overdrive.
+   */
+  public playNukeKlaxon(): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const now = ctx.currentTime;
+
+    this.duckMusic(0.34, 1.15);
+
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const start = now + cycle * 0.5;
+      // Rising siren sweep
+      this.playFilteredTone(
+        ctx,
+        master,
+        "sawtooth",
+        360,
+        880,
+        0.26,
+        0.19,
+        "bandpass",
+        980,
+        1850,
+        2.1,
+        start,
+      );
+      this.playTone(ctx, master, "triangle", 180, 440, 0.26, 0.12, start);
+      // Falling siren sweep
+      this.playFilteredTone(
+        ctx,
+        master,
+        "sawtooth",
+        880,
+        390,
+        0.22,
+        0.17,
+        "bandpass",
+        1850,
+        920,
+        2.0,
+        start + 0.25,
+      );
+      // Urgent sub warning pulse
+      this.playTone(ctx, master, "sine", 86, 52, 0.22, 0.24, start);
+    }
+  }
+
+  /**
+   * Rising hyped stadium power-up fanfare scaled in intensity with round (1..5).
+   */
+  public playOverdriveAlert(round: number): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const now = ctx.currentTime;
+
+    const safeRound = clamp(Number.isFinite(round) ? Math.round(round) : 1, 1, 5);
+    const intensity = 0.72 + (safeRound - 1) * 0.12;
+    this.duckMusic(0.28 + safeRound * 0.04, 0.95);
+
+    // Rising stadium power-up arpeggio; later rounds add higher harmonic climb & extra impact layers
+    const baseNotes = [392.0, 493.88, 587.33, 783.99];
+    const extraNotes =
+      safeRound >= 5
+        ? [987.77, 1174.66]
+        : safeRound >= 3
+          ? [987.77]
+          : [];
+    const notes = [...baseNotes, ...extraNotes];
+
+    for (let i = 0; i < notes.length; i++) {
+      const freq = notes[i];
+      if (freq === undefined) continue;
+      const start = now + i * 0.085;
+      const isFinal = i === notes.length - 1;
+      const dur = isFinal ? 0.42 : 0.16;
+
+      this.playFilteredTone(
+        ctx,
+        master,
+        "sawtooth",
+        freq,
+        freq * 1.008,
+        dur,
+        0.13 * intensity,
+        "lowpass",
+        1600 + safeRound * 320,
+        1100 + safeRound * 220,
+        1.5,
+        start,
+      );
+      this.playTone(ctx, master, "triangle", freq * 0.5, freq * 0.502, dur, 0.12 * intensity, start);
+
+      if (safeRound >= 2 && isFinal) {
+        // Octave hype sheen on climax chord
+        this.playTone(ctx, master, "sine", freq * 2, freq * 2.01, 0.36, 0.09 * intensity, start);
+      }
+    }
+
+    // Stadium bass drop punch + crowd-hype air whoosh scaled with round
+    const climaxOffset = (notes.length - 1) * 0.085;
+    this.playTone(ctx, master, "sine", 110 + safeRound * 8, 42, 0.36, 0.26 * intensity, now + climaxOffset);
+    this.playFilteredNoise(
+      ctx,
+      master,
+      "bandpass",
+      1100 + safeRound * 240,
+      2800,
+      0.34,
+      0.16 * intensity,
+      1.1,
+      now,
+    );
+
+    if (safeRound >= 4) {
+      // Extra cosmic/apocalyptic shimmer layer for Round 4-5 super-weapons
+      this.playTone(ctx, master, "sawtooth", 587.33, 1174.66, 0.32, 0.11, now + climaxOffset * 0.5);
+    }
+  }
+
   /** Release WebAudio resources (including MusicEngine) and silence all future calls. */
   public dispose(): void {
     if (this.disposed) {
@@ -618,6 +1009,54 @@ export class SynthAudio {
     gain.connect(master);
     osc.start(startTime);
     osc.stop(startTime + durationSec + 0.01);
+  }
+
+  private playFilteredTone(
+    ctx: AudioContext,
+    master: GainNode,
+    type: OscillatorType,
+    startFreq: number,
+    endFreq: number,
+    durationSec: number,
+    peakGain: number,
+    filterType: BiquadFilterType,
+    cutoffStart: number,
+    cutoffEnd: number,
+    q: number,
+    startTime: number,
+  ): void {
+    const safeDur = Math.max(0.02, durationSec);
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(20, startFreq), startTime);
+    osc.frequency.exponentialRampToValueAtTime(
+      Math.max(20, endFreq),
+      startTime + safeDur,
+    );
+
+    filter.type = filterType;
+    filter.Q.value = Math.max(0.1, q);
+    filter.frequency.setValueAtTime(Math.max(40, cutoffStart), startTime);
+    filter.frequency.exponentialRampToValueAtTime(
+      Math.max(40, cutoffEnd),
+      startTime + safeDur,
+    );
+
+    gain.gain.setValueAtTime(0.001, startTime);
+    gain.gain.linearRampToValueAtTime(
+      clamp(peakGain, 0.005, 0.8),
+      startTime + Math.min(0.02, safeDur * 0.25),
+    );
+    gain.gain.exponentialRampToValueAtTime(0.001, startTime + safeDur);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(master);
+    osc.start(startTime);
+    osc.stop(startTime + safeDur + 0.015);
   }
 
   private playFilteredNoise(

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_ROUND_DURATION_SEC,
   GADGET_CATALOG,
   GALE_SCATTER_CONE_MIN_DOT,
   GALE_SCATTER_REACH,
@@ -17,11 +18,38 @@ import {
   type CritterState,
   type EvoPodState,
   type MatchConfig,
+  type OverdriveGadgetId,
   type ShotParams,
+  type StandardGadgetId,
 } from "@critter/shared";
 
 const WORLD_CENTER_X = SDF_DIMS.nx * SDF_DIMS.voxelSize * 0.5;
 const WORLD_CENTER_Z = SDF_DIMS.nz * SDF_DIMS.voxelSize * 0.5;
+
+function makeGadgetCharges(
+  overrides?: Partial<
+    Record<StandardGadgetId | OverdriveGadgetId, number | null>
+  >,
+): Record<StandardGadgetId | OverdriveGadgetId, number | null> {
+  return {
+    gale_mortar: null,
+    quake_club: null,
+    vine_grapple: 6,
+    spore_burst: 2,
+    burrow_bore: 2,
+    seeker_firefly: 1,
+    gravity_mine: 0,
+    prism_wall: 0,
+    shock_magnet: 0,
+    mend_brew: 0,
+    napalm_bomb: 0,
+    thunder_barrage: 0,
+    meteor_swarm: 0,
+    singularity_rift: 0,
+    acorn_nuke: 0,
+    ...overrides,
+  };
+}
 
 function makeBaseConfig(overrides?: Partial<MatchConfig>): MatchConfig {
   return {
@@ -30,6 +58,7 @@ function makeBaseConfig(overrides?: Partial<MatchConfig>): MatchConfig {
     theme: "emerald_spire",
     seed: 1234,
     maxRounds: 3,
+    roundDurationSec: 300,
     players: [
       {
         id: "p1",
@@ -53,6 +82,7 @@ function makeBaseConfig(overrides?: Partial<MatchConfig>): MatchConfig {
 }
 
 function makeDummyCritter(overrides: Partial<CritterState> & { id: string }): CritterState {
+  const defaultCharges = makeGadgetCharges();
   return {
     name: overrides.id,
     species: "mole",
@@ -75,18 +105,7 @@ function makeDummyCritter(overrides: Partial<CritterState> & { id: string }): Cr
     apex: null,
     coins: 45,
     loadout: ["gale_mortar", "quake_club", "vine_grapple"],
-    gadgetCharges: {
-      gale_mortar: null,
-      quake_club: null,
-      vine_grapple: 6,
-      spore_burst: 2,
-      burrow_bore: 2,
-      seeker_firefly: 1,
-      gravity_mine: 0,
-      prism_wall: 0,
-      shock_magnet: 0,
-      mend_brew: 0,
-    },
+    gadgetCharges: defaultCharges,
     roundShieldRemaining: 0,
     kills: 0,
     damageDealt: 0,
@@ -2104,8 +2123,8 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
 
     const init = engine.getSnapshot();
     expect(init.maxRounds).toBe(5);
-    expect(init.roundDurationSec).toBe(300);
-    expect(init.roundTimeRemainingSec).toBe(300);
+    expect(init.roundDurationSec).toBe(DEFAULT_ROUND_DURATION_SEC);
+    expect(init.roundTimeRemainingSec).toBe(DEFAULT_ROUND_DURATION_SEC);
     expect(init.round).toBe(1);
 
     // Advance to p2's turn and eliminate p2 -> match ends IMMEDIATELY in Round 1!
@@ -2568,14 +2587,14 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
 
     // Advance Rounds 1..4 via time-up draws to reach Round 5
     for (let r = 1; r <= 4; r++) {
-      engine.tick(300);
+      engine.tick(DEFAULT_ROUND_DURATION_SEC);
       completeAllPendingDrafts(engine, true);
     }
     expect(engine.getSnapshot().round).toBe(5);
     expect(engine.getSnapshot().waterLevel).toBe(1.5);
 
     // Tick down to 60s remaining (Stage 1 warning begins) -> water still at 1.5m
-    engine.tick(240);
+    engine.tick(DEFAULT_ROUND_DURATION_SEC - 60);
     expect(engine.getSnapshot().roundTimeRemainingSec).toBe(60);
     expect(engine.getSnapshot().waterLevel).toBe(1.5);
 
@@ -3762,7 +3781,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     // 1. Damaged bot with mend_brew + prism_wall + shock_magnet queues both preUtilities and fires shock_magnet
     const shockState = makeState({
       loadout: ["gale_mortar", "mend_brew", "prism_wall", "shock_magnet"],
-      gadgetCharges: {
+      gadgetCharges: makeGadgetCharges({
         gale_mortar: null,
         quake_club: 0,
         vine_grapple: 0,
@@ -3773,7 +3792,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
         prism_wall: 2,
         shock_magnet: 2,
         mend_brew: 2,
-      },
+      }),
     });
     const shockPlan = planBotTurn(shockState, world, "bot-1");
     expect(shockPlan.preUtilities?.map((u) => u.gadgetId)).toEqual([
@@ -3787,7 +3806,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       hp: 240,
       maxHp: 240,
       loadout: ["gale_mortar", "gravity_mine"],
-      gadgetCharges: {
+      gadgetCharges: makeGadgetCharges({
         gale_mortar: null,
         quake_club: 0,
         vine_grapple: 0,
@@ -3798,7 +3817,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
         prism_wall: 0,
         shock_magnet: 0,
         mend_brew: 0,
-      },
+      }),
     });
     const gravityPlan = planBotTurn(gravityState, world, "bot-1");
     expect(gravityPlan.preUtilities).toBeUndefined();
@@ -3807,7 +3826,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     // 3. Bot without shock_magnet/gravity_mine in loadout never fires unowned gadgets
     const starterState = makeState({
       loadout: ["gale_mortar"],
-      gadgetCharges: {
+      gadgetCharges: makeGadgetCharges({
         gale_mortar: null,
         quake_club: 0,
         vine_grapple: 0,
@@ -3818,7 +3837,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
         prism_wall: 2,
         shock_magnet: 2,
         mend_brew: 2,
-      },
+      }),
     });
     const starterPlan = planBotTurn(starterState, world, "bot-1");
     expect(starterPlan.preUtilities).toBeUndefined();
@@ -4426,5 +4445,475 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     expect(engine.getSnapshot().critters.find((c) => c.id === "p2")?.hp).toBeLessThan(
       rival.hp,
     );
+  });
+});
+
+describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round Clock", () => {
+  const finishAllDrafts = (engine: MatchEngine): void => {
+    for (let guard = 0; guard < 12; guard++) {
+      const snap = engine.getSnapshot();
+      if (snap.phase !== "ROUND_DRAFT" && snap.phase !== "DRAFT_IF_READY") {
+        break;
+      }
+      for (const draft of snap.pendingDrafts) {
+        const pick = draft.options[0];
+        if (pick) {
+          engine.applyMutationPick(draft.playerId, pick);
+        }
+      }
+    }
+  };
+
+  it("applies configurable roundClock presets (blitz 120s, standard 180s, classic 300s) and explicit roundDurationSec overrides", () => {
+    const blitz = new MatchEngine({
+      roomCode: "BLTZ",
+      mode: "ffa",
+      theme: "emerald_spire",
+      seed: 6101,
+      roundClock: "blitz",
+      players: [
+        { id: "p1", name: "Milo", species: "mole" },
+        { id: "p2", name: "Remy", species: "norway_rat" },
+      ],
+    });
+    expect(blitz.getSnapshot().roundClock).toBe("blitz");
+    expect(blitz.getSnapshot().roundDurationSec).toBe(120);
+    expect(blitz.getSnapshot().roundTimeRemainingSec).toBe(120);
+
+    const standard = new MatchEngine({
+      roomCode: "STND",
+      mode: "ffa",
+      theme: "emerald_spire",
+      seed: 6102,
+      players: [
+        { id: "p1", name: "Milo", species: "mole" },
+        { id: "p2", name: "Remy", species: "norway_rat" },
+      ],
+    });
+    expect(standard.getSnapshot().roundClock).toBe("standard");
+    expect(standard.getSnapshot().roundDurationSec).toBe(180);
+
+    const classic = new MatchEngine({
+      roomCode: "CLSC",
+      mode: "ffa",
+      theme: "emerald_spire",
+      seed: 6103,
+      roundClock: "classic",
+      players: [
+        { id: "p1", name: "Milo", species: "mole" },
+        { id: "p2", name: "Remy", species: "norway_rat" },
+      ],
+    });
+    expect(classic.getSnapshot().roundClock).toBe("classic");
+    expect(classic.getSnapshot().roundDurationSec).toBe(300);
+
+    const explicitOverride = new MatchEngine({
+      roomCode: "OVRD",
+      mode: "ffa",
+      theme: "emerald_spire",
+      seed: 6104,
+      roundClock: "classic",
+      roundDurationSec: 90,
+      players: [
+        { id: "p1", name: "Milo", species: "mole" },
+        { id: "p2", name: "Remy", species: "norway_rat" },
+      ],
+    });
+    expect(explicitOverride.getSnapshot().roundDurationSec).toBe(90);
+  });
+
+  it("auto-grants escalating Overdrive weapons at <= 60s across Rounds 1-5, preserves 6 regular slots, clears on fire, expires unused on next round, and rejects shop purchase", () => {
+    const engine = new MatchEngine({
+      roomCode: "OVDR",
+      mode: "ffa",
+      theme: "emerald_spire",
+      seed: 7701,
+      roundClock: "blitz",
+      startingCoins: 500,
+      players: [
+        {
+          id: "p1",
+          name: "Milo",
+          species: "mole",
+          startingLoadout: [
+            "gale_mortar",
+            "quake_club",
+            "vine_grapple",
+            "spore_burst",
+            "burrow_bore",
+            "mend_brew",
+          ],
+        },
+        { id: "p2", name: "Remy", species: "norway_rat" },
+      ],
+    });
+
+    const expectedOrder: OverdriveGadgetId[] = [
+      "napalm_bomb",
+      "thunder_barrage",
+      "meteor_swarm",
+      "singularity_rift",
+      "acorn_nuke",
+    ];
+
+    // Cannot purchase any Overdrive weapon in Anytime Armory
+    for (const oid of expectedOrder) {
+      expect(engine.applyBuyAbility("p1", oid)).toEqual([]);
+      expect(engine.applyBuyAbility("p1", oid, "quake_club")).toEqual([]);
+    }
+
+    // Initially no overdrive granted
+    expect(engine.getSnapshot().overdriveGrantedRound).toBe(0);
+    expect(
+      engine.getSnapshot().critters.every((c) => c.overdriveGadget === null),
+    ).toBe(true);
+
+    for (let r = 1; r <= 5; r++) {
+      const expectedWeapon = expectedOrder[r - 1];
+      expect(expectedWeapon).toBeDefined();
+      if (!expectedWeapon) break;
+
+      // Before <= 60s window (120s -> 65s remaining): not yet granted
+      const preEvs = engine.tick(55);
+      expect(preEvs.some((e) => e.type === "OVERDRIVE_GRANTED")).toBe(false);
+      expect(engine.getSnapshot().overdriveGrantedRound).toBe(r - 1);
+
+      // Crossing into <= 60s window (65s -> 55s): grants Round r Overdrive weapon to all alive critters!
+      const grantEvs = engine.tick(10);
+      expect(grantEvs).toContainEqual({
+        type: "OVERDRIVE_GRANTED",
+        round: r,
+        gadgetId: expectedWeapon,
+      });
+
+      const grantedSnap = engine.getSnapshot();
+      expect(grantedSnap.overdriveGrantedRound).toBe(r);
+      const p1 = grantedSnap.critters.find((c) => c.id === "p1");
+      const p2 = grantedSnap.critters.find((c) => c.id === "p2");
+      expect(p1?.loadout).toHaveLength(6);
+      expect(p1?.loadout).not.toContain(expectedWeapon);
+      expect(p1?.overdriveGadget).toBe(expectedWeapon);
+      expect(p1?.gadgetCharges[expectedWeapon]).toBe(1);
+      expect(p2?.overdriveGadget).toBe(expectedWeapon);
+      expect(p2?.gadgetCharges[expectedWeapon]).toBe(1);
+
+      // On Round 1, have the active player fire their Overdrive weapon and verify it consumes & clears cleanly
+      if (r === 1) {
+        const activeId = grantedSnap.activePlayerId;
+        expect(activeId).not.toBeNull();
+        if (activeId) {
+          const fireEvs = engine.applyFire(activeId, {
+            gadgetId: expectedWeapon,
+            direction: { x: 0.4, y: 0.85, z: 0.3 },
+            power: 0.55,
+          });
+          expect(
+            fireEvs.some(
+              (e) =>
+                e.type === "SHOT_RESOLVED" && e.gadgetId === expectedWeapon,
+            ),
+          ).toBe(true);
+          const afterFire = engine
+            .getSnapshot()
+            .critters.find((c) => c.id === activeId);
+          expect(afterFire?.overdriveGadget).toBeNull();
+          expect(afterFire?.gadgetCharges[expectedWeapon]).toBe(0);
+          engine.completeResolving();
+        }
+      }
+
+      // Advance to next round via time-up draw (Rounds 1..4) — unused overdrive on rivals must expire!
+      if (r < 5) {
+        engine.tick(60);
+        expect(engine.getSnapshot().phase).toBe("ROUND_DRAFT");
+        finishAllDrafts(engine);
+
+        const nextRoundSnap = engine.getSnapshot();
+        expect(nextRoundSnap.round).toBe(r + 1);
+        for (const c of nextRoundSnap.critters) {
+          expect(c.overdriveGadget).toBeNull();
+          for (const oid of expectedOrder) {
+            expect(c.gadgetCharges[oid]).toBe(0);
+          }
+        }
+      }
+    }
+  });
+
+  it("deterministically simulates all 5 Overdrive weapons with expected impact kinds, timings, carve ops, and zero NaNs", () => {
+    const world = new SdfWorld(4242, "emerald_spire");
+    const spawns = world.findSpawnPoints(2);
+    const s0 = spawns[0];
+    const s1 = spawns[1];
+    expect(s0).toBeDefined();
+    expect(s1).toBeDefined();
+    if (!s0 || !s1) return;
+
+    const shooter = makeDummyCritter({ id: "p1", position: { ...s0 } });
+    const target = makeDummyCritter({
+      id: "p2",
+      position: { x: s0.x + 10, y: world.getSurfaceY(s0.x + 10, s0.z) ?? s0.y, z: s0.z },
+    });
+    const origin = { x: s0.x, y: s0.y + 0.8, z: s0.z };
+    const downAim = { x: 0.35, y: -0.9, z: 0.25 };
+
+    const assertFiniteSim = (sim: ReturnType<typeof simulateShot>): void => {
+      expect(Number.isFinite(sim.durationSec)).toBe(true);
+      for (const p of sim.path) {
+        expect(Number.isFinite(p.x)).toBe(true);
+        expect(Number.isFinite(p.y)).toBe(true);
+        expect(Number.isFinite(p.z)).toBe(true);
+      }
+      for (const imp of sim.impacts) {
+        expect(Number.isFinite(imp.time)).toBe(true);
+        expect(Number.isFinite(imp.position.x)).toBe(true);
+        expect(Number.isFinite(imp.position.y)).toBe(true);
+        expect(Number.isFinite(imp.position.z)).toBe(true);
+      }
+    };
+
+    // 1. Napalm Firebomb: 1 primary + 6 staggered sub-impacts (7 total)
+    const napalm = simulateShot(
+      world,
+      [shooter, target],
+      {
+        shooterId: "p1",
+        gadgetId: "napalm_bomb",
+        origin,
+        direction: downAim,
+        power: 0.4,
+        species: "norway_rat",
+        equipped: {},
+        apex: null,
+      },
+      { x: 1.5, y: 0, z: 0 },
+      1.5,
+    );
+    assertFiniteSim(napalm);
+    expect(napalm.impacts).toHaveLength(7);
+    expect(napalm.impacts.every((i) => i.impactKind === "napalm")).toBe(true);
+    expect(napalm.impacts.filter((i) => i.isSubSpore)).toHaveLength(6);
+    expect(napalm.carveOps).toHaveLength(7);
+
+    // 2. Thunderhead Strike: 5 sequential lightning bolts staggered by 0.14s
+    const thunder = simulateShot(
+      world,
+      [shooter, target],
+      {
+        shooterId: "p1",
+        gadgetId: "thunder_barrage",
+        origin,
+        direction: downAim,
+        power: 0.4,
+        species: "norway_rat",
+        equipped: {},
+        apex: null,
+      },
+      { x: 0, y: 0, z: 0 },
+      1.5,
+    );
+    assertFiniteSim(thunder);
+    expect(thunder.impacts).toHaveLength(5);
+    expect(thunder.impacts.every((i) => i.impactKind === "lightning")).toBe(true);
+    expect((thunder.impacts[4]?.time ?? 0) - (thunder.impacts[0]?.time ?? 0)).toBeCloseTo(
+      0.56,
+      2,
+    );
+
+    // 3. Meteor Swarm: 7 spiral orbital meteors staggered by 0.13s
+    const meteor = simulateShot(
+      world,
+      [shooter, target],
+      {
+        shooterId: "p1",
+        gadgetId: "meteor_swarm",
+        origin,
+        direction: downAim,
+        power: 0.4,
+        species: "norway_rat",
+        equipped: {},
+        apex: null,
+      },
+      { x: 0, y: 0, z: 0 },
+      1.5,
+    );
+    assertFiniteSim(meteor);
+    expect(meteor.impacts).toHaveLength(7);
+    expect(meteor.impacts.every((i) => i.impactKind === "meteor")).toBe(true);
+    expect(meteor.carveOps).toHaveLength(7);
+
+    // 4. Singularity Rift: Beat 1 vacuum pull (isPull: true, carveOp: null) + Beat 2 supernova (+0.55s)
+    const singularity = simulateShot(
+      world,
+      [shooter, target],
+      {
+        shooterId: "p1",
+        gadgetId: "singularity_rift",
+        origin,
+        direction: downAim,
+        power: 0.4,
+        species: "norway_rat",
+        equipped: {},
+        apex: null,
+      },
+      { x: 0, y: 0, z: 0 },
+      1.5,
+    );
+    assertFiniteSim(singularity);
+    expect(singularity.impacts).toHaveLength(2);
+    expect(singularity.impacts[0]).toMatchObject({
+      isPull: true,
+      carveOp: null,
+      impactKind: "singularity",
+      damageRadius: 11.5,
+      baseDamage: 14,
+      knockback: -20,
+    });
+    expect(singularity.impacts[1]).toMatchObject({
+      impactKind: "singularity",
+      damageRadius: 10.5,
+      baseDamage: 52,
+      knockback: 22,
+    });
+    expect(
+      (singularity.impacts[1]?.time ?? 0) - (singularity.impacts[0]?.time ?? 0),
+    ).toBeCloseTo(0.55, 2);
+    expect(singularity.carveOps).toHaveLength(1);
+
+    // 5. Acorn Nuke: colossal crater & shockwave
+    const nuke = simulateShot(
+      world,
+      [shooter, target],
+      {
+        shooterId: "p1",
+        gadgetId: "acorn_nuke",
+        origin,
+        direction: downAim,
+        power: 0.4,
+        species: "mole",
+        equipped: {},
+        apex: null,
+      },
+      { x: 0, y: 0, z: 0 },
+      1.5,
+    );
+    assertFiniteSim(nuke);
+    expect(nuke.impacts).toHaveLength(1);
+    expect(nuke.impacts[0]).toMatchObject({
+      impactKind: "nuke",
+      damageRadius: 14.5,
+      baseDamage: 88,
+      knockback: 28,
+    });
+    expect(nuke.carveOps[0]?.radius).toBeCloseTo(9.0, 2); // 7.5 * 1.2 mole = 9.0 <= 9.5 cap
+  });
+
+  it("prioritizes active Overdrive weapons in Bot AI while avoiding point-blank acorn_nuke / singularity_rift self-blasts", () => {
+    const world = new SdfWorld(5150, "emerald_spire");
+    const botX = world.centerX - 10;
+    const botZ = world.centerZ;
+    const botY = world.getSurfaceY(botX, botZ) ?? 10;
+
+    const farEnemyX = world.centerX + 8;
+    const farEnemyZ = world.centerZ;
+    const farEnemyY = world.getSurfaceY(farEnemyX, farEnemyZ) ?? 10;
+
+    const nearEnemyX = botX + 4.0;
+    const nearEnemyZ = botZ;
+    const nearEnemyY = world.getSurfaceY(nearEnemyX, nearEnemyZ) ?? botY;
+
+    const makeBotState = (
+      overdriveGadget: OverdriveGadgetId,
+      enemyPos: { x: number; y: number; z: number },
+    ) => ({
+      matchId: "bot-overdrive",
+      roomCode: "BOTO",
+      seed: 5150,
+      theme: "emerald_spire" as const,
+      mode: "ffa" as const,
+      mapScale: "duel" as const,
+      phase: "ACTIVE" as const,
+      round: 5,
+      maxRounds: 5,
+      turnNumber: 4,
+      activeCritterId: "bot-1",
+      activePlayerId: "bot-1",
+      phaseTimerMs: 28000,
+      phaseTimeRemainingSec: 28,
+      roundTimeRemainingSec: 45,
+      roundDurationSec: 180,
+      waterLevel: 1.5,
+      floodTargetWaterLevel: null,
+      matchEndReason: null,
+      wind: { x: 0, y: 0, z: 0 },
+      critters: [
+        makeDummyCritter({
+          id: "bot-1",
+          isBot: true,
+          position: { x: botX, y: botY, z: botZ },
+          moveStamina: 0,
+          overdriveGadget,
+          gadgetCharges: makeGadgetCharges({ [overdriveGadget]: 1 }),
+        }),
+        makeDummyCritter({
+          id: "p2",
+          seatIndex: 1,
+          position: enemyPos,
+        }),
+      ],
+      evoPods: [],
+      hazards: [],
+      prismWalls: [],
+      pendingDrafts: [],
+      carveLog: [],
+      scores: { "bot-1": 0, p2: 0 },
+      teamScores: { A: 0, B: 0 },
+      winnerId: null,
+      winnerTeam: null,
+      roundWinners: [],
+    });
+
+    // At safe distance (~18m), bot unleashes acorn_nuke
+    const farNukePlan = planBotTurn(
+      makeBotState("acorn_nuke", { x: farEnemyX, y: farEnemyY, z: farEnemyZ }),
+      world,
+      "bot-1",
+    );
+    expect(farNukePlan.gadgetId).toBe("acorn_nuke");
+
+    // At point-blank distance (4m < 7.5m), bot avoids self-nuking with acorn_nuke or singularity_rift
+    const nearNukePlan = planBotTurn(
+      makeBotState("acorn_nuke", {
+        x: nearEnemyX,
+        y: nearEnemyY,
+        z: nearEnemyZ,
+      }),
+      world,
+      "bot-1",
+    );
+    expect(nearNukePlan.gadgetId).not.toBe("acorn_nuke");
+
+    const nearSingularityPlan = planBotTurn(
+      makeBotState("singularity_rift", {
+        x: nearEnemyX,
+        y: nearEnemyY,
+        z: nearEnemyZ,
+      }),
+      world,
+      "bot-1",
+    );
+    expect(nearSingularityPlan.gadgetId).not.toBe("singularity_rift");
+
+    // At 4m distance, bot CAN still unleash napalm_bomb
+    const nearNapalmPlan = planBotTurn(
+      makeBotState("napalm_bomb", {
+        x: nearEnemyX,
+        y: nearEnemyY,
+        z: nearEnemyZ,
+      }),
+      world,
+      "bot-1",
+    );
+    expect(nearNapalmPlan.gadgetId).toBe("napalm_bomb");
   });
 });

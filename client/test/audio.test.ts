@@ -1,4 +1,4 @@
-import type { ThemeId } from "@critter/shared";
+import type { ImpactKind, OverdriveGadgetId, ThemeId } from "@critter/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MusicEngine,
@@ -973,6 +973,156 @@ describe("MusicEngine & SynthAudio atmospheric adaptive soundtrack and SFX", () 
     }
 
     audio.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("synthesizes comedic broadcast stings, all 5 Overdrive launches, and all 5 super-weapon impacts cleanly with muted/disposed/headless safety", () => {
+    const overdriveGadgets: readonly OverdriveGadgetId[] = [
+      "napalm_bomb",
+      "thunder_barrage",
+      "meteor_swarm",
+      "singularity_rift",
+      "acorn_nuke",
+    ];
+    const impactKinds: readonly ImpactKind[] = [
+      "napalm",
+      "lightning",
+      "meteor",
+      "singularity",
+      "nuke",
+    ];
+
+    // 1. Headless Node safety (before and after dispose)
+    const headless = new SynthAudio();
+    expect(() => {
+      headless.playSadTrombone();
+      headless.playAirhorn();
+      headless.playSplashBoing();
+      headless.playNukeKlaxon();
+      for (let round = 1; round <= 5; round++) {
+        headless.playOverdriveAlert(round);
+      }
+      headless.playOverdriveAlert(Number.NaN);
+      for (const id of overdriveGadgets) {
+        headless.playLaunch(id);
+      }
+      for (const kind of impactKinds) {
+        headless.playSuperImpact(kind, 4.5);
+        headless.playSuperImpact(kind, Number.NaN);
+      }
+      headless.dispose();
+      headless.playSadTrombone();
+      headless.playAirhorn();
+      headless.playSplashBoing();
+      headless.playNukeKlaxon();
+      headless.playOverdriveAlert(5);
+      headless.playLaunch("acorn_nuke");
+      headless.playSuperImpact("nuke", 7.5);
+    }).not.toThrow();
+
+    // 2. Mocked AudioContext verification
+    vi.useFakeTimers();
+    const harness = createMockAudioContext({ minimal: false });
+    stubGlobalAudioContext(harness.ctx);
+    const audio = new SynthAudio();
+    audio.unlockAndStartMusic();
+
+    // Comedic stings
+    const oscBeforeTrombone = harness.oscillators.length;
+    const filterBeforeTrombone = harness.filters.length;
+    audio.playSadTrombone();
+    expect(harness.oscillators.length - oscBeforeTrombone).toBeGreaterThanOrEqual(4);
+    expect(harness.filters.length - filterBeforeTrombone).toBeGreaterThanOrEqual(4);
+
+    const oscBeforeAirhorn = harness.oscillators.length;
+    const bufBeforeAirhorn = harness.bufferSources.length;
+    audio.playAirhorn();
+    expect(harness.oscillators.length - oscBeforeAirhorn).toBeGreaterThanOrEqual(9);
+    expect(harness.bufferSources.length - bufBeforeAirhorn).toBeGreaterThanOrEqual(3);
+
+    const oscBeforeBoing = harness.oscillators.length;
+    const bufBeforeBoing = harness.bufferSources.length;
+    audio.playSplashBoing();
+    expect(harness.oscillators.length - oscBeforeBoing).toBeGreaterThanOrEqual(3);
+    expect(harness.bufferSources.length - bufBeforeBoing).toBeGreaterThanOrEqual(1);
+
+    const oscBeforeKlaxon = harness.oscillators.length;
+    audio.playNukeKlaxon();
+    expect(harness.oscillators.length - oscBeforeKlaxon).toBeGreaterThanOrEqual(6);
+
+    // playOverdriveAlert scales intensity from Round 1 -> Round 5
+    const oscBeforeOd1 = harness.oscillators.length;
+    audio.playOverdriveAlert(1);
+    const od1OscDelta = harness.oscillators.length - oscBeforeOd1;
+    expect(od1OscDelta).toBeGreaterThanOrEqual(5);
+
+    const oscBeforeOd5 = harness.oscillators.length;
+    audio.playOverdriveAlert(5);
+    const od5OscDelta = harness.oscillators.length - oscBeforeOd5;
+    expect(od5OscDelta).toBeGreaterThan(od1OscDelta);
+
+    // All 5 Overdrive playLaunch branches synthesize bespoke multi-layer audio
+    for (const id of overdriveGadgets) {
+      const oscBefore = harness.oscillators.length;
+      const bufBefore = harness.bufferSources.length;
+      audio.playLaunch(id);
+      expect(harness.oscillators.length - oscBefore).toBeGreaterThanOrEqual(2);
+      expect(harness.bufferSources.length - bufBefore).toBeGreaterThanOrEqual(1);
+    }
+
+    // All 5 playSuperImpact branches synthesize distinct dramatic audio + nuke ducks music
+    const duckGain = harness.gains[6];
+    expect(duckGain).toBeDefined();
+    for (const kind of impactKinds) {
+      const oscBefore = harness.oscillators.length;
+      const bufBefore = harness.bufferSources.length;
+      audio.playSuperImpact(kind, kind === "nuke" ? 7.5 : 3.5);
+      expect(harness.oscillators.length - oscBefore).toBeGreaterThanOrEqual(2);
+      expect(harness.bufferSources.length - bufBefore).toBeGreaterThanOrEqual(2);
+    }
+    expect(duckGain?.gain.setTargetAtTime).toHaveBeenCalledWith(
+      expect.closeTo(0.35, 2),
+      expect.any(Number),
+      expect.any(Number),
+    );
+
+    // Muted suppresses every comedic sting, Overdrive launch, and super impact
+    audio.setMuted(true);
+    const oscMuted = harness.oscillators.length;
+    const bufMuted = harness.bufferSources.length;
+    audio.playSadTrombone();
+    audio.playAirhorn();
+    audio.playSplashBoing();
+    audio.playNukeKlaxon();
+    audio.playOverdriveAlert(5);
+    for (const id of overdriveGadgets) {
+      audio.playLaunch(id);
+    }
+    for (const kind of impactKinds) {
+      audio.playSuperImpact(kind, 5.0);
+    }
+    expect(harness.oscillators.length).toBe(oscMuted);
+    expect(harness.bufferSources.length).toBe(bufMuted);
+
+    // Unmute then dispose -> disposed also safely suppresses all calls
+    audio.setMuted(false);
+    audio.dispose();
+    const oscDisposed = harness.oscillators.length;
+    const bufDisposed = harness.bufferSources.length;
+    audio.playSadTrombone();
+    audio.playAirhorn();
+    audio.playSplashBoing();
+    audio.playNukeKlaxon();
+    audio.playOverdriveAlert(3);
+    audio.playLaunch("singularity_rift");
+    audio.playSuperImpact("singularity", 4.8);
+    expect(harness.oscillators.length).toBe(oscDisposed);
+    expect(harness.bufferSources.length).toBe(bufDisposed);
+
+    // Every scheduled AudioParam number must remain strictly finite
+    for (const num of harness.recordedParamNumbers) {
+      expect(Number.isFinite(num)).toBe(true);
+    }
     expect(vi.getTimerCount()).toBe(0);
   });
 });

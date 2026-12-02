@@ -5,13 +5,12 @@ Browser-based 3D multiplayer PvP tactical artillery and hero-critter evolution g
 ## Mandatory Governance Rules
 
 1. **Rule 1 — Repo Governance:** Keep `./AGENTS.md`, `./.gemini/settings.json`, `./.gemini/agents/`, and `./skills/` intact and up to date as tooling evolves.
-2. **Rule 2 — Single-Edit Verification Loop (Zero Batching):**
-   - After **every single code file edit** (`write_file` or `edit_file`), immediately run the full repository verification suite:
+2. **Rule 2 — Milestone Verification:**
+   - Batch related code edits cleanly within each logical task or milestone, then run the full repository verification suite:
      ```powershell
      npm run verify
      ```
-   - Report `PASS` or `FAIL` from `npm run verify` **before** touching any other file or proceeding to the next step. Never batch unverified code edits.
-   - *(Bootstrap note: `npm run verify` becomes active as soon as Task 1 scaffolds `package.json`.)*
+   - Report `PASS` or `FAIL` from `npm run verify` before moving to the next milestone or claiming completion. Remediate any `FAIL` immediately.
 3. **Rule 3 — Subagent Enforcement:**
    - Route implementation through the `builder` subagent (`.gemini/agents/builder.md`).
    - Validate every completed diff through the isolated, strictly read-only `reviewer` subagent (`.gemini/agents/reviewer.md`) with zero shared memory from `builder`, checking against `## Do-Not Rules` and live `npm run verify` output.
@@ -55,7 +54,7 @@ npm run dev:client
 - **DO NOT render blocky/Minecraft cube terrain:** Always mesh the 3D SDF density grid with smooth sculpted Surface Nets / Marching Cubes and spawn irregular rock shards on blasts.
 - **DO NOT reference or copy external artillery franchises:** All branding, gear names (`Gale Mortar`, `Spore Burst`, `Quake Club`, `Burrow Bore`, `Vine Grapple`, `Seeker Firefly`), and copy must stay 100% original to **Critter Siege**.
 - **DO NOT couple `shared/` to browser DOM or Three.js:** Keep `shared/` runnable in pure Node for server authority and fast Vitest unit tests.
-- **DO NOT batch multiple unverified edits** once `npm run verify` exists; verify after every individual file edit.
+- **DO NOT skip `npm run verify`** at the end of a milestone or before claiming completion.
 - **DO NOT use `any` casts or silence linter/type errors** with `@ts-ignore` or `eslint-disable` without explicit justification.
 - **DO NOT hardcode secrets, API keys, or external paid services.**
 

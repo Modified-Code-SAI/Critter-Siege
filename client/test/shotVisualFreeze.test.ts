@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { CritterState, GadgetId, Vec3 } from "@critter/shared";
+import type {
+  CritterState,
+  OverdriveGadgetId,
+  StandardGadgetId,
+  Vec3,
+} from "@critter/shared";
 import {
   capturePreImpactCritters,
   createShotVisualFreeze,
@@ -11,7 +16,10 @@ import {
 function makeCritter(
   overrides: Partial<CritterState> & { id: string },
 ): CritterState {
-  const defaultCharges: Record<GadgetId, number | null> = {
+  const defaultCharges: Record<
+    StandardGadgetId | OverdriveGadgetId,
+    number | null
+  > = {
     gale_mortar: null,
     quake_club: null,
     vine_grapple: 1,
@@ -22,6 +30,11 @@ function makeCritter(
     prism_wall: 1,
     shock_magnet: 1,
     mend_brew: 1,
+    napalm_bomb: 0,
+    thunder_barrage: 0,
+    meteor_swarm: 0,
+    singularity_rift: 0,
+    acorn_nuke: 0,
   };
 
   return {

@@ -1,13 +1,14 @@
 import {
   DEFAULT_FLOOD_DURATION_SEC,
   DEFAULT_MAX_ROUNDS,
-  DEFAULT_ROUND_DURATION_SEC,
   DEFAULT_STARTING_COINS,
+  FINAL_MINUTE_WINDOW_SEC,
   GADGET_CATALOG,
   HARDPOINT_SLOTS,
   MAX_LOADOUT_SLOTS,
   MUTATION_CATALOG,
   MUTATION_IDS,
+  OVERDRIVE_GADGET_IDS,
   PLAYER_COLOR_PALETTE,
   ROUND5_WARNING_TIDE_RISE,
   ROUND5_WARNING_WINDOW_SEC,
@@ -17,6 +18,8 @@ import {
   computeMaxMoveDistance as computeSharedMaxMoveDistance,
   computeRetreatMoveDistance as computeSharedRetreatMoveDistance,
   createRoundLoadoutCharges,
+  getOverdriveGadgetForRound,
+  resolveRoundDurationSec,
   validateAndBuildStartingLoadout,
 } from "./catalog.js";
 import * as Hazards from "./hazards.js";
@@ -50,6 +53,7 @@ import type {
   MutationId,
   PendingDraftState,
   PrismWallState,
+  RoundClockChoice,
   TeamId,
   TurnPhase,
   Vec3,
@@ -176,6 +180,7 @@ export class MatchEngine {
   private readonly roomCode: string;
   private readonly matchId: string;
   private readonly mapScale: MapScale;
+  private readonly roundClock: RoundClockChoice;
   private readonly maxRounds: number;
   private readonly roundDurationSec: number;
   private readonly startingCoins: number;
@@ -187,6 +192,7 @@ export class MatchEngine {
 
   private readonly _world: SdfWorld;
   private round = 1;
+  private overdriveGrantedRound = 0;
   private turnNumber = 1;
   private phase: TurnPhase = "ACTIVE";
   private activePlayerId: string | null = null;
@@ -219,13 +225,14 @@ export class MatchEngine {
     this.roomCode = config.roomCode ?? config.matchId ?? "LOCAL";
     this.matchId = config.matchId ?? `match-${this.roomCode}-${config.seed}`;
     this.mapScale = resolveMapScale(config.mapScale, config.players.length);
+    this.roundClock = config.roundClock ?? "standard";
     this.maxRounds = Math.max(
       1,
       config.maxRounds ?? config.roundCount ?? DEFAULT_MAX_ROUNDS,
     );
-    this.roundDurationSec = Math.max(
-      5,
-      config.roundDurationSec ?? DEFAULT_ROUND_DURATION_SEC,
+    this.roundDurationSec = resolveRoundDurationSec(
+      config.roundClock,
+      config.roundDurationSec,
     );
     this.startingCoins = Math.max(
       0,
@@ -747,6 +754,9 @@ export class MatchEngine {
       return [];
     }
     const def = GADGET_CATALOG[gadgetId];
+    if (def.isOverdrive) {
+      return [];
+    }
 
     // Case A — Refill Owned Limited Ability
     if (critter.loadout.includes(gadgetId)) {
@@ -800,7 +810,8 @@ export class MatchEngine {
       replaceGadgetId === undefined ||
       replaceGadgetId === "gale_mortar" ||
       replaceGadgetId === gadgetId ||
-      !Object.prototype.hasOwnProperty.call(GADGET_CATALOG, replaceGadgetId)
+      !Object.prototype.hasOwnProperty.call(GADGET_CATALOG, replaceGadgetId) ||
+      GADGET_CATALOG[replaceGadgetId].isOverdrive
     ) {
       return [];
     }
@@ -859,14 +870,19 @@ export class MatchEngine {
     if (!gadget || !gadget.turnEnding) {
       return [];
     }
-    if (!shooter.loadout.includes(fire.gadgetId)) {
+    const isOverdriveShot =
+      gadget.isOverdrive === true && shooter.overdriveGadget === fire.gadgetId;
+    if (!shooter.loadout.includes(fire.gadgetId) && !isOverdriveShot) {
       return [];
     }
     const charges = shooter.gadgetCharges[fire.gadgetId];
     if (charges !== null && charges <= 0) {
       return [];
     }
-    if (charges !== null) {
+    if (isOverdriveShot) {
+      shooter.gadgetCharges[fire.gadgetId] = 0;
+      shooter.overdriveGadget = null;
+    } else if (charges !== null) {
       shooter.gadgetCharges[fire.gadgetId] = charges - 1;
     }
 
@@ -1217,7 +1233,7 @@ export class MatchEngine {
 
     const events: EngineEvent[] = [];
 
-    // Decrement 5-minute round timer during active combat phases
+    // Decrement round timer during active combat phases
     if (
       this.phase === "ACTIVE" ||
       this.phase === "RESOLVING" ||
@@ -1227,6 +1243,30 @@ export class MatchEngine {
         0,
         this.roundTimeRemainingSec - dtSec,
       );
+
+      // Escalating Final-Minute Overdrive Super-Weapon auto-grant (Rounds 1-5)
+      const overdriveWindow = Math.min(
+        FINAL_MINUTE_WINDOW_SEC,
+        this.roundDurationSec * 0.5,
+      );
+      if (
+        this.roundTimeRemainingSec > 0 &&
+        this.roundTimeRemainingSec <= overdriveWindow &&
+        this.overdriveGrantedRound < this.round
+      ) {
+        this.overdriveGrantedRound = this.round;
+        const overdriveId = getOverdriveGadgetForRound(this.round);
+        for (const c of this.critters) {
+          if (!c.alive) continue;
+          c.overdriveGadget = overdriveId;
+          c.gadgetCharges[overdriveId] = 1;
+        }
+        events.push({
+          type: "OVERDRIVE_GRANTED",
+          round: this.round,
+          gadgetId: overdriveId,
+        });
+      }
 
       // Round 5 Stage 1: Final 60s Warning Tide Creep
       const warnWindow = Math.min(
@@ -1352,9 +1392,11 @@ export class MatchEngine {
       theme: this.config.theme,
       mode: this.config.mode,
       mapScale: this.mapScale,
+      roundClock: this.roundClock,
       phase: this.phase,
       round: this.round,
       maxRounds: this.maxRounds,
+      overdriveGrantedRound: this.overdriveGrantedRound,
       turnNumber: this.turnNumber,
       activeCritterId: this.activePlayerId,
       activePlayerId: this.activePlayerId,
@@ -1553,6 +1595,7 @@ export class MatchEngine {
         coins: startingKit.remainingCoins,
         loadout: startingKit.loadout,
         gadgetCharges: startingKit.gadgetCharges,
+        overdriveGadget: null,
         roundShieldRemaining: stats.roundShieldHits,
         kills: 0,
         damageDealt: 0,
@@ -2513,6 +2556,10 @@ export class MatchEngine {
       c.retreatBurrowUsedThisTurn = false;
       c.skyBomberDropUsedThisTurn = false;
       c.grappleUsedThisTurn = false;
+      c.overdriveGadget = null;
+      for (const overdriveId of OVERDRIVE_GADGET_IDS) {
+        c.gadgetCharges[overdriveId] = 0;
+      }
 
       if (!c.alive || c.hp <= 0) {
         c.alive = false;

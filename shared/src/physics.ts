@@ -370,6 +370,21 @@ function findPrismWallCollision(
   return bestHit;
 }
 
+function getGravityScale(gadgetId: GadgetId): number {
+  switch (gadgetId) {
+    case "burrow_bore":
+      return 0.25;
+    case "thunder_barrage":
+      return 0.85;
+    case "meteor_swarm":
+      return 0.88;
+    case "acorn_nuke":
+      return 1.08;
+    default:
+      return 1.0;
+  }
+}
+
 /**
  * Sample deterministic flight arc points for live 3D trajectory preview.
  * Returns up to 20 points normally, or 36 points when Optic Visor (`extended`) is equipped.
@@ -430,7 +445,7 @@ export function sampleAimArc(
     if (params.gadgetId === "seeker_firefly" && seekerTarget) {
       steerSeekerFirefly(world, pos, vel, dir, seekerTarget, speed, dt);
     } else {
-      const gravScale = params.gadgetId === "burrow_bore" ? 0.25 : 1.0;
+      const gravScale = getGravityScale(params.gadgetId);
       const ax = gadget.windAffected ? safeWind.x : 0;
       const ay = -GRAVITY * gravScale + (gadget.windAffected ? safeWind.y : 0);
       const az = gadget.windAffected ? safeWind.z : 0;
@@ -792,7 +807,7 @@ export function simulateShot(
     if (params.gadgetId === "seeker_firefly" && seekerTarget) {
       steerSeekerFirefly(world, pos, vel, normDir, seekerTarget, speed, SIM_DT);
     } else {
-      const gravScale = params.gadgetId === "burrow_bore" ? 0.25 : 1.0;
+      const gravScale = getGravityScale(params.gadgetId);
       const ax = gadget.windAffected ? safeWind.x : 0;
       const ay = -GRAVITY * gravScale + (gadget.windAffected ? safeWind.y : 0);
       const az = gadget.windAffected ? safeWind.z : 0;
@@ -890,6 +905,14 @@ export function simulateShot(
   }
 
   // --- 3. Build weapon-specific impacts & carve ops ---
+  const clampX = (x: number): number =>
+    Math.max(1.0, Math.min(world.worldWidth - 1.0, x));
+  const clampZ = (z: number): number =>
+    Math.max(1.0, Math.min(world.worldDepth - 1.0, z));
+  const horizLen = Math.hypot(normDir.x, normDir.z);
+  const horizDirX = horizLen > 1e-5 ? normDir.x / horizLen : 1.0;
+  const horizDirZ = horizLen > 1e-5 ? normDir.z / horizLen : 0.0;
+
   if (params.gadgetId === "burrow_bore") {
     const tunnelDuration = gadget.tunnelDurationSec ?? 0.6;
     const tunnelSpeed = 6.0 * mapCarveScale;
@@ -980,6 +1003,168 @@ export function simulateShot(
         Math.max(0, count - 1) * SCATTER_BOMB_SPLIT_STAGGER_SEC
       ).toFixed(4),
     );
+  } else if (params.gadgetId === "napalm_bomb") {
+    const impactTime = durationSec;
+    const primaryRadius = Number((gadget.carveRadius * carveMult).toFixed(4));
+    const primaryCarve: CarveOp = {
+      shape: "sphere",
+      center: { ...impactPos },
+      radius: primaryRadius,
+    };
+    carveOps.push(primaryCarve);
+    impacts.push({
+      time: impactTime,
+      position: { ...impactPos },
+      carveOp: primaryCarve,
+      damageRadius: Math.max(4.6, primaryRadius * 1.6),
+      baseDamage: gadget.baseDamage,
+      knockback: gadget.knockback,
+      impactKind: "napalm",
+    });
+
+    const subCount = gadget.subSporeCount ?? 6;
+    const baseAngle = Math.atan2(horizDirZ, horizDirX);
+    const fanAngles = [-0.55, 0.55, -0.22, 0.22, -0.82, 0.82];
+    const fanDists = [2.2, 2.2, 3.8, 3.8, 5.2, 5.2];
+    const subRadius = Number((2.1 * carveMult).toFixed(4));
+    for (let i = 0; i < subCount; i++) {
+      const ang = baseAngle + (fanAngles[i % fanAngles.length] ?? 0);
+      const dist = (fanDists[i % fanDists.length] ?? 3.0) * mapCarveScale;
+      const sx = clampX(impactPos.x + Math.cos(ang) * dist);
+      const sz = clampZ(impactPos.z + Math.sin(ang) * dist);
+      const surfY = world.getSurfaceY(sx, sz);
+      const sy =
+        surfY !== null && Math.abs(surfY - impactPos.y) <= 6.0
+          ? surfY + 0.1
+          : impactPos.y;
+      const subPos: Vec3 = { x: sx, y: sy, z: sz };
+      const subCarve: CarveOp = {
+        shape: "sphere",
+        center: subPos,
+        radius: subRadius,
+      };
+      carveOps.push(subCarve);
+      impacts.push({
+        time: Number((impactTime + (i + 1) * 0.11).toFixed(4)),
+        position: subPos,
+        carveOp: subCarve,
+        damageRadius: 4.4,
+        baseDamage: 22,
+        knockback: 9,
+        isSubSpore: true,
+        impactKind: "napalm",
+      });
+    }
+    durationSec = Number((impactTime + subCount * 0.11).toFixed(4));
+  } else if (params.gadgetId === "thunder_barrage") {
+    const impactTime = durationSec;
+    const offsets = [-6, -3, 0, 3, 6];
+    const boltRadius = Number((2.7 * carveMult).toFixed(4));
+    for (let i = 0; i < offsets.length; i++) {
+      const offset = (offsets[i] ?? 0) * mapCarveScale;
+      const sx = clampX(impactPos.x + horizDirX * offset);
+      const sz = clampZ(impactPos.z + horizDirZ * offset);
+      const surfY = world.getSurfaceY(sx, sz);
+      const sy = surfY !== null ? surfY + 0.1 : impactPos.y;
+      const boltPos: Vec3 = { x: sx, y: sy, z: sz };
+      const boltCarve: CarveOp = {
+        shape: "sphere",
+        center: boltPos,
+        radius: boltRadius,
+      };
+      carveOps.push(boltCarve);
+      impacts.push({
+        time: Number((impactTime + i * 0.14).toFixed(4)),
+        position: boltPos,
+        carveOp: boltCarve,
+        damageRadius: 5.2,
+        baseDamage: 28,
+        knockback: 14,
+        impactKind: "lightning",
+      });
+    }
+    durationSec = Number(
+      (impactTime + (offsets.length - 1) * 0.14).toFixed(4),
+    );
+  } else if (params.gadgetId === "meteor_swarm") {
+    const impactTime = durationSec;
+    const meteorCount = 7;
+    const maxRadius = world.mapScale === "grand" ? 10.5 : 7.5;
+    const goldenAngle = 2.399963229728653;
+    const meteorRadius = Number((3.1 * carveMult).toFixed(4));
+    for (let i = 0; i < meteorCount; i++) {
+      const r = i === 0 ? 0 : maxRadius * Math.sqrt(i / (meteorCount - 1));
+      const ang = i * goldenAngle;
+      const sx = clampX(impactPos.x + Math.cos(ang) * r);
+      const sz = clampZ(impactPos.z + Math.sin(ang) * r);
+      const surfY = world.getSurfaceY(sx, sz);
+      const sy = surfY !== null ? surfY + 0.1 : impactPos.y;
+      const meteorPos: Vec3 = { x: sx, y: sy, z: sz };
+      const meteorCarve: CarveOp = {
+        shape: "sphere",
+        center: meteorPos,
+        radius: meteorRadius,
+      };
+      carveOps.push(meteorCarve);
+      impacts.push({
+        time: Number((impactTime + i * 0.13).toFixed(4)),
+        position: meteorPos,
+        carveOp: meteorCarve,
+        damageRadius: 5.8,
+        baseDamage: 30,
+        knockback: 16,
+        impactKind: "meteor",
+      });
+    }
+    durationSec = Number(
+      (impactTime + (meteorCount - 1) * 0.13).toFixed(4),
+    );
+  } else if (params.gadgetId === "singularity_rift") {
+    const impactTime = durationSec;
+    const novaTime = Number((impactTime + 0.55).toFixed(4));
+    const novaCarve: CarveOp = {
+      shape: "sphere",
+      center: { ...impactPos },
+      radius: Number((4.8 * carveMult).toFixed(4)),
+    };
+    carveOps.push(novaCarve);
+    impacts.push({
+      time: impactTime,
+      position: { ...impactPos },
+      carveOp: null,
+      damageRadius: 11.5,
+      baseDamage: 14,
+      knockback: -20,
+      isPull: true,
+      impactKind: "singularity",
+    });
+    impacts.push({
+      time: novaTime,
+      position: { ...impactPos },
+      carveOp: novaCarve,
+      damageRadius: 10.5,
+      baseDamage: 52,
+      knockback: 22,
+      impactKind: "singularity",
+    });
+    durationSec = novaTime;
+  } else if (params.gadgetId === "acorn_nuke") {
+    const nukeRadius = Number(Math.min(9.5, 7.5 * carveMult).toFixed(4));
+    const nukeCarve: CarveOp = {
+      shape: "sphere",
+      center: { ...impactPos },
+      radius: nukeRadius,
+    };
+    carveOps.push(nukeCarve);
+    impacts.push({
+      time: durationSec,
+      position: { ...impactPos },
+      carveOp: nukeCarve,
+      damageRadius: world.mapScale === "grand" ? 18.5 : 14.5,
+      baseDamage: 88,
+      knockback: 28,
+      impactKind: "nuke",
+    });
   } else {
     const isPull = params.gadgetId === "gravity_mine";
     const carveRadius = Number((gadget.carveRadius * carveMult).toFixed(4));
@@ -1071,7 +1256,8 @@ export function simulateShot(
       }
       totalDamage += dmg;
 
-      const kbMag = imp.knockback * falloff * (1 - targetStats.knockbackResist);
+      const kbMag =
+        Math.abs(imp.knockback) * falloff * (1 - targetStats.knockbackResist);
       if (kbMag > 0.01) {
         const rawDir: Vec3 = imp.isPull
           ? { x: -dx, y: Math.max(0.35, -dy + 0.4), z: -dz }

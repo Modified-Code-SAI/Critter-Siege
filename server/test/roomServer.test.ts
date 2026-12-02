@@ -1125,4 +1125,67 @@ describe("authoritative WebSocket room server", () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(client.ws.readyState).toBe(WebSocket.OPEN);
   });
+
+  it("propagates roundClock via CREATE_ROOM and host-only LOBBY_CONFIG into MatchEngine roundDurationSec", async () => {
+    server = await startServer(0, {
+      tickIntervalMs: 40,
+      disconnectGraceMs: 150,
+      botThinkDelayMs: 60,
+    });
+
+    const host = await trackClient(server.port);
+    host.send({
+      type: "CREATE_ROOM",
+      playerName: "ClockHost",
+      species: "mole",
+      roundClock: "blitz",
+    });
+    const hostJoined = await host.waitFor(
+      (m): m is Extract<ServerMessage, { type: "ROOM_JOINED" }> =>
+        m.type === "ROOM_JOINED",
+    );
+    expect(hostJoined.lobby.roundClock).toBe("blitz");
+
+    const guest = await trackClient(server.port);
+    guest.send({
+      type: "JOIN_ROOM",
+      roomCode: hostJoined.roomCode,
+      playerName: "ClockGuest",
+      species: "badger",
+    });
+    await guest.waitFor(
+      (m): m is Extract<ServerMessage, { type: "ROOM_JOINED" }> =>
+        m.type === "ROOM_JOINED",
+    );
+
+    // Non-host cannot modify roundClock
+    const guestErrIdx = guest.messages.length;
+    guest.send({ type: "LOBBY_CONFIG", roundClock: "classic" });
+    const notHostErr = await guest.waitFor(
+      (m): m is Extract<ServerMessage, { type: "ERROR" }> => m.type === "ERROR",
+      15000,
+      guestErrIdx,
+    );
+    expect(notHostErr.code).toBe("NOT_HOST");
+
+    // Host updates roundClock to classic (300s) and starts match
+    const lobbyIdx = host.messages.length;
+    host.send({ type: "LOBBY_CONFIG", roundClock: "classic" });
+    const updatedLobby = await host.waitFor(
+      (m): m is Extract<ServerMessage, { type: "LOBBY_UPDATED" }> =>
+        m.type === "LOBBY_UPDATED" && m.lobby.roundClock === "classic",
+      15000,
+      lobbyIdx,
+    );
+    expect(updatedLobby.lobby.roundClock).toBe("classic");
+
+    host.send({ type: "START_MATCH" });
+    const snap = await host.waitFor(
+      (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
+        m.type === "STATE_SNAPSHOT",
+    );
+    expect(snap.state.roundClock).toBe("classic");
+    expect(snap.state.roundDurationSec).toBe(300);
+    expect(snap.state.overdriveGrantedRound).toBe(0);
+  });
 });

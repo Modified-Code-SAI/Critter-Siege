@@ -14,6 +14,7 @@ import {
   type MapScaleChoice,
   type MatchPlayerSeed,
   type MatchState,
+  type RoundClockChoice,
   type ServerMessage,
   type SpeciesId,
   type TeamId,
@@ -83,6 +84,7 @@ interface RoomRecord {
   mode: GameMode;
   botCount: number;
   mapScale?: MapScaleChoice;
+  roundClock?: RoundClockChoice;
   started: boolean;
   nextHumanSeq: number;
   humans: HumanSeat[];
@@ -357,6 +359,7 @@ export class RoomManager {
       mode: msg.mode ?? "ffa",
       botCount: Math.max(0, Math.min(MAX_ROOM_PLAYERS - 1, msg.botCount ?? 0)),
       mapScale: msg.mapScale ?? "auto",
+      roundClock: msg.roundClock ?? "standard",
       started: false,
       nextHumanSeq: 2,
       humans: [hostSeat],
@@ -548,13 +551,14 @@ export class RoomManager {
       msg.theme !== undefined ||
       msg.mode !== undefined ||
       msg.botCount !== undefined ||
-      msg.mapScale !== undefined;
+      msg.mapScale !== undefined ||
+      msg.roundClock !== undefined;
 
     if (touchesHostSettings && seat.id !== room.hostId) {
       this.sendError(
         socket,
         "NOT_HOST",
-        "Only the room host can update mode, theme, bot count, or map scale.",
+        "Only the room host can update mode, theme, bot count, map scale, or round clock.",
       );
       return;
     }
@@ -571,6 +575,9 @@ export class RoomManager {
     }
     if (msg.mapScale !== undefined) {
       room.mapScale = msg.mapScale;
+    }
+    if (msg.roundClock !== undefined) {
+      room.roundClock = msg.roundClock;
     }
     if (msg.species !== undefined) {
       seat.species = msg.species;
@@ -627,6 +634,7 @@ export class RoomManager {
       theme: room.theme,
       mode: room.mode,
       mapScale: resolvedMapScale,
+      roundClock: room.roundClock ?? "standard",
       ...(this.roundDurationSec !== undefined
         ? { roundDurationSec: this.roundDurationSec }
         : {}),
@@ -1222,6 +1230,7 @@ export class RoomManager {
       mode: room.mode,
       botCount: room.botCount,
       mapScale: room.mapScale ?? "auto",
+      roundClock: room.roundClock ?? "standard",
       started: room.started,
       players,
     };

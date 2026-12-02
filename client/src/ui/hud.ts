@@ -2,7 +2,7 @@ import {
   APEX_CATALOG,
   DEFAULT_STARTING_COINS,
   GADGET_CATALOG,
-  GADGET_IDS,
+  STANDARD_GADGET_IDS,
   GAME_TITLE,
   HARDPOINT_SLOTS,
   MAX_LOADOUT_SLOTS,
@@ -18,10 +18,14 @@ import {
   type MapScaleChoice,
   type MatchState,
   type MutationId,
+  type OverdriveGadgetId,
   type PendingDraftState,
+  type RoundClockChoice,
   type SpeciesId,
+  type StandardGadgetId,
   type ThemeId,
 } from "@critter/shared";
+import type { AnnouncerCaption } from "../audio/announcer.js";
 import type { CameraMode } from "../game/cameraRig.js";
 import type { DronePlayerMarkerData } from "../game/droneProjection.js";
 import type { LobbyViewState } from "../net/gameClient.js";
@@ -29,6 +33,13 @@ import {
   COSMETIC_ACCENT_CATALOG,
   type PlayerProfile,
 } from "../profile/progression.js";
+import {
+  getGadgetSvgIcon,
+  getMutationSvgIcon,
+  getSlotSvgIcon,
+  getSpeciesTraitIcon,
+  getUiIcon,
+} from "./icons.js";
 
 /** Default balanced starting 3-ability kit (cost 55, 45 Siege Coins remaining). */
 export const DEFAULT_STARTING_LOADOUT: readonly GadgetId[] = [
@@ -92,6 +103,7 @@ export interface HudCallbacks {
   onThemeChange: (theme: ThemeId) => void;
   onGameModeChange: (mode: GameMode) => void;
   onMapScaleChange?: (mapScale: MapScaleChoice) => void;
+  onRoundClockChange?: (clock: RoundClockChoice) => void;
   onBotCountChange: (count: number) => void;
   onPlaySandbox: () => void;
   onCreateRoom: () => void;
@@ -105,10 +117,12 @@ export interface HudCallbacks {
   onRerollDraft: () => void;
   onToggleMute: () => void;
   onToggleMusicMute: () => void;
+  onToggleNarratorMute?: () => void;
   onArmoryOpenChange?: (open: boolean) => void;
   onPlayAgain: () => void;
   onBackToLobby: () => void;
   onSelectCameraMode?: (mode: SelectableCameraMode) => void;
+  onUiFireTrigger?: () => void;
   onUiFireStart?: () => void;
   onUiFireRelease?: () => void;
   onUiFireCancel?: () => void;
@@ -123,8 +137,11 @@ export interface HudFrameState {
   selectedGadget: GadgetId;
   charging: boolean;
   chargePower: number;
+  aimPower?: number;
+  distanceAdjustDir?: -1 | 0 | 1;
   muted: boolean;
   musicMuted: boolean;
+  narratorMuted?: boolean;
   armoryOpen?: boolean;
   dronePingActive: boolean;
   essenceBreakdown: MatchEssenceBreakdown | null;
@@ -141,6 +158,7 @@ export interface LobbySelectionState {
   theme: ThemeId;
   gameMode: GameMode;
   mapScale?: MapScaleChoice;
+  roundClock?: RoundClockChoice;
   botCount: number;
   bonusGadget: GadgetId | null;
   startingLoadout: GadgetId[];
@@ -160,6 +178,28 @@ const MAP_SCALE_META: ReadonlyArray<{ id: MapScaleChoice; label: string; title: 
   { id: "grand", label: "4p 144m", title: "Massive 144m Grand Archipelago" },
 ];
 
+const ROUND_CLOCK_META: ReadonlyArray<{
+  id: RoundClockChoice;
+  label: string;
+  title: string;
+}> = [
+  {
+    id: "blitz",
+    label: "2:00 Blitz",
+    title: "Fast 2-minute rounds (Overdrive triggers at 1:00)",
+  },
+  {
+    id: "standard",
+    label: "3:00 Std",
+    title: "Balanced 3-minute rounds (Overdrive triggers at 1:00)",
+  },
+  {
+    id: "classic",
+    label: "5:00 Classic",
+    title: "Extended 5-minute rounds (Overdrive triggers at 1:00)",
+  },
+];
+
 const SLOT_LABELS: Record<HardpointSlot, string> = {
   back: "BACK",
   legs: "LEGS",
@@ -169,14 +209,14 @@ const SLOT_LABELS: Record<HardpointSlot, string> = {
 
 const SPECIES_BADGE_META: Record<
   SpeciesId,
-  { shortName: string; chip: string; accent: string }
+  { shortName: string; traitLabel: string; accent: string }
 > = {
-  mole: { shortName: "Mole", chip: "⛏ Dig", accent: "#f97316" },
-  norway_rat: { shortName: "Rat", chip: "⚡ Fast", accent: "#38bdf8" },
-  badger: { shortName: "Badger", chip: "🛡 Tank", accent: "#22c55e" },
-  glider_squirrel: { shortName: "Squirrel", chip: "🪽 Glide", accent: "#fb7185" },
-  hedgehog: { shortName: "Hedgehog", chip: "🌵 Thorns", accent: "#eab308" },
-  armadillo: { shortName: "Armadillo", chip: "🌀 Roll", accent: "#c084fc" },
+  mole: { shortName: "Mole", traitLabel: "Dig", accent: "#f97316" },
+  norway_rat: { shortName: "Rat", traitLabel: "Fast", accent: "#38bdf8" },
+  badger: { shortName: "Badger", traitLabel: "Tank", accent: "#22c55e" },
+  glider_squirrel: { shortName: "Squirrel", traitLabel: "Glide", accent: "#fb7185" },
+  hedgehog: { shortName: "Hedgehog", traitLabel: "Thorns", accent: "#eab308" },
+  armadillo: { shortName: "Armadillo", traitLabel: "Roll", accent: "#c084fc" },
 };
 
 const MUTATION_STAT_CHIPS: Record<MutationId, readonly [string, string]> = {
@@ -190,7 +230,7 @@ const MUTATION_STAT_CHIPS: Record<MutationId, readonly [string, string]> = {
   aegis_crest: ["+45 Shield/Rd", "Blast Guard"],
 };
 
-const GADGET_SHORT_TOOLTIP: Record<GadgetId, string> = {
+const GADGET_SHORT_TOOLTIP: Record<StandardGadgetId | OverdriveGadgetId, string> = {
   gale_mortar: "Gale Mortar — Wind-curved explosive crater shell",
   quake_club: "Gale Scatter — Wide-cone pneumatic wind shotgun blast",
   vine_grapple: "Vine Grapple — Climb cliffs or rappel safely down (6/rd, 1/turn)",
@@ -201,9 +241,14 @@ const GADGET_SHORT_TOOLTIP: Record<GadgetId, string> = {
   prism_wall: "Prism Wall — Raises sculpted cover shelter (non-turn-ending)",
   shock_magnet: "Shock Magnet — Snaps onto rock and jolts rivals away",
   mend_brew: "Mend Brew — Herbal tonic that heals +45 HP without ending your turn",
+  napalm_bomb: "Napalm Firebomb — Overdrive R1: Carpet of 6 scorching fireballs",
+  thunder_barrage: "Thunderhead Strike — Overdrive R2: 5 sequential high-voltage lightning bolts",
+  meteor_swarm: "Meteor Swarm — Overdrive R3: 7 flaming sky-boulders from orbit",
+  singularity_rift: "Singularity Rift — Overdrive R4: Cosmic vacuum vortex + supernova blast",
+  acorn_nuke: "Acorn Nuke — Overdrive R5: Colossal island-splitting tactical mega-nuke",
 };
 
-const GADGET_CONCISE_EFFECT: Record<GadgetId, string> = {
+const GADGET_CONCISE_EFFECT: Record<StandardGadgetId | OverdriveGadgetId, string> = {
   gale_mortar: "Wind-curved explosive mortar · ∞",
   quake_club: "6m wind-shotgun knockback blast · ∞",
   vine_grapple: "Free-action cliff zip & rappel",
@@ -214,6 +259,11 @@ const GADGET_CONCISE_EFFECT: Record<GadgetId, string> = {
   prism_wall: "Free-action crystal cover wall",
   shock_magnet: "Electrified ledge-jolt beacon",
   mend_brew: "Free-action +45 HP herbal heal",
+  napalm_bomb: "R1 Overdrive · 6 scorching fireballs",
+  thunder_barrage: "R2 Overdrive · 5 lightning bolts",
+  meteor_swarm: "R3 Overdrive · 7 orbital meteors",
+  singularity_rift: "R4 Overdrive · Vacuum + supernova",
+  acorn_nuke: "R5 Overdrive · Colossal mega-nuke",
 };
 
 function escapeHtml(text: string): string {
@@ -243,120 +293,13 @@ function getWindCompassLabel(vx: number, vz: number): string {
   return dirs[idx] ?? "N";
 }
 
-function getGadgetSvgIcon(gadget: GadgetId): string {
-  switch (gadget) {
-    case "gale_mortar":
-      return `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M4 18h10l6-10-4-3-6 10"/>
-        <circle cx="18.5" cy="5.5" r="2" fill="currentColor"/>
-        <path d="M4 20h14"/>
-      </svg>`;
-    case "quake_club":
-      return `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M3 14l4.5-2.5 2 2-4.5 3z" fill="currentColor" opacity="0.28"/>
-        <path d="M9 11l10-5.5M9.5 12.5h11M9 14l10 5.5"/>
-        <path d="M16.5 5.5a9.5 9.5 0 0 1 0 13" opacity="0.75"/>
-      </svg>`;
-    case "vine_grapple":
-      return `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M5 19L17 7"/>
-        <path d="M12 6h6v6"/>
-        <path d="M14 14c1.5 1.5 3 1.5 4.5 0"/>
-      </svg>`;
-    case "spore_burst":
-      return `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <rect x="8.5" y="9" width="7" height="8" rx="2" fill="currentColor" opacity="0.25"/>
-        <path d="M8.5 13h7M10.5 9V7.5h3V9"/>
-        <path d="M12 6V3.5M6.5 9.5L4 7.5M17.5 9.5L20 7.5M6.5 17.5L4.5 19.5M17.5 17.5L19.5 19.5"/>
-        <circle cx="12" cy="3" r="1.1" fill="currentColor"/>
-        <circle cx="3.5" cy="7" r="1.1" fill="currentColor"/>
-        <circle cx="20.5" cy="7" r="1.1" fill="currentColor"/>
-        <circle cx="4" cy="20" r="1.1" fill="currentColor"/>
-        <circle cx="20" cy="20" r="1.1" fill="currentColor"/>
-      </svg>`;
-    case "burrow_bore":
-      return `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M4 12h4l12-4-4 12-8-4z" fill="currentColor" opacity="0.22"/>
-        <path d="M11 9.5l3 5M14.5 8.5l2 3.5"/>
-      </svg>`;
-    case "seeker_firefly":
-      return `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="8" stroke-dasharray="3 3" opacity="0.75"/>
-        <path d="M7.5 16.5L16.5 7.5" stroke-width="2.1"/>
-        <path d="M12.5 7.5h4v4" fill="currentColor" opacity="0.3"/>
-        <path d="M6.5 13.5l4 4M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22"/>
-      </svg>`;
-    case "gravity_mine":
-      return `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-        <circle cx="12" cy="12" r="3.5" fill="currentColor"/>
-        <circle cx="12" cy="12" r="8" stroke-dasharray="4 3"/>
-      </svg>`;
-    case "prism_wall":
-      return `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
-        <path d="M4 18L12 5l8 13z" fill="currentColor" opacity="0.25"/>
-        <path d="M12 5v13"/>
-      </svg>`;
-    case "shock_magnet":
-      return `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-        <path d="M6 5v7a6 6 0 0 0 12 0V5"/>
-        <path d="M5 9h3M16 9h3"/>
-      </svg>`;
-    case "mend_brew":
-      return `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M9 3h6M10 3v4l-5 8a4 4 0 0 0 3.4 6h7.2a4 4 0 0 0 3.4-6l-5-8V3"/>
-        <path d="M12 12v5M9.5 14.5h5"/>
-      </svg>`;
-  }
-}
-
-function getSlotSvgIcon(slot: HardpointSlot): string {
-  switch (slot) {
-    case "back":
-      return `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M3 10c2-4 5-5 7-3 2-2 5-1 7 3-2 4-5 5-7 3-2 2-5 1-7-3z"/>
-      </svg>`;
-    case "legs":
-      return `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M7 4v5l-2 4h5M13 4v5l2 4h-5"/>
-      </svg>`;
-    case "offense":
-      return `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-        <path d="M4 15L15 4M11 4h4v4M6 11l3 3"/>
-      </svg>`;
-    case "crest":
-      return `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
-        <path d="M10 3l5 6-5 8-5-8z"/>
-      </svg>`;
-  }
-}
-
-function getMutationSvgIcon(mutId: MutationId): string {
-  switch (mutId) {
-    case "glider_wings":
-      return getSlotSvgIcon("back");
-    case "bramble_shell":
-      return `<svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 2l7 4v5c0 4-3 6-7 7-4-1-7-3-7-7V6z" fill="currentColor" opacity="0.22"/></svg>`;
-    case "spring_paws":
-      return `<svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 16h8M7 13l6-2M7 10l6-2M7 7l6-2"/></svg>`;
-    case "anchor_talons":
-      return `<svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M10 3v13M5 12c0 3 2 5 5 5s5-2 5-5M7 6h6"/></svg>`;
-    case "twin_pod":
-      return `<svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 15l4-9M11 15l4-9M4 15h12"/></svg>`;
-    case "burrow_claws":
-      return `<svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6l6 10 6-10M10 4v12"/></svg>`;
-    case "optic_visor":
-      return `<svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 10s3-5 8-5 8 5 8 5-3 5-8 5-8-5-8-5z"/><circle cx="10" cy="10" r="2.2" fill="currentColor"/></svg>`;
-    case "aegis_crest":
-      return `<svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M10 2l6 7-6 9-6-9z" fill="currentColor" opacity="0.25"/></svg>`;
-  }
-}
-
 /**
  * Ultra-modern grandma-friendly DOM Lobby and In-Game HUD controller for Critter Siege.
  * Displays crisp 3D character portraits, 10-ability Lobby Loadout Customizer,
- * 5-round clock + Final Deluge alert, Anytime Siege Coin Armory modal (`B`),
- * independent Music (`N`) and Audio (`M`) toggles, clickable camera pills,
- * glowing Power Bar, accessible HOLD TO FIRE button, and `?` Quick Controls.
+ * configurable round clock + Final-Minute Overdrive Key 7 slot + Final Deluge alert,
+ * Anytime Siege Coin Armory modal (`B`), independent Music (`N`), SFX (`M`), and
+ * Sarcastic Announcer (`K`) toggles with live sports broadcast ticker, clickable
+ * camera pills, live Manual Distance Power Bar, single-click FIRE button, and `?` Quick Controls.
  */
 export class HudController {
   private readonly root: HTMLElement;
@@ -394,6 +337,7 @@ export class HudController {
   private readonly standingsChevronEl: HTMLSpanElement;
   private readonly standingsBodyEl: HTMLDivElement;
   private readonly musicMuteBtnEl: HTMLButtonElement;
+  private readonly narratorMuteBtnEl: HTMLButtonElement;
   private readonly muteBtnEl: HTMLButtonElement;
   private readonly floodAlertEl: HTMLDivElement;
 
@@ -421,10 +365,16 @@ export class HudController {
   private readonly powerBarWrapEl: HTMLDivElement;
   private readonly powerBarFillEl: HTMLDivElement;
   private readonly powerBarPctEl: HTMLSpanElement;
+  private readonly powerDecChipEl: HTMLSpanElement;
+  private readonly powerIncChipEl: HTMLSpanElement;
   private readonly quickStartEl: HTMLDivElement;
   private readonly hotbarListEl: HTMLDivElement;
   private readonly armoryBtnEl: HTMLButtonElement;
   private readonly holdFireBtnEl: HTMLButtonElement;
+
+  private readonly broadcastTickerEl: HTMLDivElement;
+  private readonly broadcastTagEl: HTMLSpanElement;
+  private readonly broadcastTextEl: HTMLDivElement;
 
   private readonly droneBadgeEl: HTMLDivElement;
   private readonly droneCompassEl: HTMLDivElement;
@@ -433,6 +383,7 @@ export class HudController {
 
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private bannerTimer: ReturnType<typeof setTimeout> | null = null;
+  private broadcastTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly popupTimers = new Set<ReturnType<typeof setTimeout>>();
 
   private multiplayerOpen = false;
@@ -442,11 +393,15 @@ export class HudController {
   private standingsOpen = true;
   private armoryOpen = false;
   private pendingSwapTarget: GadgetId | null = null;
-  private uiFireActive = false;
 
   private lastHudAvatarSpecies: SpeciesId | null = null;
   private lastPointerLocked: boolean | null = null;
   private lastMuted: boolean | null = null;
+  private lastMusicMuted: boolean | null = null;
+  private lastNarratorMuted: boolean | null = null;
+  private lastArmoryBtnCoins: number | null = null;
+  private lastFireBtnSig = "";
+  private lastTimerIsFlood: boolean | null = null;
   private lastHardpointSig = "";
   private lastHotbarSig = "";
   private lastStandingsSig = "";
@@ -471,14 +426,14 @@ export class HudController {
     this.gameLayer.className = "cs-game-layer cs-hidden";
     this.root.appendChild(this.gameLayer);
 
-    // Top-center compact telemetry pill + compass pips + top-right camera switcher + ? help + Music + SFX
+    // Top-center compact telemetry pill + compass pips + top-right camera switcher + ? help + Music + Narrator + SFX
     const topBar = document.createElement("div");
     topBar.className = "cs-top-bar";
     topBar.innerHTML = `
       <div class="cs-top-center-stack">
         <div class="cs-glass cs-turn-pill">
           <span class="cs-round-badge" data-ref="round">R1/5</span>
-          <span class="cs-round-timer" data-ref="round-timer" title="Round Clock">5:00</span>
+          <span class="cs-round-timer" data-ref="round-timer" title="Round Clock">3:00</span>
           <span class="cs-phase-badge" data-ref="phase">YOUR TURN</span>
           <span class="cs-timer-readout" data-ref="timer">28s</span>
           <span class="cs-divider"></span>
@@ -486,9 +441,7 @@ export class HudController {
           <span class="cs-divider"></span>
           <div class="cs-wind-widget" title="Wind direction & speed">
             <div class="cs-wind-arrow" data-ref="wind-arrow">
-              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-                <path d="M12 3l6 15-6-3.5L6 18z" fill="currentColor"></path>
-              </svg>
+              ${getUiIcon("wind", 16)}
             </div>
             <span class="cs-wind-speed" data-ref="wind-speed">0.0</span>
           </div>
@@ -502,25 +455,26 @@ export class HudController {
       <div class="cs-top-right-controls">
         <div class="cs-cam-switcher cs-glass" role="group" aria-label="Camera Mode">
           <button type="button" class="cs-cam-pill" data-cam="over_shoulder" title="Over-the-Shoulder View">
-            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="6" r="3"/><path d="M4 17c0-3.3 2.7-5 6-5s6 1.7 6 5"/></svg>
+            ${getUiIcon("cam_shoulder", 15)}
             <span>Shoulder</span>
           </button>
-          <button type="button" class="cs-cam-pill" data-cam="first_person" title="First-Person Optic Visor (Hold RMB or Press V)">
-            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="6"/><circle cx="10" cy="10" r="1.5" fill="currentColor"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2"/></svg>
+          <button type="button" class="cs-cam-pill" data-cam="first_person" title="First-Person Optic Visor (Press V)">
+            ${getUiIcon("cam_visor", 15)}
             <span>Visor</span>
             <kbd>V</kbd>
           </button>
           <button type="button" class="cs-cam-pill" data-cam="drone_recon" title="Tactical Drone Recon (Press Tab)">
-            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="2.5"/><path d="M3 6l4 2M17 6l-4 2M3 14l4-2M17 14l-4-2"/></svg>
+            ${getUiIcon("cam_drone", 15)}
             <span>Drone</span>
             <kbd>Tab</kbd>
           </button>
         </div>
-        <button type="button" class="cs-glass cs-mini-icon-btn cs-help-btn" data-ref="help-toggle" title="Controls Quick Guide (?)" aria-label="Controls Quick Guide">?</button>
-        <button type="button" class="cs-glass cs-mini-icon-btn cs-music-btn" data-ref="music-mute" title="Toggle Music (N)" aria-label="Toggle Music">♪</button>
+        <button type="button" class="cs-glass cs-mini-icon-btn cs-help-btn" data-ref="help-toggle" title="Controls Quick Guide (?)" aria-label="Controls Quick Guide">${getUiIcon("help", 17)}</button>
+        <button type="button" class="cs-glass cs-mini-icon-btn cs-music-btn" data-ref="music-mute" title="Toggle Music (N)" aria-label="Toggle Music"></button>
+        <button type="button" class="cs-glass cs-mini-icon-btn cs-narrator-btn" data-ref="narrator-mute" title="Toggle Sarcastic Announcer (K)" aria-label="Toggle Sarcastic Announcer"></button>
         <button type="button" class="cs-glass cs-mini-icon-btn" data-ref="mute" title="Toggle Audio (M)" aria-label="Toggle Audio"></button>
         <button type="button" class="cs-glass cs-mini-icon-btn" data-ref="exit-lobby" title="Return to Lobby" aria-label="Return to Lobby">
-          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9.5L10 3l7 6.5"/><path d="M5.5 8.5V17h9V8.5"/></svg>
+          ${getUiIcon("home", 16)}
         </button>
       </div>
     `;
@@ -542,12 +496,13 @@ export class HudController {
     this.camDroneBtn = topBar.querySelector('[data-cam="drone_recon"]') as HTMLButtonElement;
     this.helpBtnEl = topBar.querySelector('[data-ref="help-toggle"]') as HTMLButtonElement;
     this.musicMuteBtnEl = topBar.querySelector('[data-ref="music-mute"]') as HTMLButtonElement;
+    this.narratorMuteBtnEl = topBar.querySelector('[data-ref="narrator-mute"]') as HTMLButtonElement;
     this.muteBtnEl = topBar.querySelector('[data-ref="mute"]') as HTMLButtonElement;
 
     // Non-blocking Round 5 Cataclysm Flood Alert Banner
     this.floodAlertEl = document.createElement("div");
     this.floodAlertEl.className = "cs-flood-alert cs-hidden";
-    this.floodAlertEl.textContent = "🌊 CATACLYSM DELUGE — THE OCEAN IS RISING!";
+    this.floodAlertEl.innerHTML = `${getUiIcon("flood", 18)}<span>CATACLYSM DELUGE — THE OCEAN IS RISING!</span>`;
     this.gameLayer.appendChild(this.floodAlertEl);
 
     // Sleek Quick-Reference Controls Card toggled by `?`
@@ -559,39 +514,31 @@ export class HudController {
         <button type="button" class="cs-close-btn" data-ref="help-close" aria-label="Close Controls Guide">×</button>
       </div>
       <div class="cs-help-row">
-        <div class="cs-help-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l4 4H8l4-4z"/><path d="M12 20l-4-4h8l-4 4z"/><path d="M4 12l4-4v8l-4-4z"/><path d="M20 12l-4 4V8l4 4z"/></svg>
-        </div>
+        <div class="cs-help-icon" aria-hidden="true">${getSlotSvgIcon("legs", 20)}</div>
         <div class="cs-help-text">
           <strong>Move &amp; Backflip</strong>
           <span><kbd>WASD</kbd> / <kbd>Arrows</kbd> Walk · <kbd>Space</kbd> Jump · <kbd>2× Space</kbd> High Backflip</span>
         </div>
       </div>
       <div class="cs-help-row">
-        <div class="cs-help-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
-        </div>
+        <div class="cs-help-icon" aria-hidden="true">${getUiIcon("cam_visor", 20)}</div>
         <div class="cs-help-text">
           <strong>Look &amp; Views</strong>
-          <span><kbd>Click</kbd> Free Mouse-Look (<kbd>ESC</kbd> cursor) · <kbd>Q</kbd>/<kbd>E</kbd> Turn · <kbd>RMB</kbd>/<kbd>V</kbd> Visor · <kbd>Tab</kbd> Drone</span>
+          <span><kbd>Click</kbd> Free Mouse-Look (<kbd>ESC</kbd> cursor) · <kbd>Q</kbd>/<kbd>E</kbd> Turn · <kbd>V</kbd> Visor · <kbd>Tab</kbd> Drone</span>
         </div>
       </div>
       <div class="cs-help-row">
-        <div class="cs-help-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19L19 5"/><path d="M13 5h6v6"/><circle cx="7" cy="17" r="2.2" fill="currentColor"/></svg>
-        </div>
+        <div class="cs-help-icon" aria-hidden="true">${getUiIcon("fire", 20)}</div>
         <div class="cs-help-text">
-          <strong>Charge &amp; Shoot</strong>
-          <span><kbd>Hold Click</kbd>, <kbd>Hold Enter</kbd>, or <b>HOLD TO FIRE</b> · <kbd>RMB</kbd> Cancel · <kbd>1–6</kbd> Gear</span>
+          <strong>Manual Distance Aim &amp; Fire</strong>
+          <span>Hold <kbd>RMB</kbd> Farther · Hold <kbd>LMB</kbd> Closer · <kbd>Shift</kbd> / <kbd>Enter</kbd> / <kbd>MMB</kbd> / <b>FIRE</b> Launch · <kbd>1–6</kbd> Gear · <kbd>7</kbd> Overdrive</span>
         </div>
       </div>
       <div class="cs-help-row">
-        <div class="cs-help-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 7v10M9 10h6M9 14h6"/></svg>
-        </div>
+        <div class="cs-help-icon" aria-hidden="true">${getUiIcon("broadcast_mic", 20)}</div>
         <div class="cs-help-text">
           <strong>Specials, Armory &amp; Audio</strong>
-          <span><kbd>F</kbd> Special (Sky Bomber / Burrow) · <kbd>L</kbd> Standings · <kbd>B</kbd> Armory · <kbd>N</kbd> Music · <kbd>M</kbd> Mute</span>
+          <span><kbd>F</kbd> Special (Sky Bomber / Burrow) · <kbd>B</kbd> Armory · <kbd>L</kbd> Standings · <kbd>K</kbd> Announcer · <kbd>N</kbd> Music · <kbd>M</kbd> Mute</span>
         </div>
       </div>
     `;
@@ -645,6 +592,9 @@ export class HudController {
     this.musicMuteBtnEl.addEventListener("click", () =>
       this.callbacks.onToggleMusicMute?.(),
     );
+    this.narratorMuteBtnEl.addEventListener("click", () =>
+      this.callbacks.onToggleNarratorMute?.(),
+    );
     this.muteBtnEl.addEventListener("click", () => this.callbacks.onToggleMute());
     const exitBtn = topBar.querySelector('[data-ref="exit-lobby"]') as HTMLButtonElement;
     exitBtn.addEventListener("click", () => this.callbacks.onBackToLobby());
@@ -657,7 +607,7 @@ export class HudController {
         <img class="cs-banner-avatar cs-hidden" data-ref="banner-avatar" src="${getSpeciesPortraitUrl("mole")}" alt="" />
         <div class="cs-banner-copy">
           <div class="cs-banner-title" data-ref="banner-title">YOUR TURN</div>
-          <div class="cs-banner-sub" data-ref="banner-sub">Move · Click to Look · Hold Click or Enter to Fire</div>
+          <div class="cs-banner-sub" data-ref="banner-sub">Hold RMB Farther · Hold LMB Closer · Shift / Enter / MMB Launch</div>
         </div>
       </div>
     `;
@@ -672,7 +622,7 @@ export class HudController {
       '[data-ref="banner-sub"]',
     ) as HTMLDivElement;
 
-    // Live Center Glowing Charge Power Arc (works in EVERY camera mode!)
+    // Live Center Glowing Distance / Power Arc (works in EVERY camera mode!)
     this.centerChargeEl = document.createElement("div");
     this.centerChargeEl.className = "cs-center-charge cs-hidden";
     this.centerChargeEl.innerHTML = `
@@ -688,7 +638,7 @@ export class HudController {
         <path data-ref="center-arc" d="M 32 108 A 54 54 0 1 1 108 108" fill="none" stroke="url(#csChargeGrad)" stroke-width="7" stroke-linecap="round" stroke-dasharray="255" stroke-dashoffset="255"/>
         <circle cx="70" cy="70" r="3" fill="#ffffff" opacity="0.9"/>
       </svg>
-      <span class="cs-center-charge-pct" data-ref="center-pct">15%</span>
+      <span class="cs-center-charge-pct" data-ref="center-pct">55%</span>
     `;
     this.gameLayer.appendChild(this.centerChargeEl);
     this.centerChargeArcEl = this.centerChargeEl.querySelector(
@@ -715,7 +665,7 @@ export class HudController {
           <div class="cs-hp-num-row">
             <span class="cs-hp-big" data-ref="bl-hp-text">240</span>
             <span class="cs-bl-team cs-hidden" data-ref="bl-team">A</span>
-            <span class="cs-bl-shield cs-hidden" data-ref="bl-shield">🛡</span>
+            <span class="cs-bl-shield cs-hidden" data-ref="bl-shield" title="Round Shield Active">${getUiIcon("shield", 15)}</span>
           </div>
           <div class="cs-hp-track">
             <div class="cs-hp-fill" data-ref="bl-hp-fill"></div>
@@ -749,17 +699,43 @@ export class HudController {
     ) as HTMLDivElement;
     this.blApexEl = bottomLeft.querySelector('[data-ref="bl-apex"]') as HTMLDivElement;
 
-    // Bottom-center: Pointer-Lock hint + Big Glowing Power Bar + Quick-Start Pill + Gadget Dock + Armory Pill + HOLD TO FIRE
+    // Live Sports-Broadcast Lower-Third Ticker (cleanly above the bottom dock)
+    this.broadcastTickerEl = document.createElement("div");
+    this.broadcastTickerEl.className = "cs-broadcast-ticker cs-glass cs-hidden";
+    this.broadcastTickerEl.dataset.tone = "normal";
+    this.broadcastTickerEl.setAttribute("role", "status");
+    this.broadcastTickerEl.setAttribute("aria-live", "polite");
+    this.broadcastTickerEl.innerHTML = `
+      <div class="cs-bt-tag-pill">
+        <span class="cs-bt-live-dot" aria-hidden="true"></span>
+        <span class="cs-bt-mic">${getUiIcon("broadcast_mic", 14)}</span>
+        <span class="cs-bt-tag" data-ref="bt-tag">CHIP BARKLEY · LIVE</span>
+      </div>
+      <div class="cs-bt-text" data-ref="bt-text"></div>
+    `;
+    this.gameLayer.appendChild(this.broadcastTickerEl);
+    this.broadcastTagEl = this.broadcastTickerEl.querySelector(
+      '[data-ref="bt-tag"]',
+    ) as HTMLSpanElement;
+    this.broadcastTextEl = this.broadcastTickerEl.querySelector(
+      '[data-ref="bt-text"]',
+    ) as HTMLDivElement;
+
+    // Bottom-center: Pointer-Lock hint + Live Distance/Power Bar + Quick-Start Pill + Gadget Dock + Armory Pill + Single-Click FIRE
     const bottomCenter = document.createElement("div");
     bottomCenter.className = "cs-bottom-center";
     bottomCenter.innerHTML = `
       <div class="cs-look-hint-pill cs-glass cs-hidden" data-ref="look-hint">
-        Click anywhere to look freely · <kbd>ESC</kbd> for cursor
+        Click to Look · Hold <kbd>RMB</kbd> Farther · Hold <kbd>LMB</kbd> Closer · <kbd>Shift</kbd>/<kbd>Enter</kbd>/<kbd>MMB</kbd> Fire
       </div>
       <div class="cs-power-bar-wrap cs-glass cs-hidden" data-ref="power-bar-wrap">
         <div class="cs-power-bar-head">
-          <span class="cs-power-bar-label">SHOT POWER · RELEASE TO FIRE · <kbd>RMB</kbd> CANCEL</span>
-          <span class="cs-power-bar-pct" data-ref="power-bar-pct">15%</span>
+          <div class="cs-power-controls">
+            <span class="cs-power-chip cs-power-dec" data-ref="power-dec">◀ LMB −</span>
+            <span class="cs-power-bar-label"><kbd>SHIFT</kbd> / <kbd>ENTER</kbd> / <kbd>MMB</kbd> FIRE</span>
+            <span class="cs-power-chip cs-power-inc" data-ref="power-inc">RMB + ▶</span>
+          </div>
+          <span class="cs-power-bar-pct" data-ref="power-bar-pct">55%</span>
         </div>
         <div class="cs-power-bar-track">
           <div class="cs-power-bar-fill" data-ref="power-bar-fill"></div>
@@ -768,19 +744,19 @@ export class HudController {
       <div class="cs-quickstart-pill cs-glass cs-hidden" data-ref="quickstart">
         <span><kbd>WASD</kbd> Move</span>
         <span class="cs-qs-dot"></span>
-        <span><kbd>2× Space</kbd> Backflip</span>
+        <span>Hold <kbd>RMB</kbd> Farther · <kbd>LMB</kbd> Closer</span>
         <span class="cs-qs-dot"></span>
-        <span><kbd>Click</kbd> Look · <kbd>Q</kbd>/<kbd>E</kbd> Turn</span>
+        <span><kbd>Shift</kbd>/<kbd>Enter</kbd>/<kbd>MMB</kbd> Fire</span>
         <span class="cs-qs-dot"></span>
-        <span><kbd>B</kbd> Armory · <kbd>Hold Click</kbd> / <kbd>Enter</kbd> Fire</span>
+        <span><kbd>1–6</kbd> Gear · <kbd>7</kbd> Overdrive · <kbd>K</kbd> Announcer</span>
       </div>
       <div class="cs-dock-row">
         <div class="cs-gadget-dock cs-glass" data-ref="hotbar"></div>
         <button type="button" class="cs-armory-pill-btn cs-glass" data-ref="armory-btn" title="Open Tactical Armory (B)">
-          🪙 0 · Armory [B]
+          ${getUiIcon("coin", 16)}<span>0</span><span class="cs-armory-sep">·</span>${getUiIcon("armory", 15)}<span>Armory</span><kbd>B</kbd>
         </button>
-        <button type="button" class="cs-hold-fire-btn cs-hidden" data-ref="hold-fire" title="Hold to charge shot power, release to fire">
-          HOLD TO FIRE
+        <button type="button" class="cs-hold-fire-btn cs-hidden" data-ref="hold-fire" title="Launch Selected Weapon (Shift / Enter / MMB)">
+          ${getUiIcon("fire", 17)}<span>FIRE · 55%</span>
         </button>
       </div>
     `;
@@ -796,6 +772,12 @@ export class HudController {
     ) as HTMLDivElement;
     this.powerBarPctEl = bottomCenter.querySelector(
       '[data-ref="power-bar-pct"]',
+    ) as HTMLSpanElement;
+    this.powerDecChipEl = bottomCenter.querySelector(
+      '[data-ref="power-dec"]',
+    ) as HTMLSpanElement;
+    this.powerIncChipEl = bottomCenter.querySelector(
+      '[data-ref="power-inc"]',
     ) as HTMLSpanElement;
     this.quickStartEl = bottomCenter.querySelector(
       '[data-ref="quickstart"]',
@@ -815,29 +797,12 @@ export class HudController {
       this.toggleArmory();
     });
 
-    this.holdFireBtnEl.addEventListener("pointerdown", (e) => {
+    this.holdFireBtnEl.addEventListener("click", (e) => {
       e.stopPropagation();
-      e.preventDefault();
-      this.uiFireActive = true;
-      this.callbacks.onUiFireStart?.();
-    });
-    this.holdFireBtnEl.addEventListener("pointerup", (e) => {
-      e.stopPropagation();
-      if (this.uiFireActive) {
-        this.uiFireActive = false;
-        this.callbacks.onUiFireRelease?.();
-      }
-    });
-    this.holdFireBtnEl.addEventListener("pointercancel", () => {
-      if (this.uiFireActive) {
-        this.uiFireActive = false;
-        this.callbacks.onUiFireCancel?.();
-      }
-    });
-    this.holdFireBtnEl.addEventListener("pointerleave", () => {
-      if (this.uiFireActive) {
-        this.uiFireActive = false;
-        this.callbacks.onUiFireCancel?.();
+      if (this.callbacks.onUiFireTrigger) {
+        this.callbacks.onUiFireTrigger();
+      } else {
+        this.callbacks.onUiFireStart?.();
       }
     });
 
@@ -928,6 +893,7 @@ export class HudController {
 
     this.updateMuteIcon(false);
     this.updateMusicMuteIcon(false);
+    this.updateNarratorMuteIcon(false);
   }
 
   /** Toggle the `?` quick-reference controls overlay card. */
@@ -1063,6 +1029,34 @@ export class HudController {
     }, 1650);
   }
 
+  /** Show a live animated sarcastic sports-broadcast lower-third ticker caption. */
+  public showBroadcastCaption(caption: AnnouncerCaption): void {
+    const trimmed = caption.text.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    const tag = caption.tag.trim() || "CHIP BARKLEY · LIVE";
+    this.broadcastTagEl.textContent = tag;
+    this.broadcastTextEl.textContent = trimmed;
+    this.broadcastTickerEl.dataset.tone = caption.tone;
+    this.broadcastTickerEl.classList.remove("cs-hidden", "cs-bt-anim");
+    void this.broadcastTickerEl.offsetWidth;
+    this.broadcastTickerEl.classList.add("cs-bt-anim");
+
+    if (this.broadcastTimer !== null) {
+      clearTimeout(this.broadcastTimer);
+    }
+    const duration = Math.max(
+      1200,
+      Math.round(Number.isFinite(caption.durationMs) ? caption.durationMs : 4200),
+    );
+    this.broadcastTimer = setTimeout(() => {
+      this.broadcastTickerEl.classList.add("cs-hidden");
+      this.broadcastTickerEl.classList.remove("cs-bt-anim");
+      this.broadcastTimer = null;
+    }, duration);
+  }
+
   /** Show the minimal floating left-dock Lobby over the full-screen live 3D island. */
   public showLobby(
     profile: PlayerProfile,
@@ -1077,6 +1071,12 @@ export class HudController {
     this.draftModal.classList.add("cs-hidden");
     this.matchOverModal.classList.add("cs-hidden");
     this.floodAlertEl.classList.add("cs-hidden");
+    this.broadcastTickerEl.classList.add("cs-hidden");
+    this.broadcastTickerEl.classList.remove("cs-bt-anim");
+    if (this.broadcastTimer !== null) {
+      clearTimeout(this.broadcastTimer);
+      this.broadcastTimer = null;
+    }
     this.setHelpCardOpen(false);
     if (this.armoryOpen) {
       this.setArmoryOpen(false);
@@ -1182,7 +1182,15 @@ export class HudController {
             : "neutral";
 
     const secs = Math.max(0, Math.ceil(matchState.phaseTimeRemainingSec));
-    this.topTimerEl.textContent = isFinalFlood ? "🌊" : `${secs}s`;
+    if (isFinalFlood) {
+      if (this.lastTimerIsFlood !== true) {
+        this.lastTimerIsFlood = true;
+        this.topTimerEl.innerHTML = getUiIcon("flood", 18);
+      }
+    } else {
+      this.lastTimerIsFlood = false;
+      this.topTimerEl.textContent = `${secs}s`;
+    }
     this.topTimerEl.classList.toggle(
       "cs-timer-warn",
       !isFinalFlood && matchState.phase === "ACTIVE" && secs >= 4 && secs <= 10,
@@ -1222,22 +1230,10 @@ export class HudController {
 
     this.updateMuteIcon(frame.muted);
     this.updateMusicMuteIcon(Boolean(frame.musicMuted));
+    this.updateNarratorMuteIcon(Boolean(frame.narratorMuted));
 
     // Top compass pips (Rival + Evo Pod)
     this.syncCompassStrip(frame.compass);
-
-    // Live Center Charge Arc + Unmistakable Glowing Power Bar above the Gadget Dock
-    const chargeFrac = Math.max(0, Math.min(1, frame.chargePower));
-    const chargePct = Math.round(chargeFrac * 100);
-    this.centerChargeEl.classList.toggle("cs-hidden", !frame.charging);
-    this.powerBarWrapEl.classList.toggle("cs-hidden", !frame.charging);
-    if (frame.charging) {
-      const arcTotal = 255;
-      this.centerChargeArcEl.style.strokeDashoffset = `${(arcTotal * (1 - chargeFrac)).toFixed(1)}`;
-      this.centerChargePctEl.textContent = `${chargePct}%`;
-      this.powerBarFillEl.style.width = `${(chargeFrac * 100).toFixed(1)}%`;
-      this.powerBarPctEl.textContent = `${chargePct}%`;
-    }
 
     const isDrone =
       cameraMode === "drone_recon" || cameraMode === "spectator_drone";
@@ -1258,8 +1254,41 @@ export class HudController {
           !isDrone &&
           cameraMode !== "shot_cam");
 
+    // Live Manual Distance Power Bar + Center Reticle Arc (works in EVERY camera mode!)
+    const rawPower =
+      frame.aimPower !== undefined ? frame.aimPower : frame.chargePower;
+    const powerFrac = Math.max(
+      0.15,
+      Math.min(1, Number.isFinite(rawPower) ? rawPower : 0.55),
+    );
+    const powerPct = Math.round(powerFrac * 100);
+    const adjustDir: -1 | 0 | 1 = frame.distanceAdjustDir ?? 0;
+    const isAdjusting = Boolean(frame.charging) || adjustDir !== 0;
+    const isInstant =
+      selectedGadget === "quake_club" ||
+      selectedGadget === "vine_grapple" ||
+      selectedGadget === "prism_wall" ||
+      selectedGadget === "mend_brew";
+    const showPowerBar = canFireNow && !isInstant;
+
+    this.centerChargeEl.classList.toggle("cs-hidden", !isAdjusting);
+    if (isAdjusting) {
+      const arcTotal = 255;
+      this.centerChargeArcEl.style.strokeDashoffset = `${(arcTotal * (1 - powerFrac)).toFixed(1)}`;
+      this.centerChargePctEl.textContent = `${powerPct}%`;
+    }
+
+    this.powerBarWrapEl.classList.toggle("cs-hidden", !showPowerBar);
+    this.powerBarWrapEl.classList.toggle("cs-power-adjusting", isAdjusting);
+    this.powerDecChipEl.classList.toggle("cs-power-chip-active", adjustDir === -1);
+    this.powerIncChipEl.classList.toggle("cs-power-chip-active", adjustDir === 1);
+    if (showPowerBar) {
+      this.powerBarFillEl.style.width = `${(powerFrac * 100).toFixed(1)}%`;
+      this.powerBarPctEl.textContent = `${powerPct}%`;
+    }
+
     // Subtle Pointer-Lock free-look indicator pill (cached to avoid 60Hz DOM churn)
-    const showLookHint = canInteract && !frame.charging;
+    const showLookHint = canInteract && !isAdjusting;
     this.lookHintEl.classList.toggle("cs-hidden", !showLookHint);
     if (showLookHint) {
       const locked = Boolean(frame.pointerLocked);
@@ -1267,47 +1296,50 @@ export class HudController {
         this.lastPointerLocked = locked;
         if (locked) {
           this.lookHintEl.classList.add("cs-look-locked");
-          this.lookHintEl.innerHTML = `Mouse-Look Active · <kbd>ESC</kbd> for cursor`;
+          this.lookHintEl.innerHTML = `Mouse-Look Active · <kbd>RMB</kbd> Farther · <kbd>LMB</kbd> Closer · <kbd>Shift</kbd>/<kbd>Enter</kbd> Fire · <kbd>ESC</kbd> Cursor`;
         } else {
           this.lookHintEl.classList.remove("cs-look-locked");
-          this.lookHintEl.innerHTML = `Click anywhere to look freely · <kbd>ESC</kbd> for cursor`;
+          this.lookHintEl.innerHTML = `Click to Look · Hold <kbd>RMB</kbd> Farther · <kbd>LMB</kbd> Closer · <kbd>Shift</kbd>/<kbd>Enter</kbd>/<kbd>MMB</kbd> Fire`;
         }
       }
     }
 
-    // Glowing Armory Pill Button beside the Hotbar
+    // Glowing Armory Pill Button beside the Hotbar (cached to avoid 60Hz DOM churn)
     const coinCount = localCritter ? Math.floor(localCritter.coins) : 0;
-    this.armoryBtnEl.textContent = `🪙 ${coinCount} · Armory [B]`;
+    if (coinCount !== this.lastArmoryBtnCoins) {
+      this.lastArmoryBtnCoins = coinCount;
+      this.armoryBtnEl.innerHTML = `${getUiIcon("coin", 16)}<span>${coinCount}</span><span class="cs-armory-sep">·</span>${getUiIcon("armory", 15)}<span>Armory</span><kbd>B</kbd>`;
+    }
     this.armoryBtnEl.disabled = armoryLockedOut;
     this.armoryBtnEl.classList.toggle("cs-active", this.armoryOpen);
 
-    // Accessible tactile HOLD TO FIRE button next to Gadget Dock
+    // Accessible single-click FIRE button next to Gadget Dock
     this.holdFireBtnEl.classList.toggle("cs-hidden", !canFireNow);
     if (canFireNow) {
-      const isUtility =
-        selectedGadget === "vine_grapple" ||
-        selectedGadget === "prism_wall" ||
-        selectedGadget === "mend_brew";
-      this.holdFireBtnEl.classList.toggle("cs-charging", frame.charging);
-      this.holdFireBtnEl.textContent =
+      const isOverdriveSelected = Boolean(
+        GADGET_CATALOG[selectedGadget]?.isOverdrive,
+      );
+      const fireLabel =
         selectedGadget === "quake_club"
           ? "FIRE BLAST"
           : selectedGadget === "vine_grapple"
             ? "SHOOT HOOK"
-            : isUtility
+            : selectedGadget === "prism_wall" || selectedGadget === "mend_brew"
               ? "USE GADGET"
-              : frame.charging
-                ? `RELEASE · ${chargePct}%`
-                : "HOLD TO FIRE";
-    } else if (this.uiFireActive) {
-      this.uiFireActive = false;
+              : `FIRE · ${powerPct}%`;
+      this.holdFireBtnEl.classList.toggle("cs-charging", isAdjusting);
+      this.holdFireBtnEl.classList.toggle("cs-overdrive-fire", isOverdriveSelected);
+      if (fireLabel !== this.lastFireBtnSig) {
+        this.lastFireBtnSig = fireLabel;
+        this.holdFireBtnEl.innerHTML = `${getUiIcon("fire", 17)}<span>${escapeHtml(fireLabel)}</span>`;
+      }
     }
 
     // Dismissible Turn-1 Quick-Start Pill
     this.quickStartEl.classList.toggle(
       "cs-hidden",
       !frame.showQuickStartHint ||
-        frame.charging ||
+        isAdjusting ||
         isDrone ||
         cameraMode === "shot_cam" ||
         this.armoryOpen,
@@ -1404,6 +1436,10 @@ export class HudController {
     if (this.bannerTimer !== null) {
       clearTimeout(this.bannerTimer);
       this.bannerTimer = null;
+    }
+    if (this.broadcastTimer !== null) {
+      clearTimeout(this.broadcastTimer);
+      this.broadcastTimer = null;
     }
     for (const timer of this.popupTimers) {
       clearTimeout(timer);
@@ -1577,13 +1613,31 @@ export class HudController {
     }
     this.lastMuted = muted;
     this.muteBtnEl.dataset.muted = muted ? "1" : "0";
-    this.muteBtnEl.innerHTML = muted
-      ? `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h3l4-3.5v11L6 12H3z"/><path d="M13.5 7.5l4 5M17.5 7.5l-4 5"/></svg>`
-      : `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h3l4-3.5v11L6 12H3z"/><path d="M13.5 7.2a4.2 4.2 0 0 1 0 5.6M15.8 4.8a7.4 7.4 0 0 1 0 10.4"/></svg>`;
+    this.muteBtnEl.innerHTML = getUiIcon(muted ? "sfx_off" : "sfx_on", 17);
   }
 
   private updateMusicMuteIcon(muted: boolean): void {
+    if (muted === this.lastMusicMuted) {
+      return;
+    }
+    this.lastMusicMuted = muted;
     this.musicMuteBtnEl.dataset.muted = muted ? "1" : "0";
+    this.musicMuteBtnEl.innerHTML = getUiIcon(
+      muted ? "music_off" : "music_on",
+      17,
+    );
+  }
+
+  private updateNarratorMuteIcon(muted: boolean): void {
+    if (muted === this.lastNarratorMuted) {
+      return;
+    }
+    this.lastNarratorMuted = muted;
+    this.narratorMuteBtnEl.dataset.muted = muted ? "1" : "0";
+    this.narratorMuteBtnEl.innerHTML = getUiIcon(
+      muted ? "narrator_off" : "narrator_on",
+      17,
+    );
   }
 
   private syncCompassStrip(compass?: HudCompassState): void {
@@ -1634,6 +1688,9 @@ export class HudController {
     const activeMapScale: MapScaleChoice = onlineLobby
       ? (onlineLobby.mapScale ?? "auto")
       : (selection.mapScale ?? "auto");
+    const activeRoundClock: RoundClockChoice = onlineLobby
+      ? (onlineLobby.roundClock ?? "standard")
+      : (selection.roundClock ?? "standard");
     const activeBots = onlineLobby ? onlineLobby.botCount : selection.botCount;
     const isOnlineRoom =
       onlineLobby !== null &&
@@ -1679,8 +1736,8 @@ export class HudController {
           <div class="cs-sp-name">${escapeHtml(meta.shortName)}</div>
           ${
             unlocked
-              ? `<span class="cs-sp-chip">${escapeHtml(meta.chip)}</span>`
-              : `<button type="button" class="cs-sp-unlock" data-unlock-species="${id}" ${canAfford ? "" : "disabled"}>🔒 ${def.unlockCost}✦</button>`
+              ? `<span class="cs-sp-chip">${getSpeciesTraitIcon(id, 13)}<span>${escapeHtml(meta.traitLabel)}</span></span>`
+              : `<button type="button" class="cs-sp-unlock" data-unlock-species="${id}" ${canAfford ? "" : "disabled"}>${getUiIcon("lock", 11)}<span>${def.unlockCost}</span>${getUiIcon("essence", 11)}</button>`
           }
         </div>
       `;
@@ -1698,6 +1755,14 @@ export class HudController {
       (m) => `
         <button type="button" class="cs-chip-btn ${activeMapScale === m.id ? "cs-active" : ""}" data-map-scale="${m.id}" title="${escapeHtml(m.title)}" ${isHost ? "" : "disabled"}>
           ${escapeHtml(m.label)}
+        </button>
+      `,
+    ).join("");
+
+    const roundClockPillsHtml = ROUND_CLOCK_META.map(
+      (rc) => `
+        <button type="button" class="cs-chip-btn ${activeRoundClock === rc.id ? "cs-active" : ""}" data-round-clock="${rc.id}" title="${escapeHtml(rc.title)}" ${isHost ? "" : "disabled"}>
+          ${escapeHtml(rc.label)}
         </button>
       `,
     ).join("");
@@ -1723,13 +1788,13 @@ export class HudController {
       .map(
         (gid) => `
         <span class="cs-loadout-icon-chip" title="${escapeHtml(GADGET_CATALOG[gid].name)}">
-          ${getGadgetSvgIcon(gid)}
+          ${getGadgetSvgIcon(gid, 16)}
         </span>
       `,
       )
       .join("");
 
-    const loadoutCardsHtml = GADGET_IDS.map((gid) => {
+    const loadoutCardsHtml = STANDARD_GADGET_IDS.map((gid) => {
       const def = GADGET_CATALOG[gid];
       const isStarter = gid === "gale_mortar";
       const isSelected = activeLoadout.includes(gid);
@@ -1743,8 +1808,8 @@ export class HudController {
       const priceLabel = isStarter
         ? "FREE"
         : isSelected
-          ? `✓ ${def.shopCost} 🪙`
-          : `${def.shopCost} 🪙`;
+          ? `✓ ${def.shopCost} ${getUiIcon("coin", 12)}`
+          : `${def.shopCost} ${getUiIcon("coin", 12)}`;
 
       return `
         <button
@@ -1754,7 +1819,7 @@ export class HudController {
           ${disabled ? "disabled" : ""}
         >
           <div class="cs-loadout-card-top">
-            <span class="cs-loadout-card-icon">${getGadgetSvgIcon(gid)}</span>
+            <span class="cs-loadout-card-icon">${getGadgetSvgIcon(gid, 22)}</span>
             <span class="cs-loadout-card-name">${escapeHtml(def.name)}</span>
           </div>
           <div class="cs-loadout-card-desc">${escapeHtml(GADGET_CONCISE_EFFECT[gid])}</div>
@@ -1772,7 +1837,7 @@ export class HudController {
           <div class="cs-loadout-head">
             <span class="cs-loadout-title">Starting Loadout (${MAX_LOADOUT_SLOTS} Slots)</span>
             <div class="cs-loadout-head-right">
-              <span class="cs-coin-badge">🪙 ${remainingStartCoins} / ${DEFAULT_STARTING_COINS}</span>
+              <span class="cs-coin-badge">${getUiIcon("coin", 13)}<span>${remainingStartCoins} / ${DEFAULT_STARTING_COINS}</span></span>
               <button type="button" class="cs-mini-pill-btn" data-action="reset-loadout">Reset</button>
               <button type="button" class="cs-close-btn" data-action="close-loadout" aria-label="Close Loadout Customizer">×</button>
             </div>
@@ -1799,7 +1864,7 @@ export class HudController {
                 (p) => `
               <div class="cs-roster-row">
                 <img class="cs-roster-avatar" src="${getSpeciesPortraitUrl(p.species)}" alt="${escapeHtml(SPECIES_CATALOG[p.species].name)}" style="border-color:${escapeHtml(p.color)}" />
-                <span class="cs-roster-name">${escapeHtml(p.name)}${p.id === onlineLobby.hostId ? " ★" : ""}</span>
+                <span class="cs-roster-name">${escapeHtml(p.name)}${p.id === onlineLobby.hostId ? ` ${getUiIcon("essence", 11)}` : ""}</span>
                 <span class="cs-roster-species">${escapeHtml(SPECIES_BADGE_META[p.species].shortName)}</span>
                 ${activeMode === "2v2" ? `<span class="cs-team-chip">T${p.team === 0 ? "A" : "B"}</span>` : ""}
               </div>
@@ -1840,12 +1905,12 @@ export class HudController {
             <img class="cs-roster-avatar" src="${getSpeciesPortraitUrl(id)}" alt="${escapeHtml(def.name)}" style="border-color:${meta.accent}" />
             <div class="cs-shop-info">
               <strong>${escapeHtml(def.name)}</strong>
-              <span>${def.baseHp} HP · ${escapeHtml(meta.chip)}</span>
+              <span class="cs-shop-trait-line">${def.baseHp} HP · ${getSpeciesTraitIcon(id, 12)} ${escapeHtml(meta.traitLabel)}</span>
             </div>
             ${
               unlocked
                 ? `<span class="cs-shop-tag">${selected ? "Selected" : "Select"}</span>`
-                : `<button type="button" class="cs-sp-unlock" data-unlock-species="${id}" ${canAfford ? "" : "disabled"}>${def.unlockCost}✦</button>`
+                : `<button type="button" class="cs-sp-unlock" data-unlock-species="${id}" ${canAfford ? "" : "disabled"}><span>${def.unlockCost}</span>${getUiIcon("essence", 11)}</button>`
             }
           </div>
         `;
@@ -1867,7 +1932,7 @@ export class HudController {
           ${
             unlocked
               ? `<span class="cs-shop-tag">${equipped ? "Equipped" : "Equip"}</span>`
-              : `<button type="button" class="cs-sp-unlock" data-unlock-cosmetic="${cosmetic.id}" ${canAfford ? "" : "disabled"}>${cosmetic.cost}✦</button>`
+              : `<button type="button" class="cs-sp-unlock" data-unlock-cosmetic="${cosmetic.id}" ${canAfford ? "" : "disabled"}><span>${cosmetic.cost}</span>${getUiIcon("essence", 11)}</button>`
           }
         </div>
       `;
@@ -1877,7 +1942,7 @@ export class HudController {
       ? `
         <aside class="cs-shop-drawer cs-glass">
           <div class="cs-shop-head">
-            <span>✦ Essence Shop</span>
+            <span class="cs-shop-head-title">${getUiIcon("essence", 16)}<span>Essence Shop</span></span>
             <button type="button" class="cs-close-btn" data-action="close-shop" aria-label="Close Shop">×</button>
           </div>
           <div class="cs-shop-sub">Unlockable Critters</div>
@@ -1907,7 +1972,7 @@ export class HudController {
               <h1 class="cs-title">${escapeHtml(GAME_TITLE)}</h1>
             </div>
             <div class="cs-essence-pill" title="Siege Essence">
-              <span>✦</span><strong>${profile.essence}</strong>
+              ${getUiIcon("essence", 15)}<strong>${profile.essence}</strong>
             </div>
           </header>
 
@@ -1940,6 +2005,10 @@ export class HudController {
               <span class="cs-set-label">Map</span>
               <div class="cs-chip-group">${mapScalePillsHtml}</div>
             </div>
+            <div class="cs-setting-line">
+              <span class="cs-set-label">Clock</span>
+              <div class="cs-chip-group">${roundClockPillsHtml}</div>
+            </div>
             <div class="cs-setting-line cs-setting-split">
               <div class="cs-chip-group">
                 <button type="button" class="cs-chip-btn ${activeMode === "ffa" ? "cs-active" : ""}" data-mode="ffa" ${isHost ? "" : "disabled"}>FFA</button>
@@ -1958,10 +2027,10 @@ export class HudController {
                 ${loadoutBarIconsHtml}
                 <span class="cs-loadout-count">${activeLoadout.length}/${MAX_LOADOUT_SLOTS}</span>
               </div>
-              <span class="cs-loadout-coins">🪙 ${remainingStartCoins} left</span>
+              <span class="cs-loadout-coins">${getUiIcon("coin", 13)}<span>${remainingStartCoins} left</span></span>
             </div>
             <button type="button" class="cs-loadout-toggle ${this.loadoutOpen ? "cs-active" : ""}" data-action="toggle-loadout">
-              ⚔ Customize Abilities (10 Arsenal)
+              ${getUiIcon("armory", 15)}<span>Customize Abilities (10 Arsenal)</span>
             </button>
           </div>
 
@@ -1971,7 +2040,7 @@ export class HudController {
               <div class="cs-swatches">${colorSwatchesHtml}</div>
             </div>
             <button type="button" class="cs-shop-toggle ${this.shopOpen ? "cs-active" : ""}" data-action="toggle-shop">
-              ✦ Shop${canAffordAnything ? `<span class="cs-notif-dot"></span>` : ""}
+              ${getUiIcon("essence", 14)}<span>Shop</span>${canAffordAnything ? `<span class="cs-notif-dot"></span>` : ""}
             </button>
           </footer>
         </div>
@@ -1984,7 +2053,7 @@ export class HudController {
         <img class="cs-hero-stage-avatar" src="${getSpeciesPortraitUrl(profile.selectedSpecies)}" alt="${escapeHtml(activeSpecDef.name)}" style="border-color:${activeSpecMeta.accent}" />
         <div class="cs-hero-stage-copy">
           <span class="cs-hero-stage-name">${escapeHtml(activeSpecDef.name)}</span>
-          <span class="cs-hero-stage-chip">${activeSpecDef.baseHp} HP · ${escapeHtml(activeSpecMeta.chip)}</span>
+          <span class="cs-hero-stage-chip">${activeSpecDef.baseHp} HP · ${getSpeciesTraitIcon(profile.selectedSpecies, 13)} ${escapeHtml(activeSpecMeta.traitLabel)}</span>
         </div>
       </div>
     `;
@@ -2042,6 +2111,15 @@ export class HudController {
         btn.addEventListener("click", () => {
           const mapScale = btn.dataset.mapScale as MapScaleChoice | undefined;
           if (mapScale) this.callbacks.onMapScaleChange?.(mapScale);
+        });
+      });
+
+    this.lobbyLayer
+      .querySelectorAll<HTMLButtonElement>("[data-round-clock]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const clock = btn.dataset.roundClock as RoundClockChoice | undefined;
+          if (clock) this.callbacks.onRoundClockChange?.(clock);
         });
       });
 
@@ -2228,14 +2306,14 @@ export class HudController {
         : `${SLOT_LABELS[slot]} hardpoint`;
       return `
         <div class="cs-hp-icon-slot cs-glass ${mutId ? "cs-hp-filled" : ""}" title="${escapeHtml(tip)}">
-          ${mutId ? getMutationSvgIcon(mutId) : getSlotSvgIcon(slot)}
+          ${mutId ? getMutationSvgIcon(mutId, 20) : getSlotSvgIcon(slot, 17)}
         </div>
       `;
     }).join("");
 
     if (critter.apex) {
       const apexDef = APEX_CATALOG[critter.apex];
-      this.blApexEl.textContent = `★ ${apexDef.name.toUpperCase()}`;
+      this.blApexEl.innerHTML = `${getUiIcon("essence", 13)}<span>${escapeHtml(apexDef.name.toUpperCase())}</span>`;
       this.blApexEl.classList.remove("cs-hidden");
     } else {
       this.blApexEl.classList.add("cs-hidden");
@@ -2247,10 +2325,22 @@ export class HudController {
     selectedGadget: GadgetId,
     dronePingActive: boolean,
   ): void {
+    const regularLoadout: GadgetId[] = (
+      critter.loadout.length > 0 ? critter.loadout : (["gale_mortar"] as GadgetId[])
+    ).filter((gid) => !GADGET_CATALOG[gid]?.isOverdrive);
     const ownedLoadout: GadgetId[] =
-      critter.loadout.length > 0 ? critter.loadout : ["gale_mortar"];
+      regularLoadout.length > 0 ? regularLoadout : ["gale_mortar"];
 
-    let sig = `${selectedGadget}|${dronePingActive ? 1 : 0}`;
+    const overdriveId: OverdriveGadgetId | null = critter.overdriveGadget ?? null;
+    const overdriveCharges = overdriveId
+      ? (critter.gadgetCharges[overdriveId] ?? 0)
+      : 0;
+    const hasOverdrive =
+      overdriveId !== null &&
+      typeof overdriveCharges === "number" &&
+      overdriveCharges > 0;
+
+    let sig = `${selectedGadget}|${dronePingActive ? 1 : 0}|od:${overdriveId ?? ""}:${overdriveCharges}`;
     for (let i = 0; i < ownedLoadout.length; i++) {
       const gid = ownedLoadout[i];
       if (!gid) continue;
@@ -2280,7 +2370,7 @@ export class HudController {
             ${depleted ? "disabled" : ""}
           >
             <span class="cs-slot-key">${idx + 1}</span>
-            <span class="cs-slot-svg">${getGadgetSvgIcon(gid)}</span>
+            <span class="cs-slot-svg">${getGadgetSvgIcon(gid, 24)}</span>
             <span class="cs-slot-charges ${needsPing ? "cs-slot-ping" : ""}">${needsPing ? "PING" : badgeText}</span>
           </button>
         `;
@@ -2301,7 +2391,23 @@ export class HudController {
       </button>
     `).join("");
 
-    this.hotbarListEl.innerHTML = `${equippedHtml}${openSlotsHtml}`;
+    const overdriveSlotHtml = hasOverdrive && overdriveId
+      ? `
+        <button
+          type="button"
+          class="cs-dock-slot cs-slot-overdrive ${overdriveId === selectedGadget ? "cs-slot-active" : ""}"
+          data-gadget="${overdriveId}"
+          data-tooltip="OVERDRIVE · ${escapeHtml(GADGET_SHORT_TOOLTIP[overdriveId])}"
+          aria-label="OVERDRIVE: ${escapeHtml(GADGET_CATALOG[overdriveId].name)}"
+        >
+          <span class="cs-slot-key cs-slot-key-od">7</span>
+          <span class="cs-slot-svg">${getGadgetSvgIcon(overdriveId, 24)}</span>
+          <span class="cs-slot-charges cs-slot-charges-od">${overdriveCharges}×</span>
+        </button>
+      `
+      : "";
+
+    this.hotbarListEl.innerHTML = `${equippedHtml}${openSlotsHtml}${overdriveSlotHtml}`;
 
     this.hotbarListEl
       .querySelectorAll<HTMLButtonElement>("[data-gadget]")
@@ -2353,8 +2459,8 @@ export class HudController {
       if (!g) continue;
       sig += `,${g}`;
     }
-    for (let i = 0; i < GADGET_IDS.length; i++) {
-      const g = GADGET_IDS[i];
+    for (let i = 0; i < STANDARD_GADGET_IDS.length; i++) {
+      const g = STANDARD_GADGET_IDS[i];
       if (!g) continue;
       const ch = localCritter.gadgetCharges[g];
       sig += `|${ch === null ? "i" : ch}`;
@@ -2379,12 +2485,13 @@ export class HudController {
                 const refund = Math.floor(oldDef.shopCost * 0.5);
                 const netCost = targetDef.shopCost - refund;
                 const canAffordSwap = !purchasingDisabled && coins >= netCost;
+                const coinSvg = getUiIcon("coin", 12);
                 const netLabel =
                   netCost > 0
-                    ? `Net ${netCost} 🪙`
+                    ? `Net ${netCost} ${coinSvg}`
                     : netCost === 0
                       ? "FREE SWAP"
-                      : `+${Math.abs(netCost)} 🪙 back`;
+                      : `+${Math.abs(netCost)} ${coinSvg} back`;
                 return `
                   <button
                     type="button"
@@ -2392,7 +2499,7 @@ export class HudController {
                     data-confirm-swap="${oldId}"
                     ${canAffordSwap ? "" : "disabled"}
                   >
-                    Replace ${escapeHtml(oldDef.name)} (+${refund} 🪙 → ${netLabel})
+                    Replace ${escapeHtml(oldDef.name)} (+${refund} ${coinSvg} → ${netLabel})
                   </button>
                 `;
               })
@@ -2401,7 +2508,7 @@ export class HudController {
             return `
               <div class="cs-swap-bar">
                 <div class="cs-swap-head">
-                  <span>⇄ Trade-In Swap (50% Refund) — Equip ${escapeHtml(targetDef.name)} (${targetDef.shopCost} 🪙)</span>
+                  <span>⇄ Trade-In Swap (50% Refund) — Equip ${escapeHtml(targetDef.name)} (${targetDef.shopCost} ${getUiIcon("coin", 13)})</span>
                   <button type="button" class="cs-mini-pill-btn" data-action="cancel-swap">Cancel</button>
                 </div>
                 <div class="cs-swap-options">${buttonsHtml}</div>
@@ -2410,7 +2517,7 @@ export class HudController {
           })()
         : "";
 
-    const cardsHtml = GADGET_IDS.map((gid) => {
+    const cardsHtml = STANDARD_GADGET_IDS.map((gid) => {
       const def = GADGET_CATALOG[gid];
       const owned = localCritter.loadout.includes(gid);
       const curCharges = localCritter.gadgetCharges[gid];
@@ -2433,7 +2540,7 @@ export class HudController {
               data-armory-buy="${gid}"
               ${canRefill ? "" : "disabled"}
             >
-              Refill +${def.startingCharges} (${def.refillCost} 🪙)
+              Refill +${def.startingCharges} (${def.refillCost} ${getUiIcon("coin", 12)})
             </button>
           `;
         }
@@ -2446,7 +2553,7 @@ export class HudController {
             data-armory-buy="${gid}"
             ${canBuy ? "" : "disabled"}
           >
-            Buy (${def.shopCost} 🪙)
+            Buy (${def.shopCost} ${getUiIcon("coin", 12)})
           </button>
         `;
       } else {
@@ -2457,7 +2564,7 @@ export class HudController {
             data-armory-swap="${gid}"
             ${purchasingDisabled ? "disabled" : ""}
           >
-            Swap In (${def.shopCost} 🪙)
+            Swap In (${def.shopCost} ${getUiIcon("coin", 12)})
           </button>
         `;
       }
@@ -2465,7 +2572,7 @@ export class HudController {
       return `
         <div class="cs-armory-card ${owned ? "cs-owned" : ""}">
           <div class="cs-armory-card-head">
-            <span class="cs-armory-card-icon">${getGadgetSvgIcon(gid)}</span>
+            <span class="cs-armory-card-icon">${getGadgetSvgIcon(gid, 22)}</span>
             <div class="cs-armory-card-titles">
               <strong>${escapeHtml(def.name)}</strong>
               <span>${chargeMeta}</span>
@@ -2485,7 +2592,7 @@ export class HudController {
             <h2>Tactical Arsenal</h2>
           </div>
           <div class="cs-armory-meta">
-            <span class="cs-coin-badge">🪙 ${coins}</span>
+            <span class="cs-coin-badge">${getUiIcon("coin", 14)}<span>${coins}</span></span>
             <span class="cs-armory-slots">${ownedCount}/${MAX_LOADOUT_SLOTS} Slots</span>
             <span class="cs-armory-hint">Press <kbd>B</kbd> or <kbd>ESC</kbd> to close</span>
             <button type="button" class="cs-close-btn" data-action="close-armory" aria-label="Close Armory">×</button>
@@ -2576,7 +2683,7 @@ export class HudController {
             <h2>Waiting for rivals...</h2>
             ${
               state.phase === "ROUND_DRAFT"
-                ? `<div class="cs-draft-footer"><button type="button" class="cs-btn cs-btn-secondary cs-draft-armory-btn" data-action="open-draft-armory">🪙 Spend Siege Coins in Armory (${localCoins})</button></div>`
+                ? `<div class="cs-draft-footer"><button type="button" class="cs-btn cs-btn-secondary cs-draft-armory-btn" data-action="open-draft-armory">${getUiIcon("coin", 15)}<span>Spend Siege Coins in Armory (${localCoins})</span></button></div>`
                 : ""
             }
           </div>
@@ -2610,7 +2717,7 @@ export class HudController {
         return `
           <button type="button" class="cs-draft-card" data-pick-mut="${card.mutationId}" data-pick-slot="${card.slot}">
             <div class="cs-draft-top">
-              <span class="cs-draft-icon">${getMutationSvgIcon(card.mutationId)}</span>
+              <span class="cs-draft-icon">${getMutationSvgIcon(card.mutationId, 26)}</span>
               <span class="cs-draft-slot">${SLOT_LABELS[card.slot]}</span>
             </div>
             <h3>${escapeHtml(def.name)}</h3>
@@ -2637,7 +2744,7 @@ export class HudController {
     }
     if (showArmoryBtn) {
       footerParts.push(
-        `<button type="button" class="cs-btn cs-btn-secondary cs-draft-armory-btn" data-action="open-draft-armory">🪙 Spend Siege Coins in Armory (${localCoins})</button>`,
+        `<button type="button" class="cs-btn cs-btn-secondary cs-draft-armory-btn" data-action="open-draft-armory">${getUiIcon("coin", 15)}<span>Spend Siege Coins in Armory (${localCoins})</span></button>`,
       );
     }
 
@@ -2753,8 +2860,8 @@ export class HudController {
       ? `
         <div class="cs-essence-summary">
           <div class="cs-essence-total">
-            <span>✦ Earned <strong>+${breakdown.totalEarned}</strong></span>
-            <span>Balance <strong>${breakdown.newBalance} ✦</strong></span>
+            <span>${getUiIcon("essence", 14)} Earned <strong>+${breakdown.totalEarned}</strong></span>
+            <span>Balance <strong>${breakdown.newBalance}</strong> ${getUiIcon("essence", 14)}</span>
           </div>
         </div>
       `

@@ -36,8 +36,8 @@ export type ApexId =
   | "siege_sniper"
   | "apex_hybrid";
 
-/** Artillery weapons and mobility/utility gadgets. */
-export type GadgetId =
+/** Standard shop/Armory artillery weapons and mobility/utility gadgets. */
+export type StandardGadgetId =
   | "gale_mortar"
   | "quake_club"
   | "vine_grapple"
@@ -48,6 +48,28 @@ export type GadgetId =
   | "prism_wall"
   | "shock_magnet"
   | "mend_brew";
+
+/** Escalating Final-Minute Overdrive super-weapons (Rounds 1-5). */
+export type OverdriveGadgetId =
+  | "napalm_bomb"
+  | "thunder_barrage"
+  | "meteor_swarm"
+  | "singularity_rift"
+  | "acorn_nuke";
+
+/** Artillery weapons, utility gadgets, and escalating Final-Minute Overdrive super-weapons. */
+export type GadgetId = StandardGadgetId | OverdriveGadgetId;
+
+/** Configurable per-round combat clock presets (2:00 Blitz, 3:00 Standard, 5:00 Classic). */
+export type RoundClockChoice = "blitz" | "standard" | "classic";
+
+/** Visual/audio impact archetype tag for escalating Overdrive super-weapons. */
+export type ImpactKind =
+  | "napalm"
+  | "lightning"
+  | "meteor"
+  | "singularity"
+  | "nuke";
 
 /** Sculpted SDF island biome themes. */
 export type ThemeId =
@@ -91,6 +113,7 @@ export interface ImpactEvent {
   knockback: number;
   isSubSpore?: boolean;
   isPull?: boolean;
+  impactKind?: ImpactKind;
 }
 
 /** Resolved damage, shield absorption, knockback, and KO outcome for one critter. */
@@ -164,7 +187,7 @@ export interface ApexDefinition {
 
 /** Static gadget definition covering weapons, utility tools, and bonus unlocks. */
 export interface GadgetDefinition {
-  id: GadgetId;
+  id: StandardGadgetId | OverdriveGadgetId;
   name: string;
   description: string;
   bonusLobbyOnly: boolean;
@@ -183,6 +206,8 @@ export interface GadgetDefinition {
   subSporeCount?: number;
   tunnelDurationSec?: number;
   requiresDronePing?: boolean;
+  isOverdrive?: boolean;
+  overdriveRound?: number;
 }
 
 /** Resolved effective stats combining species passives and equipped hardpoints. */
@@ -235,6 +260,7 @@ export interface CritterState {
   coins: number;
   loadout: GadgetId[];
   gadgetCharges: Record<GadgetId, number | null>;
+  overdriveGadget?: OverdriveGadgetId | null;
   roundShieldRemaining: number;
   kills: number;
   damageDealt: number;
@@ -316,6 +342,7 @@ export interface LobbyConfigMessage {
   mode?: GameMode;
   botCount?: number;
   mapScale?: MapScaleChoice;
+  roundClock?: RoundClockChoice;
   species?: SpeciesId;
   team?: TeamId;
   bonusGadget?: GadgetId | null;
@@ -342,6 +369,7 @@ export interface LobbyState {
   mode: GameMode;
   botCount: number;
   mapScale?: MapScaleChoice;
+  roundClock?: RoundClockChoice;
   started: boolean;
   players: LobbyPlayer[];
 }
@@ -370,6 +398,7 @@ export interface MatchConfig {
   theme: ThemeId;
   mode: GameMode;
   mapScale?: MapScaleChoice;
+  roundClock?: RoundClockChoice;
   maxRounds?: number;
   roundCount?: number;
   roundDurationSec?: number;
@@ -403,9 +432,11 @@ export interface MatchState {
   theme: ThemeId;
   mode: GameMode;
   mapScale: MapScale;
+  roundClock?: RoundClockChoice;
   phase: TurnPhase;
   round: number;
   maxRounds: number;
+  overdriveGrantedRound?: number;
   turnNumber: number;
   activeCritterId: string | null;
   activePlayerId: string | null;
@@ -505,6 +536,11 @@ export type EngineEvent =
       playerId: string;
       amount: number;
       newHp: number;
+    }
+  | {
+      type: "OVERDRIVE_GRANTED";
+      round: number;
+      gadgetId: OverdriveGadgetId;
     }
   | {
       type: "WATER_ROSE";

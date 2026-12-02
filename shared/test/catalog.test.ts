@@ -4,17 +4,24 @@ import {
   DEFAULT_MAX_ROUNDS,
   DEFAULT_ROUND_DURATION_SEC,
   DEFAULT_STARTING_COINS,
+  FINAL_MINUTE_WINDOW_SEC,
   GADGET_CATALOG,
   GAME_TITLE,
   MAX_LOADOUT_SLOTS,
   MUTATION_CATALOG,
+  OVERDRIVE_GADGET_IDS,
+  ROUND_CLOCK_DURATIONS,
   SPECIES_CATALOG,
+  STANDARD_GADGET_IDS,
   computeApexSynergy,
   computeCritterStats,
   createDefaultGadgetCharges,
   createRoundLoadoutCharges,
+  getOverdriveGadgetForRound,
   parseClientMessage,
+  resolveRoundDurationSec,
   validateAndBuildStartingLoadout,
+  type GadgetId,
   type HardpointSlot,
   type MutationId,
 } from "@critter/shared";
@@ -247,21 +254,108 @@ describe("Critter Siege catalogs & stats", () => {
     expect(withBonus.prism_wall).toBe(0);
   });
 
-  it("defines all 10 Siege Coin abilities (7 standard including mend_brew + 3 bonus) with exact shop/refill flags", () => {
+  it("defines all 10 standard Siege Coin abilities + 5 escalating Overdrive super-weapons and configurable round clocks", () => {
     expect(DEFAULT_MAX_ROUNDS).toBe(5);
-    expect(DEFAULT_ROUND_DURATION_SEC).toBe(300);
+    expect(DEFAULT_ROUND_DURATION_SEC).toBe(180);
+    expect(FINAL_MINUTE_WINDOW_SEC).toBe(60);
+    expect(ROUND_CLOCK_DURATIONS).toEqual({
+      blitz: 120,
+      standard: 180,
+      classic: 300,
+    });
+    expect(resolveRoundDurationSec()).toBe(180);
+    expect(resolveRoundDurationSec("blitz")).toBe(120);
+    expect(resolveRoundDurationSec("standard")).toBe(180);
+    expect(resolveRoundDurationSec("classic")).toBe(300);
+    expect(resolveRoundDurationSec("blitz", 45)).toBe(45);
+    expect(resolveRoundDurationSec("classic", 2)).toBe(5);
     expect(DEFAULT_STARTING_COINS).toBe(100);
     expect(MAX_LOADOUT_SLOTS).toBe(6);
 
-    expect(Object.keys(GADGET_CATALOG)).toHaveLength(10);
+    expect(STANDARD_GADGET_IDS).toHaveLength(10);
+    expect(OVERDRIVE_GADGET_IDS).toEqual([
+      "napalm_bomb",
+      "thunder_barrage",
+      "meteor_swarm",
+      "singularity_rift",
+      "acorn_nuke",
+    ]);
+    expect(Object.keys(GADGET_CATALOG)).toHaveLength(15);
 
-    const standard = Object.values(GADGET_CATALOG).filter(
-      (g) => !g.bonusLobbyOnly,
+    expect(getOverdriveGadgetForRound(0)).toBe("napalm_bomb");
+    expect(getOverdriveGadgetForRound(1)).toBe("napalm_bomb");
+    expect(getOverdriveGadgetForRound(2)).toBe("thunder_barrage");
+    expect(getOverdriveGadgetForRound(3)).toBe("meteor_swarm");
+    expect(getOverdriveGadgetForRound(4)).toBe("singularity_rift");
+    expect(getOverdriveGadgetForRound(5)).toBe("acorn_nuke");
+    expect(getOverdriveGadgetForRound(9)).toBe("acorn_nuke");
+
+    const standardNonBonus = STANDARD_GADGET_IDS.map(
+      (id) => GADGET_CATALOG[id],
+    ).filter((g) => !g.bonusLobbyOnly);
+    const bonus = STANDARD_GADGET_IDS.map((id) => GADGET_CATALOG[id]).filter(
+      (g) => g.bonusLobbyOnly,
     );
-    const bonus = Object.values(GADGET_CATALOG).filter((g) => g.bonusLobbyOnly);
+    const overdrive = OVERDRIVE_GADGET_IDS.map((id) => GADGET_CATALOG[id]);
 
-    expect(standard).toHaveLength(7);
+    expect(standardNonBonus).toHaveLength(7);
     expect(bonus).toHaveLength(3);
+    expect(overdrive).toHaveLength(5);
+
+    for (let i = 0; i < OVERDRIVE_GADGET_IDS.length; i++) {
+      const id = OVERDRIVE_GADGET_IDS[i];
+      expect(id).toBeDefined();
+      if (!id) continue;
+      expect(GADGET_CATALOG[id]).toMatchObject({
+        id,
+        isOverdrive: true,
+        overdriveRound: i + 1,
+        bonusLobbyOnly: false,
+        unlockCost: 0,
+        chargesPerRound: 0,
+        startingCharges: 1,
+        shopCost: 0,
+        refillCost: 0,
+        turnEnding: true,
+      });
+    }
+
+    expect(GADGET_CATALOG.napalm_bomb).toMatchObject({
+      name: "Napalm Firebomb",
+      windAffected: true,
+      baseDamage: 24,
+      carveRadius: 2.5,
+      knockback: 10,
+      subSporeCount: 6,
+    });
+    expect(GADGET_CATALOG.thunder_barrage).toMatchObject({
+      name: "Thunderhead Strike",
+      windAffected: false,
+      baseDamage: 28,
+      carveRadius: 2.7,
+      knockback: 14,
+    });
+    expect(GADGET_CATALOG.meteor_swarm).toMatchObject({
+      name: "Meteor Swarm",
+      windAffected: false,
+      baseDamage: 30,
+      carveRadius: 3.1,
+      knockback: 16,
+    });
+    expect(GADGET_CATALOG.singularity_rift).toMatchObject({
+      name: "Singularity Rift",
+      windAffected: true,
+      baseDamage: 52,
+      carveRadius: 4.8,
+      knockback: 22,
+    });
+    expect(GADGET_CATALOG.acorn_nuke).toMatchObject({
+      name: "Acorn Nuke",
+      windAffected: true,
+      baseDamage: 88,
+      carveRadius: 7.5,
+      knockback: 28,
+    });
 
     expect(GADGET_CATALOG.gale_mortar).toMatchObject({
       id: "gale_mortar",
@@ -408,18 +502,32 @@ describe("Critter Siege catalogs & stats", () => {
     });
   });
 
-  it("validates starting loadouts within 100 Siege Coin budget and builds per-round charges", () => {
+  it("validates starting loadouts within 100 Siege Coin budget, builds per-round charges, and excludes overdrive weapons", () => {
     const defaultKit = validateAndBuildStartingLoadout(undefined);
-    expect(defaultKit.loadout).toEqual([
+    const expectedDefault: GadgetId[] = [
       "gale_mortar",
       "quake_club",
       "vine_grapple",
-    ]);
+    ];
+    expect(defaultKit.loadout).toEqual(expectedDefault);
     expect(defaultKit.remainingCoins).toBe(45);
     expect(defaultKit.gadgetCharges.gale_mortar).toBeNull();
     expect(defaultKit.gadgetCharges.quake_club).toBeNull();
     expect(defaultKit.gadgetCharges.vine_grapple).toBe(6);
     expect(defaultKit.gadgetCharges.mend_brew).toBe(0);
+    for (const oid of OVERDRIVE_GADGET_IDS) {
+      expect(defaultKit.gadgetCharges[oid]).toBe(0);
+    }
+
+    // Overdrive weapons passed into requested startingLoadout are strictly excluded
+    const filteredOverdrive = validateAndBuildStartingLoadout([
+      "napalm_bomb",
+      "acorn_nuke",
+      "quake_club",
+    ]);
+    expect(filteredOverdrive.loadout).toEqual(["gale_mortar", "quake_club"]);
+    expect(filteredOverdrive.gadgetCharges.napalm_bomb).toBe(0);
+    expect(filteredOverdrive.gadgetCharges.acorn_nuke).toBe(0);
 
     // Custom loadout: keeps free gale_mortar in slot 1, deduplicates, enforces 100-coin cap
     const customKit = validateAndBuildStartingLoadout([
@@ -698,10 +806,43 @@ describe("WebSocket client message parser", () => {
       parseClientMessage({
         type: "LOBBY_CONFIG",
         startingLoadout: ["gale_mortar", "quake_club", "mend_brew"],
+        roundClock: "blitz",
       }),
     ).toEqual({
       type: "LOBBY_CONFIG",
       startingLoadout: ["gale_mortar", "quake_club", "mend_brew"],
+      roundClock: "blitz",
+    });
+
+    expect(
+      parseClientMessage({
+        type: "CREATE_ROOM",
+        playerName: "BlitzHost",
+        species: "mole",
+        roundClock: "classic",
+      }),
+    ).toEqual({
+      type: "CREATE_ROOM",
+      playerName: "BlitzHost",
+      species: "mole",
+      roundClock: "classic",
+    });
+
+    // Overdrive weapons are valid in FIRE_ACTION (authorized by MatchEngine when granted)
+    expect(
+      parseClientMessage({
+        type: "FIRE_ACTION",
+        gadgetId: "acorn_nuke",
+        origin: { x: 1, y: 2, z: 3 },
+        direction: { x: 0, y: 0.7, z: 0.7 },
+        power: 0.8,
+      }),
+    ).toEqual({
+      type: "FIRE_ACTION",
+      gadgetId: "acorn_nuke",
+      origin: { x: 1, y: 2, z: 3 },
+      direction: { x: 0, y: 0.7, z: 0.7 },
+      power: 0.8,
     });
   });
 
@@ -722,7 +863,29 @@ describe("WebSocket client message parser", () => {
         type: "CREATE_ROOM",
         playerName: "Scout",
         species: "mole",
+        roundClock: "turbo",
+      },
+      {
+        type: "LOBBY_CONFIG",
+        roundClock: "infinite",
+      },
+      {
+        type: "CREATE_ROOM",
+        playerName: "Scout",
+        species: "mole",
         botCount: 9,
+      },
+      {
+        type: "CREATE_ROOM",
+        playerName: "Scout",
+        species: "mole",
+        startingLoadout: ["gale_mortar", "napalm_bomb"],
+      },
+      {
+        type: "CREATE_ROOM",
+        playerName: "Scout",
+        species: "mole",
+        bonusGadget: "acorn_nuke",
       },
       {
         type: "CREATE_ROOM",
@@ -754,6 +917,19 @@ describe("WebSocket client message parser", () => {
       {
         type: "BUY_ABILITY",
         gadgetId: "plasma_cannon",
+      },
+      {
+        type: "BUY_ABILITY",
+        gadgetId: "napalm_bomb",
+      },
+      {
+        type: "BUY_ABILITY",
+        gadgetId: "acorn_nuke",
+      },
+      {
+        type: "BUY_ABILITY",
+        gadgetId: "mend_brew",
+        replaceGadgetId: "thunder_barrage",
       },
       {
         type: "BUY_ABILITY",

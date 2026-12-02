@@ -499,3 +499,149 @@ describe("Task 3: Signature Gadget 3D Projectile, Wind-Shotgun & Grappling Hook 
     }
   });
 });
+
+describe("Step 5: Overdrive Super-Weapon 3D VFX (Zero BoxGeometry, Finite Transforms, Clean Disposal)", () => {
+  it("spawns bespoke 3D VFX for all 5 Overdrive super-weapons (including singularity pull & blast), preserves zero BoxGeometry, finite transforms, and clean drain/dispose", () => {
+    const vfx = new VfxSystem();
+    const particleGroup = vfx.group.getObjectByName("vfx_particles");
+    expect(particleGroup).toBeInstanceOf(THREE.Group);
+
+    const origin = { x: 26, y: 10, z: 24 };
+
+    // 1. Round 1 — Napalm Firebomb
+    vfx.spawnNapalmBurst(origin, 3.0);
+    expect(particleGroup?.children.length).toBeGreaterThanOrEqual(3);
+    assertZeroBoxGeometry(vfx.group);
+    vfx.update(0.05, 0.05);
+    assertFiniteTransforms(vfx.group);
+
+    // 2. Round 2 — Thunderhead Strike jagged vertical lightning bolt
+    const beforeBoltCount = particleGroup?.children.length ?? 0;
+    vfx.spawnLightningBolt({ x: 30, y: 9, z: 22 }, 2.6);
+    expect(particleGroup?.children.length).toBeGreaterThan(beforeBoltCount + 12);
+    assertZeroBoxGeometry(vfx.group);
+    vfx.update(0.05, 0.1);
+    assertFiniteTransforms(vfx.group);
+
+    // 3. Round 3 — Meteor Swarm diagonal flaming sky-streak + magma flash
+    const beforeMeteorCount = particleGroup?.children.length ?? 0;
+    vfx.spawnMeteorImpact({ x: 22, y: 11, z: 28 }, 3.2);
+    expect(particleGroup?.children.length).toBeGreaterThan(beforeMeteorCount + 3);
+    assertZeroBoxGeometry(vfx.group);
+    vfx.update(0.05, 0.15);
+    assertFiniteTransforms(vfx.group);
+
+    // 4. Round 4 — Singularity Rift (both collapsing pull vortex and supernova blast)
+    const beforePullCount = particleGroup?.children.length ?? 0;
+    vfx.spawnSingularityPulse({ x: 28, y: 10, z: 26 }, 4.2, true);
+    expect(particleGroup?.children.length).toBeGreaterThanOrEqual(beforePullCount + 3);
+    assertZeroBoxGeometry(vfx.group);
+    vfx.update(0.05, 0.2);
+    assertFiniteTransforms(vfx.group);
+
+    const beforeSupernovaCount = particleGroup?.children.length ?? 0;
+    vfx.spawnSingularityPulse({ x: 28, y: 10, z: 26 }, 4.2, false);
+    expect(particleGroup?.children.length).toBeGreaterThanOrEqual(
+      beforeSupernovaCount + 4,
+    );
+    assertZeroBoxGeometry(vfx.group);
+    vfx.update(0.05, 0.25);
+    assertFiniteTransforms(vfx.group);
+
+    // 5. Round 5 — Acorn Nuke blinding flash + towering mushroom cloud + dual shockwaves
+    const beforeNukeCount = particleGroup?.children.length ?? 0;
+    vfx.spawnAcornNuke({ x: 25, y: 12, z: 25 }, 5.6);
+    expect(particleGroup?.children.length).toBeGreaterThanOrEqual(beforeNukeCount + 4);
+    assertZeroBoxGeometry(vfx.group);
+    vfx.update(0.05, 0.3);
+    assertFiniteTransforms(vfx.group);
+
+    // Non-finite inputs must never throw or introduce NaN transforms
+    expect(() =>
+      vfx.spawnNapalmBurst({ x: Number.NaN, y: 10, z: 10 }, Number.NaN),
+    ).not.toThrow();
+    expect(() =>
+      vfx.spawnLightningBolt({ x: 10, y: Number.POSITIVE_INFINITY, z: 10 }, -3),
+    ).not.toThrow();
+    expect(() =>
+      vfx.spawnMeteorImpact({ x: 10, y: 10, z: Number.NaN }, Number.NaN),
+    ).not.toThrow();
+    expect(() =>
+      vfx.spawnSingularityPulse({ x: Number.NaN, y: 10, z: 10 }, Number.NaN, true),
+    ).not.toThrow();
+    expect(() =>
+      vfx.spawnAcornNuke({ x: 10, y: 10, z: Number.NaN }, Number.NaN),
+    ).not.toThrow();
+    assertFiniteTransforms(vfx.group);
+
+    // Drain all dynamic particles cleanly past max lifetime
+    for (let step = 0; step < 60; step++) {
+      vfx.update(0.05, 0.35 + step * 0.05);
+    }
+    expect(particleGroup?.children.length).toBe(0);
+    assertFiniteTransforms(vfx.group);
+
+    expect(() => vfx.dispose()).not.toThrow();
+  });
+
+  it("renders distinct Overdrive super-weapon projectiles in setProjectileVisual with zero BoxGeometry and clean hide on null", () => {
+    const vfx = new VfxSystem();
+    const bombGroup = vfx.group.getObjectByName("vfx_projectile_bomb");
+    const orbGroup = vfx.group.getObjectByName("vfx_projectile");
+
+    const overdriveCases: ReadonlyArray<{
+      gadgetId:
+        | "napalm_bomb"
+        | "thunder_barrage"
+        | "meteor_swarm"
+        | "singularity_rift"
+        | "acorn_nuke";
+      expectedGroup: "bomb" | "orb";
+    }> = [
+      { gadgetId: "napalm_bomb", expectedGroup: "bomb" },
+      { gadgetId: "thunder_barrage", expectedGroup: "orb" },
+      { gadgetId: "meteor_swarm", expectedGroup: "orb" },
+      { gadgetId: "singularity_rift", expectedGroup: "orb" },
+      { gadgetId: "acorn_nuke", expectedGroup: "bomb" },
+    ];
+
+    for (let i = 0; i < overdriveCases.length; i++) {
+      const entry = overdriveCases[i];
+      if (!entry) continue;
+      vfx.setProjectileVisual(
+        { x: 14 + i * 2, y: 12, z: 18 },
+        0xff5a1f,
+        {
+          gadgetId: entry.gadgetId,
+          direction: { x: 0.7, y: 0.5, z: -0.5 },
+          dtSec: 0.04,
+        },
+      );
+      if (entry.expectedGroup === "bomb") {
+        expect(bombGroup?.visible).toBe(true);
+        expect(orbGroup?.visible).toBe(false);
+        expect((bombGroup?.scale.x ?? 0)).toBeGreaterThan(1.1);
+      } else {
+        expect(orbGroup?.visible).toBe(true);
+        expect(bombGroup?.visible).toBe(false);
+        expect((orbGroup?.scale.x ?? 0)).toBeGreaterThan(1.1);
+      }
+      vfx.update(0.04, 0.04 * (i + 1));
+      assertZeroBoxGeometry(vfx.group);
+      assertFiniteTransforms(vfx.group);
+    }
+
+    // Standard Gale Mortar restores unit scale on bombGroup
+    vfx.setProjectileVisual({ x: 20, y: 12, z: 20 }, 0xffa73b, {
+      gadgetId: "gale_mortar",
+      dtSec: 0.04,
+    });
+    expect(bombGroup?.scale.x).toBeCloseTo(1.0, 4);
+
+    vfx.setProjectileVisual(null);
+    expect(bombGroup?.visible).toBe(false);
+    expect(orbGroup?.visible).toBe(false);
+
+    expect(() => vfx.dispose()).not.toThrow();
+  });
+});

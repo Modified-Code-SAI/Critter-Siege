@@ -16,6 +16,7 @@ import {
   type MatchPlayerSeed,
   type MatchState,
   type MutationId,
+  type RoundClockChoice,
   type ServerMessage,
   type SpeciesId,
   type TeamId,
@@ -35,6 +36,7 @@ export interface LobbyViewState {
   gameMode: GameMode;
   theme: ThemeId;
   mapScale?: MapScaleChoice;
+  roundClock?: RoundClockChoice;
   botCount: number;
   players: Array<{
     id: string;
@@ -67,6 +69,7 @@ export interface SandboxConfig {
   gameMode: GameMode;
   theme: ThemeId;
   mapScale?: MapScaleChoice;
+  roundClock?: RoundClockChoice;
   botCount: number;
   bonusGadget: GadgetId | null;
   startingLoadout?: GadgetId[];
@@ -77,6 +80,7 @@ export interface LobbyConfigUpdate {
   theme?: ThemeId;
   mode?: GameMode;
   mapScale?: MapScaleChoice;
+  roundClock?: RoundClockChoice;
   botCount?: number;
   species?: SpeciesId;
   team?: 0 | 1 | TeamId;
@@ -193,6 +197,7 @@ function mapLobbyToView(
     gameMode: lobby.mode,
     theme: lobby.theme,
     mapScale: lobby.mapScale ?? "auto",
+    roundClock: lobby.roundClock ?? "standard",
     botCount: lobby.botCount,
     players: lobby.players.map((p, idx) => ({
       id: p.id,
@@ -335,6 +340,7 @@ export class GameClient {
       theme: config.theme,
       mode: config.gameMode,
       ...(config.mapScale !== undefined ? { mapScale: config.mapScale } : {}),
+      ...(config.roundClock !== undefined ? { roundClock: config.roundClock } : {}),
       players,
     });
 
@@ -346,6 +352,7 @@ export class GameClient {
       gameMode: config.gameMode,
       theme: config.theme,
       mapScale: config.mapScale ?? "auto",
+      roundClock: config.roundClock ?? "standard",
       botCount: clampedBots,
       players: players.map((p, idx) => ({
         id: p.id,
@@ -388,6 +395,7 @@ export class GameClient {
       theme?: ThemeId;
       mode?: GameMode;
       mapScale?: MapScaleChoice;
+      roundClock?: RoundClockChoice;
       botCount?: number;
       bonusGadget?: GadgetId | null;
       startingLoadout?: GadgetId[];
@@ -401,6 +409,9 @@ export class GameClient {
       ...(options?.theme !== undefined ? { theme: options.theme } : {}),
       ...(options?.mode !== undefined ? { mode: options.mode } : {}),
       ...(options?.mapScale !== undefined ? { mapScale: options.mapScale } : {}),
+      ...(options?.roundClock !== undefined
+        ? { roundClock: options.roundClock }
+        : {}),
       ...(options?.botCount !== undefined
         ? { botCount: Math.max(0, Math.min(3, Math.floor(options.botCount))) }
         : {}),
@@ -477,6 +488,9 @@ export class GameClient {
       ...(config.theme !== undefined ? { theme: config.theme } : {}),
       ...(config.mode !== undefined ? { mode: config.mode } : {}),
       ...(config.mapScale !== undefined ? { mapScale: config.mapScale } : {}),
+      ...(config.roundClock !== undefined
+        ? { roundClock: config.roundClock }
+        : {}),
       ...(config.botCount !== undefined
         ? { botCount: Math.max(0, Math.min(3, Math.floor(config.botCount))) }
         : {}),

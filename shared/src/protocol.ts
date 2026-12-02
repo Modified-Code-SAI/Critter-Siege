@@ -16,6 +16,7 @@ import type {
   MapScaleChoice,
   MatchState,
   MutationId,
+  RoundClockChoice,
   SpeciesId,
   TeamId,
   ThemeId,
@@ -32,6 +33,7 @@ export type ClientMessage =
       mode?: GameMode;
       botCount?: number;
       mapScale?: MapScaleChoice;
+      roundClock?: RoundClockChoice;
       bonusGadget?: GadgetId | null;
       startingLoadout?: GadgetId[];
     }
@@ -130,6 +132,7 @@ const SLOT_SET = new Set<string>(HARDPOINT_SLOTS);
 const MODE_SET = new Set<string>(["ffa", "2v2"]);
 const TEAM_SET = new Set<string>(["A", "B"]);
 const MAP_SCALE_CHOICE_SET = new Set<string>(["auto", "duel", "grand"]);
+const ROUND_CLOCK_CHOICE_SET = new Set<string>(["blitz", "standard", "classic"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -197,12 +200,20 @@ function parseGadgetId(value: unknown): GadgetId | null {
   return value as GadgetId;
 }
 
+function parseStandardGadgetId(value: unknown): GadgetId | null {
+  const gid = parseGadgetId(value);
+  if (!gid || GADGET_CATALOG[gid].isOverdrive) {
+    return null;
+  }
+  return gid;
+}
+
 function parseOptionalBonusGadget(
   value: unknown,
 ): { ok: true; value: GadgetId | null | undefined } | { ok: false } {
   if (value === undefined) return { ok: true, value: undefined };
   if (value === null) return { ok: true, value: null };
-  const parsed = parseGadgetId(value);
+  const parsed = parseStandardGadgetId(value);
   if (!parsed) return { ok: false };
   return { ok: true, value: parsed };
 }
@@ -216,7 +227,7 @@ function parseOptionalStartingLoadout(
   }
   const parsed: GadgetId[] = [];
   for (const item of value) {
-    const gid = parseGadgetId(item);
+    const gid = parseStandardGadgetId(item);
     if (!gid) return { ok: false };
     parsed.push(gid);
   }
@@ -238,6 +249,13 @@ function parseMapScaleChoice(value: unknown): MapScaleChoice | null {
     return null;
   }
   return value as MapScaleChoice;
+}
+
+function parseRoundClockChoice(value: unknown): RoundClockChoice | null {
+  if (typeof value !== "string" || !ROUND_CLOCK_CHOICE_SET.has(value)) {
+    return null;
+  }
+  return value as RoundClockChoice;
 }
 
 function parseTeamId(value: unknown): TeamId | null {
@@ -286,6 +304,11 @@ function parseCreateRoom(raw: Record<string, unknown>): ClientMessage | null {
     const mapScale = parseMapScaleChoice(raw.mapScale);
     if (!mapScale) return null;
     msg.mapScale = mapScale;
+  }
+  if (raw.roundClock !== undefined) {
+    const roundClock = parseRoundClockChoice(raw.roundClock);
+    if (!roundClock) return null;
+    msg.roundClock = roundClock;
   }
   const bonus = parseOptionalBonusGadget(raw.bonusGadget);
   if (!bonus.ok) return null;
@@ -367,6 +390,11 @@ function parseLobbyConfig(raw: Record<string, unknown>): ClientMessage | null {
     const mapScale = parseMapScaleChoice(raw.mapScale);
     if (!mapScale) return null;
     msg.mapScale = mapScale;
+  }
+  if (raw.roundClock !== undefined) {
+    const roundClock = parseRoundClockChoice(raw.roundClock);
+    if (!roundClock) return null;
+    msg.roundClock = roundClock;
   }
   if (raw.species !== undefined) {
     const species = parseSpeciesId(raw.species);
@@ -466,7 +494,7 @@ function parseFireAction(raw: Record<string, unknown>): ClientMessage | null {
 }
 
 function parseBuyAbility(raw: Record<string, unknown>): ClientMessage | null {
-  const gadgetId = parseGadgetId(raw.gadgetId);
+  const gadgetId = parseStandardGadgetId(raw.gadgetId);
   if (!gadgetId) return null;
 
   const msg: Extract<ClientMessage, { type: "BUY_ABILITY" }> = {
@@ -474,7 +502,7 @@ function parseBuyAbility(raw: Record<string, unknown>): ClientMessage | null {
     gadgetId,
   };
   if (raw.replaceGadgetId !== undefined) {
-    const replaceGadgetId = parseGadgetId(raw.replaceGadgetId);
+    const replaceGadgetId = parseStandardGadgetId(raw.replaceGadgetId);
     if (!replaceGadgetId) return null;
     msg.replaceGadgetId = replaceGadgetId;
   }

@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type {
   CritterState,
-  GadgetId,
   MatchState,
+  OverdriveGadgetId,
+  StandardGadgetId,
   TeamId,
   ThemeId,
 } from "@critter/shared";
@@ -13,7 +14,10 @@ import {
 } from "../src/audio/musicContextMapper.js";
 
 function makeCritter(overrides: Partial<CritterState> & { id: string }): CritterState {
-  const defaultCharges: Record<GadgetId, number | null> = {
+  const defaultCharges: Record<
+    StandardGadgetId | OverdriveGadgetId,
+    number | null
+  > = {
     gale_mortar: null,
     quake_club: null,
     vine_grapple: 1,
@@ -24,6 +28,11 @@ function makeCritter(overrides: Partial<CritterState> & { id: string }): Critter
     prism_wall: 1,
     shock_magnet: 1,
     mend_brew: 1,
+    napalm_bomb: 0,
+    thunder_barrage: 0,
+    meteor_swarm: 0,
+    singularity_rift: 0,
+    acorn_nuke: 0,
   };
 
   return {
