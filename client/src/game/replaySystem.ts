@@ -1,4 +1,10 @@
-import { clamp, type MatchConfig, type ClientMessage } from "@critter/shared";
+import {
+  clamp,
+  type ClientMessage,
+  type CritterState,
+  type GameMode,
+  type MatchConfig,
+} from "@critter/shared";
 
 export interface RecordedTurnStep {
   turnNumber: number;
@@ -12,6 +18,11 @@ export interface CompactMatchReplay {
   createdAtIso: string;
   config: MatchConfig;
   steps: RecordedTurnStep[];
+}
+
+export interface ShotHitKoCandidate {
+  critterId: string;
+  knockedOut?: boolean;
 }
 
 function toBase64Url(utf8Json: string): string {
@@ -39,7 +50,7 @@ function fromBase64Url(encoded: string): string {
 }
 
 /**
- * Records deterministic MatchConfig + TurnAction streams (< 4 KB per full match)
+ * Records deterministic MatchConfig + ClientMessage streams (< 4 KB per full match)
  * for post-match playback, bug reproduction, and URL-shareable highlight clips.
  */
 export class MatchReplayRecorder {
@@ -109,18 +120,70 @@ export function decodeReplayFromUrlHash(hash: string): CompactMatchReplay | null
 }
 
 /**
+ * Determines whether a resolved shot dealt a round-ending or match-ending rival KO
+ * worthy of triggering Final-KO Chipcam broadcast slow-motion.
+ */
+export function isFinalKoShot(params: {
+  shooterId: string;
+  hits: readonly ShotHitKoCandidate[];
+  critters: readonly Pick<CritterState, "id" | "team" | "alive">[];
+  mode: GameMode;
+  hasBatchRoundOrMatchEnd: boolean;
+}): boolean {
+  const shooter = params.critters.find((c) => c.id === params.shooterId);
+  const isRival = (c: Pick<CritterState, "id" | "team">): boolean => {
+    if (c.id === params.shooterId) {
+      return false;
+    }
+    if (params.mode === "2v2" && shooter?.team && c.team) {
+      return c.team !== shooter.team;
+    }
+    return true;
+  };
+
+  const hasRivalKo = params.hits.some((h) => {
+    if (!h.knockedOut) {
+      return false;
+    }
+    const target = params.critters.find((c) => c.id === h.critterId);
+    return target ? isRival(target) : h.critterId !== params.shooterId;
+  });
+
+  if (!hasRivalKo) {
+    return false;
+  }
+
+  if (params.hasBatchRoundOrMatchEnd) {
+    return true;
+  }
+
+  const knockedOutSet = new Set(
+    params.hits.filter((h) => h.knockedOut).map((h) => h.critterId),
+  );
+  const survivingRivals = params.critters.filter(
+    (c) => isRival(c) && c.alive && !knockedOutSet.has(c.id),
+  );
+  return survivingRivals.length === 0;
+}
+
+/**
  * Time-dilation controller for "Chipcam" broadcast slow-motion on lethal KOs,
  * multi-barrel chain detonations, and Overdrive Super Weapon impacts.
  */
 export class ChipcamController {
   private remainingRealSec = 0;
   private totalRealSec = 0;
-  private targetTimeScale = 0.38;
+  private targetTimeScale = 0.34;
 
-  public triggerSlowMo(durationRealSec = 1.35, minTimeScale = 0.38): void {
+  public triggerSlowMo(durationRealSec = 1.55, minTimeScale = 0.34): void {
     this.totalRealSec = Math.max(0.2, durationRealSec);
     this.remainingRealSec = this.totalRealSec;
     this.targetTimeScale = clamp(minTimeScale, 0.15, 1.0);
+  }
+
+  public reset(): void {
+    this.remainingRealSec = 0;
+    this.totalRealSec = 0;
   }
 
   public isActive(): boolean {

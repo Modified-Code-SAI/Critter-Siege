@@ -72,7 +72,8 @@ import {
   computeScatterBombletPoses,
   type ScatterPlaybackState,
 } from "./game/scatterPlayback.js";
-import { ChipcamController } from "./game/replaySystem.js";
+import { ChipcamController, isFinalKoShot } from "./game/replaySystem.js";
+import { buildDailySiegePuzzle } from "./game/dailySiegePuzzle.js";
 
 export {
   WS_SERVER_STORAGE_KEY,
@@ -218,6 +219,8 @@ interface ShotPlayback {
   } | null;
   scatterState?: ScatterPlaybackState;
   scatterBlastDone?: boolean;
+  isFinalKo?: boolean;
+  chipcamTriggered?: boolean;
   preImpactCritters: ReadonlyMap<string, PreImpactCritterSnapshot>;
   impactReleased: boolean;
 }
@@ -645,6 +648,29 @@ class CritterSiegeApp {
         this.refreshLobbyHud();
       },
       onPlaySandbox: () => this.launchSandboxMatch(),
+      onPlayDailyPuzzle: () => this.launchDailyPuzzleMatch(),
+      onExportProfileCode: () => this.progression.exportTransferCode(),
+      onImportProfileCode: (code) => {
+        this.audio.playUiClick();
+        const res = this.progression.importTransferCode(code);
+        if (!res.ok) {
+          this.hud.showToast(res.reason ?? "Invalid backup code.", "error");
+          return;
+        }
+        if (!this.inMatch) {
+          this.rebuildLobbyPreview(this.lobbySelection.theme);
+        }
+        if (this.onlineLobby?.mode === "online") {
+          this.gameClient.sendLobbyConfig({
+            species: res.profile.selectedSpecies,
+          });
+        }
+        this.refreshLobbyHud();
+        this.hud.showToast(
+          `Profile restored! (${res.profile.essence} Siege Essence)`,
+          "success",
+        );
+      },
       onCreateRoom: () => {
         this.audio.playUiClick();
         const wsUrl = resolveWsUrl();
@@ -927,6 +953,8 @@ class CritterSiegeApp {
     this.vfx.syncPrismWalls([], 0);
     this.environmentProps.updateAimOcclusion(null);
     this.shotPlayback = null;
+    this.chipcam.reset();
+    this.hud.setChipcamActive(false);
     this.cameraRig.setShotCamActive(false);
     this.cameraRig.exitDroneRecon();
     this.cameraRig.setFirstPerson(false);
@@ -952,7 +980,56 @@ class CritterSiegeApp {
     });
   }
 
+  private launchDailyPuzzleMatch(): void {
+    this.audio.playUiClick();
+    const p = this.progression.getProfile();
+    const puzzle = buildDailySiegePuzzle(undefined, p.displayName);
+    this.rewardedMatchId = null;
+    this.essenceBreakdown = null;
+    this.announcedMatchId = null;
+    this.lastTurnPhase = null;
+    this.lastActivePlayerId = null;
+    this.lastActivePlayerName = "";
+    this.shotFiredThisActiveTurn = false;
+    this.cancelAnnouncerSpeech();
+    this.announcer.preloadMatchClips();
+    this.dronePing = null;
+    this.dronePingCritterId = null;
+    this.lastMatchRound = 0;
+    this.quickStartMoved = false;
+    this.quickStartFired = false;
+    this.lastLocalShotAim = null;
+    this.lastCountdownKey = "";
+    this.clearGrappleGlides();
+    this.hud.setArmoryOpen(false);
+    this.vfx.setDronePing(null);
+    this.vfx.syncDronePlayerBeacons([], false, 0);
+    this.vfx.setProjectileVisual(null);
+    this.vfx.clearScatterBomblets();
+    this.vfx.syncPrismWalls([], 0);
+    this.environmentProps.updateAimOcclusion(null);
+    this.shotPlayback = null;
+    this.chipcam.reset();
+    this.hud.setChipcamActive(false);
+    this.cameraRig.setShotCamActive(false);
+    this.cameraRig.exitDroneRecon();
+    this.cameraRig.setFirstPerson(false);
+    this.cameraRig.setSpectatorOverride(false);
+
+    this.gameClient.startDailyPuzzle(
+      puzzle,
+      p.selectedColor,
+      this.lobbySelection.startingLoadout,
+    );
+    this.hud.showToast(
+      `Daily Siege: ${puzzle.title} (${puzzle.dateKey})`,
+      "info",
+    );
+  }
+
   private returnToLobby(): void {
+    this.chipcam.reset();
+    this.hud.setChipcamActive(false);
     this.input.exitPointerLock();
     this.hud.setArmoryOpen(false);
     this.gameClient.disconnect();
@@ -1490,6 +1567,14 @@ class CritterSiegeApp {
               newPosition: { ...h.newPosition },
               knockedOut: h.knockedOut,
             })),
+            isFinalKo: isFinalKoShot({
+              shooterId: ev.shooterId,
+              hits: sim.hits,
+              critters: this.matchState?.critters ?? [],
+              mode: this.matchState?.mode ?? "ffa",
+              hasBatchRoundOrMatchEnd: hasBatchRoundEnd,
+            }),
+            chipcamTriggered: false,
             hitsPopupsDone: false,
             outcomeAnnounced: false,
             barrelTriggered: false,
@@ -2257,8 +2342,10 @@ class CritterSiegeApp {
     this.lastFrameMs = nowMs;
     this.elapsedSec += dtSec;
 
+    const simDtSec = this.inMatch ? this.chipcam.step(dtSec) : dtSec;
+    this.hud.setChipcamActive(this.inMatch && this.chipcam.isActive());
     this.worldScene.update(dtSec, this.elapsedSec);
-    this.vfx.update(dtSec, this.elapsedSec);
+    this.vfx.update(simDtSec, this.elapsedSec);
 
     if (!this.inMatch || !this.matchState) {
       this.updateLobbyBackdrop(dtSec);
@@ -2267,7 +2354,7 @@ class CritterSiegeApp {
       return;
     }
 
-    this.updateActiveMatchFrame(dtSec, nowMs);
+    this.updateActiveMatchFrame(dtSec, nowMs, simDtSec);
     this.worldScene.setShadowFocus(this.shadowFocusPos);
     this.worldScene.render(this.cameraRig.camera);
   }
@@ -2327,7 +2414,11 @@ class CritterSiegeApp {
     }
   }
 
-  private updateActiveMatchFrame(dtSec: number, nowMs: number): void {
+  private updateActiveMatchFrame(
+    dtSec: number,
+    nowMs: number,
+    shotDtSec = dtSec,
+  ): void {
     const state = this.matchState;
     if (!state) return;
 
@@ -2395,8 +2486,8 @@ class CritterSiegeApp {
         break;
     }
 
-    // Update Shot Cam projectile flight animation
-    const shotPos = this.advanceShotPlayback(dtSec, state);
+    // Update Shot Cam projectile flight animation (dilated smoothly during Final-KO Chipcam slow-mo)
+    const shotPos = this.advanceShotPlayback(shotDtSec, state);
 
     // Keep locked rival GPS ping synced while the rival is still moving (e.g. during their turn/RETREAT)
     if (
@@ -2794,6 +2885,7 @@ class CritterSiegeApp {
       compass,
       pointerLocked: this.input.isPointerLocked(),
       canFire,
+      shotPlaybackActive: this.shotPlayback !== null,
       localMoveStamina: isMyTurn
         ? this.localMoveStamina
         : localCritter?.moveStamina,
@@ -3145,6 +3237,12 @@ class CritterSiegeApp {
       pb.hitsPopupsDone = true;
       if (pb.hits.some((h) => h.knockedOut)) {
         this.audio.playStinger("ko");
+        if (pb.isFinalKo && !pb.chipcamTriggered) {
+          pb.chipcamTriggered = true;
+          pb.holdAfterSec = Math.max(pb.holdAfterSec, 1.25);
+          this.chipcam.triggerSlowMo(1.55, 0.32);
+          this.hud.setChipcamActive(true);
+        }
       }
       for (const hit of pb.hits) {
         const rig = this.critterRigs.get(hit.critterId);
