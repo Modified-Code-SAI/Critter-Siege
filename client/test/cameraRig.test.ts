@@ -234,7 +234,7 @@ describe("CameraRig", () => {
     expect(instanced).toBeDefined();
     const normalCount = instanced?.count ?? 0;
     expect(normalCount).toBeGreaterThan(2);
-    expect(normalCount).toBeLessThanOrEqual(40);
+    expect(normalCount).toBeLessThanOrEqual(44);
 
     preview.update(
       world,
@@ -245,7 +245,7 @@ describe("CameraRig", () => {
     );
     const extendedCount = instanced?.count ?? 0;
     expect(extendedCount).toBeGreaterThanOrEqual(normalCount);
-    expect(extendedCount).toBeLessThanOrEqual(40);
+    expect(extendedCount).toBeLessThanOrEqual(56);
 
     preview.update(
       world,
@@ -393,10 +393,10 @@ describe("CameraRig", () => {
     expect(snap.charging).toBe(true);
     expect(snap.distanceAdjustDir).toBe(-1);
     expect(snap.aimPower).toBeLessThan(initialPower);
-    // Dragging while dialing distance unlocked does not spin camera yaw
+    // Dragging while dialing distance unlocked smoothly aims yaw/pitch without misfiring
     const yawBeforeDialMove = snap.yaw;
     windowBus.dispatch("mousemove", { clientX: 440, clientY: 280 } as unknown as Event);
-    expect(controller.update(0).yaw).toBeCloseTo(yawBeforeDialMove, 5);
+    expect(controller.update(0).yaw).not.toBeCloseTo(yawBeforeDialMove, 3);
     windowBus.dispatch("mouseup", { button: 0, clientX: 440, clientY: 280 } as unknown as Event);
     expect(firedPowers.length).toBe(0);
 
@@ -437,7 +437,7 @@ describe("CameraRig", () => {
     }
     expect(mid.charging).toBe(true);
     expect(mid.distanceAdjustDir).toBe(1);
-    expect(mid.aimPower).toBeCloseTo(0.8, 2);
+    expect(mid.aimPower).toBeCloseTo(0.852, 3);
     expect(fpStates.length).toBe(0);
     windowBus.dispatch("mouseup", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
     expect(controller.getAimPower()).toBeCloseTo(mid.aimPower, 4);
@@ -643,7 +643,7 @@ describe("CameraRig", () => {
     );
     if (ghostDots instanceof THREE.InstancedMesh) {
       expect(ghostDots.count).toBeGreaterThan(2);
-      expect(ghostDots.count).toBeLessThanOrEqual(40);
+      expect(ghostDots.count).toBeLessThanOrEqual(44);
       expect(ghostDots.material).toBeInstanceOf(THREE.MeshBasicMaterial);
       if (ghostDots.material instanceof THREE.MeshBasicMaterial) {
         expect(ghostDots.material.transparent).toBe(true);
@@ -1088,7 +1088,7 @@ describe("CameraRig", () => {
     controller.setSelectedGadget("quake_club");
     const powerBefore = controller.getAimPower();
 
-    // 1. Holding LMB or RMB on instant-fire quake_club does NOT dial distance or misfire
+    // 1. Clicking LMB on instant-fire quake_club fires immediately at power 1.0 without dialing distance, while RMB does not dial or fire
     canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     const lmbSnap = controller.update(0.1);
     windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
@@ -1096,35 +1096,46 @@ describe("CameraRig", () => {
     expect(lmbSnap.charging).toBe(false);
     expect(lmbSnap.distanceAdjustDir).toBe(0);
     expect(controller.getAimPower()).toBeCloseTo(powerBefore, 5);
-    expect(firedPowers).toEqual([]);
+    expect(firedPowers).toEqual([1.0]);
+
+    canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
+    const rmbSnap = controller.update(0.1);
+    windowBus.dispatch("mouseup", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
+    expect(rmbSnap.charging).toBe(false);
+    expect(rmbSnap.distanceAdjustDir).toBe(0);
+    expect(firedPowers).toEqual([1.0]);
 
     // 2. Middle-click fires immediately at power 1.0 even while unlocked (zero swallowed click)
     canvasBus.dispatch("mousedown", { button: 1, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(firedPowers).toEqual([1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0]);
     windowBus.dispatch("mouseup", { button: 1, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(firedPowers).toEqual([1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0]);
 
     // 3. Pressing ShiftLeft while locked fires immediately at power 1.0 without double-firing on keyup
     lockedEl = mockCanvas;
     docBus.dispatch("pointerlockchange", {} as Event);
     windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
-    expect(firedPowers).toEqual([1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0]);
     windowBus.dispatch("keyup", { code: "ShiftLeft" } as unknown as Event);
-    expect(firedPowers).toEqual([1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0]);
 
-    // 4. Pressing Enter fires immediately at power 1.0 without double-firing on keyup
+    // 4. Pressing Enter or KeyR fires immediately at power 1.0 without double-firing on keyup
     windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0]);
     windowBus.dispatch("keyup", { code: "Enter" } as unknown as Event);
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0]);
+    windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0]);
+    windowBus.dispatch("keyup", { code: "KeyR" } as unknown as Event);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0]);
 
     // 5. Tapping HUD fire button (triggerUiFire / legacy startUiFireCharge) fires immediately at power 1.0
     controller.triggerUiFire();
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
     controller.startUiFireCharge();
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
     controller.releaseUiFireCharge();
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
 
     controller.dispose();
   });

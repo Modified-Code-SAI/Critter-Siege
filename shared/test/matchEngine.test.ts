@@ -203,9 +203,12 @@ describe("Ballistics & gadget simulation (physics.ts)", () => {
     );
 
     expect(calmArc.length).toBeGreaterThan(2);
-    expect(calmArc.length).toBeLessThanOrEqual(20);
+    expect(calmArc.length).toBeLessThanOrEqual(44);
     expect(windyArc.length).toBeGreaterThan(calmArc.length);
-    expect(windyArc.length).toBeLessThanOrEqual(36);
+    expect(windyArc.length).toBeLessThanOrEqual(56);
+
+    expect(calmArc[0]).toEqual(origin);
+    expect(windyArc[0]).toEqual(origin);
 
     const calmEnd = calmArc[calmArc.length - 1];
     const windyEnd = windyArc[windyArc.length - 1];
@@ -213,6 +216,12 @@ describe("Ballistics & gadget simulation (physics.ts)", () => {
     expect(windyEnd).toBeDefined();
     if (calmEnd && windyEnd) {
       expect(windyEnd.z).toBeGreaterThan(calmEnd.z + 0.5);
+      expect(
+        world.isSolid(calmEnd.x, calmEnd.y, calmEnd.z) || calmEnd.y <= 1.5,
+      ).toBe(true);
+      expect(
+        world.isSolid(windyEnd.x, windyEnd.y, windyEnd.z) || windyEnd.y <= 1.5,
+      ).toBe(true);
     }
 
     // Zero-length direction guard
@@ -1067,16 +1076,20 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
 
     const p1CoinsBefore = rerollEngine.getSnapshot().critters.find((c) => c.id === "p1")?.coins ?? 0;
     const p2CoinsBefore = rerollEngine.getSnapshot().critters.find((c) => c.id === "p2")?.coins ?? 0;
+    const p3CoinsBefore = rerollEngine.getSnapshot().critters.find((c) => c.id === "p3")?.coins ?? 0;
 
     rerollEngine.tick(3600);
     const rerollDraftSnap = rerollEngine.getSnapshot();
     expect(rerollDraftSnap.phase).toBe("ROUND_DRAFT");
-    expect(rerollDraftSnap.pendingDrafts.map((d) => d.playerId)).toEqual(["p1", "p2"]);
+    expect(rerollDraftSnap.pendingDrafts.map((d) => d.playerId)).toEqual(["p1", "p2", "p3"]);
     expect(rerollDraftSnap.critters.find((c) => c.id === "p1")?.coins).toBe(p1CoinsBefore + 35);
     expect(rerollDraftSnap.critters.find((c) => c.id === "p2")?.coins).toBe(p2CoinsBefore + 50);
+    expect(rerollDraftSnap.critters.find((c) => c.id === "p3")?.coins).toBe(p3CoinsBefore + 50);
 
     const p2Draft = rerollDraftSnap.pendingDrafts.find((d) => d.playerId === "p2");
+    const p3Draft = rerollDraftSnap.pendingDrafts.find((d) => d.playerId === "p3");
     expect(p2Draft?.rerollsRemaining).toBe(1);
+    expect(p3Draft?.rerollsRemaining).toBe(1);
     rerollEngine.applyRerollDraft("p2");
     const afterReroll = rerollEngine
       .getSnapshot()
@@ -2108,8 +2121,8 @@ function eliminateCritterByVerticalDrops(
 }
 
 describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin Economy", () => {
-  it("defaults to 5 rounds x 300s and ends the match immediately on true elimination victory (FFA R1, 2v2 R2, and R1-4 mutual KO)", () => {
-    // Part A: FFA Round 1 immediate elimination victory
+  it("defaults to 5 rounds x 120s (2:00 Blitz), plays all 5 rounds across eliminations & mutual KOs, and crowns final champion on Round 5 (or Round 1 when maxRounds: 1)", () => {
+    // Part A: Default 5-round FFA match plays through Rounds 1..5 even on elimination!
     const engine = new MatchEngine({
       roomCode: "ELIM",
       mode: "ffa",
@@ -2123,64 +2136,79 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
 
     const init = engine.getSnapshot();
     expect(init.maxRounds).toBe(5);
+    expect(init.roundDurationSec).toBe(120);
     expect(init.roundDurationSec).toBe(DEFAULT_ROUND_DURATION_SEC);
     expect(init.roundTimeRemainingSec).toBe(DEFAULT_ROUND_DURATION_SEC);
     expect(init.round).toBe(1);
 
-    // Advance to p2's turn and eliminate p2 -> match ends IMMEDIATELY in Round 1!
-    for (let g = 0; g < 6 && engine.getSnapshot().activePlayerId !== "p2"; g++) {
-      engine.tick(29);
-    }
-    const p2Start = engine.getSnapshot().critters.find((c) => c.id === "p2");
-    expect(p2Start).toBeDefined();
-    if (!p2Start) return;
+    // Eliminate p2 in Round 1 -> awards +2 pts to p1 and enters ROUND_DRAFT (NOT MATCH_OVER!)
+    eliminateCritterByVerticalDrops(engine, "p2");
+    const afterR1Elim = engine.getSnapshot();
+    expect(afterR1Elim.phase).toBe("ROUND_DRAFT");
+    expect(afterR1Elim.round).toBe(1);
+    expect(afterR1Elim.scores.p1).toBe(2);
+    expect(afterR1Elim.roundWinners).toEqual(["p1"]);
+    expect(afterR1Elim.pendingDrafts.map((d) => d.playerId)).toEqual(["p1", "p2"]);
 
-    const baseP2 = { ...p2Start.position };
-    const elimEvents: ReturnType<MatchEngine["applyMove"]> = [];
-    for (let drop = 0; drop < 45; drop++) {
-      const cur = engine.getSnapshot().critters.find((c) => c.id === "p2");
-      if (!cur || !cur.alive || engine.getSnapshot().phase !== "ACTIVE") {
-        break;
-      }
-      elimEvents.push(
-        ...engine.applyMove("p2", { x: baseP2.x, y: baseP2.y + 15.0, z: baseP2.z }, 0, 0),
-      );
-      elimEvents.push(...engine.applyMove("p2", baseP2, 0, 0));
-    }
+    // Both p1 and knocked-out p2 pick mutations -> Round 2 starts with BOTH critters respawned at full maxHp!
+    completeAllPendingDrafts(engine, true);
+    const r2Snap = engine.getSnapshot();
+    expect(r2Snap.round).toBe(2);
+    expect(r2Snap.phase).toBe("ACTIVE");
+    expect(r2Snap.critters.every((c) => c.alive && c.hp === c.maxHp)).toBe(true);
 
-    expect(
-      elimEvents.some(
-        (e) => e.type === "ROUND_ENDED" && e.round === 1 && e.winnerLabel === "Milo",
-      ),
-    ).toBe(true);
-    expect(
-      elimEvents.some(
-        (e) => e.type === "MATCH_ENDED" && e.winnerLabel === "Milo",
-      ),
-    ).toBe(true);
-    expect(
-      elimEvents.some(
-        (e) => e.type === "PHASE_CHANGED" && e.phase === "MATCH_OVER" && e.activePlayerId === null,
-      ),
-    ).toBe(true);
+    // Advance Rounds 2, 3, 4 by elimination (p2 wins R2 & R3 -> 4 pts; p1 wins R4 -> 4 pts) into Round 5!
+    eliminateCritterByVerticalDrops(engine, "p1"); // p2 wins R2 (+2 -> 2)
+    expect(engine.getSnapshot().phase).toBe("ROUND_DRAFT");
+    completeAllPendingDrafts(engine, true);
+    expect(engine.getSnapshot().round).toBe(3);
 
+    eliminateCritterByVerticalDrops(engine, "p1"); // p2 wins R3 (+2 -> 4)
+    expect(engine.getSnapshot().phase).toBe("ROUND_DRAFT");
+    completeAllPendingDrafts(engine, true);
+    expect(engine.getSnapshot().round).toBe(4);
+
+    eliminateCritterByVerticalDrops(engine, "p2"); // p1 wins R4 (+2 -> 4)
+    expect(engine.getSnapshot().phase).toBe("ROUND_DRAFT");
+    completeAllPendingDrafts(engine, true);
+    expect(engine.getSnapshot().round).toBe(5);
+    expect(engine.getSnapshot().phase).toBe("ACTIVE");
+
+    // Round 5 elimination: p1 wins R5 (+2 -> 6 vs 4) -> concludes in MATCH_OVER crowning overall champion!
+    eliminateCritterByVerticalDrops(engine, "p2");
     const finalSnap = engine.getSnapshot();
     expect(finalSnap.phase).toBe("MATCH_OVER");
-    expect(finalSnap.round).toBe(1);
+    expect(finalSnap.round).toBe(5);
     expect(finalSnap.activePlayerId).toBeNull();
     expect(finalSnap.phaseTimeRemainingSec).toBe(0);
     expect(finalSnap.winnerId).toBe("p1");
     expect(finalSnap.winnerTeam).toBeNull();
     expect(finalSnap.matchEndReason).toBe("elimination");
-    expect(finalSnap.roundWinners).toEqual(["p1"]);
+    expect(finalSnap.roundWinners).toEqual(["p1", "p2", "p2", "p1", "p1"]);
 
-    // Part B: 2v2 Round 2 immediate elimination victory (after Round 1 time-up draw)
+    // Part B: Explicit maxRounds: 1 FFA & 2v2 conclude immediately on elimination
+    const singleRoundFfa = new MatchEngine({
+      roomCode: "ONE1",
+      mode: "ffa",
+      theme: "emerald_spire",
+      seed: 9101,
+      maxRounds: 1,
+      players: [
+        { id: "p1", name: "Milo", species: "mole", color: "#e67e22" },
+        { id: "p2", name: "Remy", species: "norway_rat", color: "#3498db" },
+      ],
+    });
+    eliminateCritterByVerticalDrops(singleRoundFfa, "p2");
+    expect(singleRoundFfa.getSnapshot().phase).toBe("MATCH_OVER");
+    expect(singleRoundFfa.getSnapshot().winnerId).toBe("p1");
+
     const teamEngine = new MatchEngine({
       roomCode: "TWOV",
       mode: "2v2",
       theme: "emerald_spire",
       seed: 9102,
       mapScale: "duel",
+      maxRounds: 2,
       roundDurationSec: 300,
       players: [
         { id: "a1", name: "Alpha", species: "mole", team: "A", color: "#e67e22" },
@@ -2190,14 +2218,14 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       ],
     });
 
-    // Round 1 clock expires -> ROUND_DRAFT -> Round 2
+    // Round 1 clock expires -> ROUND_DRAFT -> Round 2 (final round since maxRounds: 2)
     teamEngine.tick(300);
     expect(teamEngine.getSnapshot().phase).toBe("ROUND_DRAFT");
     completeAllPendingDrafts(teamEngine, true);
     expect(teamEngine.getSnapshot().round).toBe(2);
     expect(teamEngine.getSnapshot().phase).toBe("ACTIVE");
 
-    // Eliminate both Team B critters in Round 2 -> immediate Team A elimination victory!
+    // Eliminate both Team B critters in final Round 2 -> Team A championship victory!
     eliminateCritterByVerticalDrops(teamEngine, "b1");
     expect(teamEngine.getSnapshot().phase).toBe("ACTIVE");
     eliminateCritterByVerticalDrops(teamEngine, "b2");
@@ -2209,7 +2237,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     expect(teamFinal.winnerTeam).toBe("A");
     expect(teamFinal.matchEndReason).toBe("elimination");
 
-    // Part C: Round 1 simultaneous 0-survivor KO ends cleanly in MATCH_OVER (never empty round)
+    // Part C: Round 1 simultaneous 0-survivor KO in a 5-round match enters ROUND_DRAFT & respawns everyone in Round 2!
     const mutualEngine = new MatchEngine({
       roomCode: "MKO1",
       mode: "ffa",
@@ -2262,14 +2290,20 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       power: 0.25,
     });
     mutualEngine.completeResolving();
-    const mutualSnap = mutualEngine.getSnapshot();
-    expect(mutualSnap.phase).toBe("MATCH_OVER");
-    expect(mutualSnap.round).toBe(1);
-    expect(mutualSnap.matchEndReason).toBe("elimination");
-    expect(mutualSnap.critters.every((c) => !c.alive && c.hp === 0)).toBe(true);
+    const mutualDraftSnap = mutualEngine.getSnapshot();
+    expect(mutualDraftSnap.phase).toBe("ROUND_DRAFT");
+    expect(mutualDraftSnap.round).toBe(1);
+    expect(mutualDraftSnap.roundWinners).toEqual([null]);
+    expect(mutualDraftSnap.pendingDrafts.map((d) => d.playerId)).toEqual(["p1", "p2"]);
+
+    completeAllPendingDrafts(mutualEngine, true);
+    const mutualR2 = mutualEngine.getSnapshot();
+    expect(mutualR2.round).toBe(2);
+    expect(mutualR2.phase).toBe("ACTIVE");
+    expect(mutualR2.critters.every((c) => c.alive && c.hp === c.maxHp)).toBe(true);
   });
 
-  it("persists exact critter HP across Rounds 1 -> 2 -> 3 on time-up draws, heals carried damage with mend_brew, and keeps eliminated critters out of drafts & turns", () => {
+  it("respawns ALL critters (including knocked-out players) with full stats.maxHp across Rounds 1 -> 2 -> 3 while keeping mutations, loadouts, coins & scores", () => {
     const engine = new MatchEngine({
       roomCode: "PHPR",
       mode: "ffa",
@@ -2310,34 +2344,19 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       engine.applyMove("p1", { x: p1Base.x, y: p1Base.y + 15.0, z: p1Base.z }, 0, 0);
       engine.applyMove("p1", p1Base, 0, 0);
     }
-    const p1DamagedHp = engine.getSnapshot().critters.find((c) => c.id === "p1")?.hp ?? 0;
-    expect(p1DamagedHp).toBe(p1Start.maxHp - 50);
-
-    // Advance to p2 and damage p2 by 75 HP via 3 vertical fall drops
-    for (let g = 0; g < 6 && engine.getSnapshot().activePlayerId !== "p2"; g++) {
-      engine.tick(29);
-    }
-    const p2Start = engine.getSnapshot().critters.find((c) => c.id === "p2");
-    expect(p2Start).toBeDefined();
-    if (!p2Start) return;
-    const p2Base = { ...p2Start.position };
-    for (let d = 0; d < 3; d++) {
-      engine.applyMove("p2", { x: p2Base.x, y: p2Base.y + 15.0, z: p2Base.z }, 0, 0);
-      engine.applyMove("p2", p2Base, 0, 0);
-    }
-    const p2DamagedHp = engine.getSnapshot().critters.find((c) => c.id === "p2")?.hp ?? 0;
-    expect(p2DamagedHp).toBe(p2Start.maxHp - 75);
+    expect(engine.getSnapshot().critters.find((c) => c.id === "p1")?.hp).toBe(
+      p1Start.maxHp - 50,
+    );
 
     // Eliminate p3 in Round 1 -> 2 critters remain alive, so Round 1 continues
     eliminateCritterByVerticalDrops(engine, "p3");
     const preR1End = engine.getSnapshot();
     expect(preR1End.phase).toBe("ACTIVE");
     expect(preR1End.round).toBe(1);
-    const p3ElimPos = preR1End.critters.find((c) => c.id === "p3")?.position;
     expect(preR1End.critters.find((c) => c.id === "p3")?.alive).toBe(false);
     expect(preR1End.critters.find((c) => c.id === "p3")?.hp).toBe(0);
 
-    // Expire Round 1 clock -> ROUND_DRAFT only for alive critters (p1 & p2, NEVER p3!)
+    // Expire Round 1 clock -> ROUND_DRAFT for ALL 3 critters (including knocked-out p3!)
     const r1TimeUpEvs = engine.tick(300);
     expect(
       r1TimeUpEvs.some(
@@ -2346,141 +2365,65 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     ).toBe(true);
     const r1DraftSnap = engine.getSnapshot();
     expect(r1DraftSnap.phase).toBe("ROUND_DRAFT");
-    expect(r1DraftSnap.pendingDrafts.map((d) => d.playerId)).toEqual(["p1", "p2"]);
+    expect(r1DraftSnap.pendingDrafts.map((d) => d.playerId)).toEqual([
+      "p1",
+      "p2",
+      "p3",
+    ]);
 
-    // Record HP & maxHp before mutation picks, then pick mutations cleanly
-    const p1BeforePick = r1DraftSnap.critters.find((c) => c.id === "p1");
-    const p2BeforePick = r1DraftSnap.critters.find((c) => c.id === "p2");
-    expect(p1BeforePick?.hp).toBe(p1DamagedHp);
-    expect(p2BeforePick?.hp).toBe(p2DamagedHp);
-    if (!p1BeforePick || !p2BeforePick) return;
-
-    const p1Draft = r1DraftSnap.pendingDrafts.find((d) => d.playerId === "p1");
-    const p2Draft = r1DraftSnap.pendingDrafts.find((d) => d.playerId === "p2");
-    expect(p1Draft?.options[0]).toBeDefined();
-    expect(p2Draft?.options[0]).toBeDefined();
-    if (!p1Draft?.options[0] || !p2Draft?.options[0]) return;
-
-    engine.applyMutationPick("p1", p1Draft.options[0]);
-    const p1AfterPick = engine.getSnapshot().critters.find((c) => c.id === "p1");
-    const expectedP1R2Hp = p1AfterPick?.hp ?? 0;
-    expect(expectedP1R2Hp).toBeLessThan(p1AfterPick?.maxHp ?? 0);
-
-    engine.applyMutationPick("p2", p2Draft.options[0]);
+    completeAllPendingDrafts(engine);
     const r2Snap = engine.getSnapshot();
     expect(r2Snap.round).toBe(2);
     expect(r2Snap.phase).toBe("ACTIVE");
 
-    const p1R2 = r2Snap.critters.find((c) => c.id === "p1");
-    const p2R2 = r2Snap.critters.find((c) => c.id === "p2");
-    const p3R2 = r2Snap.critters.find((c) => c.id === "p3");
-    expect(p1R2).toBeDefined();
-    expect(p2R2).toBeDefined();
-    expect(p3R2).toBeDefined();
-    if (!p1R2 || !p2R2 || !p3R2) return;
-
-    // Surviving critters keep exact battle-damaged HP (+ any maxHp mutation delta), refreshed stamina & charges!
-    expect(p1R2.alive).toBe(true);
-    expect(p1R2.hp).toBe(expectedP1R2Hp);
-    expect(p1R2.hp).toBeLessThan(p1R2.maxHp);
-    expect(p1R2.moveStamina).toBe(100);
-    expect(p1R2.position.y).toBeGreaterThan(r2Snap.waterLevel + 0.5);
-
-    const p2DeltaMax = p2R2.maxHp - p2BeforePick.maxHp;
-    const expectedP2R2Hp = Math.max(
-      1,
-      Math.min(p2R2.maxHp, p2DamagedHp + Math.max(0, p2DeltaMax)),
-    );
-    expect(p2R2.alive).toBe(true);
-    expect(p2R2.hp).toBe(expectedP2R2Hp);
-    expect(p2R2.hp).toBeLessThan(p2R2.maxHp);
-    expect(p2R2.moveStamina).toBe(100);
-    expect(p2R2.gadgetCharges.mend_brew).toBe(2);
-
-    // Eliminated p3 stays eliminated (never revived, never respawned onto active spawn, never gets turns!)
-    expect(p3R2.alive).toBe(false);
-    expect(p3R2.hp).toBe(0);
-    expect(p3R2.moveStamina).toBe(0);
-    expect(p3R2.pendingEvoDraft).toBe(false);
-    if (p3ElimPos) {
-      expect(p3R2.position).toEqual(p3ElimPos);
+    // ALL 3 critters respawn on dry ground with full stats.maxHp, 100 stamina, and equipped Round 1 mutations!
+    for (const c of r2Snap.critters) {
+      expect(c.alive).toBe(true);
+      expect(c.hp).toBe(c.maxHp);
+      expect(c.moveStamina).toBe(100);
+      expect(c.position.y).toBeGreaterThan(r2Snap.waterLevel + 0.5);
+      expect(Object.keys(c.equipped)).toHaveLength(1);
     }
+    expect(r2Snap.critters.find((c) => c.id === "p2")?.gadgetCharges.mend_brew).toBe(2);
 
-    // Verify turns rotate ONLY between p1 and p2 (p3 never gets a turn) and p2 heals carried damage with mend_brew!
+    // Verify all 3 critters (p1, p2, AND respawned p3) rotate into active turns in Round 2!
     const activeTurnIds = new Set<string>();
-    let p2HealedOnce = false;
     for (let t = 0; t < 4; t++) {
       const curActive = engine.getSnapshot().activePlayerId;
       if (curActive) {
         activeTurnIds.add(curActive);
       }
-      if (curActive === "p2" && !p2HealedOnce) {
-        const healEvs = engine.applyUtility("p2", {
-          gadgetId: "mend_brew",
-          direction: { x: 1, y: 0, z: 0 },
-        });
-        expect(healEvs).toHaveLength(1);
-        expect(healEvs[0]?.type).toBe("ABILITY_HEALED");
-        p2HealedOnce = true;
-      }
-      engine.tick(29);
+      engine.tick(36);
     }
-    expect(p2HealedOnce).toBe(true);
-    expect(activeTurnIds.has("p1")).toBe(true);
-    expect(activeTurnIds.has("p2")).toBe(true);
-    expect(activeTurnIds.has("p3")).toBe(false);
+    expect(activeTurnIds).toEqual(new Set(["p1", "p2", "p3"]));
 
-    const p2HealedR2 = engine.getSnapshot().critters.find((c) => c.id === "p2");
-    expect(p2HealedR2?.hp).toBe(Math.min(p2R2.maxHp, expectedP2R2Hp + 45));
-
-    // Expire Round 2 clock -> ROUND_DRAFT (still only p1 & p2) -> Round 3 carries exact HP again!
-    const p1EndR2Hp = engine.getSnapshot().critters.find((c) => c.id === "p1")?.hp ?? 0;
-    const p2EndR2Hp = engine.getSnapshot().critters.find((c) => c.id === "p2")?.hp ?? 0;
-    const p1EndR2Max = engine.getSnapshot().critters.find((c) => c.id === "p1")?.maxHp ?? 0;
-    const p2EndR2Max = engine.getSnapshot().critters.find((c) => c.id === "p2")?.maxHp ?? 0;
-
+    // Expire Round 2 clock -> ROUND_DRAFT for all 3 -> Round 3 stacks 2nd hardpoint mutation & full maxHp!
     engine.tick(300);
-    const r2Draft = engine.getSnapshot();
-    expect(r2Draft.phase).toBe("ROUND_DRAFT");
-    expect(r2Draft.pendingDrafts.map((d) => d.playerId)).toEqual(["p1", "p2"]);
+    expect(engine.getSnapshot().phase).toBe("ROUND_DRAFT");
+    expect(engine.getSnapshot().pendingDrafts.map((d) => d.playerId)).toEqual([
+      "p1",
+      "p2",
+      "p3",
+    ]);
     completeAllPendingDrafts(engine);
 
     const r3Snap = engine.getSnapshot();
     expect(r3Snap.round).toBe(3);
     expect(r3Snap.phase).toBe("ACTIVE");
-    const p1R3 = r3Snap.critters.find((c) => c.id === "p1");
-    const p2R3 = r3Snap.critters.find((c) => c.id === "p2");
-    const p3R3 = r3Snap.critters.find((c) => c.id === "p3");
-    expect(p1R3?.alive).toBe(true);
-    expect(p1R3?.hp).toBe(
-      Math.max(
-        1,
-        Math.min(
-          p1R3?.maxHp ?? 1,
-          p1EndR2Hp + Math.max(0, (p1R3?.maxHp ?? 0) - p1EndR2Max),
-        ),
-      ),
-    );
-    expect(p2R3?.alive).toBe(true);
-    expect(p2R3?.hp).toBe(
-      Math.max(
-        1,
-        Math.min(
-          p2R3?.maxHp ?? 1,
-          p2EndR2Hp + Math.max(0, (p2R3?.maxHp ?? 0) - p2EndR2Max),
-        ),
-      ),
-    );
-    expect(p3R3?.alive).toBe(false);
-    expect(p3R3?.hp).toBe(0);
+    for (const c of r3Snap.critters) {
+      expect(c.alive).toBe(true);
+      expect(c.hp).toBe(c.maxHp);
+      expect(Object.keys(c.equipped).length).toBeGreaterThanOrEqual(1);
+    }
   });
 
-  it("persists carved craters, cumulative carveLog, and exact surviving critter HP across rounds while respawning survivors and fresh hazards on dry ground", () => {
+  it("persists carved craters and cumulative carveLog across rounds while respawning all critters at full stats.maxHp and fresh hazards on dry ground", () => {
     const engine = new MatchEngine({
       roomCode: "PERS",
       mode: "ffa",
       theme: "emerald_spire",
       seed: 8202,
+      roundDurationSec: 300,
       players: [
         { id: "p1", name: "Milo", species: "mole", color: "#e67e22" },
         { id: "p2", name: "Remy", species: "norway_rat", color: "#3498db" },
@@ -2537,15 +2480,13 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     expect(r2Snap.carveLog.length).toBe(carveCountR1);
     expect(r2Snap.carveLog).toEqual(afterCarveR1.carveLog);
 
-    // Surviving critters respawn safely above water while PRESERVING exact HP (+ any maxHp mutation delta)!
+    // All critters respawn safely above water restored to full stats.maxHp!
     const p1R2 = r2Snap.critters.find((c) => c.id === "p1");
     const p2R2 = r2Snap.critters.find((c) => c.id === "p2");
     expect(p1R2?.alive).toBe(true);
     expect(p2R2?.alive).toBe(true);
     if (p1R2 && p2R2) {
-      const p1DeltaMax = Math.max(0, p1R2.maxHp - p1MaxHpEndR1);
-      expect(p1R2.hp).toBe(Math.min(p1R2.maxHp, p1HpEndR1 + p1DeltaMax));
-      expect(p1R2.hp).toBeLessThan(p1R2.maxHp);
+      expect(p1R2.hp).toBe(p1R2.maxHp);
       expect(p2R2.hp).toBe(p2R2.maxHp);
       expect(p1R2.position.y).toBeGreaterThan(r2Snap.waterLevel + 0.5);
       expect(p2R2.position.y).toBeGreaterThan(r2Snap.waterLevel + 0.5);
@@ -4464,7 +4405,21 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
     }
   };
 
-  it("applies configurable roundClock presets (blitz 120s, standard 180s, classic 300s) and explicit roundDurationSec overrides", () => {
+  it("applies configurable roundClock presets (default blitz 120s, standard 180s, classic 300s) and explicit roundDurationSec overrides", () => {
+    const defaultBlitz = new MatchEngine({
+      roomCode: "DFLT",
+      mode: "ffa",
+      theme: "emerald_spire",
+      seed: 6100,
+      players: [
+        { id: "p1", name: "Milo", species: "mole" },
+        { id: "p2", name: "Remy", species: "norway_rat" },
+      ],
+    });
+    expect(defaultBlitz.getSnapshot().roundClock).toBe("blitz");
+    expect(defaultBlitz.getSnapshot().roundDurationSec).toBe(120);
+    expect(defaultBlitz.getSnapshot().roundTimeRemainingSec).toBe(120);
+
     const blitz = new MatchEngine({
       roomCode: "BLTZ",
       mode: "ffa",
@@ -4485,6 +4440,7 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       mode: "ffa",
       theme: "emerald_spire",
       seed: 6102,
+      roundClock: "standard",
       players: [
         { id: "p1", name: "Milo", species: "mole" },
         { id: "p2", name: "Remy", species: "norway_rat" },

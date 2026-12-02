@@ -1251,44 +1251,65 @@
       .cs-gadget-dock {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        padding: 6px;
-        border-radius: 18px;
+        gap: 7px;
+        padding: 6px 8px;
+        border-radius: 20px;
         pointer-events: auto;
       }
 
       .cs-dock-slot {
         position: relative;
-        width: 50px;
-        height: 50px;
-        border-radius: 13px;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        background: rgba(255, 255, 255, 0.06);
-        color: #e2eefb;
+        width: 62px;
+        height: 66px;
+        border-radius: 15px;
+        border: 1.5px solid
+          color-mix(in srgb, var(--slot-accent, #94a3b8) 42%, rgba(255, 255, 255, 0.16));
+        background: linear-gradient(
+          165deg,
+          color-mix(in srgb, var(--slot-accent, #38bdf8) 16%, rgba(12, 24, 42, 0.82)) 0%,
+          rgba(8, 17, 32, 0.86) 100%
+        );
+        box-shadow: 0 0 12px
+            color-mix(in srgb, var(--slot-accent, #38bdf8) 18%, transparent),
+          inset 0 1px 0 rgba(255, 255, 255, 0.12);
+        color: #f1f5f9;
         display: inline-flex;
+        flex-direction: column;
         align-items: center;
         justify-content: center;
+        gap: 2px;
         cursor: pointer;
-        padding: 0;
-        transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+        padding: 12px 3px 4px;
+        transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease,
+          box-shadow 0.12s ease;
       }
 
       .cs-dock-slot:hover:not(:disabled) {
         transform: translateY(-3px);
-        border-color: rgba(255, 255, 255, 0.42);
-        background: rgba(255, 255, 255, 0.14);
+        border-color: color-mix(in srgb, var(--slot-accent, #ffffff) 78%, #ffffff);
+        box-shadow: 0 0 18px
+            color-mix(in srgb, var(--slot-accent, #38f5ff) 42%, transparent),
+          0 6px 16px rgba(4, 10, 22, 0.48);
       }
 
       .cs-dock-slot.cs-slot-active {
-        border-color: var(--cyan);
-        background: rgba(14, 116, 144, 0.72);
+        border-color: color-mix(in srgb, var(--slot-accent, #38f5ff) 65%, #ffffff);
+        background: linear-gradient(
+          165deg,
+          color-mix(in srgb, var(--slot-accent, #38f5ff) 36%, rgba(14, 116, 144, 0.86)) 0%,
+          rgba(10, 25, 46, 0.92) 100%
+        );
         color: #ffffff;
-        box-shadow: 0 0 18px rgba(77, 244, 255, 0.4);
+        box-shadow: 0 0 0 1.5px
+            color-mix(in srgb, var(--slot-accent, #38f5ff) 65%, #ffffff),
+          0 0 22px color-mix(in srgb, var(--slot-accent, #38f5ff) 55%, transparent);
+        transform: translateY(-2px);
       }
 
       .cs-dock-slot.cs-slot-empty {
         opacity: 0.36;
         cursor: not-allowed;
+        box-shadow: none;
       }
 
       .cs-dock-slot::after {
@@ -1299,8 +1320,8 @@
         transform: translateX(-50%) translateY(4px);
         padding: 5px 10px;
         border-radius: 9px;
-        background: rgba(9, 19, 34, 0.92);
-        border: 1px solid rgba(77, 244, 255, 0.36);
+        background: rgba(9, 19, 34, 0.94);
+        border: 1px solid rgba(77, 244, 255, 0.42);
         color: #f8fafc;
         font-size: 11px;
         font-weight: 700;
@@ -1308,6 +1329,7 @@
         opacity: 0;
         pointer-events: none;
         transition: opacity 0.14s ease, transform 0.14s ease;
+        z-index: 6;
       }
 
       .cs-dock-slot:hover::after {
@@ -1321,25 +1343,50 @@
         left: 6px;
         font-size: 9.5px;
         font-weight: 900;
+        line-height: 1;
         color: var(--cyan);
       }
 
       .cs-slot-svg {
         display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.45));
+      }
+
+      .cs-slot-label {
+        font-size: 9.5px;
+        font-weight: 900;
+        letter-spacing: 0.03em;
+        line-height: 1.05;
+        color: #f8fafc;
+        text-shadow: 0 1px 3px rgba(4, 10, 22, 0.85);
+        max-width: 56px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .cs-slot-label-od {
+        color: #fef08a;
+        letter-spacing: 0.05em;
+        text-shadow: 0 0 8px rgba(251, 191, 36, 0.65),
+          0 1px 3px rgba(4, 10, 22, 0.9);
       }
 
       .cs-slot-charges {
         position: absolute;
-        bottom: 3px;
+        top: 4px;
         right: 5px;
         font-size: 9.5px;
         font-weight: 900;
+        line-height: 1;
         color: #fde68a;
       }
 
       .cs-slot-ping {
         color: var(--cyan);
-        font-size: 8.5px;
+        font-size: 8px;
       }
 
       /* ── First-Person Optic Visor Overlay ─────────────────────────────── */
@@ -2113,24 +2160,24 @@
       }
 
       .cs-power-bar-wrap {
-        width: min(468px, calc(100vw - 40px));
-        padding: 8px 13px 10px;
+        width: min(550px, calc(100vw - 36px));
+        padding: 8px 14px 10px;
         border-radius: 16px;
         display: flex;
         flex-direction: column;
         gap: 6px;
-        background: rgba(9, 19, 36, 0.78);
-        border: 1.5px solid rgba(77, 244, 255, 0.48);
-        box-shadow: 0 0 22px rgba(77, 244, 255, 0.2),
-          0 10px 28px rgba(4, 12, 24, 0.48);
+        background: rgba(9, 19, 36, 0.82);
+        border: 1.5px solid rgba(77, 244, 255, 0.52);
+        box-shadow: 0 0 22px rgba(77, 244, 255, 0.22),
+          0 10px 28px rgba(4, 12, 24, 0.52);
         transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
       }
 
       .cs-power-bar-wrap.cs-power-adjusting {
-        background: rgba(9, 19, 36, 0.9);
-        border-color: rgba(251, 191, 36, 0.85);
-        box-shadow: 0 0 32px rgba(251, 191, 36, 0.34),
-          0 12px 34px rgba(4, 12, 24, 0.6);
+        background: rgba(9, 19, 36, 0.92);
+        border-color: rgba(251, 191, 36, 0.88);
+        box-shadow: 0 0 32px rgba(251, 191, 36, 0.38),
+          0 12px 34px rgba(4, 12, 24, 0.62);
       }
 
       .cs-power-bar-head {
@@ -2151,14 +2198,14 @@
       .cs-power-chip {
         display: inline-flex;
         align-items: center;
-        padding: 2px 7px;
+        padding: 3px 8px;
         border-radius: 999px;
         font-size: 10px;
         font-weight: 900;
         letter-spacing: 0.04em;
-        background: rgba(255, 255, 255, 0.09);
-        border: 1px solid rgba(255, 255, 255, 0.16);
-        color: var(--text-dim);
+        background: rgba(255, 255, 255, 0.12);
+        border: 1px solid rgba(255, 255, 255, 0.24);
+        color: #e2e8f0;
         white-space: nowrap;
         transition: background 0.1s ease, border-color 0.1s ease, color 0.1s ease, box-shadow 0.1s ease, transform 0.1s ease;
       }
@@ -2180,20 +2227,27 @@
       }
 
       .cs-power-bar-label {
+        display: inline-flex;
+        align-items: center;
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: rgba(251, 113, 133, 0.16);
+        border: 1px solid rgba(251, 191, 36, 0.42);
         font-size: 10px;
         font-weight: 900;
-        letter-spacing: 0.05em;
-        color: #cffafe;
+        letter-spacing: 0.04em;
+        color: #fef08a;
         white-space: nowrap;
       }
 
       .cs-power-bar-pct {
-        font-size: 18px;
+        font-size: 16px;
         font-weight: 900;
         font-variant-numeric: tabular-nums;
         color: #fde68a;
         text-shadow: 0 0 12px rgba(251, 191, 36, 0.65);
         flex-shrink: 0;
+        white-space: nowrap;
       }
 
       .cs-power-bar-track {
@@ -2207,7 +2261,7 @@
 
       .cs-power-bar-fill {
         height: 100%;
-        width: 55%;
+        width: 58%;
         border-radius: 999px;
         background: linear-gradient(90deg, #38f5ff 0%, #34d399 35%, #fbbf24 72%, #fb7185 100%);
         box-shadow: 0 0 16px rgba(251, 191, 36, 0.65);
@@ -2223,14 +2277,15 @@
 
       .cs-hold-fire-btn {
         pointer-events: auto;
-        height: 62px;
-        min-width: 146px;
-        padding: 0 18px;
+        height: 66px;
+        min-width: 158px;
+        padding: 0 20px;
         border-radius: 18px;
-        border: 1.5px solid rgba(167, 243, 208, 0.78);
-        background: linear-gradient(135deg, #10b981 0%, #0ea5e9 100%);
+        border: 1.5px solid rgba(254, 240, 138, 0.88);
+        background: linear-gradient(135deg, #fbbf24 0%, #f97316 46%, #fb7185 100%);
         color: #ffffff;
-        font-size: 13px;
+        text-shadow: 0 1px 4px rgba(15, 10, 24, 0.62);
+        font-size: 13.5px;
         font-weight: 900;
         letter-spacing: 0.06em;
         cursor: pointer;
@@ -2239,8 +2294,8 @@
         justify-content: center;
         gap: 7px;
         white-space: nowrap;
-        box-shadow: 0 8px 24px rgba(14, 165, 233, 0.42),
-          0 0 18px rgba(16, 185, 129, 0.28);
+        box-shadow: 0 8px 24px rgba(249, 115, 22, 0.48),
+          0 0 20px rgba(251, 113, 133, 0.36);
         transition: transform 0.1s ease, filter 0.1s ease, box-shadow 0.12s ease;
         touch-action: manipulation;
       }
@@ -2400,11 +2455,18 @@
       }
 
       .cs-loadout-icon-chip {
-        width: 24px;
-        height: 24px;
-        border-radius: 7px;
-        background: rgba(77, 244, 255, 0.14);
-        border: 1px solid rgba(77, 244, 255, 0.34);
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: color-mix(
+          in srgb,
+          var(--icon-accent, #4df4ff) 18%,
+          rgba(10, 22, 38, 0.85)
+        );
+        border: 1px solid
+          color-mix(in srgb, var(--icon-accent, #4df4ff) 52%, rgba(255, 255, 255, 0.18));
+        box-shadow: 0 0 10px
+          color-mix(in srgb, var(--icon-accent, #4df4ff) 24%, transparent);
         color: var(--cyan);
         display: inline-flex;
         align-items: center;
@@ -2412,8 +2474,8 @@
       }
 
       .cs-loadout-icon-chip svg {
-        width: 14px;
-        height: 14px;
+        width: 20px;
+        height: 20px;
       }
 
       .cs-loadout-count {
@@ -2554,8 +2616,22 @@
       }
 
       .cs-loadout-card-icon {
+        width: 38px;
+        height: 38px;
+        border-radius: 11px;
+        background: color-mix(
+          in srgb,
+          var(--icon-accent, #4df4ff) 20%,
+          rgba(8, 18, 34, 0.85)
+        );
+        border: 1px solid
+          color-mix(in srgb, var(--icon-accent, #4df4ff) 55%, rgba(255, 255, 255, 0.18));
+        box-shadow: 0 0 12px
+          color-mix(in srgb, var(--icon-accent, #4df4ff) 28%, transparent);
         color: var(--cyan);
         display: inline-flex;
+        align-items: center;
+        justify-content: center;
         flex-shrink: 0;
       }
 
@@ -2606,11 +2682,13 @@
       /* ── Bottom Hotbar Open Slots & Glowing Armory Pill Button ───────── */
       .cs-slot-open {
         border-style: dashed;
-        border-color: rgba(251, 191, 36, 0.36);
+        border-color: rgba(251, 191, 36, 0.38);
         background: rgba(251, 191, 36, 0.06);
+        box-shadow: none;
         color: rgba(254, 240, 138, 0.78);
         flex-direction: column;
-        gap: 1px;
+        padding: 4px;
+        gap: 2px;
       }
 
       .cs-slot-open:hover {
@@ -2634,7 +2712,7 @@
 
       .cs-armory-pill-btn {
         pointer-events: auto;
-        height: 62px;
+        height: 66px;
         padding: 0 15px;
         border-radius: 18px;
         border: 1.5px solid rgba(251, 191, 36, 0.72);
@@ -2801,11 +2879,18 @@
       }
 
       .cs-armory-card-icon {
-        width: 34px;
-        height: 34px;
-        border-radius: 10px;
-        background: rgba(77, 244, 255, 0.14);
-        border: 1px solid rgba(77, 244, 255, 0.28);
+        width: 42px;
+        height: 42px;
+        border-radius: 12px;
+        background: color-mix(
+          in srgb,
+          var(--icon-accent, #4df4ff) 20%,
+          rgba(8, 18, 34, 0.88)
+        );
+        border: 1px solid
+          color-mix(in srgb, var(--icon-accent, #4df4ff) 55%, rgba(255, 255, 255, 0.18));
+        box-shadow: 0 0 14px
+          color-mix(in srgb, var(--icon-accent, #4df4ff) 28%, transparent);
         color: var(--cyan);
         display: inline-flex;
         align-items: center;

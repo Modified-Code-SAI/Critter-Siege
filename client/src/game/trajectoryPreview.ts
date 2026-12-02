@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import {
+  GADGET_CATALOG,
   GALE_SCATTER_CONE_MIN_DOT,
   GALE_SCATTER_REACH,
   sampleAimArc,
@@ -23,9 +24,9 @@ export interface TrajectoryPreviewParams {
   evoPods?: readonly EvoPodState[];
 }
 
-const MAX_ARC_DOTS = 40;
+const MAX_ARC_DOTS = 64;
 const DEFAULT_GRAPPLE_REACH = 18;
-const DEFAULT_WATER_LEVEL = 1.8;
+const DEFAULT_WATER_LEVEL = 1.5;
 const SCATTER_CONE_RADIUS =
   GALE_SCATTER_REACH * Math.tan(Math.acos(GALE_SCATTER_CONE_MIN_DOT));
 const SCATTER_RAY_COUNT = 5;
@@ -36,7 +37,8 @@ const LOCAL_FORWARD = new THREE.Vector3(0, 0, 1);
 
 /**
  * Glowing dotted cyan 3D wind-curved trajectory preview rendered via a single
- * InstancedMesh of smooth spheres plus a subtle glowing landing ring marker,
+ * InstancedMesh of smooth spheres plus a bold 3D Ground Target Bullseye
+ * (inner bullseye ring + dynamic outer Blast Radius Ring + 1.5m vertical Target Pin Beacon),
  * alongside an optional translucent gold Last-Shot Ghost trajectory arc,
  * a Gale Scatter wide-cone wind-shotgun spread preview, and a Vine Grapple
  * latch beam & target ring preview.
@@ -51,6 +53,14 @@ export class TrajectoryPreview {
   private readonly ringGeometry: THREE.TorusGeometry;
   private readonly ringMaterial: THREE.MeshBasicMaterial;
   private readonly landingRing: THREE.Mesh;
+
+  private readonly blastRingGeometry: THREE.TorusGeometry;
+  private readonly blastRingMaterial: THREE.MeshBasicMaterial;
+  private readonly blastRing: THREE.Mesh;
+
+  private readonly targetBeaconGeometry: THREE.CylinderGeometry;
+  private readonly targetBeaconMaterial: THREE.MeshBasicMaterial;
+  private readonly targetBeacon: THREE.Mesh;
 
   private readonly ghostDotGeometry: THREE.SphereGeometry;
   private readonly ghostDotMaterial: THREE.MeshBasicMaterial;
@@ -84,6 +94,7 @@ export class TrajectoryPreview {
     new THREE.Vector3(1, 0, 0),
     Math.PI * 0.5,
   );
+  private lastLandingDistanceMeters: number | null = null;
   private disposed = false;
 
   public constructor() {
@@ -91,11 +102,11 @@ export class TrajectoryPreview {
     this.group.name = "trajectory_preview";
     this.group.visible = false;
 
-    this.dotGeometry = new THREE.SphereGeometry(0.11, 10, 8);
+    this.dotGeometry = new THREE.SphereGeometry(0.135, 10, 8);
     this.dotMaterial = new THREE.MeshBasicMaterial({
-      color: 0x4df4ff,
+      color: 0x38f5ff,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.94,
       depthWrite: false,
     });
 
@@ -109,11 +120,11 @@ export class TrajectoryPreview {
     this.instancedDots.frustumCulled = false;
     this.group.add(this.instancedDots);
 
-    this.ringGeometry = new THREE.TorusGeometry(0.36, 0.045, 8, 24);
+    this.ringGeometry = new THREE.TorusGeometry(0.42, 0.055, 8, 28);
     this.ringMaterial = new THREE.MeshBasicMaterial({
-      color: 0x7df9ff,
+      color: 0x38f5ff,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.92,
       depthWrite: false,
     });
     this.landingRing = new THREE.Mesh(this.ringGeometry, this.ringMaterial);
@@ -121,6 +132,46 @@ export class TrajectoryPreview {
     this.landingRing.visible = false;
     this.landingRing.quaternion.copy(this.flatQuat);
     this.group.add(this.landingRing);
+
+    this.blastRingGeometry = new THREE.TorusGeometry(1.0, 0.032, 8, 44);
+    this.blastRingMaterial = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.74,
+      depthWrite: false,
+    });
+    this.blastRing = new THREE.Mesh(
+      this.blastRingGeometry,
+      this.blastRingMaterial,
+    );
+    this.blastRing.name = "trajectory_blast_ring";
+    this.blastRing.visible = false;
+    this.blastRing.quaternion.copy(this.flatQuat);
+    this.group.add(this.blastRing);
+
+    this.targetBeaconGeometry = new THREE.CylinderGeometry(
+      0.036,
+      0.082,
+      1.5,
+      10,
+      1,
+      true,
+    );
+    this.targetBeaconGeometry.translate(0, 0.75, 0);
+    this.targetBeaconMaterial = new THREE.MeshBasicMaterial({
+      color: 0x38f5ff,
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.targetBeacon = new THREE.Mesh(
+      this.targetBeaconGeometry,
+      this.targetBeaconMaterial,
+    );
+    this.targetBeacon.name = "trajectory_target_beacon";
+    this.targetBeacon.visible = false;
+    this.group.add(this.targetBeacon);
 
     // Translucent gold Last-Shot Ghost trajectory arc & landing ring
     this.ghostDotGeometry = new THREE.SphereGeometry(0.095, 8, 6);
@@ -270,6 +321,11 @@ export class TrajectoryPreview {
     this.group.add(this.grapplePreviewGroup);
   }
 
+  /** Return the horizontal distance in meters to the predicted ground/water landing point, or null when inactive. */
+  public getLandingDistanceMeters(): number | null {
+    return this.lastLandingDistanceMeters;
+  }
+
   /**
    * Re-sample the wind-curved deterministic aim arc (and optional Last-Shot Ghost arc),
    * Gale Scatter wind-shotgun cone, or Vine Grapple latch target marker.
@@ -414,6 +470,7 @@ export class TrajectoryPreview {
       extended,
       this.instancedDots,
       this.landingRing,
+      true,
       prismWalls,
       shooterId,
     );
@@ -426,6 +483,7 @@ export class TrajectoryPreview {
           extended,
           this.ghostDots,
           this.ghostLandingRing,
+          false,
           prismWalls,
           shooterId,
         )
@@ -449,6 +507,10 @@ export class TrajectoryPreview {
     this.dotMaterial.dispose();
     this.ringGeometry.dispose();
     this.ringMaterial.dispose();
+    this.blastRingGeometry.dispose();
+    this.blastRingMaterial.dispose();
+    this.targetBeaconGeometry.dispose();
+    this.targetBeaconMaterial.dispose();
     this.ghostDotGeometry.dispose();
     this.ghostDotMaterial.dispose();
     this.ghostRingGeometry.dispose();
@@ -471,6 +533,9 @@ export class TrajectoryPreview {
   private hideBallisticArcs(): void {
     this.instancedDots.count = 0;
     this.landingRing.visible = false;
+    this.blastRing.visible = false;
+    this.targetBeacon.visible = false;
+    this.lastLandingDistanceMeters = null;
     this.ghostDots.count = 0;
     this.ghostLandingRing.visible = false;
   }
@@ -489,6 +554,7 @@ export class TrajectoryPreview {
     extended: boolean,
     dotsMesh: THREE.InstancedMesh,
     ringMesh: THREE.Mesh,
+    isActiveArc: boolean,
     prismWalls?: readonly PrismWallState[],
     shooterId?: string,
   ): number {
@@ -499,12 +565,18 @@ export class TrajectoryPreview {
       extended,
       prismWalls,
       shooterId,
+      params.waterLevel,
     );
     const dotCount = Math.min(points.length, MAX_ARC_DOTS);
 
     if (dotCount === 0) {
       dotsMesh.count = 0;
       ringMesh.visible = false;
+      if (isActiveArc) {
+        this.blastRing.visible = false;
+        this.targetBeacon.visible = false;
+        this.lastLandingDistanceMeters = null;
+      }
       return 0;
     }
 
@@ -516,8 +588,8 @@ export class TrajectoryPreview {
         continue;
       }
       const progress = i / denom;
-      // Smooth size taper from 1.05 near shooter down to 0.52 near predicted landing
-      const scale = 1.05 - progress * 0.53;
+      // Smooth size taper from 1.08 near shooter down to 0.56 near predicted landing
+      const scale = 1.08 - progress * 0.52;
       this.dummy.position.set(pt.x, pt.y, pt.z);
       this.dummy.rotation.set(0, 0, 0);
       this.dummy.scale.setScalar(scale);
@@ -547,11 +619,43 @@ export class TrajectoryPreview {
         this.alignQuat.setFromUnitVectors(WORLD_UP, this.normalVec);
         ringMesh.quaternion.copy(this.alignQuat).multiply(this.flatQuat);
       } else {
-        ringMesh.position.set(landing.x, landing.y + 0.04, landing.z);
+        ringMesh.position.set(landing.x, landing.y + 0.05, landing.z);
         ringMesh.quaternion.copy(this.flatQuat);
+      }
+
+      if (isActiveArc) {
+        const gadgetDef = GADGET_CATALOG[params.gadgetId];
+        const blastRadius = Math.max(1.1, gadgetDef?.carveRadius ?? 2.0);
+        const isOverdrive = Boolean(gadgetDef?.isOverdrive);
+
+        this.blastRingMaterial.color.setHex(isOverdrive ? 0xfb7185 : 0xfbbf24);
+        this.blastRing.position.copy(ringMesh.position);
+        this.blastRing.quaternion.copy(ringMesh.quaternion);
+        this.blastRing.scale.set(blastRadius, blastRadius, 1.0);
+        this.blastRing.visible = true;
+
+        this.targetBeaconMaterial.color.setHex(
+          isOverdrive ? 0xfde047 : 0x38f5ff,
+        );
+        this.targetBeacon.position.set(
+          ringMesh.position.x,
+          ringMesh.position.y,
+          ringMesh.position.z,
+        );
+        this.targetBeacon.visible = true;
+
+        this.lastLandingDistanceMeters = Math.hypot(
+          landing.x - params.origin.x,
+          landing.z - params.origin.z,
+        );
       }
     } else {
       ringMesh.visible = false;
+      if (isActiveArc) {
+        this.blastRing.visible = false;
+        this.targetBeacon.visible = false;
+        this.lastLandingDistanceMeters = null;
+      }
     }
 
     return dotCount;

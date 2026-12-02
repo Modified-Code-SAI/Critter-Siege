@@ -1,11 +1,17 @@
+import { statSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { OverdriveGadgetId } from "@critter/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  ANNOUNCER_CLIP_IDS,
   ANNOUNCER_EVENT_KINDS,
   ANNOUNCER_TAG,
   DEFAULT_ANNOUNCER_COOLDOWN_MS,
   SarcasticAnnouncer,
   TONE_SPEECH_SETTINGS,
+  getAnnouncerClipUrl,
+  type AnnouncerAudioPlayer,
   type AnnouncerCaption,
   type SpeechSynthesisLike,
   type SpeechUtteranceLike,
@@ -334,5 +340,212 @@ describe("SarcasticAnnouncer live broadcast engine", () => {
       headless.dispose();
     }).not.toThrow();
     expect(headlessCaptions.length).toBe(1);
+  });
+
+  it("resolves announcer clip URLs cleanly under root and subpath bases with zero double slashes", () => {
+    expect(getAnnouncerClipUrl("match_start_01", "/")).toBe(
+      "/audio/announcer/match_start_01.mp3",
+    );
+    expect(getAnnouncerClipUrl("match_start_01", "/Critter-Siege/")).toBe(
+      "/Critter-Siege/audio/announcer/match_start_01.mp3",
+    );
+    expect(getAnnouncerClipUrl("ko_04", "/Critter-Siege")).toBe(
+      "/Critter-Siege/audio/announcer/ko_04.mp3",
+    );
+    expect(getAnnouncerClipUrl("whiff_02", "")).toBe(
+      "/audio/announcer/whiff_02.mp3",
+    );
+    expect(getAnnouncerClipUrl("match_start_01", "/Critter-Siege/")).not.toContain(
+      "//",
+    );
+  });
+
+  it("ships all 99 pre-rendered neural voice MP3 files on disk under client/public/audio/announcer with > 1500 bytes each", () => {
+    expect(ANNOUNCER_CLIP_IDS.length).toBe(99);
+    const uniqueIds = new Set(ANNOUNCER_CLIP_IDS);
+    expect(uniqueIds.size).toBe(99);
+
+    const testDir = dirname(fileURLToPath(import.meta.url));
+    const audioDir = resolve(testDir, "../public/audio/announcer");
+
+    for (const clipId of ANNOUNCER_CLIP_IDS) {
+      const filePath = resolve(audioDir, `${clipId}.mp3`);
+      const stats = statSync(filePath);
+      expect(stats.isFile()).toBe(true);
+      expect(stats.size).toBeGreaterThan(1500);
+    }
+  });
+
+  it("plays exact clip URLs via custom audioPlayer, ducks music, handles interruption/mute/dispose, and falls back to TTS on failure", () => {
+    let clockMs = 10_000;
+    const playedUrls: string[] = [];
+    const preloadedUrls: string[] = [];
+    const duckDurations: number[] = [];
+    let shouldFailNextPlay = false;
+
+    const playSpy = vi.fn((url: string, onFallback?: () => void) => {
+      playedUrls.push(url);
+      if (shouldFailNextPlay) {
+        shouldFailNextPlay = false;
+        onFallback?.();
+      }
+    });
+    const stopSpy = vi.fn();
+    const preloadSpy = vi.fn((urls: readonly string[]) => {
+      preloadedUrls.push(...urls);
+    });
+    const disposeSpy = vi.fn();
+
+    const mockPlayer: AnnouncerAudioPlayer = {
+      play: playSpy,
+      stop: stopSpy,
+      preload: preloadSpy,
+      dispose: disposeSpy,
+    };
+
+    const speech = createMockSpeechHarness();
+    const announcer = new SarcasticAnnouncer({
+      audioPlayer: mockPlayer,
+      speechSynthesis: speech.synth,
+      createUtterance: speech.createUtterance,
+      onSpeechStart: (durationSec) => duckDurations.push(durationSec),
+      now: () => clockMs,
+      seed: 9001,
+    });
+
+    // Starter clip preloading
+    announcer.preloadMatchClips();
+    expect(preloadSpy).toHaveBeenCalledTimes(1);
+    expect(preloadedUrls).toEqual([
+      getAnnouncerClipUrl("match_start_01"),
+      getAnnouncerClipUrl("match_start_02"),
+      getAnnouncerClipUrl("whiff_01"),
+      getAnnouncerClipUrl("big_hit_01"),
+      getAnnouncerClipUrl("ko_01"),
+    ]);
+
+    // Standard callout plays exact MP3 clip and triggers music ducking without touching TTS
+    const first = announcer.announce("whiff", {
+      actor: "Diggs",
+      weapon: "Gale Mortar",
+    });
+    expect(first).not.toBeNull();
+    expect(first?.clipId).toMatch(/^whiff_0[1-4]$/);
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(playedUrls[0]).toBe(getAnnouncerClipUrl(first?.clipId ?? ""));
+    expect(stopSpy).toHaveBeenCalledTimes(0);
+    expect(duckDurations.length).toBe(1);
+    expect(duckDurations[0]).toBeCloseTo((first?.durationMs ?? 0) / 1000, 3);
+    expect(speech.speakSpy).toHaveBeenCalledTimes(0);
+
+    // Non-high event after cooldown while previous clip is still active does not talk over it
+    clockMs += DEFAULT_ANNOUNCER_COOLDOWN_MS + 100;
+    const overlappingNormal = announcer.announce("big_hit", {
+      actor: "Diggs",
+      target: "Clover",
+      damage: 40,
+    });
+    expect(overlappingNormal).not.toBeNull();
+    expect(playSpy).toHaveBeenCalledTimes(1);
+
+    // High-priority event interrupts active clip by calling stop() before play()
+    clockMs += 200;
+    const ko = announcer.announce("ko", {
+      actor: "Diggs",
+      target: "Clover",
+      weapon: "Gale Mortar",
+    });
+    expect(ko).not.toBeNull();
+    expect(ko?.clipId).toMatch(/^ko_0[1-4]$/);
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+    expect(playSpy).toHaveBeenCalledTimes(2);
+    expect(playedUrls[1]).toBe(getAnnouncerClipUrl(ko?.clipId ?? ""));
+    expect(stopSpy.mock.invocationCallOrder[0] ?? 0).toBeLessThan(
+      playSpy.mock.invocationCallOrder[1] ?? 0,
+    );
+    expect(duckDurations.length).toBe(2);
+
+    // Fallback to speechSynthesis when audioPlayer.play invokes onFallback
+    clockMs += 8000;
+    shouldFailNextPlay = true;
+    const fallbackCaption = announcer.announce("match_start", { round: 2 });
+    expect(fallbackCaption).not.toBeNull();
+    expect(playSpy).toHaveBeenCalledTimes(3);
+    expect(speech.speakSpy).toHaveBeenCalledTimes(1);
+    expect(speech.spoken[0]?.text).toBe(fallbackCaption?.text);
+    expect(duckDurations.length).toBe(3);
+
+    // Mute, master mute, and dispose all stop/clean up audioPlayer cleanly
+    const stopsBeforeMute = stopSpy.mock.calls.length;
+    announcer.setMuted(true);
+    expect(stopSpy.mock.calls.length).toBe(stopsBeforeMute + 1);
+
+    announcer.setMuted(false);
+    announcer.setMasterMuted(true);
+    expect(stopSpy.mock.calls.length).toBe(stopsBeforeMute + 2);
+
+    announcer.dispose();
+    expect(stopSpy.mock.calls.length).toBe(stopsBeforeMute + 3);
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("ranks Natural, Neural, and Google US English voices ahead of legacy Microsoft David", () => {
+    const makeVoice = (name: string, lang: string): SpeechSynthesisVoice =>
+      ({
+        default: false,
+        lang,
+        localService: true,
+        name,
+        voiceURI: name,
+      }) as SpeechSynthesisVoice;
+
+    const testVoiceSelection = (voices: readonly SpeechSynthesisVoice[]): string | null => {
+      const spoken: SpeechUtteranceLike[] = [];
+      const synth: SpeechSynthesisLike = {
+        speak: (u) => spoken.push(u),
+        cancel: () => undefined,
+        getVoices: () => voices,
+      };
+      const announcer = new SarcasticAnnouncer({
+        speechSynthesis: synth,
+        createUtterance: (text) => ({
+          text,
+          rate: 1,
+          pitch: 1,
+          volume: 1,
+          voice: null,
+        }),
+        now: () => 10_000,
+      });
+      announcer.announce("match_start", { round: 1 });
+      return spoken[0]?.voice?.name ?? null;
+    };
+
+    // Natural voice beats Google US English and legacy Microsoft David
+    expect(
+      testVoiceSelection([
+        makeVoice("Microsoft David - English (United States)", "en-US"),
+        makeVoice("Google US English", "en-US"),
+        makeVoice("Microsoft Guy Online (Natural) - English (United States)", "en-US"),
+      ]),
+    ).toBe("Microsoft Guy Online (Natural) - English (United States)");
+
+    // Neural voice beats legacy Microsoft David and Zira
+    expect(
+      testVoiceSelection([
+        makeVoice("Microsoft David Desktop - English (United States)", "en-US"),
+        makeVoice("Microsoft Zira Desktop - English (United States)", "en-US"),
+        makeVoice("English UK Neural Voice", "en-GB"),
+      ]),
+    ).toBe("English UK Neural Voice");
+
+    // Google US English beats legacy Microsoft David even when David is listed first
+    expect(
+      testVoiceSelection([
+        makeVoice("Microsoft David - English (United States)", "en-US"),
+        makeVoice("Microsoft Mark - English (United States)", "en-US"),
+        makeVoice("Google US English", "en-US"),
+      ]),
+    ).toBe("Google US English");
   });
 });

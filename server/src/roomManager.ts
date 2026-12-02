@@ -359,7 +359,7 @@ export class RoomManager {
       mode: msg.mode ?? "ffa",
       botCount: Math.max(0, Math.min(MAX_ROOM_PLAYERS - 1, msg.botCount ?? 0)),
       mapScale: msg.mapScale ?? "auto",
-      roundClock: msg.roundClock ?? "standard",
+      roundClock: msg.roundClock ?? "blitz",
       started: false,
       nextHumanSeq: 2,
       humans: [hostSeat],
@@ -634,7 +634,7 @@ export class RoomManager {
       theme: room.theme,
       mode: room.mode,
       mapScale: resolvedMapScale,
-      roundClock: room.roundClock ?? "standard",
+      roundClock: room.roundClock ?? "blitz",
       ...(this.roundDurationSec !== undefined
         ? { roundDurationSec: this.roundDurationSec }
         : {}),
@@ -1230,7 +1230,7 @@ export class RoomManager {
       mode: room.mode,
       botCount: room.botCount,
       mapScale: room.mapScale ?? "auto",
-      roundClock: room.roundClock ?? "standard",
+      roundClock: room.roundClock ?? "blitz",
       started: room.started,
       players,
     };

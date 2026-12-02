@@ -89,7 +89,7 @@ export type DroneOrbitHandler = (
 export const MIN_AIM_POWER = 0.15;
 export const MAX_AIM_POWER = 1.0;
 export const DEFAULT_AIM_POWER = 0.58;
-export const POWER_ADJUST_RATE = 0.55;
+export const POWER_ADJUST_RATE = 0.68;
 
 const MIN_PITCH = -0.85;
 const MAX_PITCH = 1.15;
@@ -100,6 +100,7 @@ const DRONE_ORBIT_SENSITIVITY = 0.0065;
 const DRAG_THRESHOLD_PX = 6;
 const DOUBLE_TAP_SPACE_WINDOW_SEC = 0.28;
 const MAX_LOCKED_DELTA_PX = 220;
+const MAX_UNLOCKED_DELTA_PX = 48;
 
 const DIGIT_TO_INDEX: Readonly<Record<string, number>> = {
   Digit1: 0,
@@ -528,15 +529,6 @@ export class InputController {
     }
   }
 
-  private isDialingDistance(): boolean {
-    return (
-      this.canFire &&
-      !this.isDroneMode &&
-      !isInstantFireGadget(this.selectedGadget) &&
-      (this.lmbHeld || this.rmbHeld)
-    );
-  }
-
   private hasDirectionalMoveHeld(): boolean {
     return (
       this.keysHeld.has("KeyW") ||
@@ -627,6 +619,13 @@ export class InputController {
     }
 
     this.lmbHeld = true;
+    if (
+      this.canFire &&
+      !this.isDroneMode &&
+      isInstantFireGadget(this.selectedGadget)
+    ) {
+      this.fireCurrentGadget();
+    }
   }
 
   private handlePointerMove(event: Event): void {
@@ -657,18 +656,22 @@ export class InputController {
     ) {
       dx = clamp(mouse.movementX, -MAX_LOCKED_DELTA_PX, MAX_LOCKED_DELTA_PX);
       dy = clamp(mouse.movementY, -MAX_LOCKED_DELTA_PX, MAX_LOCKED_DELTA_PX);
+      if (dragging) {
+        this.pointerDragDist += Math.hypot(dx, dy);
+      }
     } else if (
       typeof mouse.clientX === "number" &&
       typeof mouse.clientY === "number"
     ) {
-      dx = mouse.clientX - this.pointerLastX;
-      dy = mouse.clientY - this.pointerLastY;
+      const rawDx = mouse.clientX - this.pointerLastX;
+      const rawDy = mouse.clientY - this.pointerLastY;
       this.pointerLastX = mouse.clientX;
       this.pointerLastY = mouse.clientY;
-    }
-
-    if (dragging) {
-      this.pointerDragDist += Math.hypot(dx, dy);
+      if (dragging) {
+        this.pointerDragDist += Math.hypot(rawDx, rawDy);
+      }
+      dx = clamp(rawDx, -MAX_UNLOCKED_DELTA_PX, MAX_UNLOCKED_DELTA_PX);
+      dy = clamp(rawDy, -MAX_UNLOCKED_DELTA_PX, MAX_UNLOCKED_DELTA_PX);
     }
 
     if (dx === 0 && dy === 0) {
@@ -685,24 +688,7 @@ export class InputController {
     }
 
     if (!locked) {
-      // Do not violently spin camera when dialing distance with LMB/RMB while unlocked
-      if (this.isDialingDistance()) {
-        return;
-      }
-      const cx =
-        typeof mouse.clientX === "number" ? mouse.clientX : this.pointerDownX;
-      const cy =
-        typeof mouse.clientY === "number" ? mouse.clientY : this.pointerDownY;
-      const totalDrag = Math.max(
-        this.pointerDragDist,
-        Math.hypot(cx - this.pointerDownX, cy - this.pointerDownY),
-      );
-      if (!this.unlockedOrbitActive) {
-        if (totalDrag <= DRAG_THRESHOLD_PX) {
-          return;
-        }
-        this.unlockedOrbitActive = true;
-      }
+      this.unlockedOrbitActive = true;
     }
 
     this.yaw -= dx * AIM_SENSITIVITY;
@@ -830,7 +816,12 @@ export class InputController {
       return;
     }
 
-    if (code === "ShiftLeft" || code === "ShiftRight" || code === "Enter") {
+    if (
+      code === "ShiftLeft" ||
+      code === "ShiftRight" ||
+      code === "Enter" ||
+      code === "KeyR"
+    ) {
       this.fireCurrentGadget();
       return;
     }

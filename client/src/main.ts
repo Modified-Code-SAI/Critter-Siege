@@ -686,6 +686,8 @@ class CritterSiegeApp {
     this.audio = new SynthAudio();
     this.announcer = new SarcasticAnnouncer({
       onCaption: (caption) => this.hud.showBroadcastCaption(caption),
+      onSpeechStart: (durationSec) =>
+        this.audio.duckMusic(0.32, Math.min(4.8, Math.max(1.8, durationSec))),
     });
 
     const profile = this.progression.getProfile();
@@ -693,7 +695,7 @@ class CritterSiegeApp {
       theme: "emerald_spire",
       gameMode: "ffa",
       mapScale: "auto",
-      roundClock: "standard",
+      roundClock: "blitz",
       botCount: 3,
       bonusGadget: profile.unlockedBonusGadgets[0] ?? null,
       startingLoadout: ["gale_mortar", "quake_club", "vine_grapple"],
@@ -1150,11 +1152,7 @@ class CritterSiegeApp {
   }
 
   private cancelAnnouncerSpeech(): void {
-    const wasMuted = this.announcer.isMuted();
-    this.announcer.setMuted(true);
-    if (!wasMuted) {
-      this.announcer.setMuted(false);
-    }
+    this.announcer.cancelSpeech();
   }
 
   private launchSandboxMatch(): void {
@@ -1168,6 +1166,7 @@ class CritterSiegeApp {
     this.lastActivePlayerName = "";
     this.shotFiredThisActiveTurn = false;
     this.cancelAnnouncerSpeech();
+    this.announcer.preloadMatchClips();
     this.dronePing = null;
     this.dronePingCritterId = null;
     this.lastMatchRound = 0;
@@ -1314,6 +1313,7 @@ class CritterSiegeApp {
       this.lastActivePlayerName =
         state.critters.find((c) => c.id === state.activePlayerId)?.name ?? "";
       this.shotFiredThisActiveTurn = false;
+      this.announcer.preloadMatchClips();
       this.announcer.announce("match_start", { round: state.round });
     } else if (this.lastTurnPhase === null) {
       this.lastTurnPhase = state.phase;
@@ -1417,6 +1417,8 @@ class CritterSiegeApp {
         this.lastLocalShotAim = null;
         this.clearGrappleGlides();
         this.cameraRig.setShotCamActive(false);
+        this.cameraRig.setSpectatorOverride(false);
+        this.cameraRig.exitDroneRecon();
         this.localTurnKey = "";
         this.lastCountdownKey = "";
         this.environmentProps.syncHazards(state.hazards ?? [], this.elapsedSec);
@@ -1506,7 +1508,7 @@ class CritterSiegeApp {
           if (state.phase === "ACTIVE") {
             this.hud.showTurnBanner(
               "YOUR TURN",
-              "Hold RMB Farther · Hold LMB Closer · Shift / Enter / MMB Launch",
+              "Hold RMB Farther · Hold LMB Closer · Shift / R / Enter Launch",
               "mine",
               localCritter.species,
             );
@@ -1607,13 +1609,20 @@ class CritterSiegeApp {
         }
         case "OVERDRIVE_GRANTED": {
           const weapon = GADGET_CATALOG[ev.gadgetId].name;
+          const localCritter = localId
+            ? this.matchState?.critters.find((c) => c.id === localId)
+            : null;
+          if (!localCritter || localCritter.alive) {
+            this.selectedGadget = ev.gadgetId;
+            this.input.setSelectedGadget(ev.gadgetId);
+          }
           this.audio.playOverdriveAlert(ev.round);
           if (ev.gadgetId === "acorn_nuke") {
             this.audio.playNukeKlaxon();
           }
           this.hud.showTurnBanner(
             "FINAL MINUTE · OVERDRIVE!",
-            `Press [7] for ${weapon}!`,
+            `${weapon} ready in Slot [7] — Aim & Launch!`,
             "retreat",
           );
           this.announcer.announce("overdrive_granted", {
@@ -2995,6 +3004,9 @@ class CritterSiegeApp {
       focusPos,
       viewerYaw,
     );
+    const aimDistanceMeters = showArc
+      ? this.trajectoryPreview.getLandingDistanceMeters()
+      : null;
     const showQuickStartHint =
       isMyTurn &&
       state.phase === "ACTIVE" &&
@@ -3010,6 +3022,7 @@ class CritterSiegeApp {
       charging: moveInput.charging,
       chargePower: moveInput.chargePower,
       aimPower: moveInput.aimPower,
+      aimDistanceMeters,
       distanceAdjustDir: moveInput.distanceAdjustDir,
       muted: this.audio.isMuted(),
       musicMuted: this.audio.isMusicMuted(),

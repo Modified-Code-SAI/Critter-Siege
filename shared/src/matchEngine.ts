@@ -225,7 +225,7 @@ export class MatchEngine {
     this.roomCode = config.roomCode ?? config.matchId ?? "LOCAL";
     this.matchId = config.matchId ?? `match-${this.roomCode}-${config.seed}`;
     this.mapScale = resolveMapScale(config.mapScale, config.players.length);
-    this.roundClock = config.roundClock ?? "standard";
+    this.roundClock = config.roundClock ?? "blitz";
     this.maxRounds = Math.max(
       1,
       config.maxRounds ?? config.roundCount ?? DEFAULT_MAX_ROUNDS,
@@ -2190,7 +2190,6 @@ export class MatchEngine {
   private awardEndOfRoundStipends(trailingIds: ReadonlySet<string>): EngineEvent[] {
     const events: EngineEvent[] = [];
     for (const c of this.critters) {
-      if (!c.alive || c.hp <= 0) continue;
       const isTrailing = trailingIds.has(c.id);
       const amount = isTrailing
         ? COINS_ROUND_STIPEND + COINS_TRAILING_BONUS
@@ -2210,8 +2209,7 @@ export class MatchEngine {
     const events: EngineEvent[] = [];
     const trailingIds = this.getTrailingPlayerIds();
     events.push(...this.awardEndOfRoundStipends(trailingIds));
-    const aliveCritters = this.critters.filter((c) => c.alive && c.hp > 0);
-    this.pendingDrafts = aliveCritters.map((c) =>
+    this.pendingDrafts = this.critters.map((c) =>
       this.buildDraftForPlayer(c, trailingIds.has(c.id) ? 1 : 0),
     );
     if (this.pendingDrafts.length === 0) {
@@ -2260,8 +2258,6 @@ export class MatchEngine {
     const events: EngineEvent[] = [];
     let winnerLabel = "Draw";
     let roundWasDraw = false;
-    let eliminationWinnerId: string | null = null;
-    let eliminationWinnerTeam: TeamId | null = null;
 
     if (this.config.mode === "2v2") {
       const aliveA = this.critters.some((c) => c.team === "A" && c.alive);
@@ -2270,12 +2266,10 @@ export class MatchEngine {
         winnerLabel = "Team A";
         this.teamScores.A += 2;
         this.roundWinners.push("A");
-        eliminationWinnerTeam = "A";
       } else if (aliveB && !aliveA) {
         winnerLabel = "Team B";
         this.teamScores.B += 2;
         this.roundWinners.push("B");
-        eliminationWinnerTeam = "B";
       } else {
         roundWasDraw = true;
         this.roundWinners.push(null);
@@ -2286,7 +2280,6 @@ export class MatchEngine {
         winnerLabel = survivor.name;
         survivor.score += 2;
         this.roundWinners.push(survivor.id);
-        eliminationWinnerId = survivor.id;
       } else {
         roundWasDraw = true;
         this.roundWinners.push(null);
@@ -2299,33 +2292,19 @@ export class MatchEngine {
       winnerLabel,
     });
 
-    // True Elimination Victory: sole surviving critter (FFA) or team (2v2) wins immediately!
-    if (!roundWasDraw) {
-      this.phase = "MATCH_OVER";
-      this.activePlayerId = null;
-      this.phaseTimeRemainingSec = 0;
-      this.winnerId = eliminationWinnerId;
-      this.winnerTeam = eliminationWinnerTeam;
-      this.matchEndReason = "elimination";
-      events.push({
-        type: "MATCH_ENDED",
-        winnerLabel,
-      });
-      events.push({
-        type: "PHASE_CHANGED",
-        phase: "MATCH_OVER",
-        activePlayerId: null,
-      });
+    // Play all rounds 1..maxRounds: rounds before maxRounds advance into ROUND_DRAFT & full respawn!
+    if (this.round < this.maxRounds) {
+      events.push(...this.enterRoundDraft());
       return events;
     }
 
-    // Round 5 simultaneous 0-survivor KO preserves Stage 2 Ocean Deluge tiebreaker!
-    if (this.round >= this.maxRounds) {
+    // Final round simultaneous 0-survivor KO triggers Stage 2 Ocean Deluge tiebreaker!
+    if (roundWasDraw) {
       events.push(...this.startFinalFlood());
       return events;
     }
 
-    // Rounds 1-4 simultaneous 0-survivor KO: conclude cleanly rather than entering an empty round
+    // Final round elimination: crown overall match champion via evaluateMatchWinner()!
     const matchDecision = this.evaluateMatchWinner();
     this.phase = "MATCH_OVER";
     this.activePlayerId = null;
@@ -2536,54 +2515,42 @@ export class MatchEngine {
     this.prismWalls = [];
     this.pendingDrafts = [];
 
-    // Keep the persistent carved SDF world & cumulative carveLog intact across all rounds!
-    const aliveCritters = this.critters.filter((c) => c.alive && c.hp > 0);
+    // Keep the persistent carved SDF world & cumulative carveLog intact across all rounds,
+    // while respawning ALL critters at full maxHp with persistent score, coins, loadout & mutations!
     const spawns = this._world.findPersistentRoundSpawnPoints(
-      Math.max(1, aliveCritters.length),
+      Math.max(1, this.critters.length),
       this.waterLevel,
     );
     const centerX = this._world.centerX;
     const centerZ = this._world.centerZ;
     this.fallPeakY.clear();
 
-    let aliveSpawnIdx = 0;
-    for (const c of this.critters) {
+    for (let idx = 0; idx < this.critters.length; idx++) {
+      const c = this.critters[idx];
+      if (!c) continue;
       const stats = computeCritterStats(c.species, c.equipped);
+      const spawn = spawns[idx] ?? {
+        x: centerX + idx,
+        y: this.waterLevel + 2.0,
+        z: centerZ,
+      };
+      c.position = { ...spawn };
       c.velocity = { x: 0, y: 0, z: 0 };
+      c.alive = true;
       c.maxHp = stats.maxHp;
+      c.hp = stats.maxHp;
+      c.moveStamina = 100;
       c.maxMoveDistance = this.computeMaxMoveDistance(c.species, c.equipped);
+      c.roundShieldRemaining = stats.roundShieldHits;
       c.droneNudgeUsedThisTurn = false;
       c.retreatBurrowUsedThisTurn = false;
       c.skyBomberDropUsedThisTurn = false;
       c.grappleUsedThisTurn = false;
       c.overdriveGadget = null;
+      c.gadgetCharges = createRoundLoadoutCharges(c.loadout);
       for (const overdriveId of OVERDRIVE_GADGET_IDS) {
         c.gadgetCharges[overdriveId] = 0;
       }
-
-      if (!c.alive || c.hp <= 0) {
-        c.alive = false;
-        c.hp = 0;
-        c.moveStamina = 0;
-        c.roundShieldRemaining = 0;
-        c.pendingEvoDraft = false;
-        continue;
-      }
-
-      const spawn = spawns[aliveSpawnIdx] ?? {
-        x: centerX + aliveSpawnIdx,
-        y: this.waterLevel + 2.0,
-        z: centerZ,
-      };
-      aliveSpawnIdx += 1;
-      c.position = { ...spawn };
-      c.alive = true;
-      // Persist exact battle-damaged HP (+ any newly drafted maxHp mutation delta) across rounds!
-      c.hp = Math.max(1, Math.min(stats.maxHp, c.hp));
-      c.moveStamina = 100;
-      c.roundShieldRemaining = stats.roundShieldHits;
-      // Persistent Build: KEEP loadout & unspent coins; refill all owned abilities free!
-      c.gadgetCharges = createRoundLoadoutCharges(c.loadout);
       c.pendingEvoDraft = c.evoCharge >= 100;
       this.fallPeakY.set(c.id, spawn.y);
     }

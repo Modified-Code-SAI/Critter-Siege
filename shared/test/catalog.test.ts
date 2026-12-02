@@ -256,14 +256,14 @@ describe("Critter Siege catalogs & stats", () => {
 
   it("defines all 10 standard Siege Coin abilities + 5 escalating Overdrive super-weapons and configurable round clocks", () => {
     expect(DEFAULT_MAX_ROUNDS).toBe(5);
-    expect(DEFAULT_ROUND_DURATION_SEC).toBe(180);
+    expect(DEFAULT_ROUND_DURATION_SEC).toBe(120);
     expect(FINAL_MINUTE_WINDOW_SEC).toBe(60);
     expect(ROUND_CLOCK_DURATIONS).toEqual({
       blitz: 120,
       standard: 180,
       classic: 300,
     });
-    expect(resolveRoundDurationSec()).toBe(180);
+    expect(resolveRoundDurationSec()).toBe(120);
     expect(resolveRoundDurationSec("blitz")).toBe(120);
     expect(resolveRoundDurationSec("standard")).toBe(180);
     expect(resolveRoundDurationSec("classic")).toBe(300);

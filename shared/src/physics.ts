@@ -385,20 +385,84 @@ function getGravityScale(gadgetId: GadgetId): number {
   }
 }
 
+function resampleAimPolyline(
+  rawPoints: readonly Vec3[],
+  maxPoints: number,
+  stepSpacing: number,
+): Vec3[] {
+  const n = rawPoints.length;
+  const first = rawPoints[0];
+  const last = rawPoints[n - 1];
+  if (!first) {
+    return [];
+  }
+  if (n <= 1 || !last) {
+    return [{ ...first }];
+  }
+
+  const cumDist = new Float64Array(n);
+  let totalLen = 0;
+  for (let i = 1; i < n; i++) {
+    const prev = rawPoints[i - 1];
+    const curr = rawPoints[i];
+    if (prev && curr) {
+      totalLen += Math.hypot(curr.x - prev.x, curr.y - prev.y, curr.z - prev.z);
+    }
+    cumDist[i] = totalLen;
+  }
+
+  if (totalLen < 1e-5) {
+    return [{ ...first }, { ...last }];
+  }
+
+  const desiredCount = Math.min(
+    maxPoints,
+    Math.max(2, Math.ceil(totalLen / stepSpacing) + 1),
+  );
+  if (desiredCount <= 2) {
+    return [{ ...first }, { ...last }];
+  }
+
+  const sampled: Vec3[] = [{ ...first }];
+  let segIdx = 0;
+  for (let k = 1; k < desiredCount - 1; k++) {
+    const targetDist = (totalLen * k) / (desiredCount - 1);
+    while (segIdx < n - 2 && (cumDist[segIdx + 1] ?? 0) < targetDist) {
+      segIdx += 1;
+    }
+    const d0 = cumDist[segIdx] ?? 0;
+    const d1 = cumDist[segIdx + 1] ?? d0;
+    const segLen = d1 - d0;
+    const t = segLen > 1e-8 ? (targetDist - d0) / segLen : 0;
+    const p0 = rawPoints[segIdx] ?? first;
+    const p1 = rawPoints[segIdx + 1] ?? last;
+    sampled.push({
+      x: p0.x + (p1.x - p0.x) * t,
+      y: p0.y + (p1.y - p0.y) * t,
+      z: p0.z + (p1.z - p0.z) * t,
+    });
+  }
+  sampled.push({ ...last });
+  return sampled;
+}
+
 /**
- * Sample deterministic flight arc points for live 3D trajectory preview.
- * Returns up to 20 points normally, or 36 points when Optic Visor (`extended`) is equipped.
+ * Sample deterministic full-flight arc points all the way to ground, water, or wall impact
+ * for live 3D trajectory & ground-target bullseye preview.
+ * Returns up to 44 evenly-spaced points normally, or 56 points when Optic Visor (`extended`) is equipped,
+ * always preserving the exact muzzle start `[0]` and exact impact point `[last]`.
  */
 export function sampleAimArc(
   world: SdfWorld,
   params: Pick<
     ShotParams,
     "gadgetId" | "origin" | "direction" | "power" | "droneTarget"
-  >,
+  > & { waterLevel?: number },
   wind: Vec3,
   extended: boolean,
   prismWalls?: readonly PrismWallState[],
   shooterId?: string,
+  waterLevel?: number,
 ): Vec3[] {
   if (!isFiniteVec3(params.origin)) {
     return [{ x: 0, y: 0, z: 0 }];
@@ -408,10 +472,10 @@ export function sampleAimArc(
     return [{ ...params.origin }];
   }
 
-  const maxPoints = extended ? 36 : 20;
-  const points: Vec3[] = [{ ...params.origin }];
+  const maxPoints = extended ? 56 : 44;
 
   if (params.gadgetId === "quake_club") {
+    const points: Vec3[] = [{ ...params.origin }];
     const steps = 6;
     for (let i = 1; i <= steps; i++) {
       const dist = (GALE_SCATTER_REACH * i) / steps;
@@ -424,6 +488,13 @@ export function sampleAimArc(
     return points;
   }
 
+  const effectiveWaterLevel =
+    waterLevel !== undefined && Number.isFinite(waterLevel)
+      ? waterLevel
+      : params.waterLevel !== undefined && Number.isFinite(params.waterLevel)
+        ? params.waterLevel
+        : 1.5;
+
   const gadget = GADGET_CATALOG[params.gadgetId];
   const safeWind = isFiniteVec3(wind) ? wind : { x: 0, y: 0, z: 0 };
   const speed = computeLaunchSpeed(
@@ -431,8 +502,10 @@ export function sampleAimArc(
     params.power,
     world.mapScale,
   );
-  const dt = world.mapScale === "grand" ? 0.085 : 0.065;
+  const dt = 0.045;
+  const maxSimSteps = 160;
 
+  const rawPoints: Vec3[] = [{ ...params.origin }];
   const pos: Vec3 = { ...params.origin };
   const vel: Vec3 = { x: dir.x * speed, y: dir.y * speed, z: dir.z * speed };
   const seekerTarget =
@@ -440,7 +513,7 @@ export function sampleAimArc(
       ? resolveSeekerTarget(world, params.origin, dir, params.droneTarget)
       : null;
 
-  for (let step = 1; step < maxPoints; step++) {
+  for (let step = 0; step < maxSimSteps; step++) {
     const prevPos: Vec3 = { ...pos };
     if (params.gadgetId === "seeker_firefly" && seekerTarget) {
       steerSeekerFirefly(world, pos, vel, dir, seekerTarget, speed, dt);
@@ -460,16 +533,62 @@ export function sampleAimArc(
 
     const wallHit = findPrismWallCollision(prismWalls, prevPos, pos, shooterId);
     if (wallHit !== null) {
-      points.push({ ...wallHit.hitPos });
+      rawPoints.push({ ...wallHit.hitPos });
       break;
     }
 
-    points.push({ ...pos });
+    if (world.isSolid(pos.x, pos.y, pos.z)) {
+      if (!world.isSolid(prevPos.x, prevPos.y, prevPos.z)) {
+        let ax = prevPos.x;
+        let ay = prevPos.y;
+        let az = prevPos.z;
+        let bx = pos.x;
+        let by = pos.y;
+        let bz = pos.z;
+        for (let iter = 0; iter < 5; iter++) {
+          const mx = (ax + bx) * 0.5;
+          const my = (ay + by) * 0.5;
+          const mz = (az + bz) * 0.5;
+          if (world.isSolid(mx, my, mz)) {
+            bx = mx;
+            by = my;
+            bz = mz;
+          } else {
+            ax = mx;
+            ay = my;
+            az = mz;
+          }
+        }
+        rawPoints.push({ x: bx, y: by, z: bz });
+      } else {
+        rawPoints.push({ ...pos });
+      }
+      break;
+    }
 
-    if (
-      world.isSolid(pos.x, pos.y, pos.z) ||
-      isOutOfBounds(world, pos)
-    ) {
+    if (pos.y <= effectiveWaterLevel) {
+      if (prevPos.y > effectiveWaterLevel && prevPos.y !== pos.y) {
+        const t = Math.max(
+          0,
+          Math.min(
+            1,
+            (prevPos.y - effectiveWaterLevel) / (prevPos.y - pos.y),
+          ),
+        );
+        rawPoints.push({
+          x: prevPos.x + (pos.x - prevPos.x) * t,
+          y: effectiveWaterLevel,
+          z: prevPos.z + (pos.z - prevPos.z) * t,
+        });
+      } else {
+        rawPoints.push({ x: pos.x, y: effectiveWaterLevel, z: pos.z });
+      }
+      break;
+    }
+
+    rawPoints.push({ ...pos });
+
+    if (isOutOfBounds(world, pos)) {
       break;
     }
     if (
@@ -484,7 +603,8 @@ export function sampleAimArc(
     }
   }
 
-  return points;
+  const stepSpacing = extended ? 0.48 : 0.65;
+  return resampleAimPolyline(rawPoints, maxPoints, stepSpacing);
 }
 
 function settleCritterPosition(

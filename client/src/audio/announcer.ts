@@ -55,6 +55,12 @@ export type AnnouncerTone = "deadpan" | "hype" | "normal";
 /** Broadcast urgency tier governing anti-spam cooldown and interruption rules. */
 export type AnnouncerPriority = "low" | "normal" | "high";
 
+/** Paired neural voice clip ID and broadcast ticker caption template. */
+export interface AnnouncerLine {
+  readonly clipId: string;
+  readonly caption: string;
+}
+
 /** Dynamic match context substituted into announcer commentary templates. */
 export interface AnnouncerContext {
   actor?: string;
@@ -73,6 +79,16 @@ export interface AnnouncerCaption {
   tag: string;
   tone: AnnouncerTone;
   durationMs: number;
+  clipId?: string;
+}
+
+/** Injectable audio clip player contract for pre-rendered neural announcer MP3 playback. */
+export interface AnnouncerAudioPlayer {
+  play(url: string, onFallback?: () => void): void;
+  stop(): void;
+  preload?(urls: readonly string[]): void;
+  dispose?(): void;
+  isPlaying?(): boolean;
 }
 
 /** Minimal SpeechSynthesisUtterance contract for browser TTS and deterministic unit tests. */
@@ -98,6 +114,8 @@ export type UtteranceFactory = (text: string) => SpeechUtteranceLike;
 /** Configuration options for instantiating {@link SarcasticAnnouncer}. */
 export interface SarcasticAnnouncerOptions {
   onCaption?: (caption: AnnouncerCaption) => void;
+  audioPlayer?: AnnouncerAudioPlayer | null;
+  onSpeechStart?: (durationSec: number) => void;
   speechSynthesis?: SpeechSynthesisLike | null;
   createUtterance?: UtteranceFactory;
   now?: () => number;
@@ -119,6 +137,17 @@ export const TONE_SPEECH_SETTINGS: Readonly<
   hype: { rate: 1.13, pitch: 1.14 },
   normal: { rate: 1.03, pitch: 0.98 },
 };
+
+/** Resolve the pre-rendered neural announcer MP3 URL for any clip ID. */
+export function getAnnouncerClipUrl(
+  clipId: string,
+  baseOverride?: string,
+): string {
+  const raw = (baseOverride ?? import.meta.env?.BASE_URL ?? "/").trim();
+  const base = !raw ? "/" : raw.endsWith("/") ? raw : `${raw}/`;
+  const cleanId = clipId.replace(/^\/+/, "");
+  return `${base}audio/announcer/${cleanId}.mp3`;
+}
 
 const EVENT_TONES: Readonly<Record<AnnouncerEventKind, AnnouncerTone>> = {
   match_start: "normal",
@@ -164,239 +193,598 @@ const EVENT_PRIORITIES: Readonly<Record<AnnouncerEventKind, AnnouncerPriority>> 
   match_end: "high",
 };
 
-const EVENT_LINES: Readonly<Record<AnnouncerEventKind, readonly string[]>> = {
+const EVENT_LINES: Readonly<Record<AnnouncerEventKind, readonly AnnouncerLine[]>> = {
   match_start: [
-    "Welcome back to Critter Siege! Round {round} is live, the island is fresh, and nobody read the safety manual.",
-    "Chip Barkley in the booth for Round {round}! Place your bets on who blasts their own paws off first.",
-    "Round {round} is underway! Scenic cliffs, crisp breeze, and several heavily armed woodland disasters.",
-    "We are live for Round {round}! That island took millennia to form and our contenders plan to wreck it in three minutes.",
-    "Cue the broadcast graphics for Round {round}! Everyone looks confident right up until the wind shifts.",
-    "Round {round} starts now! Remember folks, gravity is undefeated and our critters still refuse to respect it.",
+    {
+      clipId: "match_start_01",
+      caption:
+        "Welcome back to Critter Siege! Round {round} is live, the island is fresh, and nobody read the safety manual.",
+    },
+    {
+      clipId: "match_start_02",
+      caption:
+        "Chip Barkley in the booth for Round {round}! Place your bets on who blasts their own paws off first.",
+    },
+    {
+      clipId: "match_start_03",
+      caption:
+        "Round {round} is underway! Scenic cliffs, crisp breeze, and several heavily armed woodland disasters.",
+    },
+    {
+      clipId: "match_start_04",
+      caption:
+        "We are live for Round {round}! That island took millennia to form and our contenders plan to wreck it in three minutes.",
+    },
   ],
   whiff: [
-    "{actor} fires {weapon} straight into the scenic void. Somewhere, a seagull is deeply offended.",
-    "Bold strategy from {actor}: donating {weapon} directly to the ocean conservation fund.",
-    "Zero damage from {actor}. Folks, that shot wasn't even in the same postal code as a target.",
-    "And {actor} unleashes {weapon} at absolutely nothing. Truly a masterclass in warning shots.",
-    "Our radar team confirms {actor}'s {weapon} missed every living creature on this island. Impressive, honestly.",
-    "If the goal was to intimidate empty air with {weapon}, {actor} just won MVP.",
+    {
+      clipId: "whiff_01",
+      caption:
+        "{actor} fires {weapon} straight into the scenic void. Somewhere, a seagull is deeply offended.",
+    },
+    {
+      clipId: "whiff_02",
+      caption:
+        "Zero damage from {actor}. Folks, that shot wasn't even in the same postal code as a target.",
+    },
+    {
+      clipId: "whiff_03",
+      caption:
+        "And {actor} unleashes {weapon} at absolutely nothing. Truly a masterclass in warning shots.",
+    },
+    {
+      clipId: "whiff_04",
+      caption:
+        "If the goal was to intimidate empty air with {weapon}, {actor} just won MVP.",
+    },
   ],
   self_hit: [
-    "{actor} just nailed themselves with {weapon} for {damage} damage. Bold new strategy: cut out the middleman.",
-    "Outstanding accuracy by {actor}—unfortunately, the target was {actor} for {damage} self-inflicted damage.",
-    "{actor} eats {damage} damage from their own {weapon}. Somebody check if their sights are bolted on backwards.",
-    "Friendly fire isn't even needed when {actor} is willing to bill themselves {damage} HP with {weapon}.",
-    "Look at that replay: {actor} launches {weapon} and immediately regrets every life choice for {damage} damage.",
-    "{actor} takes {damage} from their own {weapon}! Folks, you can't coach that kind of commitment to chaos.",
+    {
+      clipId: "self_hit_01",
+      caption:
+        "{actor} just nailed themselves with {weapon} for {damage} damage. Bold new strategy: cut out the middleman.",
+    },
+    {
+      clipId: "self_hit_02",
+      caption:
+        "Outstanding accuracy by {actor}—unfortunately, the target was {actor} for {damage} self-inflicted damage.",
+    },
+    {
+      clipId: "self_hit_03",
+      caption:
+        "{actor} eats {damage} damage from their own {weapon}. Somebody check if their sights are bolted on backwards.",
+    },
+    {
+      clipId: "self_hit_04",
+      caption:
+        "Look at that replay: {actor} launches {weapon} and immediately regrets every life choice for {damage} damage.",
+    },
   ],
   self_ko: [
-    "{actor} just eliminated themselves with {weapon}. Pack it up, folks—peak comedy achieved.",
-    "Unbelievable! {actor} took one look at the scoreboard and decided to KO themselves with {weapon}.",
-    "{actor} is out, courtesy of {actor}! Their biggest rival today was clearly their own trigger paw.",
-    "That's a self-KO for {actor} via {weapon}! The highlight reel producers are crying tears of joy.",
-    "{actor} signs their own eviction notice with {weapon}. Honestly, nobody else even deserved the credit.",
-    "And {actor} blasts themselves straight off the roster! Somebody revoke their {weapon} license immediately.",
+    {
+      clipId: "self_ko_01",
+      caption:
+        "{actor} just eliminated themselves with {weapon}. Pack it up, folks—peak comedy achieved.",
+    },
+    {
+      clipId: "self_ko_02",
+      caption:
+        "Unbelievable! {actor} took one look at the scoreboard and decided to KO themselves with {weapon}.",
+    },
+    {
+      clipId: "self_ko_03",
+      caption:
+        "{actor} is out, courtesy of {actor}! Their biggest rival today was clearly their own trigger paw.",
+    },
+    {
+      clipId: "self_ko_04",
+      caption:
+        "And {actor} blasts themselves straight off the roster! Somebody revoke their {weapon} license immediately.",
+    },
   ],
   big_hit: [
-    "BOOM! {actor} drills {target} with {weapon} for {damage} damage—you could hear that crunch from orbit!",
-    "Oh, what a wallop! {actor} tags {target} for {damage} with {weapon}, and that fur is never sitting flat again!",
-    "STOP THE PRESSES! {actor} unloads {weapon} right into {target} for a monstrous {damage} damage!",
-    "{actor} drops a {damage}-damage haymaker on {target} with {weapon}! Somebody check the Richter scale!",
-    "Bullseye! {actor} threads {weapon} straight into {target} for {damage}! That one left a crater in their pride!",
-    "WHAT A SHOT! {actor} sends {target} flying for {damage} damage with {weapon}—pure highlight-reel artillery!",
+    {
+      clipId: "big_hit_01",
+      caption:
+        "BOOM! {actor} drills {target} with {weapon} for {damage} damage—you could hear that crunch from orbit!",
+    },
+    {
+      clipId: "big_hit_02",
+      caption:
+        "Oh, what a wallop! {actor} tags {target} for {damage} with {weapon}, and that fur is never sitting flat again!",
+    },
+    {
+      clipId: "big_hit_03",
+      caption:
+        "STOP THE PRESSES! {actor} unloads {weapon} right into {target} for a monstrous {damage} damage!",
+    },
+    {
+      clipId: "big_hit_04",
+      caption:
+        "Bullseye! {actor} threads {weapon} straight into {target} for {damage}! That one left a crater in their pride!",
+    },
   ],
   multi_hit: [
-    "MULTI-HIT MAYHEM! {actor} tags {hitCount} critters at once with {weapon}—efficiency at its finest!",
-    "{actor} just turned {weapon} into a group discount, clipping {hitCount} targets in a single blast!",
-    "OH BABY! {hitCount} critters caught in {actor}'s {weapon}! Nobody signed up for group seating like that!",
-    "CARNAGE ON THE RIDGE! {actor} connects on {hitCount} contenders with one {weapon}—what a sweep!",
-    "Look at the scatter! {actor} rings up {hitCount} hits with {weapon} and sends the whole ridge scrambling!",
-    "{actor} bowls a {hitCount}-critter strike with {weapon}! Put that replay straight in the Critter Siege hall of fame!",
+    {
+      clipId: "multi_hit_01",
+      caption:
+        "MULTI-HIT MAYHEM! {actor} tags {hitCount} critters at once with {weapon}—efficiency at its finest!",
+    },
+    {
+      clipId: "multi_hit_02",
+      caption:
+        "{actor} just turned {weapon} into a group discount, clipping {hitCount} targets in a single blast!",
+    },
+    {
+      clipId: "multi_hit_03",
+      caption:
+        "CARNAGE ON THE RIDGE! {actor} connects on {hitCount} contenders with one {weapon}—what a sweep!",
+    },
+    {
+      clipId: "multi_hit_04",
+      caption:
+        "{actor} bowls a {hitCount}-critter strike with {weapon}! Put that replay straight in the Critter Siege hall of fame!",
+    },
   ],
   ko: [
-    "KNOCKOUT! {actor} sends {target} packing with {weapon}—clean out of the round!",
-    "GOODNIGHT, {target}! {actor} closes the curtain with {weapon} and the crowd goes wild!",
-    "{target} IS DONE! {actor} lands the finisher with {weapon}—that's a textbook Critter Siege takedown!",
-    "DOWN GOES {target}! {actor} stamps their ticket with {weapon}! No comeback from that crater!",
-    "LIGHTS OUT FOR {target}! {actor} delivers the knockout blow with {weapon}—absolutely ruthless!",
-    "AND {target} IS OUTTA HERE! {actor} seals the elimination with {weapon}—pure broadcast gold!",
+    {
+      clipId: "ko_01",
+      caption:
+        "KNOCKOUT! {actor} sends {target} packing with {weapon}—clean out of the round!",
+    },
+    {
+      clipId: "ko_02",
+      caption:
+        "GOODNIGHT, {target}! {actor} closes the curtain with {weapon} and the crowd goes wild!",
+    },
+    {
+      clipId: "ko_03",
+      caption:
+        "DOWN GOES {target}! {actor} stamps their ticket with {weapon}! No comeback from that crater!",
+    },
+    {
+      clipId: "ko_04",
+      caption:
+        "AND {target} IS OUTTA HERE! {actor} seals the elimination with {weapon}—pure broadcast gold!",
+    },
   ],
   water_rescue: [
-    "{actor} goes for an unplanned swim and gets boinged back to shore minus {damage} HP. Ten out of ten belly flop.",
-    "Splashdown for {actor}! The emergency spring-buoy saves them for {damage} damage, though their dignity stayed underwater.",
-    "{actor} tests the ocean temperature, loses {damage} HP, and bounces right back onto dry rock. Smooth.",
-    "Lifeguard patrol rescues {actor} at the cost of {damage} HP! Next time, maybe bring floaties.",
-    "Boing! {actor} takes a {damage}-damage dip in the drink and pops back up soaking wet and deeply humbled.",
-    "{actor} discovers the island's edge the hard way—rescued back to land, minus {damage} HP and all their cool factor.",
+    {
+      clipId: "water_rescue_01",
+      caption:
+        "{actor} goes for an unplanned swim and gets boinged back to shore minus {damage} HP. Ten out of ten belly flop.",
+    },
+    {
+      clipId: "water_rescue_02",
+      caption:
+        "Splashdown for {actor}! The emergency spring-buoy saves them for {damage} damage, though their dignity stayed underwater.",
+    },
+    {
+      clipId: "water_rescue_03",
+      caption:
+        "Lifeguard patrol rescues {actor} at the cost of {damage} HP! Next time, maybe bring floaties.",
+    },
+    {
+      clipId: "water_rescue_04",
+      caption:
+        "{actor} discovers the island's edge the hard way—rescued back to land, minus {damage} HP and all their cool factor.",
+    },
   ],
   drown_ko: [
-    "SPLASH AND GONE! {target} sleeps with the sea bass—no buoyancy rescue left for that plunge!",
-    "DEEP-SEA ELIMINATION! {target} sinks straight out of Round {round}—somebody toss down a snorkel!",
-    "{target} takes a one-way cruise to the ocean floor! That's a soggy knockout, folks!",
-    "GONE UNDER! {target} hits the drink for the final time—the tide claims another contender!",
-    "DOWN TO DAVY CRITTER'S LOCKER! {target} is drowned out of the match in spectacular fashion!",
-    "WHAT A PLUNGE! {target} waves goodbye from below the waterline—knocked out by pure gravity and salt water!",
+    {
+      clipId: "drown_ko_01",
+      caption:
+        "SPLASH AND GONE! {target} sleeps with the sea bass—no buoyancy rescue left for that plunge!",
+    },
+    {
+      clipId: "drown_ko_02",
+      caption:
+        "DEEP-SEA ELIMINATION! {target} sinks straight out of Round {round}—somebody toss down a snorkel!",
+    },
+    {
+      clipId: "drown_ko_03",
+      caption:
+        "GONE UNDER! {target} hits the drink for the final time—the tide claims another contender!",
+    },
+    {
+      clipId: "drown_ko_04",
+      caption:
+        "WHAT A PLUNGE! {target} waves goodbye from below the waterline—knocked out by pure gravity and salt water!",
+    },
   ],
   barrel_chain: [
-    "CHAIN REACTION! {actor} pops a Blast Barrel and turns the whole ridge into an unscheduled fireworks show!",
-    "KABOOM ON KABOOM! {actor} sets off the island hazards—OSHA is definitely shutting this arena down!",
-    "DOMINO DETONATION! {actor} triggers a Blast Barrel chain and rewrites the local geology!",
-    "OH, THE SPARKS! {actor} ignites a barrel cascade—who keeps leaving explosives on scenic cliffs anyway?!",
-    "DOUBLE TROUBLE! {actor} banks into the Blast Barrels and lights up the entire hillside!",
-    "ISLAND FIREWORKS! {actor} sparks a chain blast that rattles the broadcast booth windows!",
+    {
+      clipId: "barrel_chain_01",
+      caption:
+        "CHAIN REACTION! {actor} pops a Blast Barrel and turns the whole ridge into an unscheduled fireworks show!",
+    },
+    {
+      clipId: "barrel_chain_02",
+      caption:
+        "KABOOM ON KABOOM! {actor} sets off the island hazards—safety inspectors are definitely shutting this arena down!",
+    },
+    {
+      clipId: "barrel_chain_03",
+      caption:
+        "DOMINO DETONATION! {actor} triggers a Blast Barrel chain and rewrites the local geology!",
+    },
+    {
+      clipId: "barrel_chain_04",
+      caption:
+        "OH, THE SPARKS! {actor} ignites a barrel cascade—who keeps leaving explosives on scenic cliffs anyway?!",
+    },
   ],
   grapple_whiff: [
-    "{actor} fires the Vine Grapple at pure open sky. Bold attempt to climb the atmosphere.",
-    "Swing and a miss! {actor}'s Vine Grapple found nothing but air and mild embarrassment.",
-    "{actor} tries to grapple thin air. Spoiler alert from physics: clouds are not load-bearing.",
-    "Zero latch for {actor}! That Vine Grapple just gave the breeze a polite high-five.",
-    "{actor}'s Vine Grapple snaps back empty-handed. Maybe aim at the giant rock next time.",
-    "Nothing grabbed! {actor} just demonstrated how NOT to commute across a sculpted cliff.",
+    {
+      clipId: "grapple_whiff_01",
+      caption:
+        "{actor} fires the Vine Grapple at pure open sky. Bold attempt to climb the atmosphere.",
+    },
+    {
+      clipId: "grapple_whiff_02",
+      caption:
+        "{actor} tries to grapple thin air. Spoiler alert from physics: clouds are not load-bearing.",
+    },
+    {
+      clipId: "grapple_whiff_03",
+      caption:
+        "{actor}'s Vine Grapple snaps back empty-handed. Maybe aim at the giant rock next time.",
+    },
+    {
+      clipId: "grapple_whiff_04",
+      caption:
+        "Zero latch for {actor}! That Vine Grapple just gave the breeze a polite high-five.",
+    },
   ],
   overdrive_granted: [
-    "FINAL MINUTE OVERDRIVE! Round {round} unlocks {weapon} for everyone—lock the booth doors!",
-    "SIRENS BLARING! Round {round} Overdrive drops {weapon} into every paw—things are about to get unhinged!",
-    "OVERDRIVE ALERT! Everybody just got handed {weapon} for the Round {round} final minute—may the island survive!",
-    "HERE COMES THE CHAOS! Round {round} Overdrive arms every critter with {weapon}—buckle up, folks!",
-    "FINAL MINUTE MADNESS! {weapon} is live across the arena in Round {round}—subtlety has officially left the building!",
-    "SOUND THE HORNS! Round {round} Overdrive delivers {weapon} to the entire roster—now we've got a show!",
+    {
+      clipId: "overdrive_granted_01",
+      caption:
+        "FINAL MINUTE OVERDRIVE! Round {round} unlocks {weapon} for everyone—lock the booth doors!",
+    },
+    {
+      clipId: "overdrive_granted_02",
+      caption:
+        "SIRENS BLARING! Round {round} Overdrive drops {weapon} into every paw—things are about to get unhinged!",
+    },
+    {
+      clipId: "overdrive_granted_03",
+      caption:
+        "FINAL MINUTE MADNESS! {weapon} is live across the arena in Round {round}—subtlety has officially left the building!",
+    },
   ],
   super_weapon_fired: [
-    "SUPER-WEAPON INBOUND! {actor} just unleashed {weapon}—everybody duck and pray!",
-    "HOLD EVERYTHING! {actor} pulls the trigger on {weapon} and voids the island's warranty!",
-    "OH MY GOODNESS! {actor} launches {weapon}—our insurance agent just fainted in the truck!",
-    "CODE RED ON THE RIDGE! {actor} fires {weapon}—there goes the neighborhood!",
-    "APOCALYPSE DELIVERY! {actor} sends {weapon} screaming across the arena!",
-    "UNREAL SCENES! {actor} unleashes {weapon}—the map designers are weeping right now!",
+    {
+      clipId: "super_weapon_fired_01",
+      caption:
+        "SUPER-WEAPON INBOUND! {actor} just unleashed {weapon}—everybody duck and pray!",
+    },
+    {
+      clipId: "super_weapon_fired_02",
+      caption:
+        "HOLD EVERYTHING! {actor} pulls the trigger on {weapon} and voids the island's warranty!",
+    },
+    {
+      clipId: "super_weapon_fired_03",
+      caption:
+        "OH MY GOODNESS! {actor} launches {weapon}—our insurance agent just fainted in the truck!",
+    },
   ],
   evo_draft: [
-    "{actor} cracks open an Evo Pod and bolts on fresh hardware—evolution just got tactical.",
-    "Upgrade alert! {actor} finishes an Evo Draft and comes out looking twice as mean.",
-    "{actor} snags a new mutation from the Evo Draft! Science says that definitely breaks three wildlife treaties.",
-    "Fresh gear for {actor}! One Evo Draft later and their silhouette just got way more intimidating.",
-    "{actor} levels up in the Evo Draft—rivals might want to rethink their personal space.",
-    "Look at the bolt-ons! {actor} locks in a new hardpoint mutation and struts back into the siege.",
+    {
+      clipId: "evo_draft_01",
+      caption:
+        "{actor} cracks open an Evo Pod and bolts on fresh hardware—evolution just got tactical.",
+    },
+    {
+      clipId: "evo_draft_02",
+      caption:
+        "{actor} snags a new mutation from the Evo Draft! Science says that definitely breaks three wildlife treaties.",
+    },
+    {
+      clipId: "evo_draft_03",
+      caption:
+        "Upgrade alert! {actor} finishes an Evo Draft and comes out looking twice as mean.",
+    },
   ],
   apex_unlocked: [
-    "APEX SYNERGY ONLINE! {actor} just evolved into an absolute siege monster—sound the alarm!",
-    "LOOK AT THAT GLOW! {actor} unlocks an Apex synergy and suddenly owns the entire island!",
-    "WE HAVE AN APEX PREDATOR! {actor} completes their hardpoint combo—good luck stopping that!",
-    "MAXIMUM EVOLUTION! {actor} hits Apex tier and the rest of the lobby just started sweating!",
-    "APEX UNLOCKED! {actor} just turned from scrappy woodland critter into a walking final boss!",
-    "CROWD ON ITS FEET! {actor} activates Apex synergy—somebody call wildlife control immediately!",
+    {
+      clipId: "apex_unlocked_01",
+      caption:
+        "APEX SYNERGY ONLINE! {actor} just evolved into an absolute siege monster—sound the alarm!",
+    },
+    {
+      clipId: "apex_unlocked_02",
+      caption:
+        "APEX UNLOCKED! {actor} just turned from scrappy woodland critter into a walking final boss!",
+    },
+    {
+      clipId: "apex_unlocked_03",
+      caption:
+        "CROWD ON ITS FEET! {actor} activates Apex synergy—somebody call wildlife control immediately!",
+    },
   ],
   turn_timeout: [
-    "Time's up for {actor}! Apparently staring dramatically into the wind counts as a turn now.",
-    "{actor} lets the shot clock hit zero. Bold pacifist stance in an artillery match.",
-    "Buzzer beater—except {actor} forgot to beat the buzzer. Turn forfeited!",
-    "{actor} ran out of time! Analysis paralysis: one, {actor}: zero.",
-    "Shot clock violation on {actor}! Next time, maybe pull the trigger before next Tuesday.",
-    "And {actor} passes the turn by doing absolutely nothing. Truly avant-garde tactics.",
+    {
+      clipId: "turn_timeout_01",
+      caption:
+        "Time's up for {actor}! Apparently staring dramatically into the wind counts as a turn now.",
+    },
+    {
+      clipId: "turn_timeout_02",
+      caption:
+        "{actor} lets the shot clock hit zero. Bold pacifist stance in an artillery match.",
+    },
+    {
+      clipId: "turn_timeout_03",
+      caption:
+        "{actor} ran out of time! Analysis paralysis: one, {actor}: zero.",
+    },
+    {
+      clipId: "turn_timeout_04",
+      caption:
+        "Shot clock violation on {actor}! Next time, maybe pull the trigger before next Tuesday.",
+    },
   ],
   round_end: [
-    "That's a wrap on Round {round}! {winner} takes the round—catch your breath before the Armory opens.",
-    "Round {round} is in the books! {winner} stands tall while the terrain crew sweeps up the rubble.",
-    "Buzzer sounds on Round {round}! {winner} claims the bragging rights—let's see who upgrades next.",
-    "Round {round} goes to {winner}! Crisp finish, plenty of craters, zero structural integrity left.",
-    "End of Round {round}! {winner} walks away smiling while everyone else plots revenge in the Armory.",
-    "Score it for {winner}! Round {round} closes out and the scoreboard is heating up.",
+    {
+      clipId: "round_end_01",
+      caption:
+        "That's a wrap on Round {round}! {winner} takes the round—catch your breath before the Armory opens.",
+    },
+    {
+      clipId: "round_end_02",
+      caption:
+        "Round {round} is in the books! {winner} stands tall while the terrain crew sweeps up the rubble.",
+    },
+    {
+      clipId: "round_end_03",
+      caption:
+        "Buzzer sounds on Round {round}! {winner} claims the bragging rights—let's see who upgrades next.",
+    },
   ],
   final_flood: [
-    "THE FINAL DELUGE IS HERE! The ocean is rising fast—climb for the peaks or learn to breathe water!",
-    "FLOOD WARNING! High tide is swallowing the island—last dry paws win it all!",
-    "CUE THE TIDAL WAVE! The Final Deluge is surging up the cliffs—nowhere left to hide!",
-    "WATCH YOUR TOES! The Final Deluge is flooding the arena—every meter of high ground is pure gold!",
-    "SINK OR SIEGE! The ocean is climbing straight for the summits—pure survival chaos!",
-    "ALL HANDS TO HIGH GROUND! The Final Deluge just turned this island into a shrinking bathtub!",
+    {
+      clipId: "final_flood_01",
+      caption:
+        "THE FINAL DELUGE IS HERE! The ocean is rising fast—climb for the peaks or learn to breathe water!",
+    },
+    {
+      clipId: "final_flood_02",
+      caption:
+        "FLOOD WARNING! High tide is swallowing the island—last dry paws win it all!",
+    },
+    {
+      clipId: "final_flood_03",
+      caption:
+        "ALL HANDS TO HIGH GROUND! The Final Deluge just turned this island into a shrinking bathtub!",
+    },
   ],
   match_end: [
-    "THAT'S THE MATCH! {winner} conquers Critter Siege! Confetti cannons—just please aim them away from the booth!",
-    "GAME, SET, CRATER! {winner} takes the Critter Siege crown in unforgettable style!",
-    "WE HAVE A CHAMPION! {winner} outlasts the blasts, the banter, and the tide to claim total victory!",
-    "ROLL THE CREDITS! {winner} stands atop the rubble as your undisputed Critter Siege winner!",
-    "HISTORY MADE! {winner} seals the match—what a glorious, ridiculous display of woodland firepower!",
-    "FINAL HORN! {winner} hoists the Critter Siege trophy while the rest of the island files for repairs!",
+    {
+      clipId: "match_end_01",
+      caption:
+        "THAT'S THE MATCH! {winner} conquers Critter Siege! Confetti cannons—just please aim them away from the booth!",
+    },
+    {
+      clipId: "match_end_02",
+      caption:
+        "GAME, SET, CRATER! {winner} takes the Critter Siege crown in unforgettable style!",
+    },
+    {
+      clipId: "match_end_03",
+      caption:
+        "FINAL HORN! {winner} hoists the Critter Siege trophy while the rest of the island files for repairs!",
+    },
   ],
 };
 
 const OVERDRIVE_GRANTED_LINES: Readonly<
-  Record<OverdriveGadgetId, readonly string[]>
+  Record<OverdriveGadgetId, readonly AnnouncerLine[]>
 > = {
   napalm_bomb: [
-    "ROUND {round} OVERDRIVE! Everyone just received a Napalm Firebomb—somebody cancel the island fire permit!",
-    "OH BOY! Napalm Firebombs are live for the final minute! Hope everybody brought marshmallows and asbestos fur!",
-    "FINAL MINUTE HEATWAVE! Napalm Firebombs just dropped into every paw—this ridge is about to look like a barbecue!",
-    "SOUND THE FIRE ALARM! Napalm Firebombs unlocked across the arena—subtlety just went up in flames!",
-    "NAPALM FIREBOMBS ONLINE! Every contender gets a six-fireball carpet blast—good luck finding cool grass!",
+    {
+      clipId: "od_grant_napalm_01",
+      caption:
+        "ROUND {round} OVERDRIVE! Everyone just received a Napalm Firebomb—somebody cancel the island fire permit!",
+    },
+    {
+      clipId: "od_grant_napalm_02",
+      caption:
+        "OH BOY! Napalm Firebombs are live for the final minute! Hope everybody brought marshmallows and asbestos fur!",
+    },
+    {
+      clipId: "od_grant_napalm_03",
+      caption:
+        "NAPALM FIREBOMBS ONLINE! Every contender gets a six-fireball carpet blast—good luck finding cool grass!",
+    },
   ],
   thunder_barrage: [
-    "ROUND {round} OVERDRIVE! Thunderhead Strike is live—every critter just got hired by the weather department!",
-    "HIGH VOLTAGE WARNING! Everyone unlocks Thunderhead Strike for the final minute—stand away from tall rocks!",
-    "STORM FRONT INBOUND! Thunderhead Strike drops into every loadout—five bolts of pure static attitude!",
-    "HAIR STANDING ON END! Thunderhead Strike is armed across the board—this final minute is about to get shocking!",
-    "LIGHTNING ON DEMAND! Every contender receives Thunderhead Strike—nature called and it's furious!",
+    {
+      clipId: "od_grant_thunder_01",
+      caption:
+        "ROUND {round} OVERDRIVE! Thunderhead Strike is live—every critter just got hired by the weather department!",
+    },
+    {
+      clipId: "od_grant_thunder_02",
+      caption:
+        "HIGH VOLTAGE WARNING! Everyone unlocks Thunderhead Strike for the final minute—stand away from tall rocks!",
+    },
+    {
+      clipId: "od_grant_thunder_03",
+      caption:
+        "LIGHTNING ON DEMAND! Every contender receives Thunderhead Strike—nature called and it's furious!",
+    },
   ],
   meteor_swarm: [
-    "ROUND {round} OVERDRIVE! Meteor Swarm is live—yes, our critters now have orbital rock-drop clearance!",
-    "CHECK THE SKY! Every contender just unlocked Meteor Swarm—seven flaming space boulders on speed dial!",
-    "EXTINCTION-LEVEL FINAL MINUTE! Meteor Swarm drops into every paw—dinosaurs everywhere just shuddered!",
-    "ASTROLOGY FORECAST: PAIN! Meteor Swarm is armed across the island—helmets will NOT be sufficient!",
-    "ORBITAL DELIVERY ACTIVATED! Everybody gets Meteor Swarm—watch out for falling real estate!",
+    {
+      clipId: "od_grant_meteor_01",
+      caption:
+        "ROUND {round} OVERDRIVE! Meteor Swarm is live—yes, our critters now have orbital rock-drop clearance!",
+    },
+    {
+      clipId: "od_grant_meteor_02",
+      caption:
+        "EXTINCTION-LEVEL FINAL MINUTE! Meteor Swarm drops into every paw—dinosaurs everywhere just shuddered!",
+    },
+    {
+      clipId: "od_grant_meteor_03",
+      caption:
+        "ASTROLOGY FORECAST: PAIN! Meteor Swarm is armed across the island—helmets will NOT be sufficient!",
+    },
   ],
   singularity_rift: [
-    "ROUND {round} OVERDRIVE! Singularity Rift is live—who gave woodland critters pocket black holes?!",
-    "PHYSICS JUST QUIT! Every contender unlocks Singularity Rift—vacuum-packed chaos for the final minute!",
-    "COSMIC OVERDRIVE! Singularity Rifts armed in every loadout—personal space is about to be aggressively revoked!",
-    "GRAVITY GONE ROGUE! Everyone gets a Singularity Rift—first it pulls you in, then it deletes the zip code!",
-    "EVENT HORIZON ALERT! Singularity Rifts are live—scientists are screaming and I am loving every second!",
+    {
+      clipId: "od_grant_singularity_01",
+      caption:
+        "ROUND {round} OVERDRIVE! Singularity Rift is live—who gave woodland critters pocket black holes?!",
+    },
+    {
+      clipId: "od_grant_singularity_02",
+      caption:
+        "PHYSICS JUST QUIT! Every contender unlocks Singularity Rift—vacuum-packed chaos for the final minute!",
+    },
+    {
+      clipId: "od_grant_singularity_03",
+      caption:
+        "EVENT HORIZON ALERT! Singularity Rifts are live—scientists are screaming and I am loving every second!",
+    },
   ],
   acorn_nuke: [
-    "ROUND {round} RED ALERT! THE ACORN NUKE IS LIVE! Every critter holds island-splitting doom in one fuzzy paw!",
-    "SOUND EVERY KLAXON! Acorn Nukes just armed across the arena—say goodbye to half the geography!",
-    "MAXIMUM APOCALYPSE! Acorn Nuke Overdrive is active—if you value your ridge, you've got about ten seconds!",
-    "THE BIG NUT HAS DROPPED! Everyone just received an Acorn Nuke—I am moving the broadcast booth to a submarine!",
-    "CODE CRIMSON! Acorn Nukes unlocked for the final minute—one shot, one mushroom cloud, zero survivors' dignity!",
+    {
+      clipId: "od_grant_nuke_01",
+      caption:
+        "ROUND {round} RED ALERT! THE ACORN NUKE IS LIVE! Every critter holds island-splitting doom in one fuzzy paw!",
+    },
+    {
+      clipId: "od_grant_nuke_02",
+      caption:
+        "THE BIG NUT HAS DROPPED! Everyone just received an Acorn Nuke—I am moving the broadcast booth to a submarine!",
+    },
+    {
+      clipId: "od_grant_nuke_03",
+      caption:
+        "SOUND EVERY KLAXON! Acorn Nukes just armed across the arena—say goodbye to half the geography!",
+    },
   ],
 };
 
 const OVERDRIVE_FIRED_LINES: Readonly<
-  Record<OverdriveGadgetId, readonly string[]>
+  Record<OverdriveGadgetId, readonly AnnouncerLine[]>
 > = {
   napalm_bomb: [
-    "{actor} lets the Napalm Firebomb rip! Six scorching fireballs—hope everyone likes their cliffs extra crispy!",
-    "FIRE IN THE HOLE! {actor} carpets the ridge with a Napalm Firebomb—the local flora is filing a complaint!",
-    "{actor} unleashes the Napalm Firebomb! That's less an artillery shot and more a roving volcano!",
-    "SCORCHED EARTH! {actor} drops a Napalm Firebomb right into the fray—somebody grab a firehose!",
-    "{actor} lights up the island with a Napalm Firebomb! Instant summer vacation, minus the relaxation!",
+    {
+      clipId: "od_fire_napalm_01",
+      caption:
+        "{actor} lets the Napalm Firebomb rip! Six scorching fireballs—hope everyone likes their cliffs extra crispy!",
+    },
+    {
+      clipId: "od_fire_napalm_02",
+      caption:
+        "FIRE IN THE HOLE! {actor} carpets the ridge with a Napalm Firebomb—the local flora is filing a complaint!",
+    },
+    {
+      clipId: "od_fire_napalm_03",
+      caption:
+        "SCORCHED EARTH! {actor} drops a Napalm Firebomb right into the fray—somebody grab a firehose!",
+    },
   ],
   thunder_barrage: [
-    "{actor} calls down the Thunderhead Strike! Five consecutive lightning bolts—guaranteed to frizz every tail in range!",
-    "ZAP, CRACK, BOOM! {actor} fires Thunderhead Strike and turns the ridge into a giant Tesla coil!",
-    "{actor} summons the storm with Thunderhead Strike! Zero umbrellas, maximum voltage!",
-    "SKY-HIGH VOLTAGE! {actor} unleashes Thunderhead Strike—lightning really DOES strike five times in the same spot!",
-    "{actor} drops Thunderhead Strike from the clouds! Somebody unplug this island before it shorts out!",
+    {
+      clipId: "od_fire_thunder_01",
+      caption:
+        "{actor} calls down the Thunderhead Strike! Five consecutive lightning bolts—guaranteed to frizz every tail in range!",
+    },
+    {
+      clipId: "od_fire_thunder_02",
+      caption:
+        "ZAP, CRACK, BOOM! {actor} fires Thunderhead Strike and turns the ridge into a giant Tesla coil!",
+    },
+    {
+      clipId: "od_fire_thunder_03",
+      caption:
+        "SKY-HIGH VOLTAGE! {actor} unleashes Thunderhead Strike—lightning really DOES strike five times in the same spot!",
+    },
   ],
   meteor_swarm: [
-    "{actor} triggers Meteor Swarm! Seven flaming sky-boulders incoming—check your homeowners insurance!",
-    "LOOK UP! {actor} rains a full Meteor Swarm onto the island—pure orbital landscaping!",
-    "{actor} unleashes Meteor Swarm! That cliff used to be a landmark; now it's gravel!",
-    "COSMIC HAILSTORM! {actor} calls in Meteor Swarm—seven blazing rocks with zero regard for personal safety!",
-    "{actor} drops the heavens with Meteor Swarm! Geology teachers are weeping across the tri-island area!",
+    {
+      clipId: "od_fire_meteor_01",
+      caption:
+        "{actor} triggers Meteor Swarm! Seven flaming sky-boulders incoming—check your homeowners insurance!",
+    },
+    {
+      clipId: "od_fire_meteor_02",
+      caption:
+        "LOOK UP! {actor} rains a full Meteor Swarm onto the island—pure orbital landscaping!",
+    },
+    {
+      clipId: "od_fire_meteor_03",
+      caption:
+        "{actor} unleashes Meteor Swarm! That cliff used to be a landmark; now it's gravel!",
+    },
   ],
   singularity_rift: [
-    "{actor} fires a Singularity Rift! Watch everybody get vacuumed straight into cosmic regret!",
-    "BLACK HOLE INBOUND! {actor} rips open a Singularity Rift—first the group hug, then the supernova!",
-    "{actor} launches a Singularity Rift! Gravity just picked a favorite critter and it isn't the targets!",
-    "SPACE-TIME SHATTERED! {actor} unleashes Singularity Rift—nobody escapes that cosmic blender!",
-    "{actor} bends the universe with a Singularity Rift! That's one way to settle an argument!",
+    {
+      clipId: "od_fire_singularity_01",
+      caption:
+        "{actor} fires a Singularity Rift! Watch everybody get vacuumed straight into cosmic regret!",
+    },
+    {
+      clipId: "od_fire_singularity_02",
+      caption:
+        "BLACK HOLE INBOUND! {actor} rips open a Singularity Rift—first the group hug, then the supernova!",
+    },
+    {
+      clipId: "od_fire_singularity_03",
+      caption:
+        "SPACE-TIME SHATTERED! {actor} unleashes Singularity Rift—nobody escapes that cosmic blender!",
+    },
   ],
   acorn_nuke: [
-    "ACORN NUKE LAUNCHED BY {actor}! EVERYBODY TAKE COVER—THAT MUSHROOM CLOUD IS VISIBLE FROM SPACE!",
-    "{actor} JUST PRESSED THE BIG BUTTON! ACORN NUKE INBOUND—GOODBYE ISLAND, IT WAS NICE KNOWING YOU!",
-    "TOTAL ANNIHILATION! {actor} unleashes the Acorn Nuke—there won't be enough rock left to stand on!",
-    "MY MICROPHONE IS MELTING! {actor} drops the Acorn Nuke—an apocalyptic blast for the history books!",
-    "THE ACORN NUKE IS AIRBORNE! {actor} just turned Critter Siege into a crater-making documentary!",
+    {
+      clipId: "od_fire_nuke_01",
+      caption:
+        "ACORN NUKE LAUNCHED BY {actor}! EVERYBODY TAKE COVER—THAT MUSHROOM CLOUD IS VISIBLE FROM SPACE!",
+    },
+    {
+      clipId: "od_fire_nuke_02",
+      caption:
+        "{actor} JUST PRESSED THE BIG BUTTON! ACORN NUKE INBOUND—GOODBYE ISLAND, IT WAS NICE KNOWING YOU!",
+    },
+    {
+      clipId: "od_fire_nuke_03",
+      caption:
+        "MY MICROPHONE IS MELTING! {actor} drops the Acorn Nuke—an apocalyptic blast for the history books!",
+    },
   ],
+};
+
+/** Complete catalog of all 99 unique pre-rendered neural announcer MP3 clip IDs. */
+export const ANNOUNCER_CLIP_IDS: readonly string[] = Array.from(
+  new Set<string>([
+    ...Object.values(EVENT_LINES).flatMap((lines) =>
+      lines.map((line) => line.clipId),
+    ),
+    ...Object.values(OVERDRIVE_GRANTED_LINES).flatMap((lines) =>
+      lines.map((line) => line.clipId),
+    ),
+    ...Object.values(OVERDRIVE_FIRED_LINES).flatMap((lines) =>
+      lines.map((line) => line.clipId),
+    ),
+  ]),
+);
+
+const STARTER_PRELOAD_CLIP_IDS: readonly string[] = [
+  "match_start_01",
+  "match_start_02",
+  "whiff_01",
+  "big_hit_01",
+  "ko_01",
+];
+
+const FALLBACK_LINE: AnnouncerLine = {
+  clipId: "match_start_01",
+  caption: "Live from Critter Siege!",
 };
 
 function isOverdriveGadgetId(id: GadgetId | undefined): id is OverdriveGadgetId {
@@ -434,6 +822,115 @@ function getDefaultUtteranceFactory(): UtteranceFactory | null {
     return null;
   }
   return (text: string): SpeechUtteranceLike => new Ctor(text);
+}
+
+function createBrowserAudioPlayer(): AnnouncerAudioPlayer {
+  const cache = new Map<string, HTMLAudioElement>();
+  let activeAudio: HTMLAudioElement | null = null;
+
+  const getOrCreateAudio = (url: string): HTMLAudioElement => {
+    let el = cache.get(url);
+    if (!el) {
+      el = new Audio(url);
+      el.preload = "auto";
+      el.volume = 0.98;
+      cache.set(url, el);
+    }
+    return el;
+  };
+
+  const stop = (): void => {
+    if (!activeAudio) {
+      return;
+    }
+    const prev = activeAudio;
+    activeAudio = null;
+    try {
+      prev.pause();
+      prev.currentTime = 0;
+    } catch {
+      // Safe cleanup in restricted browser contexts
+    }
+  };
+
+  return {
+    play(url: string, onFallback?: () => void): void {
+      stop();
+      try {
+        const el = getOrCreateAudio(url);
+        el.volume = 0.98;
+        try {
+          el.currentTime = 0;
+        } catch {
+          // Ignore seek errors before audio metadata finishes loading
+        }
+        activeAudio = el;
+        el.onended = () => {
+          if (activeAudio === el) {
+            activeAudio = null;
+          }
+        };
+        const playPromise = el.play();
+        if (playPromise && typeof playPromise.catch === "function") {
+          void playPromise.catch(() => {
+            if (activeAudio === el) {
+              activeAudio = null;
+              onFallback?.();
+            }
+          });
+        }
+      } catch {
+        activeAudio = null;
+        onFallback?.();
+      }
+    },
+    stop,
+    preload(urls: readonly string[]): void {
+      for (const url of urls) {
+        try {
+          getOrCreateAudio(url);
+        } catch {
+          // Safely ignore browser preload restrictions
+        }
+      }
+    },
+    dispose(): void {
+      stop();
+      cache.clear();
+    },
+    isPlaying(): boolean {
+      return activeAudio !== null && !activeAudio.paused && !activeAudio.ended;
+    },
+  };
+}
+
+function scoreEnglishVoice(voice: SpeechSynthesisVoice): number {
+  const lang = voice.lang.toLowerCase();
+  const name = voice.name;
+  let score = 0;
+
+  if (/natural|neural/i.test(name)) {
+    score += 100;
+  }
+  if (/google\s+us\s+english|google\s+uk\s+english\s+male/i.test(name)) {
+    score += 60;
+  }
+  if (/andrew|brian|roger|guy|daniel|samantha|alex|aria/i.test(name)) {
+    score += 35;
+  }
+  if (/microsoft\s+(david|zira|mark)/i.test(name)) {
+    score -= 40;
+  }
+
+  if (lang.startsWith("en-us")) {
+    score += 15;
+  } else if (lang.startsWith("en-gb") || lang.startsWith("en-au")) {
+    score += 10;
+  } else {
+    score += 5;
+  }
+
+  return score;
 }
 
 function resolveWeaponLabel(context?: AnnouncerContext): string {
@@ -486,12 +983,15 @@ function computeCaptionDurationMs(text: string, tone: AnnouncerTone): number {
 
 /**
  * Sarcastic, candid live sports broadcast commentator ("Chip Barkley") for Critter Siege.
- * Emits animated ticker captions unconditionally on triggered events while optionally
- * speaking aloud via the browser Web Speech API with tone-matched pitch/rate modulation.
- * Safe in headless Node/Vitest environments where `speechSynthesis` is unavailable.
+ * Plays pre-rendered studio-mastered neural voice MP3 clips in browser environments with
+ * automatic fallback to ranked browser Web Speech API voices, while emitting animated
+ * sports-ticker captions unconditionally on triggered events.
+ * Safe in headless Node/Vitest environments where `Audio` and `speechSynthesis` are unavailable.
  */
 export class SarcasticAnnouncer {
   private onCaptionHandler: ((caption: AnnouncerCaption) => void) | null;
+  private readonly audioPlayer: AnnouncerAudioPlayer | null;
+  private readonly onSpeechStart: ((durationSec: number) => void) | null;
   private readonly speech: SpeechSynthesisLike | null;
   private readonly utteranceFactory: UtteranceFactory | null;
   private readonly now: () => number;
@@ -507,6 +1007,7 @@ export class SarcasticAnnouncer {
 
   public constructor(options?: SarcasticAnnouncerOptions) {
     this.onCaptionHandler = options?.onCaption ?? null;
+    this.onSpeechStart = options?.onSpeechStart ?? null;
     this.speech =
       options?.speechSynthesis === undefined
         ? getDefaultSpeechSynthesis()
@@ -523,11 +1024,20 @@ export class SarcasticAnnouncer {
             voice: null,
           })))
         : null);
+    this.audioPlayer =
+      options?.audioPlayer !== undefined
+        ? options.audioPlayer
+        : options?.speechSynthesis === undefined && typeof Audio === "function"
+          ? createBrowserAudioPlayer()
+          : null;
     this.now = options?.now ?? (() => Date.now());
     const rawCooldown = options?.cooldownMs ?? DEFAULT_ANNOUNCER_COOLDOWN_MS;
-    this.cooldownMs = Number.isFinite(rawCooldown) ? Math.max(0, rawCooldown) : DEFAULT_ANNOUNCER_COOLDOWN_MS;
+    this.cooldownMs = Number.isFinite(rawCooldown)
+      ? Math.max(0, rawCooldown)
+      : DEFAULT_ANNOUNCER_COOLDOWN_MS;
     const rawSeed = options?.seed ?? 0x51a9c3;
-    this.rngState = (Number.isFinite(rawSeed) ? Math.floor(rawSeed) : 0x51a9c3) >>> 0;
+    this.rngState =
+      (Number.isFinite(rawSeed) ? Math.floor(rawSeed) : 0x51a9c3) >>> 0;
     if (this.rngState === 0) {
       this.rngState = 0x51a9c3;
     }
@@ -539,6 +1049,21 @@ export class SarcasticAnnouncer {
       return;
     }
     this.onCaptionHandler = handler;
+  }
+
+  /** Warm the audio cache for opening-turn clips so first-line playback triggers with zero latency. */
+  public preloadMatchClips(): void {
+    if (this.disposed || !this.audioPlayer?.preload) {
+      return;
+    }
+    try {
+      const urls = STARTER_PRELOAD_CLIP_IDS.map((clipId) =>
+        getAnnouncerClipUrl(clipId),
+      );
+      this.audioPlayer.preload(urls);
+    } catch {
+      // Safe fallback in restricted browser contexts
+    }
   }
 
   /** Mute or unmute spoken commentary independently of captions and master SFX. */
@@ -560,7 +1085,7 @@ export class SarcasticAnnouncer {
     return this.muted;
   }
 
-  /** Synchronize global master mute state (silences spoken TTS while preserving ticker captions). */
+  /** Synchronize global master mute state (silences spoken audio while preserving ticker captions). */
   public setMasterMuted(muted: boolean): void {
     this.masterMuted = muted;
     if (muted) {
@@ -573,10 +1098,30 @@ export class SarcasticAnnouncer {
     return this.masterMuted;
   }
 
+  /** Stop any currently playing announcer clip or Web Speech utterance immediately. */
+  public cancelSpeech(): void {
+    this.activeSpeechUntilMs = Number.NEGATIVE_INFINITY;
+    this.activeSpeechPriority = null;
+    if (this.audioPlayer) {
+      try {
+        this.audioPlayer.stop();
+      } catch {
+        // Safe cleanup in restricted environments
+      }
+    }
+    if (this.speech) {
+      try {
+        this.speech.cancel();
+      } catch {
+        // Safe cleanup in restricted environments
+      }
+    }
+  }
+
   /**
    * Trigger a broadcast commentary callout for a gameplay event.
    * Respects the 2200ms anti-spam cooldown for non-high events; high-priority events
-   * bypass cooldown and interrupt any lower-priority in-progress utterance cleanly.
+   * bypass cooldown and interrupt any lower-priority in-progress clip or utterance cleanly.
    * Returns the emitted caption payload, or `null` if disposed or throttled by cooldown.
    */
   public announce(
@@ -596,8 +1141,8 @@ export class SarcasticAnnouncer {
     }
 
     const { poolKey, pool } = this.resolveLinePool(kind, context?.gadgetId);
-    const template = this.pickNonRepeatingLine(poolKey, pool);
-    const text = formatTemplate(template, context);
+    const line = this.pickNonRepeatingLine(poolKey, pool);
+    const text = formatTemplate(line.caption, context);
     const durationMs = computeCaptionDurationMs(text, tone);
 
     const caption: AnnouncerCaption = {
@@ -605,6 +1150,7 @@ export class SarcasticAnnouncer {
       tag: ANNOUNCER_TAG,
       tone,
       durationMs,
+      clipId: line.clipId,
     };
 
     this.lastEmitMs = nowMs;
@@ -614,13 +1160,13 @@ export class SarcasticAnnouncer {
     }
 
     if (!this.muted && !this.masterMuted) {
-      this.speakLine(text, tone, priority, nowMs, durationMs);
+      this.speakLine(line, text, tone, priority, nowMs, durationMs);
     }
 
     return caption;
   }
 
-  /** Stop active commentary, clear listeners, and safely silence future calls. */
+  /** Stop active commentary, dispose cached audio, clear listeners, and silence future calls. */
   public dispose(): void {
     if (this.disposed) {
       return;
@@ -628,13 +1174,20 @@ export class SarcasticAnnouncer {
     this.disposed = true;
     this.onCaptionHandler = null;
     this.cancelSpeech();
+    if (this.audioPlayer?.dispose) {
+      try {
+        this.audioPlayer.dispose();
+      } catch {
+        // Safe cleanup in restricted environments
+      }
+    }
     this.recentHistory.clear();
   }
 
   private resolveLinePool(
     kind: AnnouncerEventKind,
     gadgetId?: GadgetId,
-  ): { poolKey: string; pool: readonly string[] } {
+  ): { poolKey: string; pool: readonly AnnouncerLine[] } {
     if (kind === "overdrive_granted" && isOverdriveGadgetId(gadgetId)) {
       return {
         poolKey: `${kind}:${gadgetId}`,
@@ -655,13 +1208,13 @@ export class SarcasticAnnouncer {
 
   private pickNonRepeatingLine(
     poolKey: string,
-    pool: readonly string[],
-  ): string {
+    pool: readonly AnnouncerLine[],
+  ): AnnouncerLine {
     if (pool.length === 0) {
-      return "Live from Critter Siege!";
+      return FALLBACK_LINE;
     }
     if (pool.length === 1) {
-      return pool[0] ?? "Live from Critter Siege!";
+      return pool[0] ?? FALLBACK_LINE;
     }
 
     const history = this.recentHistory.get(poolKey) ?? [];
@@ -681,7 +1234,7 @@ export class SarcasticAnnouncer {
     const updatedHistory = [...history, chosenIndex].slice(-2);
     this.recentHistory.set(poolKey, updatedHistory);
 
-    return pool[chosenIndex] ?? pool[0] ?? "Live from Critter Siege!";
+    return pool[chosenIndex] ?? pool[0] ?? FALLBACK_LINE;
   }
 
   private nextRandInt(maxExclusive: number): number {
@@ -694,11 +1247,61 @@ export class SarcasticAnnouncer {
   }
 
   private speakLine(
+    line: AnnouncerLine,
     text: string,
     tone: AnnouncerTone,
     priority: AnnouncerPriority,
     nowMs: number,
     durationMs: number,
+  ): void {
+    if (this.audioPlayer) {
+      const clipInFlight =
+        typeof this.audioPlayer.isPlaying === "function"
+          ? this.audioPlayer.isPlaying()
+          : nowMs < this.activeSpeechUntilMs;
+
+      if (priority !== "high" && clipInFlight) {
+        return;
+      }
+
+      if (priority === "high" && clipInFlight) {
+        this.cancelSpeech();
+      }
+
+      const url = getAnnouncerClipUrl(line.clipId);
+      let fellBack = false;
+      const fallbackToTts = (): void => {
+        if (fellBack || this.disposed || this.muted || this.masterMuted) {
+          return;
+        }
+        fellBack = true;
+        this.activeSpeechUntilMs = Number.NEGATIVE_INFINITY;
+        this.activeSpeechPriority = null;
+        this.speakWithTts(text, tone, priority, this.now(), durationMs, false);
+      };
+
+      this.activeSpeechUntilMs = nowMs + durationMs;
+      this.activeSpeechPriority = priority;
+      this.onSpeechStart?.(durationMs / 1000);
+
+      try {
+        this.audioPlayer.play(url, fallbackToTts);
+      } catch {
+        fallbackToTts();
+      }
+      return;
+    }
+
+    this.speakWithTts(text, tone, priority, nowMs, durationMs, true);
+  }
+
+  private speakWithTts(
+    text: string,
+    tone: AnnouncerTone,
+    priority: AnnouncerPriority,
+    nowMs: number,
+    durationMs: number,
+    notifySpeechStart: boolean,
   ): void {
     if (!this.speech || !this.utteranceFactory) {
       return;
@@ -730,6 +1333,9 @@ export class SarcasticAnnouncer {
       this.speech.speak(utterance);
       this.activeSpeechUntilMs = nowMs + durationMs;
       this.activeSpeechPriority = priority;
+      if (notifySpeechStart) {
+        this.onSpeechStart?.(durationMs / 1000);
+      }
     } catch {
       // Safely ignore restricted browser TTS autoplay errors
     }
@@ -744,31 +1350,24 @@ export class SarcasticAnnouncer {
       if (!voices || voices.length === 0) {
         return null;
       }
-      const englishUS = voices.find((v) =>
-        v.lang.toLowerCase().startsWith("en-us"),
-      );
-      if (englishUS) {
-        return englishUS;
+
+      let bestVoice: SpeechSynthesisVoice | null = null;
+      let bestScore = Number.NEGATIVE_INFINITY;
+
+      for (const voice of voices) {
+        if (!voice.lang.toLowerCase().startsWith("en")) {
+          continue;
+        }
+        const score = scoreEnglishVoice(voice);
+        if (score > bestScore) {
+          bestScore = score;
+          bestVoice = voice;
+        }
       }
-      const englishAny = voices.find((v) =>
-        v.lang.toLowerCase().startsWith("en"),
-      );
-      return englishAny ?? null;
+
+      return bestVoice;
     } catch {
       return null;
-    }
-  }
-
-  private cancelSpeech(): void {
-    this.activeSpeechUntilMs = Number.NEGATIVE_INFINITY;
-    this.activeSpeechPriority = null;
-    if (!this.speech) {
-      return;
-    }
-    try {
-      this.speech.cancel();
-    } catch {
-      // Safe cleanup in restricted environments
     }
   }
 }

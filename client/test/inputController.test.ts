@@ -1,6 +1,12 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
-import type { GadgetId, OverdriveGadgetId, Vec3 } from "@critter/shared";
+import {
+  GADGET_CATALOG,
+  SdfWorld,
+  type GadgetId,
+  type OverdriveGadgetId,
+  type Vec3,
+} from "@critter/shared";
 import {
   DEFAULT_AIM_POWER,
   InputController,
@@ -14,6 +20,7 @@ import {
   type InputDocumentTarget,
   type InputGlobalTarget,
 } from "../src/game/inputController.js";
+import { TrajectoryPreview } from "../src/game/trajectoryPreview.js";
 
 interface EventBus {
   addEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
@@ -250,6 +257,7 @@ describe("InputController manual distance dial and unified firing", () => {
 
   it("dials and fires identically whether Pointer Lock is active OR unlocked with zero swallowed clicks", () => {
     const h = createHarness();
+    expect(POWER_ADJUST_RATE).toBe(0.68);
     expect(h.controller.isPointerLocked()).toBe(false);
 
     // 1. Unlocked RMB dial works immediately on the very first click while requesting pointer lock non-blockingly
@@ -259,13 +267,13 @@ describe("InputController manual distance dial and unified firing", () => {
     expect(unlockedUp.distanceAdjustDir).toBe(1);
     expect(unlockedUp.aimPower).toBeCloseTo(DEFAULT_AIM_POWER + POWER_ADJUST_RATE * 0.2, 4);
 
-    // Unlocked mousemove while actively dialing distance does NOT violently spin camera yaw/pitch
+    // Unlocked mousemove while actively dialing distance smoothly aims yaw/pitch while clamping large deltas to [-48, 48]
     const yawBefore = unlockedUp.yaw;
     const pitchBefore = unlockedUp.pitch;
     h.windowBus.dispatch("mousemove", { clientX: 520, clientY: 220 } as unknown as Event);
     const afterUnlockedMove = h.controller.update(0);
-    expect(afterUnlockedMove.yaw).toBeCloseTo(yawBefore, 5);
-    expect(afterUnlockedMove.pitch).toBeCloseTo(pitchBefore, 5);
+    expect(afterUnlockedMove.yaw).toBeCloseTo(yawBefore - 48 * 0.0044, 5);
+    expect(afterUnlockedMove.pitch).toBeCloseTo(pitchBefore + 48 * 0.0044, 5);
     h.windowBus.dispatch("mouseup", { button: 2, clientX: 520, clientY: 220 } as unknown as Event);
 
     // 2. Unlocked Middle-Click fires immediately with exact dialed aimPower (never swallowed!)
@@ -287,13 +295,14 @@ describe("InputController manual distance dial and unified firing", () => {
     h.setPointerLocked(true);
     expect(h.controller.isPointerLocked()).toBe(true);
     h.controller.setAimPower(0.5);
+    const lockedStartSnap = h.controller.update(0);
     h.canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
     h.windowBus.dispatch("mousemove", { movementX: 30, movementY: -20 } as unknown as Event);
     const lockedDial = h.controller.update(0.2);
     expect(lockedDial.distanceAdjustDir).toBe(1);
     expect(lockedDial.aimPower).toBeCloseTo(0.5 + POWER_ADJUST_RATE * 0.2, 4);
-    expect(lockedDial.yaw).toBeLessThan(yawBefore);
-    expect(lockedDial.pitch).toBeGreaterThan(pitchBefore);
+    expect(lockedDial.yaw).toBeLessThan(lockedStartSnap.yaw);
+    expect(lockedDial.pitch).toBeGreaterThan(lockedStartSnap.pitch);
     h.windowBus.dispatch("mouseup", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
 
     // 4. Unlocked drag during RETREAT (!canFire) smoothly orbits camera
@@ -378,13 +387,21 @@ describe("InputController manual distance dial and unified firing", () => {
     expect(mmbPrevented).toBe(true);
     expect(h.firedPowers).toEqual([0.77, 0.77, 0.77, 0.77]);
 
-    // triggerUiFire() + legacy startUiFireCharge() / releaseUiFireCharge()
+    // triggerUiFire() + legacy startUiFireCharge() / releaseUiFireCharge() + ergonomic KeyR
     h.controller.triggerUiFire();
     h.controller.startUiFireCharge();
     h.controller.releaseUiFireCharge();
-    expect(h.firedPowers).toEqual([0.77, 0.77, 0.77, 0.77, 0.77, 0.77]);
+    h.windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "KeyR", repeat: true } as unknown as Event);
+    h.windowBus.dispatch("keydown", {
+      code: "KeyR",
+      repeat: false,
+      target: { tagName: "INPUT" },
+    } as unknown as Event);
+    h.windowBus.dispatch("keyup", { code: "KeyR" } as unknown as Event);
+    expect(h.firedPowers).toEqual([0.77, 0.77, 0.77, 0.77, 0.77, 0.77, 0.77]);
 
-    // Seeker Firefly and all 5 Overdrive weapons use exact dialed aimPower and support distance dialing
+    // Seeker Firefly and all 5 Overdrive weapons use exact dialed aimPower and do NOT fire on Left-Click
     const overdriveAndBallistic: Array<GadgetId | OverdriveGadgetId> = [
       "seeker_firefly",
       "napalm_bomb",
@@ -398,12 +415,15 @@ describe("InputController manual distance dial and unified firing", () => {
       h.controller.setSelectedGadget(gadgetId);
       h.controller.setAimPower(0.84);
       const countBefore = h.firedPowers.length;
-      h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
+      h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+      h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+      expect(h.firedPowers.length).toBe(countBefore);
+      h.windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
       expect(h.firedPowers.length).toBe(countBefore + 1);
       expect(h.firedPowers[countBefore]).toBeCloseTo(0.84, 5);
     }
 
-    // Utility gadgets (vine_grapple, prism_wall, mend_brew) invoke onUtility across all 4 fire triggers
+    // Utility gadgets (vine_grapple, prism_wall, mend_brew) invoke onUtility across Shift, Enter, KeyR, MMB, LMB, and triggerUiFire
     const utilities: GadgetId[] = ["vine_grapple", "prism_wall", "mend_brew"];
     const fireCountBeforeUtils = h.firedPowers.length;
     for (const utilId of utilities) {
@@ -412,23 +432,35 @@ describe("InputController manual distance dial and unified firing", () => {
       const utilBefore = h.getUtilityCalls();
       h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
       h.windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
+      h.windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
       h.canvasBus.dispatch("mousedown", { button: 1, clientX: 400, clientY: 300 } as unknown as Event);
+      h.windowBus.dispatch("mouseup", { button: 1, clientX: 400, clientY: 300 } as unknown as Event);
+      h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+      h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
       h.controller.triggerUiFire();
-      expect(h.getUtilityCalls()).toBe(utilBefore + 4);
+      expect(h.getUtilityCalls()).toBe(utilBefore + 6);
     }
     expect(h.firedPowers.length).toBe(fireCountBeforeUtils);
 
-    // Quake Club (Gale Scatter) always fires at MAX_AIM_POWER (1.0) regardless of aimPower
+    // Quake Club (Gale Scatter) fires immediately at MAX_AIM_POWER (1.0) on both triggerUiFire and Left-Click
     h.controller.setSelectedGadget("quake_club");
     h.controller.setAimPower(0.32);
+    const beforeScatterCount = h.firedPowers.length;
     h.controller.triggerUiFire();
-    expect(h.firedPowers[h.firedPowers.length - 1]).toBe(MAX_AIM_POWER);
+    h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    expect(h.firedPowers.length).toBe(beforeScatterCount + 2);
+    expect(h.firedPowers[beforeScatterCount]).toBe(MAX_AIM_POWER);
+    expect(h.firedPowers[beforeScatterCount + 1]).toBe(MAX_AIM_POWER);
 
     // Cannot fire when canFire is false
     h.controller.setCanAct(true, false, false);
     const finalFireCount = h.firedPowers.length;
     h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
+    h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     h.canvasBus.dispatch("mousedown", { button: 1, clientX: 400, clientY: 300 } as unknown as Event);
     h.controller.triggerUiFire();
     expect(h.firedPowers.length).toBe(finalFireCount);
@@ -522,5 +554,75 @@ describe("InputController manual distance dial and unified firing", () => {
     expect(h.canvasBus.listenerCount()).toBe(0);
     expect(h.windowBus.listenerCount()).toBe(0);
     expect(h.docBus.listenerCount()).toBe(0);
+  });
+
+  it("renders full-flight TrajectoryPreview 3D Ground Target Bullseye (inner ring + blast radius ring + vertical beacon) and tracks horizontal landing distance", () => {
+    const world = new SdfWorld(42, "emerald_spire");
+    const spawn = world.findSpawnPoints(2)[0];
+    expect(spawn).toBeDefined();
+    if (!spawn) return;
+
+    const preview = new TrajectoryPreview();
+    preview.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        expect(obj.geometry).not.toBeInstanceOf(THREE.BoxGeometry);
+      }
+    });
+
+    const origin = { x: spawn.x, y: spawn.y + 0.6, z: spawn.z };
+    const toCenterX = world.centerX - spawn.x;
+    const toCenterZ = world.centerZ - spawn.z;
+    const len = Math.hypot(toCenterX, toCenterZ) || 1;
+    const direction = {
+      x: (toCenterX / len) * 0.78,
+      y: 0.62,
+      z: (toCenterZ / len) * 0.78,
+    };
+
+    preview.update(
+      world,
+      { gadgetId: "gale_mortar", origin, direction, power: 0.35, waterLevel: 1.5 },
+      { x: 0, y: 0, z: 0 },
+      false,
+      true,
+    );
+    const shortDist = preview.getLandingDistanceMeters();
+    expect(shortDist).not.toBeNull();
+    expect(shortDist ?? 0).toBeGreaterThan(2);
+
+    const landingRing = preview.group.getObjectByName("trajectory_landing_ring");
+    const blastRing = preview.group.getObjectByName("trajectory_blast_ring");
+    const targetBeacon = preview.group.getObjectByName("trajectory_target_beacon");
+    expect(landingRing?.visible).toBe(true);
+    expect(blastRing?.visible).toBe(true);
+    expect(targetBeacon?.visible).toBe(true);
+    expect(blastRing?.scale.x).toBeCloseTo(GADGET_CATALOG.gale_mortar.carveRadius, 3);
+
+    // Dialing power higher sweeps landing bullseye farther across the island, and Acorn Nuke scales blast ring to 7.5m
+    preview.update(
+      world,
+      { gadgetId: "acorn_nuke", origin, direction, power: 0.9, waterLevel: 1.5 },
+      { x: 0, y: 0, z: 0 },
+      true,
+      true,
+    );
+    const farDist = preview.getLandingDistanceMeters();
+    expect(farDist).not.toBeNull();
+    expect(farDist ?? 0).toBeGreaterThan((shortDist ?? 0) + 5);
+    expect(blastRing?.scale.x).toBeCloseTo(GADGET_CATALOG.acorn_nuke.carveRadius, 3);
+
+    // Hiding clears bullseye and landing distance cleanly
+    preview.update(
+      world,
+      { gadgetId: "gale_mortar", origin, direction, power: 0.5 },
+      { x: 0, y: 0, z: 0 },
+      false,
+      false,
+    );
+    expect(preview.getLandingDistanceMeters()).toBeNull();
+    expect(blastRing?.visible).toBe(false);
+    expect(targetBeacon?.visible).toBe(false);
+
+    expect(() => preview.dispose()).not.toThrow();
   });
 });

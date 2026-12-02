@@ -197,7 +197,7 @@ function mapLobbyToView(
     gameMode: lobby.mode,
     theme: lobby.theme,
     mapScale: lobby.mapScale ?? "auto",
-    roundClock: lobby.roundClock ?? "standard",
+    roundClock: lobby.roundClock ?? "blitz",
     botCount: lobby.botCount,
     players: lobby.players.map((p, idx) => ({
       id: p.id,
@@ -352,7 +352,7 @@ export class GameClient {
       gameMode: config.gameMode,
       theme: config.theme,
       mapScale: config.mapScale ?? "auto",
-      roundClock: config.roundClock ?? "standard",
+      roundClock: config.roundClock ?? "blitz",
       botCount: clampedBots,
       players: players.map((p, idx) => ({
         id: p.id,

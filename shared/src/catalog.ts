@@ -26,8 +26,8 @@ export const ROUND_CLOCK_DURATIONS: Readonly<Record<RoundClockChoice, number>> =
   classic: 300,
 };
 
-/** Default per-round combat clock in seconds (3:00 Standard). */
-export const DEFAULT_ROUND_DURATION_SEC = 180;
+/** Default per-round combat clock in seconds (2:00 Blitz pace so Overdrive hits at 1:00). */
+export const DEFAULT_ROUND_DURATION_SEC = 120;
 
 /** Final-minute Overdrive trigger window in seconds before the round clock hits 0:00. */
 export const FINAL_MINUTE_WINDOW_SEC = 60;
@@ -40,7 +40,7 @@ export function resolveRoundDurationSec(
   if (explicitSec !== undefined && Number.isFinite(explicitSec)) {
     return Math.max(5, explicitSec);
   }
-  return ROUND_CLOCK_DURATIONS[roundClock ?? "standard"];
+  return ROUND_CLOCK_DURATIONS[roundClock ?? "blitz"];
 }
 
 /** Default starting Siege Coins granted to every player at match start. */
