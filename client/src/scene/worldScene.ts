@@ -846,9 +846,31 @@ function bakeCloudPuffVertexColors(
  * multi-tiered distant floating islets, and SDF-hugging custom GLSL stylized ocean with
  * coastal surf foam and churning flood waves.
  */
+function detectSoftwareWebGl(): boolean {
+  if (typeof document === "undefined") {
+    return false;
+  }
+  try {
+    const probeCanvas = document.createElement("canvas");
+    const gl =
+      probeCanvas.getContext("webgl2") ?? probeCanvas.getContext("webgl");
+    if (!gl) {
+      return false;
+    }
+    const ext = gl.getExtension("WEBGL_debug_renderer_info");
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return false;
+  }
+}
+
 export class WorldScene {
   public readonly scene: THREE.Scene;
   public readonly renderer: THREE.WebGLRenderer;
+  public readonly isSoftwareGl: boolean;
 
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
@@ -907,18 +929,23 @@ export class WorldScene {
       typeof HTMLCanvasElement !== "undefined" &&
       container instanceof HTMLCanvasElement;
 
+    this.isSoftwareGl = detectSoftwareWebGl();
+
     this.renderer = new THREE.WebGLRenderer({
       ...(isCanvas ? { canvas: container } : {}),
-      antialias: true,
+      antialias: !this.isSoftwareGl,
+      preserveDrawingBuffer: this.isSoftwareGl,
       powerPreference: "high-performance",
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setPixelRatio(
-      Math.min(typeof window !== "undefined" ? window.devicePixelRatio : 1, 2),
+      this.isSoftwareGl
+        ? 1
+        : Math.min(typeof window !== "undefined" ? window.devicePixelRatio : 1, 2),
     );
 
     const width = Math.max(1, container.clientWidth || 1280);
@@ -951,7 +978,7 @@ export class WorldScene {
     const initialSunOffset = this.computeSunOffsetVector(initialAtm);
     this.sunLight.position.copy(this.islandCenter).add(initialSunOffset);
     this.sunLight.target.position.copy(this.islandCenter);
-    this.sunLight.castShadow = true;
+    this.sunLight.castShadow = !this.isSoftwareGl;
     this.sunLight.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
     this.sunLight.shadow.camera.near = 4;
     this.sunLight.shadow.camera.far = Math.max(140, initialMetrics.worldSize * 3.2);

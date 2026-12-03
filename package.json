@@ -13,7 +13,9 @@
     "typecheck": "tsc -p shared/tsconfig.json --emitDeclarationOnly && tsc -p server/tsconfig.json --noEmit && tsc -p client/tsconfig.json --noEmit",
     "lint": "eslint shared/src shared/test server/src server/test client/src client/test",
     "test": "vitest run",
-    "build": "npm run build -w shared && npm run build -w server && npm run build -w client",
+    "build": "npm run build -w @critter/shared && npm run build -w @critter/server && npm run build -w @critter/client",
+    "dev": "tsc -p shared/tsconfig.json && tsx server.ts --dev",
+    "start": "node server.ts",
     "dev:server": "tsx watch server/src/index.ts",
     "dev:client": "vite --config client/vite.config.ts"
   },

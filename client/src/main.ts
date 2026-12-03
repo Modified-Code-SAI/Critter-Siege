@@ -415,6 +415,7 @@ class CritterSiegeApp {
   private shotFiredThisActiveTurn = false;
 
   private rafId = 0;
+  private softwareTimerId = 0;
   private lastFrameMs = 0;
   private elapsedSec = 0;
 
@@ -904,12 +905,19 @@ class CritterSiegeApp {
 
     this.refreshLobbyHud();
 
-    // Seamlessly reconnect to an active online room after browser refresh
+    // Seamlessly reconnect to an active online room after browser refresh, or autostart sandbox if ?autostart=1
+    const queryParams = new URLSearchParams(window.location.search);
     const reconnectWsUrl = resolveWsUrl();
-    if (reconnectWsUrl && this.gameClient.tryAutoReconnect(reconnectWsUrl)) {
+    if (queryParams.get("autostart") === "1") {
+      this.launchSandboxMatch();
+    } else if (
+      reconnectWsUrl &&
+      this.gameClient.tryAutoReconnect(reconnectWsUrl)
+    ) {
       this.hud.showToast("Reconnecting to Critter Siege room...", "info");
     }
 
+    document.body.dataset.state = this.inMatch ? "playing" : "title";
     this.lastFrameMs = performance.now();
     this.rafId = requestAnimationFrame((now) => this.loop(now));
   }
@@ -2335,9 +2343,40 @@ class CritterSiegeApp {
     this.input.setSelectedGadget(picked);
   }
 
-  private loop(nowMs: number): void {
-    this.rafId = requestAnimationFrame((t) => this.loop(t));
+  private scheduleNextFrame(): void {
+    if (!this.worldScene.isSoftwareGl) {
+      this.rafId = requestAnimationFrame((t) => this.loop(t));
+      return;
+    }
+    const gl = this.worldScene.renderer.getContext();
+    if (
+      typeof WebGL2RenderingContext !== "undefined" &&
+      gl instanceof WebGL2RenderingContext
+    ) {
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = (): void => {
+        const status = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : null;
+        if (status === gl.UNSIGNALED) {
+          this.softwareTimerId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) {
+            gl.deleteSync(sync);
+          }
+          this.softwareTimerId = window.setTimeout(() => {
+            this.rafId = requestAnimationFrame((t) => this.loop(t));
+          }, 80);
+        }
+      };
+      this.softwareTimerId = window.setTimeout(poll, 5);
+      return;
+    }
+    this.softwareTimerId = window.setTimeout(() => {
+      this.rafId = requestAnimationFrame((t) => this.loop(t));
+    }, 80);
+  }
 
+  private loop(nowMs: number): void {
     const dtSec = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
     this.elapsedSec += dtSec;
@@ -2348,15 +2387,26 @@ class CritterSiegeApp {
     this.vfx.update(simDtSec, this.elapsedSec);
 
     if (!this.inMatch || !this.matchState) {
+      if (document.body.dataset.state !== "title") {
+        document.body.dataset.state = "title";
+      }
       this.updateLobbyBackdrop(dtSec);
       this.worldScene.setShadowFocus(this.shadowFocusPos);
       this.worldScene.render(this.cameraRig.camera);
+      this.scheduleNextFrame();
       return;
+    }
+
+    const nextBodyState =
+      this.matchState.phase === "MATCH_OVER" ? "gameover" : "playing";
+    if (document.body.dataset.state !== nextBodyState) {
+      document.body.dataset.state = nextBodyState;
     }
 
     this.updateActiveMatchFrame(dtSec, nowMs, simDtSec);
     this.worldScene.setShadowFocus(this.shadowFocusPos);
     this.worldScene.render(this.cameraRig.camera);
+    this.scheduleNextFrame();
   }
 
   private updateLobbyBackdrop(dtSec: number): void {
@@ -3940,6 +3990,7 @@ class CritterSiegeApp {
 
   public dispose(): void {
     cancelAnimationFrame(this.rafId);
+    clearTimeout(this.softwareTimerId);
     window.removeEventListener("resize", this.onWindowResizeBound);
     window.removeEventListener("keydown", this.onWindowKeyDownBound);
     window.removeEventListener("pointerdown", this.onUserGestureUnlockBound);

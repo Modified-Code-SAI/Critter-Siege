@@ -1,7 +1,11 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import {
   RoomManager,
+  createStaticClientHandler,
   startServer,
   type ClientSocketLike,
   type RunningServer,
@@ -137,5 +141,48 @@ describe("server hardening, connectionEpoch reconnect safety & BotWorkerPool", (
     expect(plan.gadgetId).toBeTruthy();
     expect(plan.power).toBeGreaterThan(0);
     pool.dispose();
+  });
+
+  it("serves static client assets, SPA fallback, and byte ranges alongside /health on the same server", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "critter-static-"));
+    try {
+      fs.writeFileSync(path.join(tmpDir, "index.html"), "<!doctype html><title>Critter Siege</title>");
+      fs.writeFileSync(path.join(tmpDir, "clip.mp3"), "0123456789abcdef");
+
+      let closedHookCalled = false;
+      running = await startServer(0, {
+        host: "127.0.0.1",
+        fallbackHandler: createStaticClientHandler(tmpDir),
+        onClose: () => {
+          closedHookCalled = true;
+        },
+      });
+
+      const rootRes = await fetch(`http://127.0.0.1:${running.port}/`);
+      expect(rootRes.status).toBe(200);
+      expect(await rootRes.text()).toContain("Critter Siege");
+
+      const spaRes = await fetch(`http://127.0.0.1:${running.port}/play?room=ABCD`);
+      expect(spaRes.status).toBe(200);
+      expect(await spaRes.text()).toContain("Critter Siege");
+
+      const rangeRes = await fetch(`http://127.0.0.1:${running.port}/clip.mp3`, {
+        headers: { Range: "bytes=2-5" },
+      });
+      expect(rangeRes.status).toBe(206);
+      expect(await rangeRes.text()).toBe("2345");
+
+      const missingAssetRes = await fetch(`http://127.0.0.1:${running.port}/missing.js`);
+      expect(missingAssetRes.status).toBe(404);
+
+      const healthRes = await fetch(`http://127.0.0.1:${running.port}/health`);
+      expect(healthRes.status).toBe(200);
+
+      await running.close();
+      running = null;
+      expect(closedHookCalled).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

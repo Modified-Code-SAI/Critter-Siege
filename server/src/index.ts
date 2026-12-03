@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -18,11 +19,14 @@ export const DEFAULT_MAX_WS_PAYLOAD_BYTES = 64 * 1024;
 /** Default concurrent WebSocket connections permitted per client IP address. */
 export const DEFAULT_MAX_CONNECTIONS_PER_IP = 24;
 
-/** Options accepted by startServer, extending RoomManagerOptions with keepalive and hardening settings. */
+/** Options accepted by startServer, extending RoomManagerOptions with keepalive, hardening, and HTTP fallback settings. */
 export interface StartServerOptions extends RoomManagerOptions {
   heartbeatIntervalMs?: number;
   maxPayloadBytes?: number;
   maxConnectionsPerIp?: number;
+  host?: string;
+  fallbackHandler?: (req: IncomingMessage, res: ServerResponse) => void;
+  onClose?: () => Promise<void> | void;
 }
 
 /** Handle returned by startServer for inspecting the bound port and cleanly shutting down. */
@@ -35,6 +39,156 @@ export interface RunningServer {
 /** Format startup banner for Critter Siege room server logs. */
 export function getServerBanner(): string {
   return `${GAME_TITLE} Server Ready`;
+}
+
+const STATIC_MIME_TYPES: Readonly<Record<string, string>> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".glb": "model/gltf-binary",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+};
+
+/**
+ * Create a safe static asset + SPA fallback HTTP handler for serving built `client/dist` assets
+ * alongside `/health` and `/ws` on the same port in production.
+ */
+export function createStaticClientHandler(
+  clientDistDir: string,
+): (req: IncomingMessage, res: ServerResponse) => void {
+  const rootDir = path.resolve(clientDistDir);
+  const indexHtmlPath = path.join(rootDir, "index.html");
+
+  const sendNotFound = (res: ServerResponse): void => {
+    res.writeHead(404, {
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.end(JSON.stringify({ ok: false, error: "Not Found" }));
+  };
+
+  const serveFile = (
+    req: IncomingMessage,
+    res: ServerResponse,
+    filePath: string,
+  ): void => {
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(filePath);
+      if (!stat.isFile()) {
+        sendNotFound(res);
+        return;
+      }
+    } catch {
+      sendNotFound(res);
+      return;
+    }
+
+    const ext = path.extname(filePath).toLowerCase();
+    const contentType = STATIC_MIME_TYPES[ext] ?? "application/octet-stream";
+    const isHashedAsset = filePath.includes(`${path.sep}assets${path.sep}`);
+    const cacheControl =
+      ext === ".html"
+        ? "no-cache"
+        : isHashedAsset
+          ? "public, max-age=31536000, immutable"
+          : "public, max-age=3600";
+
+    const rangeHeader = req.headers.range;
+    if (
+      req.method === "GET" &&
+      typeof rangeHeader === "string" &&
+      rangeHeader.startsWith("bytes=")
+    ) {
+      const [startStr, endStr] = rangeHeader.slice(6).split("-");
+      const start = Number.parseInt(startStr ?? "0", 10);
+      const end = endStr
+        ? Number.parseInt(endStr, 10)
+        : Math.max(0, stat.size - 1);
+      if (
+        Number.isFinite(start) &&
+        Number.isFinite(end) &&
+        start >= 0 &&
+        start <= end &&
+        end < stat.size
+      ) {
+        res.writeHead(206, {
+          "Content-Type": contentType,
+          "Content-Length": String(end - start + 1),
+          "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+          "Accept-Ranges": "bytes",
+          "Cache-Control": cacheControl,
+          "X-Content-Type-Options": "nosniff",
+        });
+        fs.createReadStream(filePath, { start, end }).pipe(res);
+        return;
+      }
+    }
+
+    res.writeHead(200, {
+      "Content-Type": contentType,
+      "Content-Length": String(stat.size),
+      "Accept-Ranges": "bytes",
+      "Cache-Control": cacheControl,
+      "X-Content-Type-Options": "nosniff",
+    });
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
+    fs.createReadStream(filePath).pipe(res);
+  };
+
+  return (req: IncomingMessage, res: ServerResponse): void => {
+    const method = req.method ?? "GET";
+    if (method !== "GET" && method !== "HEAD") {
+      sendNotFound(res);
+      return;
+    }
+
+    const rawPath = (req.url ?? "/").split("?")[0] ?? "/";
+    let decodedPath = "/";
+    try {
+      decodedPath = decodeURIComponent(rawPath);
+    } catch {
+      sendNotFound(res);
+      return;
+    }
+
+    const relativePath = decodedPath.replace(/^\/+/, "");
+    const candidatePath = path.resolve(rootDir, relativePath || "index.html");
+    if (
+      candidatePath !== rootDir &&
+      !candidatePath.startsWith(`${rootDir}${path.sep}`)
+    ) {
+      sendNotFound(res);
+      return;
+    }
+
+    if (fs.existsSync(candidatePath) && fs.statSync(candidatePath).isFile()) {
+      serveFile(req, res, candidatePath);
+      return;
+    }
+
+    if (path.extname(relativePath) === "" && fs.existsSync(indexHtmlPath)) {
+      serveFile(req, res, indexHtmlPath);
+      return;
+    }
+
+    sendNotFound(res);
+  };
 }
 
 function rawDataToString(data: RawData): string {
@@ -64,6 +218,7 @@ function resolveClientIp(req: IncomingMessage): string {
 function createHttpHandler(
   startedAtMs: number,
   getActiveConnections: () => number,
+  fallbackHandler?: (req: IncomingMessage, res: ServerResponse) => void,
 ): (req: IncomingMessage, res: ServerResponse) => void {
   return (req: IncomingMessage, res: ServerResponse): void => {
     const method = req.method ?? "GET";
@@ -77,7 +232,7 @@ function createHttpHandler(
       "Access-Control-Allow-Methods": "GET, OPTIONS",
     };
 
-    if (method === "OPTIONS") {
+    if (method === "OPTIONS" && (urlPath === "/health" || !fallbackHandler)) {
       res.writeHead(204, baseHeaders);
       res.end();
       return;
@@ -90,6 +245,11 @@ function createHttpHandler(
         "X-Active-Connections": String(getActiveConnections()),
       });
       res.end(JSON.stringify({ ok: true, title: GAME_TITLE }));
+      return;
+    }
+
+    if (fallbackHandler) {
+      fallbackHandler(req, res);
       return;
     }
 
@@ -120,7 +280,11 @@ export function startServer(
 
   let wssRef: WebSocketServer | null = null;
   const server = http.createServer(
-    createHttpHandler(startedAtMs, () => wssRef?.clients.size ?? 0),
+    createHttpHandler(
+      startedAtMs,
+      () => wssRef?.clients.size ?? 0,
+      options?.fallbackHandler,
+    ),
   );
   const wss = new WebSocketServer({
     server,
@@ -211,7 +375,7 @@ export function startServer(
             reject(httpErr);
             return;
           }
-          resolve();
+          Promise.resolve(options?.onClose?.()).then(resolve, reject);
         });
       });
     });
@@ -223,8 +387,7 @@ export function startServer(
       manager.dispose();
       reject(err);
     };
-    server.once("error", onError);
-    server.listen(port, () => {
+    const onListening = (): void => {
       server.off("error", onError);
       const addr = server.address();
       if (!addr || typeof addr === "string") {
@@ -239,7 +402,13 @@ export function startServer(
         manager,
         close,
       });
-    });
+    };
+    server.once("error", onError);
+    if (options?.host) {
+      server.listen(port, options.host, onListening);
+    } else {
+      server.listen(port, onListening);
+    }
   });
 }
 
@@ -255,8 +424,21 @@ function isDirectEntrypoint(): boolean {
 }
 
 if (isDirectEntrypoint()) {
-  const listenPort = Number(process.env.PORT ?? 3001);
-  void startServer(Number.isFinite(listenPort) ? listenPort : 3001).then(
+  const listenPort = Number(process.env.PORT ?? 3000);
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidateDistDirs = [
+    path.resolve(currentDir, "../../client/dist"),
+    path.resolve(currentDir, "../../../client/dist"),
+  ];
+  const foundDistDir = candidateDistDirs.find((dir) =>
+    fs.existsSync(path.join(dir, "index.html")),
+  );
+  void startServer(Number.isFinite(listenPort) ? listenPort : 3000, {
+    host: "0.0.0.0",
+    ...(foundDistDir
+      ? { fallbackHandler: createStaticClientHandler(foundDistDir) }
+      : {}),
+  }).then(
     (running) => {
       console.log(`${getServerBanner()} on port ${running.port}`);
     },

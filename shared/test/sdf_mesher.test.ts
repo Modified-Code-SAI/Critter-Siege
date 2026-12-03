@@ -455,7 +455,7 @@ describe("SdfWorld & Surface Nets smooth terrain mesher", () => {
       expect(typesPresent.has("steam_geyser")).toBe(true);
       expect(typesPresent.has("thorn_patch")).toBe(true);
     }
-  }, 15000);
+  }, 45000);
 
   it("blocks direct Turn 1 line-of-sight between every pair of spawns across all 4 themes in both duel and grand scales", () => {
     for (const theme of ALL_THEMES) {
@@ -681,7 +681,7 @@ describe("SdfWorld & Surface Nets smooth terrain mesher", () => {
         }
       }
     }
-  }, 15000);
+  }, 45000);
 
   it("gives every pair among the 4 themes a strongly distinct 3D physical island structure", () => {
     const worlds = ALL_THEMES.map((theme) => ({

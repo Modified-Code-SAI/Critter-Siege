@@ -4,6 +4,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Critter Siege</title>
+    <meta
+      name="description"
+      content="3D multiplayer PvP tactical artillery and hero-critter evolution game on destructible sculpted islands."
+    />
+    <meta property="og:title" content="Critter Siege" />
+    <meta
+      property="og:description"
+      content="3D multiplayer PvP tactical artillery and hero-critter evolution game on destructible sculpted islands."
+    />
     <link
       rel="icon"
       type="image/svg+xml"
@@ -487,6 +496,7 @@
       /* Dock Footer: Name + Swatches + Slide-out Shop */
       .cs-dock-footer {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
@@ -497,7 +507,7 @@
         align-items: center;
         gap: 6px;
         flex: 1;
-        min-width: 0;
+        min-width: max-content;
       }
 
       .cs-name-input {
