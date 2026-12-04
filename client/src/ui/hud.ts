@@ -719,7 +719,7 @@ export class HudController {
         </div>
         <div class="cs-hp-cluster">
           <div class="cs-hp-num-row">
-            <span class="cs-hp-big" data-ref="bl-hp-text">240</span>
+            <span class="cs-hp-big" data-ref="bl-hp-text">140</span>
             <span class="cs-bl-team cs-hidden" data-ref="bl-team">A</span>
             <span class="cs-bl-shield cs-hidden" data-ref="bl-shield" title="Round Shield Active">${getUiIcon("shield", 15)}</span>
           </div>

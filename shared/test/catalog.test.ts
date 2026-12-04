@@ -46,7 +46,7 @@ describe("Critter Siege catalogs & stats", () => {
       name: "Tunnel Mole",
       starter: true,
       unlockCost: 0,
-      baseHp: 240,
+      baseHp: 140,
       moveSpeed: 3.6,
       jumpImpulse: 9.8,
       carveBonus: 1.2,
@@ -63,7 +63,7 @@ describe("Critter Siege catalogs & stats", () => {
       name: "Norway Rat",
       starter: true,
       unlockCost: 0,
-      baseHp: 230,
+      baseHp: 130,
       moveSpeed: 4.2,
       jumpImpulse: 10.8,
       podMagnetRadius: 2.3,
@@ -75,7 +75,7 @@ describe("Critter Siege catalogs & stats", () => {
       name: "Ridge Badger",
       starter: true,
       unlockCost: 0,
-      baseHp: 275,
+      baseHp: 170,
       moveSpeed: 3.3,
       jumpImpulse: 9.6,
       knockbackResist: 0.2,
@@ -87,7 +87,7 @@ describe("Critter Siege catalogs & stats", () => {
       name: "Glider Squirrel",
       starter: true,
       unlockCost: 0,
-      baseHp: 235,
+      baseHp: 135,
       moveSpeed: 3.8,
       jumpImpulse: 10.2,
       grappleReachBonus: 1.15,
@@ -99,9 +99,9 @@ describe("Critter Siege catalogs & stats", () => {
       name: "Quill Hedgehog",
       starter: false,
       unlockCost: 80,
-      baseHp: 250,
+      baseHp: 150,
       moveSpeed: 3.5,
-      meleeThorns: 12,
+      meleeThorns: 18,
     });
 
     expect(SPECIES_CATALOG.armadillo).toMatchObject({
@@ -109,7 +109,7 @@ describe("Critter Siege catalogs & stats", () => {
       name: "Plated Armadillo",
       starter: false,
       unlockCost: 110,
-      baseHp: 260,
+      baseHp: 160,
       moveSpeed: 3.5,
       knockbackResist: 0.15,
       retreatRollBoost: 1.45,
@@ -204,7 +204,7 @@ describe("Critter Siege catalogs & stats", () => {
 
   it("computes combined critter stats with equipped mutations", () => {
     const baseMole = computeCritterStats("mole", {});
-    expect(baseMole.maxHp).toBe(240);
+    expect(baseMole.maxHp).toBe(140);
     expect(baseMole.carveMultiplier).toBeCloseTo(1.2, 4);
     expect(baseMole.enablesGlide).toBe(false);
     expect(baseMole.apex).toBeNull();
@@ -216,9 +216,9 @@ describe("Critter Siege catalogs & stats", () => {
       crest: "aegis_crest",
     };
     const tankBadger = computeCritterStats("badger", equipped);
-    // 275 + 50 + 25 + 45 = 395
-    expect(tankBadger.maxHp).toBe(395);
-    expect(tankBadger.meleeThorns).toBe(10);
+    // 170 + 30 + 15 + 25 = 240
+    expect(tankBadger.maxHp).toBe(240);
+    expect(tankBadger.meleeThorns).toBe(15);
     expect(tankBadger.roundShieldHits).toBe(1);
     expect(tankBadger.slopeCling).toBe(true);
     expect(tankBadger.enablesRetreatBurrow).toBe(true);
@@ -323,7 +323,7 @@ describe("Critter Siege catalogs & stats", () => {
     expect(GADGET_CATALOG.napalm_bomb).toMatchObject({
       name: "Napalm Firebomb",
       windAffected: true,
-      baseDamage: 24,
+      baseDamage: 44,
       carveRadius: 2.5,
       knockback: 10,
       subSporeCount: 6,
@@ -331,28 +331,28 @@ describe("Critter Siege catalogs & stats", () => {
     expect(GADGET_CATALOG.thunder_barrage).toMatchObject({
       name: "Thunderhead Strike",
       windAffected: false,
-      baseDamage: 28,
+      baseDamage: 54,
       carveRadius: 2.7,
       knockback: 14,
     });
     expect(GADGET_CATALOG.meteor_swarm).toMatchObject({
       name: "Meteor Swarm",
       windAffected: false,
-      baseDamage: 30,
+      baseDamage: 58,
       carveRadius: 3.1,
       knockback: 16,
     });
     expect(GADGET_CATALOG.singularity_rift).toMatchObject({
       name: "Singularity Rift",
       windAffected: true,
-      baseDamage: 52,
+      baseDamage: 98,
       carveRadius: 4.8,
       knockback: 22,
     });
     expect(GADGET_CATALOG.acorn_nuke).toMatchObject({
       name: "Acorn Nuke",
       windAffected: true,
-      baseDamage: 88,
+      baseDamage: 165,
       carveRadius: 7.5,
       knockback: 28,
     });
@@ -367,7 +367,7 @@ describe("Critter Siege catalogs & stats", () => {
       freeStarter: true,
       turnEnding: true,
       windAffected: true,
-      baseDamage: 34,
+      baseDamage: 62,
       carveRadius: 3.2,
       knockback: 11,
       bonusLobbyOnly: false,
@@ -384,7 +384,7 @@ describe("Critter Siege catalogs & stats", () => {
       refillCost: 0,
       turnEnding: true,
       windAffected: false,
-      baseDamage: 24,
+      baseDamage: 48,
       carveRadius: 0.9,
       knockback: 19,
     });
@@ -412,7 +412,7 @@ describe("Critter Siege catalogs & stats", () => {
       refillCost: 30,
       turnEnding: true,
       windAffected: true,
-      baseDamage: 16,
+      baseDamage: 32,
       carveRadius: 2.6,
       knockback: 12,
       subSporeCount: 5,
@@ -426,7 +426,7 @@ describe("Critter Siege catalogs & stats", () => {
       refillCost: 30,
       turnEnding: true,
       windAffected: false,
-      baseDamage: 36,
+      baseDamage: 70,
       carveRadius: 3.1,
       knockback: 10,
       tunnelDurationSec: 0.6,
@@ -439,7 +439,7 @@ describe("Critter Siege catalogs & stats", () => {
       refillCost: 40,
       turnEnding: true,
       windAffected: false,
-      baseDamage: 30,
+      baseDamage: 58,
       carveRadius: 2.8,
       knockback: 11,
       requiresDronePing: true,
@@ -453,7 +453,7 @@ describe("Critter Siege catalogs & stats", () => {
       shopCost: 55,
       refillCost: 30,
       turnEnding: true,
-      baseDamage: 18,
+      baseDamage: 38,
       carveRadius: 2.2,
       knockback: -14,
     });
@@ -479,7 +479,7 @@ describe("Critter Siege catalogs & stats", () => {
       shopCost: 60,
       refillCost: 35,
       turnEnding: true,
-      baseDamage: 22,
+      baseDamage: 46,
       carveRadius: 1.8,
       knockback: 14,
     });
@@ -500,6 +500,17 @@ describe("Critter Siege catalogs & stats", () => {
       carveRadius: 0,
       knockback: 0,
     });
+
+    // Combat lethality invariant: 2 direct Burrow Bores KO a Mole, 3 direct Mortars KO a Badger, and Acorn Nuke one-shots standard species
+    expect(GADGET_CATALOG.burrow_bore.baseDamage * 2).toBeGreaterThanOrEqual(
+      SPECIES_CATALOG.mole.baseHp,
+    );
+    expect(GADGET_CATALOG.gale_mortar.baseDamage * 3).toBeGreaterThanOrEqual(
+      SPECIES_CATALOG.badger.baseHp,
+    );
+    expect(GADGET_CATALOG.acorn_nuke.baseDamage).toBeGreaterThanOrEqual(
+      SPECIES_CATALOG.armadillo.baseHp,
+    );
   });
 
   it("validates starting loadouts within 100 Siege Coin budget, builds per-round charges, and excludes overdrive weapons", () => {

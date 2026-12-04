@@ -455,9 +455,9 @@ describe("Ballistics & gadget simulation (physics.ts)", () => {
         defenderHit.knockbackVelocity.z,
       );
       expect(kbMag).toBeGreaterThan(10);
-      // Hedgehog (12) + Bramble Shell (10) = 22 melee thorns reflected!
-      expect(attackerThorns.damage).toBe(22);
-      expect(attackerThorns.newHp).toBe(78);
+      // Hedgehog (18) + Bramble Shell (15) = 33 melee thorns reflected!
+      expect(attackerThorns.damage).toBe(33);
+      expect(attackerThorns.newHp).toBe(67);
     }
     expect(result.carveOps[0]?.radius).toBeCloseTo(
       GADGET_CATALOG.quake_club.carveRadius,
@@ -1387,8 +1387,8 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       expect(p1AfterGeyser.position.y).toBeGreaterThanOrEqual(geyser.position.y + 5.0);
     }
 
-    // 2. Stepping into a Bramble Thorn Patch deals 12 damage + nudge, with 1-per-turn cooldown
-    const hpBeforeThorn = p1AfterGeyser?.hp ?? 240;
+    // 2. Stepping into a Bramble Thorn Patch deals 18 damage + nudge, with 1-per-turn cooldown
+    const hpBeforeThorn = p1AfterGeyser?.hp ?? 140;
     const thornEvents1 = advanceAndWalkTo(
       engine,
       "p1",
@@ -1401,7 +1401,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     );
     expect(thornEv1).toBeDefined();
     const p1AfterThorn1 = engine.getSnapshot().critters.find((c) => c.id === "p1");
-    expect(p1AfterThorn1?.hp).toBe(hpBeforeThorn - 12);
+    expect(p1AfterThorn1?.hp).toBe(hpBeforeThorn - 18);
     if (p1AfterThorn1) {
       const nudgeDist = Math.hypot(
         p1AfterThorn1.position.x - thorn.position.x,
@@ -1418,7 +1418,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       ),
     ).toBe(false);
     expect(engine.getSnapshot().critters.find((c) => c.id === "p1")?.hp).toBe(
-      hpBeforeThorn - 12,
+      hpBeforeThorn - 18,
     );
 
     // 3. Firing near a Blast Barrel detonates it (carving 2.8m crater, dealing 28+ dmg, chain-detonating neighbor barrels!)
@@ -4072,7 +4072,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     const attackerCloseThorns = closeThornSim.hits.find(
       (h) => h.critterId === "attacker",
     );
-    expect(attackerCloseThorns?.damage).toBe(10);
+    expect(attackerCloseThorns?.damage).toBe(15);
 
     const thornyFar = makeDummyCritter({
       id: "thorny-far",
@@ -4722,13 +4722,13 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       carveOp: null,
       impactKind: "singularity",
       damageRadius: 11.5,
-      baseDamage: 14,
+      baseDamage: 26,
       knockback: -20,
     });
     expect(singularity.impacts[1]).toMatchObject({
       impactKind: "singularity",
       damageRadius: 10.5,
-      baseDamage: 52,
+      baseDamage: 98,
       knockback: 22,
     });
     expect(
@@ -4758,7 +4758,7 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
     expect(nuke.impacts[0]).toMatchObject({
       impactKind: "nuke",
       damageRadius: 14.5,
-      baseDamage: 88,
+      baseDamage: 165,
       knockback: 28,
     });
     expect(nuke.carveOps[0]?.radius).toBeCloseTo(9.0, 2); // 7.5 * 1.2 mole = 9.0 <= 9.5 cap

@@ -15,19 +15,19 @@ import type {
 } from "./types.js";
 
 export const BARREL_CARVE_RADIUS = 2.8;
-export const BARREL_DAMAGE = 28;
+export const BARREL_DAMAGE = 48;
 export const BARREL_KNOCKBACK = 14;
 export const BARREL_CHAIN_MARGIN = 1.8;
 export const BARREL_DAMAGE_RADIUS = 5.0;
 export const MAX_BARREL_CHAIN_DEPTH = 6;
 export const SPARK_MINE_TRIGGER_RADIUS = 2.4;
 export const SPARK_MINE_CARVE_RADIUS = 2.2;
-export const SPARK_MINE_DAMAGE = 24;
+export const SPARK_MINE_DAMAGE = 42;
 export const SPARK_MINE_KNOCKBACK = 13;
 export const SPARK_MINE_DAMAGE_RADIUS = 4.2;
 export const GEYSER_LAUNCH_HEIGHT = 9.0;
 export const GRAND_GEYSER_LAUNCH_HEIGHT = 14.0;
-export const THORN_DAMAGE = 12;
+export const THORN_DAMAGE = 18;
 
 const GRAND_CARVE_MULTIPLIER = 1.35;
 const CRITTER_HEIGHT_CENTER = 0.5;

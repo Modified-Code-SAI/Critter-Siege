@@ -1193,7 +1193,7 @@ export function simulateShot(
         position: subPos,
         carveOp: subCarve,
         damageRadius: 4.4,
-        baseDamage: 22,
+        baseDamage: Math.round(gadget.baseDamage * 0.86),
         knockback: 9,
         isSubSpore: true,
         impactKind: "napalm",
@@ -1222,7 +1222,7 @@ export function simulateShot(
         position: boltPos,
         carveOp: boltCarve,
         damageRadius: 5.2,
-        baseDamage: 28,
+        baseDamage: gadget.baseDamage,
         knockback: 14,
         impactKind: "lightning",
       });
@@ -1255,7 +1255,7 @@ export function simulateShot(
         position: meteorPos,
         carveOp: meteorCarve,
         damageRadius: 5.8,
-        baseDamage: 30,
+        baseDamage: gadget.baseDamage,
         knockback: 16,
         impactKind: "meteor",
       });
@@ -1277,7 +1277,7 @@ export function simulateShot(
       position: { ...impactPos },
       carveOp: null,
       damageRadius: 11.5,
-      baseDamage: 14,
+      baseDamage: Math.round(gadget.baseDamage * 0.265),
       knockback: -20,
       isPull: true,
       impactKind: "singularity",
@@ -1287,7 +1287,7 @@ export function simulateShot(
       position: { ...impactPos },
       carveOp: novaCarve,
       damageRadius: 10.5,
-      baseDamage: 52,
+      baseDamage: gadget.baseDamage,
       knockback: 22,
       impactKind: "singularity",
     });
@@ -1305,7 +1305,7 @@ export function simulateShot(
       position: { ...impactPos },
       carveOp: nukeCarve,
       damageRadius: world.mapScale === "grand" ? 18.5 : 14.5,
-      baseDamage: 88,
+      baseDamage: gadget.baseDamage,
       knockback: 28,
       impactKind: "nuke",
     });
@@ -1361,7 +1361,7 @@ export function simulateShot(
           position: { ...firstImpact.position },
           carveOp: miniCarve,
           damageRadius: 2.0,
-          baseDamage: 10,
+          baseDamage: 18,
           knockback: 3,
         });
       }
