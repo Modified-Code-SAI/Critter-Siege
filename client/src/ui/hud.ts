@@ -411,7 +411,9 @@ export class HudController {
   private readonly powerBarFillEl: HTMLDivElement;
   private readonly powerBarPctEl: HTMLSpanElement;
   private readonly powerDecChipEl: HTMLSpanElement;
+  private readonly powerBarLabelEl: HTMLSpanElement;
   private readonly powerIncChipEl: HTMLSpanElement;
+  private lastPowerBarDroneMode: boolean | null = null;
   private readonly quickStartEl: HTMLDivElement;
   private readonly hotbarListEl: HTMLDivElement;
   private readonly armoryBtnEl: HTMLButtonElement;
@@ -578,7 +580,7 @@ export class HudController {
         <div class="cs-help-icon" aria-hidden="true">${getUiIcon("cam_visor", 20)}</div>
         <div class="cs-help-text">
           <strong>Look &amp; Views</strong>
-          <span><kbd>Click</kbd> Free Mouse-Look (<kbd>ESC</kbd> cursor) · <kbd>Q</kbd>/<kbd>E</kbd> Turn · <kbd>V</kbd> Visor · <kbd>Tab</kbd> Drone</span>
+          <span><kbd>Click</kbd> Free Mouse-Look (<kbd>ESC</kbd> cursor) · <kbd>Q</kbd>/<kbd>E</kbd> Turn · <kbd>V</kbd> Visor · <kbd>Tab</kbd> Drone (live arc &amp; fine-tune)</span>
         </div>
       </div>
       <div class="cs-help-row">
@@ -790,7 +792,7 @@ export class HudController {
         <div class="cs-power-bar-head">
           <div class="cs-power-controls">
             <span class="cs-power-chip cs-power-dec" data-ref="power-dec">[LMB − CLOSER]</span>
-            <span class="cs-power-bar-label">[SHIFT / R / ENTER LAUNCH]</span>
+            <span class="cs-power-bar-label" data-ref="power-bar-label">[SHIFT / R / ENTER LAUNCH]</span>
             <span class="cs-power-chip cs-power-inc" data-ref="power-inc">[RMB + FARTHER]</span>
           </div>
           <span class="cs-power-bar-pct" data-ref="power-bar-pct">58%</span>
@@ -833,6 +835,9 @@ export class HudController {
     ) as HTMLSpanElement;
     this.powerDecChipEl = bottomCenter.querySelector(
       '[data-ref="power-dec"]',
+    ) as HTMLSpanElement;
+    this.powerBarLabelEl = bottomCenter.querySelector(
+      '[data-ref="power-bar-label"]',
     ) as HTMLSpanElement;
     this.powerIncChipEl = bottomCenter.querySelector(
       '[data-ref="power-inc"]',
@@ -1323,11 +1328,11 @@ export class HudController {
     this.updateMusicMuteIcon(Boolean(frame.musicMuted));
     this.updateNarratorMuteIcon(Boolean(frame.narratorMuted));
 
-    // Top compass pips (Rival + Evo Pod)
-    this.syncCompassStrip(frame.compass);
-
     const isDrone =
       cameraMode === "drone_recon" || cameraMode === "spectator_drone";
+
+    // Top compass pips (Rival + Evo Pod — hidden in Drone Recon where 3D markers are active)
+    this.syncCompassStrip(isDrone ? undefined : frame.compass);
     const canInteract =
       isMyTurn &&
       Boolean(localCritter?.alive) &&
@@ -1335,17 +1340,18 @@ export class HudController {
       !isDrone &&
       cameraMode !== "shot_cam" &&
       !this.armoryOpen;
-    const canFireNow =
+    const canFireInTurn =
       !this.armoryOpen &&
       (frame.canFire !== undefined
-        ? frame.canFire && !isDrone && cameraMode !== "shot_cam"
+        ? frame.canFire && cameraMode !== "shot_cam"
         : isMyTurn &&
           Boolean(localCritter?.alive) &&
           matchState.phase === "ACTIVE" &&
-          !isDrone &&
           cameraMode !== "shot_cam");
+    const canFireNow = canFireInTurn && !isDrone;
+    const canAimInDrone = canFireInTurn && cameraMode === "drone_recon";
 
-    // Live Manual Distance Power Bar + Center Reticle Arc (works in EVERY camera mode!)
+    // Live Manual Distance Power Bar + Center Reticle Arc (works in over-shoulder, visor, & Drone Recon!)
     const rawPower =
       frame.aimPower !== undefined ? frame.aimPower : frame.chargePower;
     const powerFrac = Math.max(
@@ -1368,10 +1374,10 @@ export class HudController {
       selectedGadget === "vine_grapple" ||
       selectedGadget === "prism_wall" ||
       selectedGadget === "mend_brew";
-    const showPowerBar = canFireNow && !isInstant;
+    const showPowerBar = (canFireNow || canAimInDrone) && !isInstant;
 
-    this.centerChargeEl.classList.toggle("cs-hidden", !isAdjusting);
-    if (isAdjusting) {
+    this.centerChargeEl.classList.toggle("cs-hidden", !isAdjusting || isDrone);
+    if (isAdjusting && !isDrone) {
       const arcTotal = 255;
       this.centerChargeArcEl.style.strokeDashoffset = `${(arcTotal * (1 - powerFrac)).toFixed(1)}`;
       this.centerChargePctEl.textContent = distMetersText;
@@ -1382,6 +1388,18 @@ export class HudController {
     this.powerDecChipEl.classList.toggle("cs-power-chip-active", adjustDir === -1);
     this.powerIncChipEl.classList.toggle("cs-power-chip-active", adjustDir === 1);
     if (showPowerBar) {
+      if (this.lastPowerBarDroneMode !== canAimInDrone) {
+        this.lastPowerBarDroneMode = canAimInDrone;
+        if (canAimInDrone) {
+          this.powerDecChipEl.textContent = "[↓ / − CLOSER]";
+          this.powerBarLabelEl.textContent = "[A/D YAW · W/S ARC · TAB RETURN]";
+          this.powerIncChipEl.textContent = "[↑ / + FARTHER]";
+        } else {
+          this.powerDecChipEl.textContent = "[LMB − CLOSER]";
+          this.powerBarLabelEl.textContent = "[SHIFT / R / ENTER LAUNCH]";
+          this.powerIncChipEl.textContent = "[RMB + FARTHER]";
+        }
+      }
       this.powerBarFillEl.style.width = `${(powerFrac * 100).toFixed(1)}%`;
       this.powerBarPctEl.textContent = distMetersText;
     }
@@ -1517,8 +1535,9 @@ export class HudController {
           ? "SPECTATOR DRONE · [X] NUDGE WIND"
           : "SPECTATOR DRONE · NUDGE USED";
       } else {
-        this.droneBadgeEl.textContent =
-          "DRONE RECON · CLICK ISLAND TO PING · [TAB] EXIT";
+        this.droneBadgeEl.textContent = canAimInDrone
+          ? "DRONE RECON · A/D YAW · W/S ARC · ↑/↓ POWER · CLICK PING · [TAB] RETURN"
+          : "DRONE RECON · CLICK ISLAND TO PING · [TAB] EXIT";
       }
       const compass = getWindCompassLabel(matchState.wind.x, matchState.wind.z);
       this.droneCompassEl.textContent = `WIND ${compass} · ${windSpeed.toFixed(1)} m/s`;

@@ -339,6 +339,7 @@ export class TrajectoryPreview {
     ghostParams?: TrajectoryPreviewParams | null,
     prismWalls?: readonly PrismWallState[],
     shooterId?: string,
+    droneView = false,
   ): void {
     if (this.disposed || !visible) {
       this.hideAll();
@@ -473,6 +474,7 @@ export class TrajectoryPreview {
       true,
       prismWalls,
       shooterId,
+      droneView,
     );
 
     const ghostCount = ghostParams
@@ -486,6 +488,7 @@ export class TrajectoryPreview {
           false,
           prismWalls,
           shooterId,
+          droneView,
         )
       : 0;
 
@@ -557,6 +560,7 @@ export class TrajectoryPreview {
     isActiveArc: boolean,
     prismWalls?: readonly PrismWallState[],
     shooterId?: string,
+    droneView = false,
   ): number {
     const points = sampleAimArc(
       world,
@@ -581,6 +585,10 @@ export class TrajectoryPreview {
     }
 
     const denom = Math.max(1, dotCount - 1);
+    const dotScaleBoost = droneView ? (isActiveArc ? 2.95 : 2.15) : 1.0;
+    if (isActiveArc) {
+      this.dotMaterial.opacity = droneView ? 0.96 : 0.9;
+    }
 
     for (let i = 0; i < dotCount; i++) {
       const pt = points[i];
@@ -589,7 +597,7 @@ export class TrajectoryPreview {
       }
       const progress = i / denom;
       // Smooth size taper from 1.08 near shooter down to 0.56 near predicted landing
-      const scale = 1.08 - progress * 0.52;
+      const scale = (1.08 - progress * 0.52) * dotScaleBoost;
       this.dummy.position.set(pt.x, pt.y, pt.z);
       this.dummy.rotation.set(0, 0, 0);
       this.dummy.scale.setScalar(scale);
@@ -603,6 +611,7 @@ export class TrajectoryPreview {
     const landing = points[dotCount - 1];
     if (landing && dotCount >= 2) {
       ringMesh.visible = true;
+      ringMesh.scale.setScalar(droneView ? (isActiveArc ? 2.15 : 1.75) : 1.0);
       if (world.isSolid(landing.x, landing.y, landing.z)) {
         const n = world.sampleNormal(landing.x, landing.y, landing.z);
         this.normalVec.set(n.x, n.y, n.z);
@@ -629,18 +638,25 @@ export class TrajectoryPreview {
         const isOverdrive = Boolean(gadgetDef?.isOverdrive);
 
         this.blastRingMaterial.color.setHex(isOverdrive ? 0xfb7185 : 0xfbbf24);
+        this.blastRingMaterial.opacity = droneView ? 0.96 : 0.78;
         this.blastRing.position.copy(ringMesh.position);
         this.blastRing.quaternion.copy(ringMesh.quaternion);
-        this.blastRing.scale.set(blastRadius, blastRadius, 1.0);
+        this.blastRing.scale.set(blastRadius, blastRadius, droneView ? 3.2 : 1.0);
         this.blastRing.visible = true;
 
         this.targetBeaconMaterial.color.setHex(
           isOverdrive ? 0xfde047 : 0x38f5ff,
         );
+        this.targetBeaconMaterial.opacity = droneView ? 0.9 : 0.58;
         this.targetBeacon.position.set(
           ringMesh.position.x,
           ringMesh.position.y,
           ringMesh.position.z,
+        );
+        this.targetBeacon.scale.set(
+          droneView ? 3.2 : 1.0,
+          droneView ? 8.8 : 1.0,
+          droneView ? 3.2 : 1.0,
         );
         this.targetBeacon.visible = true;
 

@@ -93,6 +93,9 @@ export const MIN_AIM_POWER = 0.15;
 export const MAX_AIM_POWER = 1.0;
 export const DEFAULT_AIM_POWER = 0.58;
 export const POWER_ADJUST_RATE = 0.68;
+export const DRONE_FINE_YAW_RATE = 1.15;
+export const DRONE_FINE_PITCH_RATE = 0.78;
+export const DRONE_FINE_POWER_RATE = 0.52;
 
 const MIN_PITCH = -0.85;
 const MAX_PITCH = 1.15;
@@ -407,7 +410,52 @@ export class InputController {
     }
 
     let distanceAdjustDir: -1 | 0 | 1 = 0;
-    if (
+    if (this.canFire && this.isDroneMode && safeDt > 0) {
+      // Tactical Drone Recon shot fine-tuning: A/D or Left/Right yaw, W/S pitch, Up/Down or +/- power
+      const fineYawDir =
+        (this.keysHeld.has("KeyA") || this.keysHeld.has("ArrowLeft") ? 1 : 0) -
+        (this.keysHeld.has("KeyD") || this.keysHeld.has("ArrowRight") ? 1 : 0);
+      if (fineYawDir !== 0) {
+        this.yaw += fineYawDir * DRONE_FINE_YAW_RATE * safeDt;
+      }
+
+      const finePitchDir =
+        (this.keysHeld.has("KeyW") ? 1 : 0) -
+        (this.keysHeld.has("KeyS") ? 1 : 0);
+      if (finePitchDir !== 0) {
+        this.pitch = clamp(
+          this.pitch + finePitchDir * DRONE_FINE_PITCH_RATE * safeDt,
+          MIN_PITCH,
+          MAX_PITCH,
+        );
+      }
+
+      if (!isInstantFireGadget(this.selectedGadget)) {
+        const incHeld =
+          this.keysHeld.has("ArrowUp") ||
+          this.keysHeld.has("Equal") ||
+          this.keysHeld.has("NumpadAdd");
+        const decHeld =
+          this.keysHeld.has("ArrowDown") ||
+          this.keysHeld.has("Minus") ||
+          this.keysHeld.has("NumpadSubtract");
+        if (incHeld && !decHeld) {
+          distanceAdjustDir = 1;
+          this.aimPower = clamp(
+            this.aimPower + DRONE_FINE_POWER_RATE * safeDt,
+            MIN_AIM_POWER,
+            MAX_AIM_POWER,
+          );
+        } else if (decHeld && !incHeld) {
+          distanceAdjustDir = -1;
+          this.aimPower = clamp(
+            this.aimPower - DRONE_FINE_POWER_RATE * safeDt,
+            MIN_AIM_POWER,
+            MAX_AIM_POWER,
+          );
+        }
+      }
+    } else if (
       this.canFire &&
       !this.isDroneMode &&
       !isInstantFireGadget(this.selectedGadget)

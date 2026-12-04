@@ -9,6 +9,9 @@ import {
 } from "@critter/shared";
 import {
   DEFAULT_AIM_POWER,
+  DRONE_FINE_PITCH_RATE,
+  DRONE_FINE_POWER_RATE,
+  DRONE_FINE_YAW_RATE,
   InputController,
   MAX_AIM_POWER,
   MIN_AIM_POWER,
@@ -624,5 +627,137 @@ describe("InputController manual distance dial and unified firing", () => {
     expect(targetBeacon?.visible).toBe(false);
 
     expect(() => preview.dispose()).not.toThrow();
+  });
+
+  it("allows fine-tuning aim yaw, pitch, and power while in Drone Recon on your turn and blocks aim tuning in Spectator Drone", () => {
+    const h = createHarness();
+    h.controller.setAim(0.25, 0.3);
+    h.controller.setAimPower(0.5);
+    h.controller.setCanAct(true, true, true);
+
+    // KeyA / ArrowLeft rotates yaw left (+); KeyD / ArrowRight rotates yaw right (-)
+    h.windowBus.dispatch("keydown", { code: "KeyA", repeat: false } as unknown as Event);
+    const leftSnap = h.controller.update(0.2);
+    expect(leftSnap.yaw).toBeCloseTo(0.25 + DRONE_FINE_YAW_RATE * 0.2, 5);
+    expect(leftSnap.forward).toBe(0);
+    expect(leftSnap.right).toBe(0);
+    h.windowBus.dispatch("keyup", { code: "KeyA" } as unknown as Event);
+
+    h.windowBus.dispatch("keydown", { code: "ArrowRight", repeat: false } as unknown as Event);
+    const rightSnap = h.controller.update(0.2);
+    expect(rightSnap.yaw).toBeCloseTo(0.25, 5);
+    h.windowBus.dispatch("keyup", { code: "ArrowRight" } as unknown as Event);
+
+    // KeyW raises pitch; KeyS lowers pitch
+    h.windowBus.dispatch("keydown", { code: "KeyW", repeat: false } as unknown as Event);
+    const pitchUp = h.controller.update(0.2);
+    expect(pitchUp.pitch).toBeCloseTo(0.3 + DRONE_FINE_PITCH_RATE * 0.2, 5);
+    h.windowBus.dispatch("keyup", { code: "KeyW" } as unknown as Event);
+
+    h.windowBus.dispatch("keydown", { code: "KeyS", repeat: false } as unknown as Event);
+    const pitchDown = h.controller.update(0.2);
+    expect(pitchDown.pitch).toBeCloseTo(0.3, 5);
+    h.windowBus.dispatch("keyup", { code: "KeyS" } as unknown as Event);
+
+    // ArrowUp / Equal dials power up; ArrowDown / Minus dials power down; holding both holds steady
+    h.windowBus.dispatch("keydown", { code: "ArrowUp", repeat: false } as unknown as Event);
+    const powUp = h.controller.update(0.2);
+    expect(powUp.distanceAdjustDir).toBe(1);
+    expect(powUp.charging).toBe(true);
+    expect(powUp.aimPower).toBeCloseTo(0.5 + DRONE_FINE_POWER_RATE * 0.2, 5);
+
+    h.windowBus.dispatch("keydown", { code: "ArrowDown", repeat: false } as unknown as Event);
+    const bothHeld = h.controller.update(0.2);
+    expect(bothHeld.distanceAdjustDir).toBe(0);
+    expect(bothHeld.aimPower).toBeCloseTo(powUp.aimPower, 5);
+    h.windowBus.dispatch("keyup", { code: "ArrowUp" } as unknown as Event);
+
+    const powDown = h.controller.update(0.2);
+    expect(powDown.distanceAdjustDir).toBe(-1);
+    expect(powDown.aimPower).toBeCloseTo(0.5, 5);
+    h.windowBus.dispatch("keyup", { code: "ArrowDown" } as unknown as Event);
+
+    // Equal (+) increases power, preserved after exiting Drone Recon via Tab to fire
+    h.windowBus.dispatch("keydown", { code: "Equal", repeat: false } as unknown as Event);
+    const tuned = h.controller.update(0.25);
+    h.windowBus.dispatch("keyup", { code: "Equal" } as unknown as Event);
+    expect(tuned.aimPower).toBeCloseTo(0.5 + DRONE_FINE_POWER_RATE * 0.25, 5);
+
+    h.controller.setCanAct(true, true, false);
+    h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
+    expect(h.firedPowers.length).toBe(1);
+    expect(h.firedPowers[0]).toBeCloseTo(tuned.aimPower, 5);
+
+    // Spectator Drone (canFire=false, isDroneMode=true) must NOT alter yaw/pitch/power
+    h.controller.setCanAct(false, false, true);
+    const specBefore = h.controller.update(0);
+    h.windowBus.dispatch("keydown", { code: "KeyA", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "KeyW", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "ArrowUp", repeat: false } as unknown as Event);
+    const specAfter = h.controller.update(0.2);
+    expect(specAfter.yaw).toBeCloseTo(specBefore.yaw, 5);
+    expect(specAfter.pitch).toBeCloseTo(specBefore.pitch, 5);
+    expect(specAfter.aimPower).toBeCloseTo(specBefore.aimPower, 5);
+    expect(specAfter.distanceAdjustDir).toBe(0);
+
+    h.controller.dispose();
+  });
+
+  it("scales TrajectoryPreview landing bullseye and target beacon for overhead legibility in Drone Recon view and resets in normal view", () => {
+    const world = new SdfWorld(42, "emerald_spire");
+    const spawn = world.findSpawnPoints(2)[0];
+    expect(spawn).toBeDefined();
+    if (!spawn) return;
+
+    const preview = new TrajectoryPreview();
+    const origin = { x: spawn.x, y: spawn.y + 0.6, z: spawn.z };
+    const toCenterX = world.centerX - spawn.x;
+    const toCenterZ = world.centerZ - spawn.z;
+    const len = Math.hypot(toCenterX, toCenterZ) || 1;
+    const direction = {
+      x: (toCenterX / len) * 0.78,
+      y: 0.62,
+      z: (toCenterZ / len) * 0.78,
+    };
+
+    preview.update(
+      world,
+      { gadgetId: "gale_mortar", origin, direction, power: 0.6, waterLevel: 1.5 },
+      { x: 0, y: 0, z: 0 },
+      false,
+      true,
+      null,
+      undefined,
+      undefined,
+      true,
+    );
+
+    const landingRing = preview.group.getObjectByName("trajectory_landing_ring");
+    const blastRing = preview.group.getObjectByName("trajectory_blast_ring");
+    const targetBeacon = preview.group.getObjectByName("trajectory_target_beacon");
+    expect(preview.group.visible).toBe(true);
+    expect(landingRing?.visible).toBe(true);
+    expect(blastRing?.visible).toBe(true);
+    expect(targetBeacon?.visible).toBe(true);
+    expect(landingRing?.scale.x ?? 0).toBeGreaterThan(1.2);
+    expect(targetBeacon?.scale.y ?? 0).toBeGreaterThan(2.0);
+    expect(preview.getLandingDistanceMeters()).not.toBeNull();
+
+    // Switching back to normal view restores standard 1.0 beacon & landing ring scale
+    preview.update(
+      world,
+      { gadgetId: "gale_mortar", origin, direction, power: 0.6, waterLevel: 1.5 },
+      { x: 0, y: 0, z: 0 },
+      false,
+      true,
+      null,
+      undefined,
+      undefined,
+      false,
+    );
+    expect(landingRing?.scale.x).toBeCloseTo(1.0, 5);
+    expect(targetBeacon?.scale.y).toBeCloseTo(1.0, 5);
+
+    preview.dispose();
   });
 });

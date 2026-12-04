@@ -2860,9 +2860,9 @@ class CritterSiegeApp {
     const showArc =
       canFire &&
       localCritter !== null &&
-      effectiveCamMode !== "drone_recon" &&
       effectiveCamMode !== "shot_cam" &&
       (gadgetDef.turnEnding || showGrapplePreview);
+    const isDroneReconView = effectiveCamMode === "drone_recon";
 
     if (showArc && localCritter) {
       const stats = computeCritterStats(localCritter.species, localCritter.equipped);
@@ -2909,6 +2909,7 @@ class CritterSiegeApp {
         ghostParams,
         state.prismWalls,
         localId ?? undefined,
+        isDroneReconView,
       );
     } else {
       this.trajectoryPreview.update(
