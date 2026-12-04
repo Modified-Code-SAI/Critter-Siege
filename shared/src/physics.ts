@@ -175,6 +175,9 @@ function isSolidAfterCarves(
   if (!world.isSolid(x, y, z)) {
     return false;
   }
+  if (carveOps.length === 0) {
+    return true;
+  }
   const pt: Vec3 = { x, y, z };
   for (const op of carveOps) {
     if (op.shape === "capsule" && op.end) {
@@ -607,7 +610,11 @@ export function sampleAimArc(
   return resampleAimPolyline(rawPoints, maxPoints, stepSpacing);
 }
 
-function settleCritterPosition(
+/**
+ * Settle a knocked or airborne critter along a deterministic gravity trajectory,
+ * resolving floor landing via binary search, fall drop height, and water/out-of-bounds drowning.
+ */
+export function settleCritterPosition(
   world: SdfWorld,
   carveOps: readonly CarveOp[],
   startPos: Vec3,

@@ -23,6 +23,12 @@ export type TerrainWorkerRequest =
       op: CarveOp;
     }
   | {
+      type: "APPLY_CARVES";
+      epoch: number;
+      requestId: number;
+      ops: CarveOp[];
+    }
+  | {
       type: "CRUMBLE_RING";
       epoch: number;
       requestId: number;
@@ -122,6 +128,29 @@ if (typeof workerSelf.postMessage === "function" && !("document" in globalThis))
     if (msg.type === "APPLY_CARVE") {
       const dirtyKeys = activeWorld.applyCarve(msg.op);
       const specs = dirtyKeys
+        .map(parseChunkKey)
+        .filter((item): item is NonNullable<typeof item> => item !== null);
+      const { results, transfer } = meshChunkList(activeWorld, specs);
+      workerSelf.postMessage(
+        {
+          type: "CHUNKS_MESHED",
+          epoch: msg.epoch,
+          requestId: msg.requestId,
+          chunks: results,
+        },
+        transfer,
+      );
+      return;
+    }
+
+    if (msg.type === "APPLY_CARVES") {
+      const dirtySet = new Set<string>();
+      for (const op of msg.ops) {
+        for (const key of activeWorld.applyCarve(op)) {
+          dirtySet.add(key);
+        }
+      }
+      const specs = Array.from(dirtySet)
         .map(parseChunkKey)
         .filter((item): item is NonNullable<typeof item> => item !== null);
       const { results, transfer } = meshChunkList(activeWorld, specs);

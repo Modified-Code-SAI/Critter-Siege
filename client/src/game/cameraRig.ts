@@ -106,6 +106,7 @@ export class CameraRig {
   private readonly desiredLookAt = new THREE.Vector3();
   private readonly lastShotPos = DEFAULT_ISLAND_CENTER.clone();
   private readonly shotTravelDir = new THREE.Vector3(0, 0, 1);
+  private readonly scratchPivot = new THREE.Vector3();
   private hasLastShotPos = false;
   private currentFov = DEFAULT_FOV;
 
@@ -322,7 +323,7 @@ export class CameraRig {
       const alpha = safeDt > 0 ? 1 - Math.exp(-dampRate * safeDt) : 1;
       if (obstructPulledIn) {
         // Pull inward immediately when cliffs obstruct so the camera never clips inside rock
-        const pivot = new THREE.Vector3(
+        const pivot = this.scratchPivot.set(
           targetX,
           targetY + OVER_SHOULDER_PIVOT_Y,
           targetZ,

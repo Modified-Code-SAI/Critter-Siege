@@ -399,6 +399,10 @@ class CritterSiegeApp {
     power: number;
   } | null = null;
   private readonly grappleGlides = new Map<string, GrappleAnimState>();
+  private readonly frameGlidePositions = new Map<string, Vec3>();
+  private readonly frameCompletedGlides: string[] = [];
+  private readonly frameLivePositions = new Map<string, Vec3>();
+  private readonly frameDroneBeacons: DroneBeaconInput[] = [];
   private lastChargeTickMs = 0;
   private lastCountdownKey = "";
   private quickStartMoved = false;
@@ -849,6 +853,20 @@ class CritterSiegeApp {
     this.onWindowKeyDownBound = (e: KeyboardEvent) => {
       if (isEditableElement(e.target) || e.repeat) {
         return;
+      }
+      if (
+        !this.inMatch &&
+        (e.code === "Enter" || e.code === "Space") &&
+        !this.onlineLobby &&
+        !this.hud.hasLobbyDrawerOpen()
+      ) {
+        const activeTag = document.activeElement?.tagName.toUpperCase() ?? "";
+        if (activeTag !== "BUTTON" && activeTag !== "A") {
+          e.preventDefault();
+          (document.activeElement as HTMLElement | null)?.blur?.();
+          this.launchSandboxMatch();
+          return;
+        }
       }
       if (e.code === "KeyM") {
         const muted = this.audio.toggleMute();
@@ -2019,9 +2037,11 @@ class CritterSiegeApp {
       return;
     }
     const dirty = new Set<string>();
+    const appliedOps: CarveOp[] = [];
     for (let i = this.appliedCarveCount; i < state.carveLog.length; i++) {
       const op = state.carveLog[i];
       if (!op) continue;
+      appliedOps.push(op);
       for (const key of this.activeWorld.applyCarve(op)) {
         dirty.add(key);
       }
@@ -2029,7 +2049,11 @@ class CritterSiegeApp {
     this.appliedCarveCount = state.carveLog.length;
     if (dirty.size > 0) {
       const dirtyList = Array.from(dirty);
-      this.terrainRenderer.rebuildChunks(this.activeWorld, dirtyList);
+      void this.terrainRenderer.rebuildCarvesOffThread(
+        this.activeWorld,
+        appliedOps,
+        dirtyList,
+      );
       this.environmentProps.pruneAfterCarve(this.activeWorld, state.waterLevel);
       if (dirtyList.some((key) => key.includes(",0,"))) {
         this.worldScene.updateShorelineFromWorld(this.activeWorld, state.waterLevel);
@@ -2581,9 +2605,11 @@ class CritterSiegeApp {
     this.vfx.setDronePing(pingTargetPos, seekerLocked);
 
     // Advance two-stage Vine Grapple animations (0.20s hook launch -> latch spark+clink -> 0.55s pull/retract)
-    const activeGlidePositions = new Map<string, Vec3>();
+    const activeGlidePositions = this.frameGlidePositions;
+    activeGlidePositions.clear();
     if (this.grappleGlides.size > 0) {
-      const completedGlides: string[] = [];
+      const completedGlides = this.frameCompletedGlides;
+      completedGlides.length = 0;
       for (const [id, glide] of this.grappleGlides.entries()) {
         const frame = stepGrappleAnim(glide, dtSec);
         if (frame.justLatched) {
@@ -2708,8 +2734,10 @@ class CritterSiegeApp {
     }
 
     // Update all critter rigs + airborne ground contact shadow discs
-    const livePositions = new Map<string, Vec3>();
-    const droneBeacons: DroneBeaconInput[] = [];
+    const livePositions = this.frameLivePositions;
+    livePositions.clear();
+    const droneBeacons = this.frameDroneBeacons;
+    droneBeacons.length = 0;
     for (const c of state.critters) {
       const rig = this.critterRigs.get(c.id);
       if (!rig) continue;
@@ -3036,6 +3064,7 @@ class CritterSiegeApp {
           dir,
         );
         const dirty = new Set<string>();
+        const sliceOps: CarveOp[] = [];
         let lastSliceEnd: Vec3 = cap.center;
         for (let s = cap.slicedCount; s < targetSlice; s++) {
           const f0 = s / 6;
@@ -3051,19 +3080,25 @@ class CritterSiegeApp {
             z: cap.center.z + (cap.end.z - cap.center.z) * f1,
           };
           lastSliceEnd = sliceEnd;
-          for (const key of this.activeWorld.applyCarve({
+          const sliceOp: CarveOp = {
             shape: "capsule",
             center: sliceStart,
             end: sliceEnd,
             radius: cap.radius,
-          })) {
+          };
+          sliceOps.push(sliceOp);
+          for (const key of this.activeWorld.applyCarve(sliceOp)) {
             dirty.add(key);
           }
         }
         cap.slicedCount = targetSlice;
         if (dirty.size > 0) {
           const dirtyList = Array.from(dirty);
-          this.terrainRenderer.rebuildChunks(this.activeWorld, dirtyList);
+          void this.terrainRenderer.rebuildCarvesOffThread(
+            this.activeWorld,
+            sliceOps,
+            dirtyList,
+          );
           this.environmentProps.pruneAfterCarve(
             this.activeWorld,
             state.waterLevel,
@@ -3986,6 +4021,11 @@ class CritterSiegeApp {
     const h = Math.max(1, window.innerHeight);
     this.worldScene.resize(w, h);
     this.cameraRig.resize(w / h);
+    if (!this.inMatch || !this.matchState) {
+      this.updateLobbyBackdrop(0);
+    }
+    this.worldScene.setShadowFocus(this.shadowFocusPos);
+    this.worldScene.render(this.cameraRig.camera);
   }
 
   public dispose(): void {

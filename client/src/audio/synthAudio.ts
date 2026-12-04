@@ -35,6 +35,7 @@ export class SynthAudio {
   private muted = false;
   private disposed = false;
   private musicAutoStarted = false;
+  private unlockedByGesture = false;
   private readonly music: MusicEngine;
   private readonly announcerPlayers = new Set<AnnouncerAudioPlayer>();
 
@@ -79,7 +80,11 @@ export class SynthAudio {
     if (this.disposed) {
       return;
     }
-    this.ensureContext();
+    this.unlockedByGesture = true;
+    const ctx = this.ensureContext();
+    if (!ctx) {
+      return;
+    }
     this.musicAutoStarted = true;
     this.music.start();
   }
@@ -146,12 +151,42 @@ export class SynthAudio {
    */
   public createAnnouncerAudioPlayer(): AnnouncerAudioPlayer {
     const decodedBuffers = new Map<string, AudioBuffer>();
+    const rawBuffers = new Map<string, ArrayBuffer>();
+    const inflightRawFetches = new Map<string, Promise<ArrayBuffer>>();
     const inflightLoads = new Map<string, Promise<AudioBuffer>>();
     let activeSource: AudioBufferSourceNode | null = null;
     let activeGain: GainNode | null = null;
     let playSeq = 0;
     let loadingPlaySeq: number | null = null;
     let playerDisposed = false;
+
+    const fetchRawBuffer = (url: string): Promise<ArrayBuffer> => {
+      const cachedRaw = rawBuffers.get(url);
+      if (cachedRaw) {
+        return Promise.resolve(cachedRaw);
+      }
+      const existingRaw = inflightRawFetches.get(url);
+      if (existingRaw) {
+        return existingRaw;
+      }
+      const rawPromise = (async (): Promise<ArrayBuffer> => {
+        try {
+          const res = await fetch(url);
+          if (!res.ok) {
+            throw new Error(`Announcer clip HTTP ${res.status}`);
+          }
+          const arrayBuffer = await res.arrayBuffer();
+          if (!this.disposed && !playerDisposed) {
+            rawBuffers.set(url, arrayBuffer);
+          }
+          return arrayBuffer;
+        } finally {
+          inflightRawFetches.delete(url);
+        }
+      })();
+      inflightRawFetches.set(url, rawPromise);
+      return rawPromise;
+    };
 
     const loadBuffer = (ctx: AudioContext, url: string): Promise<AudioBuffer> => {
       const cached = decodedBuffers.get(url);
@@ -163,19 +198,33 @@ export class SynthAudio {
         return existing;
       }
       const loadPromise = (async (): Promise<AudioBuffer> => {
-        const res = await fetch(url);
-        if (!res.ok) {
-          throw new Error(`Announcer clip HTTP ${res.status}`);
+        try {
+          let arrayBuffer: ArrayBuffer;
+          const cachedRaw = rawBuffers.get(url);
+          const pendingRaw = inflightRawFetches.get(url);
+          if (cachedRaw) {
+            rawBuffers.delete(url);
+            arrayBuffer = cachedRaw;
+          } else if (pendingRaw) {
+            const raw = await pendingRaw;
+            rawBuffers.delete(url);
+            arrayBuffer = raw;
+          } else {
+            const res = await fetch(url);
+            if (!res.ok) {
+              throw new Error(`Announcer clip HTTP ${res.status}`);
+            }
+            arrayBuffer = await res.arrayBuffer();
+          }
+          const decoded = await ctx.decodeAudioData(arrayBuffer);
+          if (!this.disposed && !playerDisposed) {
+            decodedBuffers.set(url, decoded);
+          }
+          return decoded;
+        } finally {
+          inflightLoads.delete(url);
         }
-        const arrayBuffer = await res.arrayBuffer();
-        const decoded = await ctx.decodeAudioData(arrayBuffer);
-        if (!this.disposed && !playerDisposed) {
-          decodedBuffers.set(url, decoded);
-        }
-        return decoded;
-      })().finally(() => {
-        inflightLoads.delete(url);
-      });
+      })();
       inflightLoads.set(url, loadPromise);
       return loadPromise;
     };
@@ -306,6 +355,14 @@ export class SynthAudio {
         if (this.disposed || playerDisposed || typeof fetch !== "function") {
           return;
         }
+        if (!this.canCreateAudioContext()) {
+          for (const url of urls) {
+            if (!decodedBuffers.has(url)) {
+              void fetchRawBuffer(url).catch(() => undefined);
+            }
+          }
+          return;
+        }
         const ctx = this.ensureContext();
         if (!ctx || typeof ctx.decodeAudioData !== "function") {
           return;
@@ -318,6 +375,8 @@ export class SynthAudio {
         playerDisposed = true;
         stop();
         decodedBuffers.clear();
+        rawBuffers.clear();
+        inflightRawFetches.clear();
         inflightLoads.clear();
         this.announcerPlayers.delete(player);
       },
@@ -1091,11 +1150,30 @@ export class SynthAudio {
     }
   }
 
+  private canCreateAudioContext(): boolean {
+    if (this.ctx !== null || this.unlockedByGesture) {
+      return true;
+    }
+    if (typeof navigator !== "undefined" && "userActivation" in navigator) {
+      const activation = navigator.userActivation as
+        | { hasBeenActive?: boolean }
+        | null
+        | undefined;
+      if (activation && typeof activation.hasBeenActive === "boolean") {
+        return activation.hasBeenActive;
+      }
+    }
+    return true;
+  }
+
   private ensureContext(): AudioContext | null {
     if (this.disposed) {
       return null;
     }
     if (!this.ctx) {
+      if (!this.canCreateAudioContext()) {
+        return null;
+      }
       const Ctor = getAudioContextCtor();
       if (!Ctor) {
         return null;

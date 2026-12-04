@@ -11,18 +11,22 @@ import type {
   TerrainWorkerResponse,
 } from "./terrainMeshWorker.js";
 
+interface PendingWorkerEntry {
+  epoch: number;
+  resolve: (chunks: SerializedChunkMesh[]) => void;
+  fallback: () => SerializedChunkMesh[];
+}
+
 /**
  * Offloads dirty-chunk Surface Nets polygonization to `terrainMeshWorker.ts` using zero-copy
- * Transferable Float32Array/Uint32Array buffers, with automatic synchronous fallback in headless tests.
+ * Transferable Float32Array/Uint32Array buffers, with automatic synchronous fallback in headless tests
+ * or if a runtime Worker error occurs.
  */
 export class TerrainMeshWorkerClient {
   private worker: Worker | null = null;
   private epoch = 0;
   private nextRequestId = 1;
-  private readonly pending = new Map<
-    number,
-    (chunks: SerializedChunkMesh[]) => void
-  >();
+  private readonly pending = new Map<number, PendingWorkerEntry>();
 
   public constructor() {
     if (typeof Worker !== "undefined") {
@@ -35,15 +39,15 @@ export class TerrainMeshWorkerClient {
           ev: MessageEvent<TerrainWorkerResponse>,
         ): void => {
           const data = ev.data;
-          const resolver = this.pending.get(data.requestId);
-          if (!resolver) {
+          const entry = this.pending.get(data.requestId);
+          if (!entry) {
             return;
           }
           this.pending.delete(data.requestId);
           if (data.epoch === this.epoch) {
-            resolver(data.chunks);
+            entry.resolve(data.chunks);
           } else {
-            resolver([]);
+            entry.resolve([]);
           }
         };
         this.worker.onerror = (): void => {
@@ -53,6 +57,11 @@ export class TerrainMeshWorkerClient {
         this.worker = null;
       }
     }
+  }
+
+  /** Return true when a live dedicated Web Worker is available for off-thread Surface Nets meshing. */
+  public hasActiveWorker(): boolean {
+    return this.worker !== null;
   }
 
   public initWorld(
@@ -90,12 +99,74 @@ export class TerrainMeshWorkerClient {
     const requestId = this.nextRequestId++;
     const epoch = this.epoch;
     return new Promise<SerializedChunkMesh[]>((resolve) => {
-      this.pending.set(requestId, resolve);
+      this.pending.set(requestId, {
+        epoch,
+        resolve,
+        fallback: () => {
+          const keys = dirtyKeysHint ?? syncFallbackWorld.applyCarve(op);
+          return this.meshSyncFromKeys(syncFallbackWorld, keys);
+        },
+      });
       const msg: TerrainWorkerRequest = {
         type: "APPLY_CARVE",
         epoch,
         requestId,
         op,
+      };
+      activeWorker.postMessage(msg);
+    });
+  }
+
+  public applyCarvesAsync(
+    ops: readonly CarveOp[],
+    syncFallbackWorld: SdfWorld,
+    dirtyKeysHint?: readonly string[],
+  ): Promise<SerializedChunkMesh[]> {
+    if (ops.length === 0) {
+      return Promise.resolve([]);
+    }
+    const activeWorker = this.worker;
+    if (!activeWorker) {
+      if (dirtyKeysHint) {
+        return Promise.resolve(
+          this.meshSyncFromKeys(syncFallbackWorld, dirtyKeysHint),
+        );
+      }
+      const dirty = new Set<string>();
+      for (const op of ops) {
+        for (const key of syncFallbackWorld.applyCarve(op)) {
+          dirty.add(key);
+        }
+      }
+      return Promise.resolve(
+        this.meshSyncFromKeys(syncFallbackWorld, Array.from(dirty)),
+      );
+    }
+
+    const requestId = this.nextRequestId++;
+    const epoch = this.epoch;
+    return new Promise<SerializedChunkMesh[]>((resolve) => {
+      this.pending.set(requestId, {
+        epoch,
+        resolve,
+        fallback: () => {
+          if (dirtyKeysHint) {
+            return this.meshSyncFromKeys(syncFallbackWorld, dirtyKeysHint);
+          }
+          const dirty = new Set<string>();
+          for (const op of ops) {
+            for (const key of syncFallbackWorld.applyCarve(op)) {
+              dirty.add(key);
+            }
+          }
+          return this.meshSyncFromKeys(syncFallbackWorld, Array.from(dirty));
+        },
+      });
+      const msg: TerrainWorkerRequest = {
+        type: "APPLY_CARVES",
+        epoch,
+        requestId,
+        ops: ops.slice(),
       };
       activeWorker.postMessage(msg);
     });
@@ -115,12 +186,20 @@ export class TerrainMeshWorkerClient {
       this.worker.terminate();
       this.worker = null;
     }
-    this.flushPendingEmpty();
+    const entries = Array.from(this.pending.values());
+    this.pending.clear();
+    for (const entry of entries) {
+      if (entry.epoch === this.epoch) {
+        entry.resolve(entry.fallback());
+      } else {
+        entry.resolve([]);
+      }
+    }
   }
 
   private flushPendingEmpty(): void {
-    for (const [, resolve] of this.pending) {
-      resolve([]);
+    for (const [, entry] of this.pending) {
+      entry.resolve([]);
     }
     this.pending.clear();
   }
@@ -129,8 +208,9 @@ export class TerrainMeshWorkerClient {
     world: SdfWorld,
     keys: readonly string[],
   ): SerializedChunkMesh[] {
+    const uniqueKeys = new Set<string>(keys);
     const out: SerializedChunkMesh[] = [];
-    for (const key of keys) {
+    for (const key of uniqueKeys) {
       const parts = key.split(",");
       if (parts.length !== 3) {
         continue;

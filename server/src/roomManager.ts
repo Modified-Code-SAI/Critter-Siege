@@ -1,10 +1,13 @@
 import { randomInt, randomUUID } from "node:crypto";
 import {
   MatchEngine,
+  buildSafeBotFallbackFire,
+  chooseBotMutationPick,
   chooseBotShopPurchase,
   chooseBotStartingLoadout,
   parseClientMessage,
   planBotTurn,
+  type BotPlan,
   type ClientMessage,
   type EngineEvent,
   type GadgetId,
@@ -20,6 +23,7 @@ import {
   type TeamId,
   type ThemeId,
 } from "@critter/shared";
+import { BotWorkerPool } from "./botWorkerPool.js";
 
 /** Configurable timing options for RoomManager (overridable for fast deterministic tests). */
 export interface RoomManagerOptions {
@@ -125,6 +129,7 @@ export class RoomManager {
   private readonly floodDurationSec?: number;
   private readonly rooms = new Map<string, RoomRecord>();
   private readonly socketBindings = new Map<ClientSocketLike, SocketBinding>();
+  private readonly botPool = new BotWorkerPool();
   private cleanupTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
 
@@ -312,20 +317,22 @@ export class RoomManager {
     room.lastActivityMs = Date.now();
 
     if (room.started && room.engine) {
-      this.broadcastSnapshot(room);
-      this.syncAutomation(room);
+      const snapshot = this.buildMatchSnapshot(room);
+      this.broadcastSnapshot(room, undefined, snapshot);
+      this.syncAutomation(room, snapshot);
     } else {
       this.broadcastLobby(room);
     }
   }
 
-  /** Clear all active room intervals and timers cleanly so Node/Vitest can exit immediately. */
+  /** Clear all active room intervals, timers, and bot workers cleanly so Node/Vitest can exit immediately. */
   public dispose(): void {
     this.disposed = true;
     if (this.cleanupTimer) {
       clearInterval(this.cleanupTimer);
       this.cleanupTimer = null;
     }
+    this.botPool.dispose();
     for (const room of this.rooms.values()) {
       this.clearRoomTimers(room);
     }
@@ -540,13 +547,13 @@ export class RoomManager {
     });
 
     if (room.started && room.engine) {
-      this.syncAutomation(room);
       const snapshot = this.buildMatchSnapshot(room);
+      this.syncAutomation(room, snapshot);
       this.sendMessage(socket, {
         type: "STATE_SNAPSHOT",
         state: snapshot,
       });
-      this.broadcastSnapshot(room, socket);
+      this.broadcastSnapshot(room, socket, snapshot);
     } else {
       this.broadcastLobby(room);
     }
@@ -672,9 +679,10 @@ export class RoomManager {
     room.lastTickMs = nowMs;
     room.lastActivityMs = nowMs;
 
-    this.broadcastSnapshot(room);
+    const initialSnapshot = this.buildMatchSnapshot(room);
+    this.broadcastSnapshot(room, undefined, initialSnapshot);
     this.startRoomTickLoop(room);
-    this.syncAutomation(room);
+    this.syncAutomation(room, initialSnapshot);
   }
 
   private handleMoveState(
@@ -684,11 +692,11 @@ export class RoomManager {
     const context = this.requireActiveEngineSeat(socket);
     if (!context) return;
     const { room, seat, engine } = context;
-    const snap = engine.getSnapshot();
+    const phase = engine.getPhase();
 
     if (
-      snap.activePlayerId !== seat.id ||
-      (snap.phase !== "ACTIVE" && snap.phase !== "RETREAT")
+      engine.getActivePlayerId() !== seat.id ||
+      (phase !== "ACTIVE" && phase !== "RETREAT")
     ) {
       this.sendError(
         socket,
@@ -714,13 +722,13 @@ export class RoomManager {
     const context = this.requireActiveEngineSeat(socket);
     if (!context) return;
     const { room, seat, engine } = context;
-    const snap = engine.getSnapshot();
+    const phase = engine.getPhase();
 
     const isSkyBomberDrop = msg.gadgetId === "sky_bomber_drop";
     const allowedPhase = isSkyBomberDrop
-      ? snap.phase === "ACTIVE" || snap.phase === "RETREAT"
-      : snap.phase === "ACTIVE";
-    if (snap.activePlayerId !== seat.id || !allowedPhase) {
+      ? phase === "ACTIVE" || phase === "RETREAT"
+      : phase === "ACTIVE";
+    if (engine.getActivePlayerId() !== seat.id || !allowedPhase) {
       this.sendError(
         socket,
         "NOT_YOUR_TURN",
@@ -760,9 +768,8 @@ export class RoomManager {
     const context = this.requireActiveEngineSeat(socket);
     if (!context) return;
     const { room, seat, engine } = context;
-    const snap = engine.getSnapshot();
 
-    if (snap.activePlayerId !== seat.id || snap.phase !== "ACTIVE") {
+    if (engine.getActivePlayerId() !== seat.id || engine.getPhase() !== "ACTIVE") {
       this.sendError(
         socket,
         "NOT_YOUR_TURN",
@@ -775,7 +782,7 @@ export class RoomManager {
       return;
     }
 
-    const activeCritter = snap.critters.find((c) => c.id === seat.id);
+    const activeCritter = engine.getCritter(seat.id);
     let moveEvents: EngineEvent[] = [];
     if (
       activeCritter &&
@@ -860,9 +867,7 @@ export class RoomManager {
     const context = this.requireActiveEngineSeat(socket);
     if (!context) return;
     const { room, seat, engine } = context;
-    const snap = engine.getSnapshot();
-
-    if (snap.activePlayerId !== seat.id || snap.phase !== "RETREAT") {
+    if (engine.getActivePlayerId() !== seat.id || engine.getPhase() !== "RETREAT") {
       this.sendError(
         socket,
         "NOT_RETREAT_PHASE",
@@ -912,9 +917,9 @@ export class RoomManager {
     const context = this.requireActiveEngineSeat(socket);
     if (!context) return;
     const { room, seat, engine } = context;
-    const snap = engine.getSnapshot();
+    const phase = engine.getPhase();
 
-    if (snap.phase !== "DRAFT_IF_READY" && snap.phase !== "ROUND_DRAFT") {
+    if (phase !== "DRAFT_IF_READY" && phase !== "ROUND_DRAFT") {
       this.sendError(
         socket,
         "NOT_DRAFT_PHASE",
@@ -994,15 +999,19 @@ export class RoomManager {
         room.lastSnapshotMs = now;
         this.publishEngineUpdate(room, events);
       } else {
-        const snap = room.engine.getSnapshot();
-        if (snap.phase !== "MATCH_OVER" && snap.phase !== "LOBBY") {
-          const isFloodOrWarning =
-            snap.phase === "FINAL_FLOOD" ||
-            (snap.round >= snap.maxRounds && snap.roundTimeRemainingSec <= 60);
-          const intervalMs = isFloodOrWarning ? 100 : 500;
+        const phase = room.engine.getPhase();
+        if (phase !== "MATCH_OVER" && phase !== "LOBBY") {
+          const intervalMs = phase === "FINAL_FLOOD" ? 100 : 250;
           if (now - room.lastSnapshotMs >= intervalMs) {
-            room.lastSnapshotMs = now;
-            this.broadcastSnapshot(room);
+            const snap = this.buildMatchSnapshot(room);
+            const isFloodOrWarning =
+              snap.phase === "FINAL_FLOOD" ||
+              (snap.round >= snap.maxRounds && snap.roundTimeRemainingSec <= 60);
+            const targetIntervalMs = isFloodOrWarning ? 100 : 500;
+            if (now - room.lastSnapshotMs >= targetIntervalMs) {
+              room.lastSnapshotMs = now;
+              this.broadcastSnapshot(room, undefined, snap);
+            }
           }
         }
       }
@@ -1017,9 +1026,9 @@ export class RoomManager {
     const nowMs = Date.now();
     room.lastSnapshotMs = nowMs;
     room.lastActivityMs = nowMs;
-    this.broadcastSnapshot(room);
+    const snap = this.buildMatchSnapshot(room);
+    this.broadcastSnapshot(room, undefined, snap);
 
-    const snap = room.engine.getSnapshot();
     if (snap.phase === "MATCH_OVER") {
       if (room.finishedAtMs === null) {
         room.finishedAtMs = nowMs;
@@ -1027,15 +1036,15 @@ export class RoomManager {
       this.clearRoomTimers(room);
       return;
     }
-    this.syncAutomation(room);
+    this.syncAutomation(room, snap);
   }
 
-  private syncAutomation(room: RoomRecord): void {
+  private syncAutomation(room: RoomRecord, existingSnap?: MatchState): void {
     if (this.disposed || !room.engine) {
       return;
     }
 
-    const snap = room.engine.getSnapshot();
+    const snap = existingSnap ?? room.engine.getSnapshot();
 
     // Pause all bot/grace turn timers cleanly during Round 5 FINAL_FLOOD engulfment
     if (snap.phase === "FINAL_FLOOD") {
@@ -1141,14 +1150,78 @@ export class RoomManager {
       }
     }
 
+    if (
+      room.engine.getPhase() !== "ACTIVE" ||
+      room.engine.getActivePlayerId() !== playerId
+    ) {
+      return;
+    }
+
     const snap = room.engine.getSnapshot();
-    if (snap.phase !== "ACTIVE" || snap.activePlayerId !== playerId) {
+    const expectedTurnNumber = snap.turnNumber;
+    const expectedRound = snap.round;
+
+    if (this.botPool.isWorkerEnabled()) {
+      void this.botPool
+        .planTurnAsync(snap, playerId, room.engine.world)
+        .then((plan) => {
+          this.applyPlannedBotTurn(
+            room,
+            playerId,
+            requireDisconnected,
+            expectedRound,
+            expectedTurnNumber,
+            plan,
+          );
+        });
       return;
     }
 
     const plan = planBotTurn(snap, room.engine.world, playerId);
+    this.applyPlannedBotTurn(
+      room,
+      playerId,
+      requireDisconnected,
+      expectedRound,
+      expectedTurnNumber,
+      plan,
+    );
+  }
+
+  private applyPlannedBotTurn(
+    room: RoomRecord,
+    playerId: string,
+    requireDisconnected: boolean,
+    expectedRound: number,
+    expectedTurnNumber: number,
+    plan: BotPlan,
+  ): void {
+    if (this.disposed || !room.engine || ! this.rooms.has(room.roomCode)) {
+      return;
+    }
+    if (requireDisconnected) {
+      const seat = room.humans.find((h) => h.id === playerId);
+      if (!seat || seat.connected) {
+        return;
+      }
+    }
+    if (
+      room.engine.getPhase() !== "ACTIVE" ||
+      room.engine.getActivePlayerId() !== playerId
+    ) {
+      return;
+    }
+
+    const currentSnap = room.engine.getSnapshot();
+    if (
+      currentSnap.round !== expectedRound ||
+      currentSnap.turnNumber !== expectedTurnNumber
+    ) {
+      return;
+    }
+
     const events: EngineEvent[] = [];
-    const critter = snap.critters.find((c) => c.id === playerId);
+    const critter = currentSnap.critters.find((c) => c.id === playerId);
 
     if (critter) {
       const dist = Math.hypot(
@@ -1164,16 +1237,20 @@ export class RoomManager {
 
     if (plan.preUtilities && plan.preUtilities.length > 0) {
       for (const util of plan.preUtilities) {
-        const utilSnap = room.engine.getSnapshot();
-        if (utilSnap.phase !== "ACTIVE" || utilSnap.activePlayerId !== playerId) {
+        if (
+          room.engine.getPhase() !== "ACTIVE" ||
+          room.engine.getActivePlayerId() !== playerId
+        ) {
           break;
         }
         events.push(...room.engine.applyUtility(playerId, util));
       }
     }
 
-    const postMove = room.engine.getSnapshot();
-    if (postMove.phase === "ACTIVE" && postMove.activePlayerId === playerId) {
+    if (
+      room.engine.getPhase() === "ACTIVE" &&
+      room.engine.getActivePlayerId() === playerId
+    ) {
       let fireEvents = room.engine.applyFire(playerId, {
         gadgetId: plan.gadgetId,
         direction: plan.direction,
@@ -1181,11 +1258,8 @@ export class RoomManager {
         ...(plan.droneTarget ? { droneTarget: plan.droneTarget } : {}),
       });
       if (fireEvents.length === 0) {
-        fireEvents = room.engine.applyFire(playerId, {
-          gadgetId: "gale_mortar",
-          direction: { x: 0.5, y: -0.7, z: 0.5 },
-          power: 0.4,
-        });
+        const safeFallback = buildSafeBotFallbackFire(plan.direction);
+        fireEvents = room.engine.applyFire(playerId, safeFallback);
       }
       events.push(...fireEvents);
     }
@@ -1208,39 +1282,50 @@ export class RoomManager {
       }
     }
 
-    const snap = room.engine.getSnapshot();
-    if (snap.phase !== "DRAFT_IF_READY" && snap.phase !== "ROUND_DRAFT") {
+    const phase = room.engine.getPhase();
+    if (phase !== "DRAFT_IF_READY" && phase !== "ROUND_DRAFT") {
       return;
     }
 
+    const snap = room.engine.getSnapshot();
     const events: EngineEvent[] = [];
+    const targetCritter = snap.critters.find((c) => c.id === playerId);
+
     // Bots shop in the Armory during ROUND_DRAFT before finalizing their mutation pick
-    if (snap.phase === "ROUND_DRAFT" && !requireDisconnected) {
-      const botCritter = snap.critters.find((c) => c.id === playerId && c.isBot);
-      if (botCritter) {
-        const purchase = chooseBotShopPurchase(botCritter);
-        if (purchase) {
-          events.push(
-            ...room.engine.applyBuyAbility(
-              playerId,
-              purchase.gadgetId,
-              purchase.replaceGadgetId,
-            ),
-          );
-        }
+    if (snap.phase === "ROUND_DRAFT" && !requireDisconnected && targetCritter?.isBot) {
+      const purchase = chooseBotShopPurchase(targetCritter);
+      if (purchase) {
+        events.push(
+          ...room.engine.applyBuyAbility(
+            playerId,
+            purchase.gadgetId,
+            purchase.replaceGadgetId,
+          ),
+        );
       }
     }
 
     const draft = snap.pendingDrafts.find((d) => d.playerId === playerId);
-    const firstOption = draft?.options[0];
-    if (!firstOption) {
+    const smartPick =
+      targetCritter && draft
+        ? chooseBotMutationPick(targetCritter, draft.options)
+        : draft?.options[0]
+          ? { mutationId: draft.options[0] }
+          : null;
+    if (!smartPick) {
       if (events.length > 0) {
         this.publishEngineUpdate(room, events);
       }
       return;
     }
 
-    events.push(...room.engine.applyMutationPick(playerId, firstOption));
+    events.push(
+      ...room.engine.applyMutationPick(
+        playerId,
+        smartPick.mutationId,
+        smartPick.replaceSlot,
+      ),
+    );
     this.publishEngineUpdate(room, events);
   }
 
@@ -1393,11 +1478,12 @@ export class RoomManager {
   private broadcastSnapshot(
     room: RoomRecord,
     excludeSocket?: ClientSocketLike,
+    existingSnapshot?: MatchState,
   ): void {
     if (!room.engine) return;
     const msg: ServerMessage = {
       type: "STATE_SNAPSHOT",
-      state: this.buildMatchSnapshot(room),
+      state: existingSnapshot ?? this.buildMatchSnapshot(room),
     };
     this.broadcastMessage(room, msg, excludeSocket);
   }

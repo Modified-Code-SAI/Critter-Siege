@@ -3,15 +3,23 @@ import {
   DEFAULT_STARTING_COINS,
   GADGET_CATALOG,
   MAX_LOADOUT_SLOTS,
+  MUTATION_CATALOG,
+  computeApexSynergy,
   validateAndBuildStartingLoadout,
 } from "./catalog.js";
-import { GRAVITY, safeNormalizeVec3 } from "./physics.js";
+import {
+  GALE_SCATTER_REACH,
+  GRAVITY,
+  safeNormalizeVec3,
+} from "./physics.js";
 import type { SdfWorld } from "./sdf.js";
 import type {
   CritterState,
   GadgetId,
+  HardpointSlot,
   HazardState,
   MatchState,
+  MutationId,
   SpeciesId,
   Vec3,
 } from "./types.js";
@@ -64,6 +72,126 @@ export function chooseBotStartingLoadout(
     "vine_grapple",
   ];
   return validateAndBuildStartingLoadout(preferred, budget).loadout;
+}
+
+const BOT_SPECIES_MUTATION_AFFINITY: Readonly<
+  Record<SpeciesId, readonly MutationId[]>
+> = {
+  mole: ["burrow_claws", "spring_paws", "aegis_crest", "twin_pod"],
+  norway_rat: ["spring_paws", "glider_wings", "twin_pod", "optic_visor"],
+  badger: ["bramble_shell", "anchor_talons", "aegis_crest", "burrow_claws"],
+  glider_squirrel: ["glider_wings", "twin_pod", "spring_paws", "optic_visor"],
+  hedgehog: ["bramble_shell", "anchor_talons", "aegis_crest", "twin_pod"],
+  armadillo: ["aegis_crest", "anchor_talons", "bramble_shell", "burrow_claws"],
+};
+
+/**
+ * Build a guaranteed-valid upward Gale Mortar fallback shot for an AI bot
+ * whenever a planned gadget cannot fire, preventing self-damage into the bot's own feet.
+ */
+export function buildSafeBotFallbackFire(planDirection?: Vec3): {
+  gadgetId: "gale_mortar";
+  direction: Vec3;
+  power: number;
+} {
+  const horiz =
+    planDirection &&
+    Number.isFinite(planDirection.x) &&
+    Number.isFinite(planDirection.z) &&
+    Math.hypot(planDirection.x, planDirection.z) > 1e-4
+      ? safeNormalizeVec3({ x: planDirection.x, y: 0, z: planDirection.z })
+      : null;
+  const hx = horiz ? horiz.x : 0.7071;
+  const hz = horiz ? horiz.z : 0.7071;
+  const direction = safeNormalizeVec3({
+    x: hx * 0.76,
+    y: 0.65,
+    z: hz * 0.76,
+  }) ?? { x: 0.5374, y: 0.65, z: 0.5374 };
+  return {
+    gadgetId: "gale_mortar",
+    direction,
+    power: 0.52,
+  };
+}
+
+/**
+ * Score and pick the strongest Evo Pod mutation card for an AI bot (or timed-out draft),
+ * prioritizing 2-piece Apex Evolutions, empty hardpoints, and species affinity while
+ * avoiding breaking an already-active named Apex synergy.
+ */
+export function chooseBotMutationPick(
+  critter: Pick<CritterState, "species" | "equipped" | "apex">,
+  options: readonly MutationId[],
+): { mutationId: MutationId; replaceSlot?: HardpointSlot } | null {
+  if (options.length === 0) {
+    return null;
+  }
+
+  const currentApex = critter.apex ?? computeApexSynergy(critter.equipped);
+  const hasNamedApex = currentApex !== null && currentApex !== "apex_hybrid";
+  const affinities = BOT_SPECIES_MUTATION_AFFINITY[critter.species] ?? [];
+
+  let bestMutation: MutationId | null = null;
+  let bestScore = -Infinity;
+
+  for (let i = 0; i < options.length; i++) {
+    const candidate = options[i];
+    if (!candidate) continue;
+    const mutDef = MUTATION_CATALOG[candidate];
+    if (!mutDef) continue;
+
+    const slot = mutDef.slot;
+    const existingInSlot = critter.equipped[slot];
+    const nextEquipped: Partial<Record<HardpointSlot, MutationId>> = {
+      ...critter.equipped,
+      [slot]: candidate,
+    };
+    const nextApex = computeApexSynergy(nextEquipped);
+    const nextNamedApex = nextApex !== null && nextApex !== "apex_hybrid";
+
+    let score = 0;
+    // Filling an open hardpoint strictly adds stats without losing an existing mutation
+    if (!existingInSlot) {
+      score += 40;
+    } else {
+      score -= 10;
+    }
+
+    // Completing a named 2-piece Apex synergy is highest value
+    if (!hasNamedApex && nextNamedApex) {
+      score += 65;
+    } else if (nextApex === "apex_hybrid" && currentApex === null) {
+      score += 25;
+    }
+
+    // Never overwrite a slot if doing so breaks an active named Apex synergy unless another named Apex replaces it
+    if (hasNamedApex && !nextNamedApex) {
+      score -= 80;
+    }
+
+    const affinityIdx = affinities.indexOf(candidate);
+    if (affinityIdx !== -1) {
+      score += (affinities.length - affinityIdx) * 8;
+    }
+
+    // Slight deterministic tie-break favoring earlier card index
+    score -= i * 0.01;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestMutation = candidate;
+    }
+  }
+
+  const picked = bestMutation ?? options[0];
+  if (!picked) {
+    return null;
+  }
+  const slot = MUTATION_CATALOG[picked].slot;
+  return critter.equipped[slot]
+    ? { mutationId: picked, replaceSlot: slot }
+    : { mutationId: picked };
 }
 
 /**
@@ -714,7 +842,7 @@ export function planBotTurn(
   const withPreUtilities =
     preUtilities.length > 0 ? { preUtilities } : {};
 
-  // Close-range knockback slam (only when bot owns Quake Club)
+  // Point-blank Gale Scatter wind shotgun cone blast (<= 2.6m)
   if (dist <= 2.6 && hasCharge("quake_club")) {
     const meleeDir =
       safeNormalizeVec3({
@@ -773,6 +901,28 @@ export function planBotTurn(
       gadgetId: overdriveId,
       direction: solved.direction,
       power: solved.power,
+    };
+  }
+
+  // 0b. Unobstructed short-to-mid range Gale Scatter cone blast (up to 5.4m reach when no Overdrive super-weapon is active)
+  if (
+    !obstructed &&
+    dist <= GALE_SCATTER_REACH * 0.9 &&
+    bot.loadout.includes("quake_club") &&
+    hasCharge("quake_club")
+  ) {
+    const scatterDir =
+      safeNormalizeVec3({
+        x: targetAimPos.x - origin.x,
+        y: Math.max(0.15, targetAimPos.y - origin.y + 0.2),
+        z: targetAimPos.z - origin.z,
+      }) ?? FALLBACK_DIR;
+    return {
+      moveTarget,
+      ...withPreUtilities,
+      gadgetId: "quake_club",
+      direction: scatterDir,
+      power: 0.85,
     };
   }
 

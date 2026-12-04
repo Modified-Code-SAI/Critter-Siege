@@ -67,6 +67,8 @@ export interface InputGlobalTarget {
 /** Structural subset of Document required by InputController for Pointer Lock events. */
 export interface InputDocumentTarget {
   readonly pointerLockElement: unknown;
+  readonly hidden?: boolean;
+  readonly visibilityState?: string;
   exitPointerLock?: () => void;
   addEventListener(
     type: string,
@@ -202,6 +204,7 @@ export class InputController {
   private readonly onWindowMouseUpBound: EventListener;
   private readonly onWindowBlurBound: EventListener;
   private readonly onPointerLockChangeBound: EventListener;
+  private readonly onVisibilityChangeBound: EventListener;
 
   public constructor(
     canvas: InputCanvasTarget,
@@ -237,6 +240,14 @@ export class InputController {
     this.onWindowMouseUpBound = (event) => this.handleWindowMouseUp(event);
     this.onWindowBlurBound = () => this.handleWindowBlur();
     this.onPointerLockChangeBound = () => this.handlePointerLockChange();
+    this.onVisibilityChangeBound = () => {
+      if (
+        this.docTarget?.hidden === true ||
+        this.docTarget?.visibilityState === "hidden"
+      ) {
+        this.handleWindowBlur();
+      }
+    };
 
     this.canvas.addEventListener("mousedown", this.onCanvasMouseDownBound);
     this.canvas.addEventListener("wheel", this.onCanvasWheelBound, {
@@ -258,6 +269,10 @@ export class InputController {
       this.docTarget.addEventListener(
         "pointerlockchange",
         this.onPointerLockChangeBound,
+      );
+      this.docTarget.addEventListener(
+        "visibilitychange",
+        this.onVisibilityChangeBound,
       );
     }
   }
@@ -498,6 +513,10 @@ export class InputController {
       this.docTarget.removeEventListener(
         "pointerlockchange",
         this.onPointerLockChangeBound,
+      );
+      this.docTarget.removeEventListener(
+        "visibilitychange",
+        this.onVisibilityChangeBound,
       );
     }
 

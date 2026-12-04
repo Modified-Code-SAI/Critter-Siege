@@ -20,9 +20,9 @@
     />
     <style>
       :root {
-        --glass-bg: rgba(11, 22, 38, 0.56);
-        --glass-bg-strong: rgba(10, 20, 36, 0.76);
-        --glass-border: rgba(255, 255, 255, 0.16);
+        --glass-bg: rgba(10, 21, 37, 0.86);
+        --glass-bg-strong: rgba(8, 17, 31, 0.94);
+        --glass-border: rgba(255, 255, 255, 0.18);
         --text-main: #f5f9ff;
         --text-dim: #aec3dc;
         --cyan: #4df4ff;
@@ -74,9 +74,8 @@
       .cs-glass {
         background: var(--glass-bg);
         border: 1px solid var(--glass-border);
-        backdrop-filter: blur(16px) saturate(1.25);
-        -webkit-backdrop-filter: blur(16px) saturate(1.25);
-        box-shadow: 0 12px 34px rgba(5, 14, 28, 0.34);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08),
+          0 12px 34px rgba(5, 14, 28, 0.42);
       }
 
       kbd {
@@ -166,6 +165,7 @@
 
       .cs-essence-pill strong {
         color: #ffffff;
+        font-variant-numeric: tabular-nums;
       }
 
       .cs-primary-actions {
@@ -425,11 +425,17 @@
         padding: 2px 7px;
         font-size: 10px;
         font-weight: 800;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
         cursor: pointer;
       }
 
+      .cs-sp-unlock svg {
+        flex-shrink: 0;
+      }
+
       .cs-sp-unlock:disabled {
-        opacity: 0.42;
+        opacity: 0.62;
         cursor: not-allowed;
       }
 
@@ -955,10 +961,10 @@
         pointer-events: none;
         padding: 12px 28px;
         border-radius: 20px;
-        background: rgba(8, 18, 34, 0.72);
-        border: 1.5px solid rgba(77, 244, 255, 0.55);
-        backdrop-filter: blur(14px);
-        box-shadow: 0 16px 42px rgba(0, 0, 0, 0.42);
+        background: rgba(8, 18, 34, 0.9);
+        border: 1.5px solid rgba(77, 244, 255, 0.58);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1),
+          0 16px 42px rgba(0, 0, 0, 0.48);
         z-index: 25;
       }
 
@@ -1121,6 +1127,7 @@
       }
 
       .cs-hp-track {
+        position: relative;
         width: 116px;
         height: 7px;
         border-radius: 999px;
@@ -1128,12 +1135,27 @@
         overflow: hidden;
       }
 
+      .cs-hp-ghost {
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 100%;
+        border-radius: 999px;
+        background: rgba(251, 113, 133, 0.78);
+        transition: width 0.58s cubic-bezier(0.22, 1, 0.36, 1) 0.14s;
+      }
+
+      .cs-hp-ghost.cs-hp-ghost-snap {
+        transition: none;
+      }
+
       .cs-hp-fill {
+        position: relative;
+        z-index: 1;
         height: 100%;
         width: 100%;
         border-radius: 999px;
         background: var(--emerald);
-        transition: width 0.2s ease;
+        transition: width 0.18s ease;
       }
 
       .cs-hp-fill[data-tier="mid"] {
@@ -1559,12 +1581,10 @@
         gap: 6px;
         padding: 5px 10px;
         border-radius: 999px;
-        background: rgba(9, 19, 34, 0.82);
+        background: rgba(9, 19, 34, 0.92);
         border: 1.5px solid var(--dm-color, var(--cyan));
         box-shadow: 0 0 14px color-mix(in srgb, var(--dm-color, #4df4ff) 36%, transparent),
-          0 6px 16px rgba(4, 10, 22, 0.48);
-        backdrop-filter: blur(10px) saturate(1.2);
-        -webkit-backdrop-filter: blur(10px) saturate(1.2);
+          0 6px 16px rgba(4, 10, 22, 0.52);
         color: #f8fafc;
         font-size: 11.5px;
         font-weight: 800;

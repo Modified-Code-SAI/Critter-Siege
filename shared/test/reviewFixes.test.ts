@@ -1,0 +1,216 @@
+import { describe, expect, it } from "vitest";
+import {
+  MatchEngine,
+  buildSafeBotFallbackFire,
+  chooseBotMutationPick,
+  planBotTurn,
+  settleCritterPosition,
+} from "../src/index.js";
+
+describe("Review fixes — shared bot AI, physics, and MatchEngine accessors", () => {
+  it("buildSafeBotFallbackFire aims safely upward even when planned direction points downward or is zero", () => {
+    const fallback = buildSafeBotFallbackFire({ x: 0.4, y: -0.85, z: 0.3 });
+    expect(fallback.gadgetId).toBe("gale_mortar");
+    expect(fallback.direction.y).toBeGreaterThan(0.5);
+    const len = Math.hypot(
+      fallback.direction.x,
+      fallback.direction.y,
+      fallback.direction.z,
+    );
+    expect(len).toBeCloseTo(1, 4);
+
+    const zeroFallback = buildSafeBotFallbackFire({ x: 0, y: 0, z: 0 });
+    expect(zeroFallback.direction.y).toBeGreaterThan(0.5);
+  });
+
+  it("chooseBotMutationPick prioritizes completing 2-piece Apex Evolutions and avoids breaking active Apex synergies", () => {
+    const pick = chooseBotMutationPick(
+      {
+        species: "mole",
+        equipped: { legs: "burrow_claws" },
+        apex: null,
+      },
+      ["optic_visor", "aegis_crest", "glider_wings"],
+    );
+    expect(pick).not.toBeNull();
+    expect(pick?.mutationId).toBe("aegis_crest");
+    expect(pick?.replaceSlot).toBeUndefined();
+
+    const fullSlotPick = chooseBotMutationPick(
+      {
+        species: "badger",
+        equipped: {
+          back: "bramble_shell",
+          legs: "anchor_talons",
+          offense: "optic_visor",
+          crest: "aegis_crest",
+        },
+        apex: "bastion_tank",
+      },
+      ["glider_wings", "spring_paws", "twin_pod"],
+    );
+    expect(fullSlotPick).not.toBeNull();
+    expect(fullSlotPick?.mutationId).toBe("twin_pod");
+    expect(fullSlotPick?.replaceSlot).toBe("offense");
+  });
+
+  it("planBotTurn engages with quake_club (Gale Scatter) at unobstructed 4.2m range", () => {
+    const engine = new MatchEngine({
+      matchId: "vitest-gale-scatter",
+      seed: 108,
+      theme: "emerald_spire",
+      gameMode: "1v1",
+      players: [
+        { id: "bot-1", name: "Badger", species: "badger", isBot: true },
+        { id: "rival-2", name: "Rival", species: "mole", isBot: true },
+      ],
+    });
+    const snap = engine.getSnapshot();
+    const bot = snap.critters[0];
+    const rival = snap.critters[1];
+    expect(bot).toBeDefined();
+    expect(rival).toBeDefined();
+    if (!bot || !rival) return;
+
+    const centerY =
+      engine.world.getSurfaceY(engine.world.centerX, engine.world.centerZ) ?? 12;
+    bot.position = {
+      x: engine.world.centerX - 2.1,
+      y: centerY + 1.0,
+      z: engine.world.centerZ,
+    };
+    rival.position = {
+      x: engine.world.centerX + 2.1,
+      y: centerY + 1.0,
+      z: engine.world.centerZ,
+    };
+    bot.loadout = ["gale_mortar", "quake_club"];
+    bot.gadgetCharges.quake_club = null;
+
+    const plan = planBotTurn(snap, engine.world, bot.id);
+    expect(plan.gadgetId).toBe("quake_club");
+  });
+
+  it("exposes O(1) MatchEngine read accessors and clamps out-of-bounds settleCritterPosition coordinates", () => {
+    const engine = new MatchEngine({
+      matchId: "vitest-accessors",
+      seed: 55,
+      theme: "twin_pillars",
+      gameMode: "1v1",
+      players: [
+        { id: "p1", name: "One", species: "mole", isBot: false },
+        { id: "p2", name: "Two", species: "badger", isBot: true },
+      ],
+    });
+    const snap = engine.getSnapshot();
+    expect(engine.getPhase()).toBe(snap.phase);
+    expect(engine.getActivePlayerId()).toBe(snap.activePlayerId);
+    expect(engine.getCritter("p1")?.species).toBe("mole");
+    expect(engine.getCritter("unknown")).toBeNull();
+
+    const outSettled = settleCritterPosition(
+      engine.world,
+      [],
+      { x: 2, y: 10, z: 30 },
+      { x: -35, y: 4, z: 0 },
+      1.5,
+    );
+    expect(outSettled.drowned).toBe(true);
+
+    const spawn = snap.critters[0]?.position;
+    expect(spawn).toBeDefined();
+    if (spawn) {
+      const landed = settleCritterPosition(
+        engine.world,
+        [],
+        { x: spawn.x, y: spawn.y + 2.5, z: spawn.z },
+        { x: 0, y: -1, z: 0 },
+        1.5,
+      );
+      expect(landed.drowned).toBe(false);
+      expect(landed.position.y).toBeGreaterThan(1.5);
+    }
+  });
+
+  it("preserves the active player's turn across round transitions in FFA and continues fair rotation", () => {
+    const engine = new MatchEngine({
+      matchId: "vitest-ffa-round-carryover",
+      seed: 123,
+      theme: "emerald_spire",
+      mode: "ffa",
+      maxRounds: 3,
+      roundDurationSec: 45,
+      turnDurationMs: 20000,
+      players: [
+        { id: "p1", name: "One", species: "mole", isBot: false },
+        { id: "p2", name: "Two", species: "norway_rat", isBot: false },
+        { id: "p3", name: "Three", species: "badger", isBot: false },
+      ],
+    });
+
+    expect(engine.getActivePlayerId()).toBe("p1");
+    engine.tick(20.1);
+    expect(engine.getActivePlayerId()).toBe("p2");
+
+    // Round 1 expires on p2's turn -> ROUND_DRAFT -> Round 2 starts on p2's turn
+    engine.tick(30);
+    expect(engine.getPhase()).toBe("ROUND_DRAFT");
+    for (const draft of engine.getSnapshot().pendingDrafts) {
+      const pick = draft.options[0];
+      expect(pick).toBeDefined();
+      if (pick) {
+        engine.applyMutationPick(draft.playerId, pick);
+      }
+    }
+    expect(engine.getSnapshot().round).toBe(2);
+    expect(engine.getActivePlayerId()).toBe("p2");
+
+    // Fair continuation: p2 -> p3 -> p1
+    engine.tick(20.1);
+    expect(engine.getActivePlayerId()).toBe("p3");
+    engine.tick(20.1);
+    expect(engine.getActivePlayerId()).toBe("p1");
+  });
+
+  it("preserves the active player's turn across round transitions in 2v2 and maintains alternating teams", () => {
+    const engine = new MatchEngine({
+      matchId: "vitest-2v2-round-carryover",
+      seed: 234,
+      theme: "canyon_arch",
+      mode: "2v2",
+      maxRounds: 3,
+      roundDurationSec: 90,
+      turnDurationMs: 20000,
+      players: [
+        { id: "A1", name: "Alpha 1", species: "mole", isBot: false, team: "A" },
+        { id: "B1", name: "Bravo 1", species: "norway_rat", isBot: false, team: "B" },
+        { id: "A2", name: "Alpha 2", species: "badger", isBot: false, team: "A" },
+        { id: "B2", name: "Bravo 2", species: "glider_squirrel", isBot: false, team: "B" },
+      ],
+    });
+
+    expect(engine.getActivePlayerId()).toBe("A1");
+    engine.tick(20.1);
+    expect(engine.getActivePlayerId()).toBe("B1");
+
+    engine.tick(75);
+    expect(engine.getPhase()).toBe("ROUND_DRAFT");
+    for (const draft of engine.getSnapshot().pendingDrafts) {
+      const pick = draft.options[0];
+      expect(pick).toBeDefined();
+      if (pick) {
+        engine.applyMutationPick(draft.playerId, pick);
+      }
+    }
+    expect(engine.getSnapshot().round).toBe(2);
+    expect(engine.getActivePlayerId()).toBe("B1");
+
+    engine.tick(20.1);
+    expect(engine.getActivePlayerId()).toBe("A2");
+    engine.tick(20.1);
+    expect(engine.getActivePlayerId()).toBe("B2");
+    engine.tick(20.1);
+    expect(engine.getActivePlayerId()).toBe("A1");
+  });
+});
+

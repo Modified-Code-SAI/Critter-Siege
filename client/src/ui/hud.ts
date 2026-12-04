@@ -398,6 +398,8 @@ export class HudController {
   private readonly blShieldEl: HTMLSpanElement;
   private readonly blHpTextEl: HTMLSpanElement;
   private readonly blHpFillEl: HTMLDivElement;
+  private blHpGhostEl: HTMLDivElement | null = null;
+  private lastHudHpPct = 100;
   private blMoveFillEl: HTMLDivElement | null = null;
   private readonly blEvoCircleEl: SVGCircleElement;
   private readonly blEvoTextEl: HTMLSpanElement;
@@ -720,6 +722,7 @@ export class HudController {
             <span class="cs-bl-shield cs-hidden" data-ref="bl-shield" title="Round Shield Active">${getUiIcon("shield", 15)}</span>
           </div>
           <div class="cs-hp-track">
+            <div class="cs-hp-ghost" data-ref="bl-hp-ghost"></div>
             <div class="cs-hp-fill" data-ref="bl-hp-fill"></div>
           </div>
           <div class="cs-move-row" title="Per-turn Walking Stamina (Grapple & Geysers are free!)">
@@ -737,6 +740,9 @@ export class HudController {
     this.blAvatarEl = bottomLeft.querySelector('[data-ref="bl-avatar"]') as HTMLImageElement;
     this.blTeamEl = bottomLeft.querySelector('[data-ref="bl-team"]') as HTMLSpanElement;
     this.blShieldEl = bottomLeft.querySelector('[data-ref="bl-shield"]') as HTMLSpanElement;
+    this.blHpGhostEl = bottomLeft.querySelector<HTMLDivElement>(
+      '[data-ref="bl-hp-ghost"]',
+    );
     this.blHpFillEl = bottomLeft.querySelector('[data-ref="bl-hp-fill"]') as HTMLDivElement;
     this.blMoveFillEl = bottomLeft.querySelector<HTMLDivElement>(
       '[data-ref="bl-move-fill"]',
@@ -1171,6 +1177,16 @@ export class HudController {
     this.renderLobbyDom(profile, selection, onlineLobby);
   }
 
+  /** Return true when any secondary lobby drawer (Multiplayer, Shop, Backup, or Loadout) is currently open. */
+  public hasLobbyDrawerOpen(): boolean {
+    return (
+      this.multiplayerOpen ||
+      this.shopOpen ||
+      this.backupOpen ||
+      this.loadoutOpen
+    );
+  }
+
   /** Update the live in-game HUD, round clock, camera pills, Armory, glowing Power Bar, HOLD TO FIRE button, compass, and modals. */
   public updateGameHud(frame: HudFrameState): void {
     if (this.lastLobbySig !== "__in_game__") {
@@ -1453,6 +1469,14 @@ export class HudController {
         0,
         Math.min(100, (localCritter.hp / Math.max(1, localCritter.maxHp)) * 100),
       );
+      if (this.blHpGhostEl) {
+        this.blHpGhostEl.classList.toggle(
+          "cs-hp-ghost-snap",
+          hpPct >= this.lastHudHpPct,
+        );
+        this.blHpGhostEl.style.width = `${hpPct.toFixed(1)}%`;
+      }
+      this.lastHudHpPct = hpPct;
       this.blHpFillEl.style.width = `${hpPct.toFixed(1)}%`;
       this.blHpFillEl.dataset.tier =
         hpPct > 55 ? "high" : hpPct > 25 ? "mid" : "low";
@@ -2098,7 +2122,7 @@ export class HudController {
               isOnlineRoom
                 ? ""
                 : `
-              <button type="button" class="cs-btn cs-btn-primary cs-play-cta" data-action="play-sandbox">
+              <button type="button" class="cs-btn cs-btn-primary cs-play-cta" data-action="play-sandbox" data-start="true">
                 <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M6 4l11 6-11 6z"/></svg>
                 <span>Play Now</span>
               </button>
@@ -3087,7 +3111,7 @@ export class HudController {
         </table>
         ${essenceHtml}
         <div class="cs-modal-actions">
-          <button type="button" class="cs-btn cs-btn-primary" data-action="play-again">Play Again</button>
+          <button type="button" class="cs-btn cs-btn-primary" data-action="play-again" data-start="true">Play Again</button>
           <button type="button" class="cs-btn cs-btn-secondary" data-action="back-lobby">Lobby</button>
         </div>
       </div>

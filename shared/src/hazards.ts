@@ -1,5 +1,9 @@
 import { computeCritterStats } from "./catalog.js";
-import { GRAVITY, computeFallDamage, safeNormalizeVec3 } from "./physics.js";
+import {
+  computeFallDamage,
+  safeNormalizeVec3,
+  settleCritterPosition,
+} from "./physics.js";
 import type { SdfWorld } from "./sdf.js";
 import type {
   CarveOp,
@@ -53,85 +57,7 @@ export function createRoundHazards(
   }));
 }
 
-function settleKnockedCritter(
-  world: SdfWorld,
-  startPos: Vec3,
-  initialVel: Vec3,
-  waterLevel: number,
-): { position: Vec3; drowned: boolean; fallDrop: number } {
-  const pos: Vec3 = {
-    x: startPos.x,
-    y: startPos.y + 0.25,
-    z: startPos.z,
-  };
-  let peakY = pos.y;
-  const vel: Vec3 = { ...initialVel };
-  const dt = 0.04;
-  const maxSteps = world.mapScale === "grand" ? 120 : 80;
-  const maxX = world.worldWidth;
-  const maxZ = world.worldDepth;
-
-  for (let i = 0; i < maxSteps; i++) {
-    vel.y -= GRAVITY * dt;
-    const nextX = pos.x + vel.x * dt;
-    const nextY = pos.y + vel.y * dt;
-    const nextZ = pos.z + vel.z * dt;
-
-    if (nextY > peakY) {
-      peakY = nextY;
-    }
-
-    if (
-      nextY <= waterLevel ||
-      nextX < -4 ||
-      nextX > maxX + 4 ||
-      nextZ < -4 ||
-      nextZ > maxZ + 4
-    ) {
-      return {
-        position: { x: nextX, y: Math.min(nextY, waterLevel), z: nextZ },
-        drowned: true,
-        fallDrop: 0,
-      };
-    }
-
-    if (world.isSolid(nextX, nextY, nextZ)) {
-      if (vel.y <= 0) {
-        let lo = nextY;
-        let hi = pos.y;
-        for (let step = 0; step < 6; step++) {
-          const mid = (lo + hi) * 0.5;
-          if (world.isSolid(nextX, mid, nextZ)) {
-            lo = mid;
-          } else {
-            hi = mid;
-          }
-        }
-        const drowned = hi <= waterLevel;
-        return {
-          position: { x: nextX, y: hi, z: nextZ },
-          drowned,
-          fallDrop: drowned ? 0 : Math.max(0, peakY - hi),
-        };
-      }
-      vel.x *= -0.25;
-      vel.z *= -0.25;
-      vel.y = Math.min(0, -vel.y * 0.2);
-      continue;
-    }
-
-    pos.x = nextX;
-    pos.y = nextY;
-    pos.z = nextZ;
-  }
-
-  const drowned = pos.y <= waterLevel;
-  return {
-    position: pos,
-    drowned,
-    fallDrop: drowned ? 0 : Math.max(0, peakY - pos.y),
-  };
-}
+const EMPTY_CARVE_OPS: readonly CarveOp[] = [];
 
 /** Optional multi-critter & KO-attribution context for ground-contact hazard evaluation. */
 export interface GroundHazardContext {
@@ -252,8 +178,9 @@ export function applyGroundHazardsForCritter(
           z: kbDir.z * kbMag,
         };
 
-        const settled = settleKnockedCritter(
+        const settled = settleCritterPosition(
           world,
+          EMPTY_CARVE_OPS,
           target.position,
           kbVel,
           waterLevel,
@@ -616,8 +543,9 @@ export function resolveBarrelChainDetonations(
         z: kbDir.z * kbMag,
       };
 
-      const settled = settleKnockedCritter(
+      const settled = settleCritterPosition(
         world,
+        EMPTY_CARVE_OPS,
         target.position,
         kbVel,
         waterLevel,

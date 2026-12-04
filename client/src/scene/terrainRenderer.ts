@@ -971,20 +971,50 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
     }
   }
 
-  /** Dispose all existing chunk geometries and mesh every chunk of the SDF world. */
-  /** Offload crater chunk meshing to the background Web Worker and swap BufferGeometries on arrival. */
+  private worldGeneration = 0;
+
+  /** Offload single crater chunk meshing to the background Web Worker and swap BufferGeometries on arrival. */
   public async rebuildChunksOffThread(
     world: SdfWorld,
     op: CarveOp,
     dirtyKeysHint?: readonly string[],
   ): Promise<void> {
+    const gen = this.worldGeneration;
     const chunks = await this.meshWorker.applyCarveAsync(op, world, dirtyKeysHint);
+    if (gen !== this.worldGeneration) {
+      return;
+    }
     for (const item of chunks) {
       this.applyChunkMeshData(item.key, item.mesh);
     }
   }
 
+  /** Offload batched crater/tunnel CarveOps to the background Web Worker with generation safety. */
+  public async rebuildCarvesOffThread(
+    world: SdfWorld,
+    ops: readonly CarveOp[],
+    dirtyKeysHint?: readonly string[],
+  ): Promise<void> {
+    if (ops.length === 0) {
+      return;
+    }
+    const gen = this.worldGeneration;
+    const chunks = await this.meshWorker.applyCarvesAsync(
+      ops,
+      world,
+      dirtyKeysHint,
+    );
+    if (gen !== this.worldGeneration) {
+      return;
+    }
+    for (const item of chunks) {
+      this.applyChunkMeshData(item.key, item.mesh);
+    }
+  }
+
+  /** Dispose all existing chunk geometries and mesh every chunk of the SDF world. */
   public rebuildAll(world: SdfWorld): void {
+    this.worldGeneration += 1;
     this.meshWorker.initWorld(
       world.seed,
       world.theme,
@@ -999,6 +1029,7 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
 
   /** Dispose all chunk geometries, procedural textures, and the shared terrain material. */
   public dispose(): void {
+    this.worldGeneration += 1;
     this.meshWorker.dispose();
     this.clearAllChunks();
     this.grassPaintTexture.dispose();

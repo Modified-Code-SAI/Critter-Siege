@@ -218,6 +218,7 @@ export class MatchEngine {
   private ffaCursor = 0;
   private lastTeamTurn: TeamId | null = null;
   private teamCursor: Record<TeamId, number> = { A: 0, B: 0 };
+  private roundCarryoverPlayerId: string | null = null;
   private prismWalls: PrismWallState[] = [];
 
   public constructor(config: MatchConfig) {
@@ -285,6 +286,22 @@ export class MatchEngine {
   /** Persistent match SDF world (carved craters and tunnels remain across all rounds). */
   public get world(): SdfWorld {
     return this._world;
+  }
+
+  /** Fast O(1) read of the current turn phase without cloning full match state. */
+  public getPhase(): TurnPhase {
+    return this.phase;
+  }
+
+  /** Fast O(1) read of the current active player ID without cloning full match state. */
+  public getActivePlayerId(): string | null {
+    return this.activePlayerId;
+  }
+
+  /** Fast O(1) cloned read of a single critter by player ID without cloning carveLog/hazards/pods. */
+  public getCritter(playerId: string): CritterState | null {
+    const found = this.findCritter(playerId);
+    return found ? cloneCritter(found) : null;
   }
 
   /** Update active critter movement during ACTIVE or RETREAT, handling pods, hazards, fall damage & drowning. */
@@ -1371,6 +1388,20 @@ export class MatchEngine {
         const fallback = d.options[0];
         if (fallback) {
           events.push(...this.applyMutationPick(d.playerId, fallback));
+        } else {
+          const idx = this.pendingDrafts.findIndex(
+            (item) => item.playerId === d.playerId,
+          );
+          if (idx !== -1) {
+            this.pendingDrafts.splice(idx, 1);
+          }
+          if (this.pendingDrafts.length === 0) {
+            events.push(
+              ...(this.phase === "DRAFT_IF_READY"
+                ? this.advanceToNextTurn()
+                : this.startNextRound()),
+            );
+          }
         }
       }
       return events;
@@ -1655,9 +1686,35 @@ export class MatchEngine {
     });
   }
 
-  private selectInitialActiveCritter(): string | null {
+  private selectInitialActiveCritter(
+    preferredPlayerId?: string | null,
+  ): string | null {
     if (this.critters.length === 0) {
       return null;
+    }
+    if (preferredPlayerId) {
+      const idx = this.critters.findIndex(
+        (c) => c.id === preferredPlayerId && c.alive,
+      );
+      const preferred = idx >= 0 ? this.critters[idx] : undefined;
+      if (preferred) {
+        if (this.config.mode === "2v2") {
+          if (preferred.team) {
+            const teamMembers = this.critters.filter(
+              (c) => c.team === preferred.team,
+            );
+            const idxInTeam = teamMembers.indexOf(preferred);
+            if (idxInTeam >= 0 && teamMembers.length > 0) {
+              this.teamCursor[preferred.team] =
+                (idxInTeam + 1) % teamMembers.length;
+            }
+            this.lastTeamTurn = preferred.team;
+          }
+        } else {
+          this.ffaCursor = idx;
+        }
+        return preferred.id;
+      }
     }
     if (this.config.mode === "2v2") {
       this.teamCursor = { A: 0, B: 0 };
@@ -2107,8 +2164,10 @@ export class MatchEngine {
       }
     }
 
+    const prevActiveId = this.activePlayerId;
     this.activePlayerId = this.selectNextActiveCritter();
     if (!this.activePlayerId) {
+      this.activePlayerId = prevActiveId;
       events.push(...this.finishRound());
       return events;
     }
@@ -2230,6 +2289,9 @@ export class MatchEngine {
         activePlayerId: null,
       });
       return events;
+    }
+    if (this.activePlayerId) {
+      this.roundCarryoverPlayerId = this.activePlayerId;
     }
     this.phase = "ROUND_DRAFT";
     this.activePlayerId = null;
@@ -2564,7 +2626,9 @@ export class MatchEngine {
     this.thornTriggeredThisTurn.clear();
 
     this.rollWind();
-    this.activePlayerId = this.selectInitialActiveCritter();
+    const carryoverPlayerId = this.roundCarryoverPlayerId;
+    this.roundCarryoverPlayerId = null;
+    this.activePlayerId = this.selectInitialActiveCritter(carryoverPlayerId);
     if (!this.activePlayerId) {
       return this.finishRound();
     }

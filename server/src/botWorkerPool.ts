@@ -17,18 +17,57 @@ interface BotPlanTaskResponse {
   plan: BotPlan | null;
 }
 
+/** Cached SDF island state maintained inside a bot worker thread across turns of the same match. */
+export interface CachedWorkerWorldState {
+  worldKey: string | null;
+  world: SdfWorld | null;
+  appliedCarveCount: number;
+}
+
+/**
+ * Reuse a cached `SdfWorld` across turns of the same match and apply only newly appended
+ * `carveLog` entries, avoiding regenerating 716,800 SDF voxels on every bot turn.
+ */
+export function syncCachedWorkerWorld(
+  cache: CachedWorkerWorldState,
+  match: Pick<MatchState, "matchId" | "seed" | "theme" | "mapScale" | "carveLog">,
+): SdfWorld {
+  const nextKey = `${match.matchId}:${match.seed}:${match.theme}:${match.mapScale}`;
+  if (
+    cache.world !== null &&
+    cache.worldKey === nextKey &&
+    match.carveLog.length >= cache.appliedCarveCount
+  ) {
+    for (let i = cache.appliedCarveCount; i < match.carveLog.length; i++) {
+      const op = match.carveLog[i];
+      if (op) {
+        cache.world.applyCarve(op);
+      }
+    }
+    cache.appliedCarveCount = match.carveLog.length;
+    return cache.world;
+  }
+
+  const freshWorld = new SdfWorld(match.seed, match.theme, match.mapScale);
+  for (const op of match.carveLog) {
+    freshWorld.applyCarve(op);
+  }
+  cache.worldKey = nextKey;
+  cache.world = freshWorld;
+  cache.appliedCarveCount = match.carveLog.length;
+  return freshWorld;
+}
+
 if (!isMainThread && parentPort) {
   const port = parentPort;
+  const workerCache: CachedWorkerWorldState = {
+    worldKey: null,
+    world: null,
+    appliedCarveCount: 0,
+  };
   port.on("message", (msg: BotPlanTaskRequest) => {
     try {
-      const world = new SdfWorld(
-        msg.match.seed,
-        msg.match.theme,
-        msg.match.mapScale,
-      );
-      for (const op of msg.match.carveLog) {
-        world.applyCarve(op);
-      }
+      const world = syncCachedWorkerWorld(workerCache, msg.match);
       const plan = planBotTurn(msg.match, world, msg.botCritterId);
       const response: BotPlanTaskResponse = {
         taskId: msg.taskId,
@@ -36,6 +75,9 @@ if (!isMainThread && parentPort) {
       };
       port.postMessage(response);
     } catch {
+      workerCache.worldKey = null;
+      workerCache.world = null;
+      workerCache.appliedCarveCount = 0;
       port.postMessage({
         taskId: msg.taskId,
         plan: null,
@@ -91,12 +133,17 @@ export class BotWorkerPool {
     }
   }
 
+  /** Whether background worker_threads are active for off-thread bot planning. */
+  public isWorkerEnabled(): boolean {
+    return !this.disposed && this.workerAvailable && this.workers.length > 0;
+  }
+
   public planTurnAsync(
     match: MatchState,
     botCritterId: string,
     fallbackWorld: SdfWorld,
   ): Promise<BotPlan> {
-    if (this.disposed || !this.workerAvailable || this.workers.length === 0) {
+    if (!this.isWorkerEnabled()) {
       return Promise.resolve(planBotTurn(match, fallbackWorld, botCritterId));
     }
 

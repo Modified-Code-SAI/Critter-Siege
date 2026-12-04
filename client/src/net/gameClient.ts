@@ -1,13 +1,14 @@
 import type { DailySiegePuzzleSpec } from "../game/dailySiegePuzzle.js";
 import {
   MatchEngine,
-  MUTATION_CATALOG,
   PLAYER_COLOR_PALETTE,
-  parseServerMessage,
-  SDF_DIMS,
+  buildSafeBotFallbackFire,
+  chooseBotMutationPick,
   chooseBotShopPurchase,
   chooseBotStartingLoadout,
+  parseServerMessage,
   planBotTurn,
+  SDF_DIMS,
   type ClientMessage,
   type EngineEvent,
   type GadgetId,
@@ -948,26 +949,28 @@ export class GameClient {
     if (events.length > 0) {
       this.callbacks.onEngineEvents(events);
     }
+    let snap: MatchState | undefined;
     if (emitSnapshot) {
-      this.emitSandboxSnapshot();
+      snap = this.emitSandboxSnapshot() ?? undefined;
     }
-    this.syncSandboxBots();
+    this.syncSandboxBots(snap);
   }
 
-  private emitSandboxSnapshot(): void {
+  private emitSandboxSnapshot(): MatchState | null {
     if (!this.sandboxEngine) {
-      return;
+      return null;
     }
     const snap = this.sandboxEngine.getSnapshot();
     this.lastState = snap;
     this.callbacks.onStateSnapshot(snap);
+    return snap;
   }
 
-  private syncSandboxBots(): void {
+  private syncSandboxBots(existingSnap?: MatchState): void {
     if (!this.sandboxEngine) {
       return;
     }
-    const snap = this.sandboxEngine.getSnapshot();
+    const snap = existingSnap ?? this.sandboxEngine.getSnapshot();
 
     if (snap.phase === "FINAL_FLOOD" || snap.phase === "MATCH_OVER") {
       this.clearSandboxBotTimers();
@@ -1074,16 +1077,22 @@ export class GameClient {
       if (!this.sandboxEngine || this.sandboxBotTurnKey !== expectedKey) {
         return;
       }
-      const postSnap = this.sandboxEngine.getSnapshot();
-      if (postSnap.phase !== "ACTIVE" || postSnap.activePlayerId !== botId) {
+      if (
+        this.sandboxEngine.getPhase() !== "ACTIVE" ||
+        this.sandboxEngine.getActivePlayerId() !== botId
+      ) {
         return;
       }
-      const fireEvents = this.sandboxEngine.applyFire(botId, {
+      let fireEvents = this.sandboxEngine.applyFire(botId, {
         gadgetId: plan.gadgetId,
         direction: plan.direction,
         power: plan.power,
         ...(plan.droneTarget ? { droneTarget: plan.droneTarget } : {}),
       });
+      if (fireEvents.length === 0) {
+        const safeFallback = buildSafeBotFallbackFire(plan.direction);
+        fireEvents = this.sandboxEngine.applyFire(botId, safeFallback);
+      }
       this.publishSandboxResult(fireEvents, true);
     }, 450);
   }
@@ -1174,22 +1183,20 @@ export class GameClient {
       }
     }
 
-    // Prefer a mutation filling an empty hardpoint slot first
-    let chosen: MutationId | undefined = draft.options.find((opt) => {
-      const def = MUTATION_CATALOG[opt];
-      return def !== undefined && bot.equipped[def.slot] === undefined;
-    });
-    if (!chosen) {
-      chosen = draft.options[0];
-    }
-    if (!chosen) {
+    const updatedBot = this.sandboxEngine.getCritter(botId) ?? bot;
+    const smartPick = chooseBotMutationPick(updatedBot, draft.options);
+    if (!smartPick) {
       if (collectedEvents.length > 0) {
         this.publishSandboxResult(collectedEvents, true);
       }
       return;
     }
 
-    const pickEvents = this.sandboxEngine.applyMutationPick(botId, chosen);
+    const pickEvents = this.sandboxEngine.applyMutationPick(
+      botId,
+      smartPick.mutationId,
+      smartPick.replaceSlot,
+    );
     this.publishSandboxResult([...collectedEvents, ...pickEvents], true);
   }
 
