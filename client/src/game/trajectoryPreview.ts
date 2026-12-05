@@ -22,6 +22,8 @@ export interface TrajectoryPreviewParams {
   grappleReach?: number;
   waterLevel?: number;
   evoPods?: readonly EvoPodState[];
+  enemyTargets?: readonly Vec3[];
+  elapsedSec?: number;
 }
 
 const MAX_ARC_DOTS = 64;
@@ -95,6 +97,8 @@ export class TrajectoryPreview {
     Math.PI * 0.5,
   );
   private lastLandingDistanceMeters: number | null = null;
+  private lastTargetLocked = false;
+  private lastLandingInWater = false;
   private disposed = false;
 
   public constructor() {
@@ -326,6 +330,16 @@ export class TrajectoryPreview {
     return this.lastLandingDistanceMeters;
   }
 
+  /** Return true when an enemy critter stands inside the predicted blast radius of the active arc. */
+  public isTargetLocked(): boolean {
+    return this.lastTargetLocked;
+  }
+
+  /** Return true when the predicted active ballistic arc splashes into water instead of solid land. */
+  public isLandingInWater(): boolean {
+    return this.lastLandingInWater;
+  }
+
   /**
    * Re-sample the wind-curved deterministic aim arc (and optional Last-Shot Ghost arc),
    * Gale Scatter wind-shotgun cone, or Vine Grapple latch target marker.
@@ -539,6 +553,8 @@ export class TrajectoryPreview {
     this.blastRing.visible = false;
     this.targetBeacon.visible = false;
     this.lastLandingDistanceMeters = null;
+    this.lastTargetLocked = false;
+    this.lastLandingInWater = false;
     this.ghostDots.count = 0;
     this.ghostLandingRing.visible = false;
   }
@@ -580,12 +596,15 @@ export class TrajectoryPreview {
         this.blastRing.visible = false;
         this.targetBeacon.visible = false;
         this.lastLandingDistanceMeters = null;
+        this.lastTargetLocked = false;
+        this.lastLandingInWater = false;
       }
       return 0;
     }
 
     const denom = Math.max(1, dotCount - 1);
     const dotScaleBoost = droneView ? (isActiveArc ? 2.95 : 2.15) : 1.0;
+    const elapsedSec = Number.isFinite(params.elapsedSec) ? (params.elapsedSec ?? 0) : 0;
     if (isActiveArc) {
       this.dotMaterial.opacity = droneView ? 0.96 : 0.9;
     }
@@ -596,8 +615,11 @@ export class TrajectoryPreview {
         continue;
       }
       const progress = i / denom;
-      // Smooth size taper from 1.08 near shooter down to 0.56 near predicted landing
-      const scale = (1.08 - progress * 0.52) * dotScaleBoost;
+      // Smooth size taper + lively forward-traveling energy wave along active ballistic arc
+      const marchWave = isActiveArc
+        ? 1.0 + Math.max(0, Math.sin(progress * Math.PI * 5.0 - elapsedSec * 7.5)) * 0.22
+        : 1.0;
+      const scale = (1.08 - progress * 0.52) * dotScaleBoost * marchWave;
       this.dummy.position.set(pt.x, pt.y, pt.z);
       this.dummy.rotation.set(0, 0, 0);
       this.dummy.scale.setScalar(scale);
@@ -610,9 +632,10 @@ export class TrajectoryPreview {
 
     const landing = points[dotCount - 1];
     if (landing && dotCount >= 2) {
+      const hitSolid = world.isSolid(landing.x, landing.y, landing.z);
       ringMesh.visible = true;
       ringMesh.scale.setScalar(droneView ? (isActiveArc ? 2.15 : 1.75) : 1.0);
-      if (world.isSolid(landing.x, landing.y, landing.z)) {
+      if (hitSolid) {
         const n = world.sampleNormal(landing.x, landing.y, landing.z);
         this.normalVec.set(n.x, n.y, n.z);
         if (this.normalVec.lengthSq() > 1e-4) {
@@ -634,29 +657,80 @@ export class TrajectoryPreview {
 
       if (isActiveArc) {
         const gadgetDef = GADGET_CATALOG[params.gadgetId];
-        const blastRadius = Math.max(1.1, gadgetDef?.carveRadius ?? 2.0);
         const isOverdrive = Boolean(gadgetDef?.isOverdrive);
+        const visualBlastRadius = Math.max(1.1, gadgetDef?.carveRadius ?? 2.0);
+        const blastRadius = Math.max(
+          1.4,
+          visualBlastRadius * (isOverdrive ? 2.2 : 1.5),
+        );
+        const safeWater = params.waterLevel ?? DEFAULT_WATER_LEVEL;
+        const outOfIslandBounds =
+          landing.x <= 0.6 ||
+          landing.x >= world.worldWidth - 0.6 ||
+          landing.z <= 0.6 ||
+          landing.z >= world.worldDepth - 0.6;
+        const landsInWater =
+          !hitSolid && (landing.y <= safeWater + 0.22 || outOfIslandBounds);
 
-        this.blastRingMaterial.color.setHex(isOverdrive ? 0xfb7185 : 0xfbbf24);
-        this.blastRingMaterial.opacity = droneView ? 0.96 : 0.78;
+        let targetLocked = false;
+        if (params.enemyTargets && params.enemyTargets.length > 0) {
+          const checkRadiusSq = (blastRadius + 0.55) * (blastRadius + 0.55);
+          for (const enemyPos of params.enemyTargets) {
+            const dx = enemyPos.x - landing.x;
+            const dy = enemyPos.y + 0.5 - landing.y;
+            const dz = enemyPos.z - landing.z;
+            if (dx * dx + dy * dy + dz * dz <= checkRadiusSq) {
+              targetLocked = true;
+              break;
+            }
+          }
+        }
+        this.lastTargetLocked = targetLocked;
+        this.lastLandingInWater = landsInWater;
+
+        const arcColor = targetLocked
+          ? 0xfde047
+          : isOverdrive
+            ? 0xfbbf24
+            : landsInWater
+              ? 0xfb923c
+              : 0x38f5ff;
+        this.dotMaterial.color.setHex(arcColor);
+        this.ringMaterial.color.setHex(targetLocked ? 0xfb7185 : arcColor);
+
+        const ringPulse = targetLocked
+          ? 1.0 + Math.sin(elapsedSec * 9.5) * 0.08
+          : 1.0 + Math.sin(elapsedSec * 3.8) * 0.03;
+        this.blastRingMaterial.color.setHex(
+          targetLocked ? 0xfb7185 : isOverdrive ? 0xfb7185 : landsInWater ? 0xfb923c : 0xfbbf24,
+        );
+        this.blastRingMaterial.opacity = droneView
+          ? 0.96
+          : targetLocked
+            ? 0.92
+            : 0.78;
         this.blastRing.position.copy(ringMesh.position);
         this.blastRing.quaternion.copy(ringMesh.quaternion);
-        this.blastRing.scale.set(blastRadius, blastRadius, droneView ? 3.2 : 1.0);
+        this.blastRing.scale.set(
+          visualBlastRadius * ringPulse,
+          visualBlastRadius * ringPulse,
+          droneView ? 3.2 : 1.0,
+        );
         this.blastRing.visible = true;
 
         this.targetBeaconMaterial.color.setHex(
-          isOverdrive ? 0xfde047 : 0x38f5ff,
+          targetLocked ? 0xfb7185 : isOverdrive ? 0xfde047 : landsInWater ? 0xfb923c : 0x38f5ff,
         );
-        this.targetBeaconMaterial.opacity = droneView ? 0.9 : 0.58;
+        this.targetBeaconMaterial.opacity = droneView ? 0.9 : targetLocked ? 0.76 : 0.58;
         this.targetBeacon.position.set(
           ringMesh.position.x,
           ringMesh.position.y,
           ringMesh.position.z,
         );
         this.targetBeacon.scale.set(
-          droneView ? 3.2 : 1.0,
-          droneView ? 8.8 : 1.0,
-          droneView ? 3.2 : 1.0,
+          droneView ? 3.2 : targetLocked ? 1.25 : 1.0,
+          droneView ? 8.8 : targetLocked ? 1.28 : 1.0,
+          droneView ? 3.2 : targetLocked ? 1.25 : 1.0,
         );
         this.targetBeacon.visible = true;
 
@@ -671,6 +745,8 @@ export class TrajectoryPreview {
         this.blastRing.visible = false;
         this.targetBeacon.visible = false;
         this.lastLandingDistanceMeters = null;
+        this.lastTargetLocked = false;
+        this.lastLandingInWater = false;
       }
     }
 

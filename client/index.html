@@ -18,13 +18,22 @@
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%230d243b'/%3E%3Cpath d='M12 40c8-14 32-14 40 0-6 10-34 10-40 0z' fill='%2334d399'/%3E%3Cpath d='M18 44c6 8 22 8 28 0-5 12-23 12-28 0z' fill='%23c47247'/%3E%3Ccircle cx='32' cy='24' r='9' fill='%234df4ff'/%3E%3C/svg%3E"
     />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
     <style>
       :root {
-        --glass-bg: rgba(10, 21, 37, 0.86);
-        --glass-bg-strong: rgba(8, 17, 31, 0.94);
-        --glass-border: rgba(255, 255, 255, 0.18);
-        --text-main: #f5f9ff;
-        --text-dim: #aec3dc;
+        --font-display: "Fredoka", "Trebuchet MS", system-ui, sans-serif;
+        --font-ui: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont,
+          "Segoe UI", Roboto, sans-serif;
+        --glass-bg: rgba(9, 20, 36, 0.88);
+        --glass-bg-strong: rgba(7, 16, 30, 0.95);
+        --glass-border: rgba(255, 245, 220, 0.2);
+        --text-main: #f8fbff;
+        --text-dim: #b4c8e0;
         --cyan: #4df4ff;
         --emerald: #34d399;
         --amber: #fbbf24;
@@ -46,8 +55,7 @@
         overflow: hidden;
         background: #1b6db8;
         color: var(--text-main);
-        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
-          Roboto, sans-serif;
+        font-family: var(--font-ui);
         user-select: none;
         -webkit-font-smoothing: antialiased;
       }
@@ -142,12 +150,15 @@
 
       .cs-title {
         margin: 0;
-        font-size: 20px;
-        font-weight: 900;
-        letter-spacing: -0.02em;
-        background: linear-gradient(120deg, #ffffff 15%, #a5f3fc 70%, #fde68a 100%);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
+        font-family: var(--font-display);
+        font-size: 23px;
+        font-weight: 700;
+        letter-spacing: 0.01em;
+        color: #fffbf0;
+        paint-order: stroke fill;
+        -webkit-text-stroke: 3px rgba(7, 19, 36, 0.88);
+        text-shadow: 0 3px 0 rgba(7, 19, 36, 0.92),
+          0 5px 16px rgba(77, 244, 255, 0.28);
       }
 
       .cs-essence-pill {
@@ -360,7 +371,7 @@
         background: rgba(255, 255, 255, 0.06);
         border: 1px solid rgba(255, 255, 255, 0.12);
         border-radius: 14px;
-        padding: 9px 6px 8px;
+        padding: 8px 5px 7px;
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -382,15 +393,8 @@
       }
 
       .cs-sp-tile.cs-locked {
-        opacity: 0.76;
+        opacity: 0.8;
         cursor: default;
-      }
-
-      .cs-sp-icon {
-        color: var(--sp-accent, var(--cyan));
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
       }
 
       .cs-sp-name {
@@ -418,19 +422,23 @@
         align-items: center;
         justify-content: center;
         gap: 3px;
+        max-width: 100%;
         border: 1px solid rgba(251, 191, 36, 0.55);
         background: rgba(251, 191, 36, 0.2);
         color: #fef3c7;
         border-radius: 999px;
-        padding: 2px 7px;
-        font-size: 10px;
+        padding: 2px 6px;
+        font-size: 9.5px;
         font-weight: 800;
+        line-height: 1.2;
         white-space: nowrap;
         font-variant-numeric: tabular-nums;
         cursor: pointer;
       }
 
       .cs-sp-unlock svg {
+        width: 10px;
+        height: 10px;
         flex-shrink: 0;
       }
 
@@ -653,12 +661,6 @@
         background: rgba(52, 211, 153, 0.16);
       }
 
-      .cs-shop-icon {
-        color: var(--cyan);
-        flex-shrink: 0;
-        display: inline-flex;
-      }
-
       .cs-shop-info {
         display: flex;
         flex-direction: column;
@@ -783,10 +785,11 @@
       }
 
       .cs-timer-readout {
-        font-size: 17px;
-        font-weight: 900;
+        font-family: var(--font-display);
+        font-size: 18px;
+        font-weight: 700;
         font-variant-numeric: tabular-nums;
-        min-width: 30px;
+        min-width: 32px;
         text-align: center;
       }
 
@@ -983,11 +986,14 @@
       }
 
       .cs-banner-title {
-        font-size: clamp(22px, 3vw, 32px);
-        font-weight: 900;
-        letter-spacing: 0.06em;
-        color: #ffffff;
-        text-shadow: 0 2px 12px rgba(0, 0, 0, 0.55);
+        font-family: var(--font-display);
+        font-size: clamp(24px, 3.2vw, 35px);
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        color: #fffdf7;
+        paint-order: stroke fill;
+        -webkit-text-stroke: 4px rgba(7, 17, 32, 0.9);
+        text-shadow: 0 4px 0 rgba(7, 17, 32, 0.85), 0 6px 18px rgba(0, 0, 0, 0.55);
       }
 
       .cs-turn-banner[data-tone="retreat"] .cs-banner-title {
@@ -1107,10 +1113,12 @@
       }
 
       .cs-hp-big {
-        font-size: 18px;
-        font-weight: 900;
+        font-family: var(--font-display);
+        font-size: 20px;
+        font-weight: 700;
         line-height: 1;
         font-variant-numeric: tabular-nums;
+        text-shadow: 0 2px 4px rgba(5, 13, 25, 0.72);
       }
 
       .cs-bl-team {
@@ -1249,16 +1257,16 @@
         color: #fef9c3;
       }
 
-      /* Bottom-Center Icon-First Gadget Dock + Turn-1 Quick-Start Pill */
+      /* Bottom-Center Icon-First Gadget Dock + Compact Aim Gauge */
       .cs-bottom-center {
         position: absolute;
-        bottom: 18px;
+        bottom: 14px;
         left: 50%;
         transform: translateX(-50%);
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 8px;
+        gap: 6px;
       }
 
       .cs-quickstart-pill {
@@ -1941,12 +1949,14 @@
       .cs-float-popup {
         position: absolute;
         transform: translate(-50%, -50%);
-        font-size: 22px;
-        font-weight: 900;
-        letter-spacing: 0.03em;
+        font-family: var(--font-display);
+        font-size: 26px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
         white-space: nowrap;
-        text-shadow: 0 3px 10px rgba(4, 10, 22, 0.92),
-          0 0 2px rgba(4, 10, 22, 0.98);
+        paint-order: stroke fill;
+        -webkit-text-stroke: 4px rgba(5, 12, 24, 0.94);
+        text-shadow: 0 4px 12px rgba(4, 10, 22, 0.92);
         animation: csFloatRise 1.22s cubic-bezier(0.18, 0.88, 0.28, 1) forwards;
         will-change: transform, opacity;
       }
@@ -2174,40 +2184,59 @@
       }
 
       .cs-look-hint-pill {
-        padding: 5px 13px;
+        padding: 3px 11px;
         border-radius: 999px;
-        font-size: 11.5px;
+        font-size: 10.5px;
         font-weight: 700;
-        color: #e2f6ff;
-        border-color: rgba(77, 244, 255, 0.34);
+        color: rgba(226, 246, 255, 0.88);
+        border-color: rgba(77, 244, 255, 0.24);
+        background: rgba(9, 19, 36, 0.64);
         white-space: nowrap;
       }
 
       .cs-look-hint-pill.cs-look-locked {
-        opacity: 0.72;
-        font-size: 10.5px;
-        padding: 4px 11px;
+        opacity: 0.7;
+        font-size: 10px;
+        padding: 3px 10px;
       }
 
       .cs-power-bar-wrap {
-        width: min(550px, calc(100vw - 36px));
-        padding: 8px 14px 10px;
-        border-radius: 16px;
+        width: min(460px, calc(100vw - 36px));
+        padding: 6px 12px 8px;
+        border-radius: 14px;
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 5px;
         background: rgba(9, 19, 36, 0.82);
-        border: 1.5px solid rgba(77, 244, 255, 0.52);
-        box-shadow: 0 0 22px rgba(77, 244, 255, 0.22),
-          0 10px 28px rgba(4, 12, 24, 0.52);
+        border: 1.5px solid rgba(77, 244, 255, 0.46);
+        box-shadow: 0 0 18px rgba(77, 244, 255, 0.18),
+          0 8px 22px rgba(4, 12, 24, 0.48);
         transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
       }
 
       .cs-power-bar-wrap.cs-power-adjusting {
         background: rgba(9, 19, 36, 0.92);
         border-color: rgba(251, 191, 36, 0.88);
-        box-shadow: 0 0 32px rgba(251, 191, 36, 0.38),
-          0 12px 34px rgba(4, 12, 24, 0.62);
+        box-shadow: 0 0 28px rgba(251, 191, 36, 0.36),
+          0 10px 28px rgba(4, 12, 24, 0.6);
+      }
+
+      .cs-power-bar-wrap.cs-power-locked {
+        border-color: rgba(251, 113, 133, 0.95);
+        box-shadow: 0 0 24px rgba(251, 113, 133, 0.42),
+          0 10px 26px rgba(4, 12, 24, 0.56);
+      }
+
+      .cs-power-bar-wrap.cs-power-locked .cs-power-bar-pct {
+        color: #fda4af;
+      }
+
+      .cs-power-bar-wrap.cs-power-water {
+        border-color: rgba(251, 146, 60, 0.88);
+      }
+
+      .cs-power-bar-wrap.cs-power-water .cs-power-bar-pct {
+        color: #fdba74;
       }
 
       .cs-power-bar-head {
@@ -2220,21 +2249,21 @@
       .cs-power-controls {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        flex-wrap: wrap;
+        gap: 5px;
+        flex-wrap: nowrap;
         min-width: 0;
       }
 
       .cs-power-chip {
         display: inline-flex;
         align-items: center;
-        padding: 3px 8px;
+        padding: 2px 7px;
         border-radius: 999px;
-        font-size: 10px;
-        font-weight: 900;
+        font-size: 9.5px;
+        font-weight: 800;
         letter-spacing: 0.04em;
-        background: rgba(255, 255, 255, 0.12);
-        border: 1px solid rgba(255, 255, 255, 0.24);
+        background: rgba(255, 255, 255, 0.1);
+        border: 1px solid rgba(255, 255, 255, 0.2);
         color: #e2e8f0;
         white-space: nowrap;
         transition: background 0.1s ease, border-color 0.1s ease, color 0.1s ease, box-shadow 0.1s ease, transform 0.1s ease;
@@ -2244,49 +2273,46 @@
         background: rgba(56, 245, 255, 0.28);
         border-color: #38f5ff;
         color: #ffffff;
-        box-shadow: 0 0 14px rgba(56, 245, 255, 0.6);
-        transform: scale(1.06);
+        box-shadow: 0 0 12px rgba(56, 245, 255, 0.55);
+        transform: scale(1.05);
       }
 
       .cs-power-inc.cs-power-chip-active {
         background: rgba(251, 191, 36, 0.3);
         border-color: #fbbf24;
         color: #fffbeb;
-        box-shadow: 0 0 14px rgba(251, 191, 36, 0.65);
-        transform: scale(1.06);
+        box-shadow: 0 0 12px rgba(251, 191, 36, 0.6);
+        transform: scale(1.05);
       }
 
       .cs-power-bar-label {
         display: inline-flex;
         align-items: center;
-        padding: 3px 8px;
-        border-radius: 999px;
-        background: rgba(251, 113, 133, 0.16);
-        border: 1px solid rgba(251, 191, 36, 0.42);
-        font-size: 10px;
-        font-weight: 900;
-        letter-spacing: 0.04em;
-        color: #fef08a;
+        font-size: 9.5px;
+        font-weight: 800;
+        letter-spacing: 0.05em;
+        color: #fde68a;
         white-space: nowrap;
+        padding: 0 3px;
       }
 
       .cs-power-bar-pct {
-        font-size: 16px;
+        font-size: 14px;
         font-weight: 900;
         font-variant-numeric: tabular-nums;
         color: #fde68a;
-        text-shadow: 0 0 12px rgba(251, 191, 36, 0.65);
+        text-shadow: 0 0 10px rgba(251, 191, 36, 0.55);
         flex-shrink: 0;
         white-space: nowrap;
       }
 
       .cs-power-bar-track {
         width: 100%;
-        height: 12px;
+        height: 9px;
         border-radius: 999px;
         background: rgba(255, 255, 255, 0.14);
         overflow: hidden;
-        box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.45);
+        box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45);
       }
 
       .cs-power-bar-fill {
@@ -2294,8 +2320,33 @@
         width: 58%;
         border-radius: 999px;
         background: linear-gradient(90deg, #38f5ff 0%, #34d399 35%, #fbbf24 72%, #fb7185 100%);
-        box-shadow: 0 0 16px rgba(251, 191, 36, 0.65);
+        box-shadow: 0 0 14px rgba(251, 191, 36, 0.6);
         transition: width 0.04s linear;
+      }
+
+      /* GPU-composited peripheral screen-edge damage flash & critical low-HP vignette */
+      .cs-damage-vignette {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 4;
+        opacity: 0;
+        background: radial-gradient(
+          ellipse at center,
+          rgba(239, 68, 68, 0) 56%,
+          rgba(220, 38, 38, 0.28) 84%,
+          rgba(153, 27, 27, 0.62) 100%
+        );
+        transition: opacity 0.26s ease-out;
+      }
+
+      .cs-damage-vignette.cs-vignette-critical {
+        opacity: 0.48;
+      }
+
+      .cs-damage-vignette.cs-vignette-hit {
+        opacity: var(--vignette-hit-alpha, 0.82);
+        transition: opacity 0.06s ease-out;
       }
 
       .cs-dock-row {
@@ -3380,24 +3431,11 @@
       }
 
       .cs-bt-live-dot {
-        width: 7px;
-        height: 7px;
+        width: 6px;
+        height: 6px;
         border-radius: 50%;
         background: #fb7185;
-        box-shadow: 0 0 10px #fb7185;
-        animation: csLiveDotPulse 1s ease-in-out infinite;
         flex-shrink: 0;
-      }
-
-      @keyframes csLiveDotPulse {
-        0%, 100% {
-          opacity: 0.45;
-          transform: scale(0.85);
-        }
-        50% {
-          opacity: 1;
-          transform: scale(1.2);
-        }
       }
 
       .cs-bt-mic {
@@ -3504,11 +3542,12 @@
       }
 
       .cs-daily-tag {
-        font-size: 10px;
+        font-size: 9.5px;
         font-weight: 900;
-        letter-spacing: 0.08em;
+        letter-spacing: 0.05em;
         color: #fde047;
         text-transform: uppercase;
+        white-space: nowrap;
       }
 
       .cs-daily-title {
@@ -3612,6 +3651,361 @@
       @keyframes csPulseDot {
         from { opacity: 0.45; transform: scale(0.88); }
         to { opacity: 1; transform: scale(1.18); }
+      }
+
+      .cs-pause-modal {
+        width: min(370px, calc(100vw - 32px));
+        padding: 26px 24px 20px;
+        border-radius: 22px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: 10px;
+        background: rgba(8, 18, 34, 0.96);
+        border: 1.5px solid rgba(77, 244, 255, 0.44);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1),
+          0 24px 64px rgba(2, 8, 18, 0.72);
+      }
+
+      .cs-pause-badge {
+        font-size: 10.5px;
+        font-weight: 800;
+        letter-spacing: 0.14em;
+        padding: 3px 11px;
+        border-radius: 999px;
+        background: rgba(77, 244, 255, 0.16);
+        border: 1px solid rgba(77, 244, 255, 0.4);
+        color: var(--cyan);
+      }
+
+      .cs-pause-title {
+        margin: 2px 0 0;
+        font-family: var(--font-display);
+        font-size: 28px;
+        font-weight: 700;
+        color: #fffdf7;
+        letter-spacing: 0.01em;
+      }
+
+      .cs-pause-sub {
+        margin: 0 0 6px;
+        font-size: 12.5px;
+        line-height: 1.45;
+        color: var(--text-dim);
+      }
+
+      .cs-pause-actions {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .cs-pause-foot {
+        margin-top: 6px;
+        font-size: 11px;
+        color: var(--text-dim);
+      }
+
+      /* ── AAA First-Person Optic Visor Ballistic Telemetry ── */
+      .cs-visor-reticle {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+      }
+
+      .cs-visor-svg {
+        display: block;
+        transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      .cs-vr-ring {
+        stroke: rgba(77, 244, 255, 0.48);
+      }
+
+      .cs-vr-bracket {
+        stroke: rgba(77, 244, 255, 0.82);
+        transition: stroke 0.14s ease;
+      }
+
+      .cs-vr-axis {
+        stroke: rgba(77, 244, 255, 0.78);
+      }
+
+      .cs-vr-mildot {
+        stroke: rgba(186, 230, 253, 0.65);
+      }
+
+      .cs-vr-dot {
+        fill: #4df4ff;
+      }
+
+      .cs-visor-wing {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        min-width: 92px;
+        padding: 5px 8px;
+        border-radius: 8px;
+        background: rgba(10, 22, 38, 0.78);
+        border: 1px solid rgba(77, 244, 255, 0.3);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .cs-vw-left {
+        text-align: right;
+      }
+
+      .cs-vw-right {
+        text-align: left;
+      }
+
+      .cs-vw-line {
+        font-size: 11px;
+        font-weight: 800;
+        letter-spacing: 0.05em;
+        color: #e0f2fe;
+        white-space: nowrap;
+      }
+
+      .cs-vw-sub {
+        font-size: 10px;
+        font-weight: 700;
+        color: #7dd3fc;
+      }
+
+      .cs-visor-status {
+        position: absolute;
+        top: calc(100% + 6px);
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 3px 10px;
+        border-radius: 999px;
+        background: rgba(10, 22, 38, 0.82);
+        border: 1px solid rgba(77, 244, 255, 0.36);
+        font-size: 10px;
+        font-weight: 800;
+        letter-spacing: 0.1em;
+        color: #67e8f9;
+        white-space: nowrap;
+      }
+
+      .cs-visor-overlay.cs-visor-locked {
+        box-shadow: inset 0 0 82px rgba(255, 112, 67, 0.24);
+      }
+
+      .cs-visor-overlay.cs-visor-locked .cs-visor-svg {
+        transform: scale(0.93);
+      }
+
+      .cs-visor-overlay.cs-visor-locked .cs-vr-bracket,
+      .cs-visor-overlay.cs-visor-locked .cs-vr-ring,
+      .cs-visor-overlay.cs-visor-locked .cs-vr-axis {
+        stroke: #ff7043;
+      }
+
+      .cs-visor-overlay.cs-visor-locked .cs-vr-dot {
+        fill: #facc15;
+      }
+
+      .cs-visor-overlay.cs-visor-locked .cs-visor-status {
+        border-color: rgba(255, 112, 67, 0.72);
+        color: #fde047;
+      }
+
+      .cs-visor-overlay.cs-visor-water .cs-vr-bracket,
+      .cs-visor-overlay.cs-visor-water .cs-vr-ring {
+        stroke: #f59e0b;
+      }
+
+      .cs-visor-overlay.cs-visor-water .cs-visor-status {
+        border-color: rgba(245, 158, 11, 0.65);
+        color: #fbbf24;
+      }
+
+      /* ── AAA Viewport-Center Hit-Confirm Marker ── */
+      .cs-hitmarker {
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%) scale(0.72);
+        pointer-events: none;
+        z-index: 26;
+        opacity: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
+
+      .cs-hitmarker svg {
+        display: block;
+        filter: drop-shadow(0 2px 6px rgba(2, 8, 20, 0.85));
+      }
+
+      .cs-hitmarker line {
+        stroke: #f8fafc;
+        stroke-width: 3;
+        stroke-linecap: round;
+      }
+
+      .cs-hitmarker .cs-hm-ring {
+        stroke: transparent;
+        stroke-width: 2.2;
+      }
+
+      .cs-hm-label {
+        margin-top: -4px;
+        font-family: var(--font-display);
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        color: #fef08a;
+        paint-order: stroke fill;
+        -webkit-text-stroke: 3px rgba(9, 18, 32, 0.92);
+      }
+
+      .cs-hitmarker.cs-hm-active {
+        animation: csHitmarkerPop 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      }
+
+      .cs-hitmarker.cs-hm-big {
+        animation-duration: 0.36s;
+      }
+
+      .cs-hitmarker.cs-hm-big line {
+        stroke: #facc15;
+        stroke-width: 3.5;
+      }
+
+      .cs-hitmarker.cs-hm-ko {
+        animation-duration: 0.46s;
+      }
+
+      .cs-hitmarker.cs-hm-ko line {
+        stroke: #ff5252;
+        stroke-width: 4;
+      }
+
+      .cs-hitmarker.cs-hm-ko .cs-hm-ring {
+        stroke: #fde047;
+      }
+
+      .cs-hitmarker.cs-hm-shield line,
+      .cs-hitmarker.cs-hm-shield .cs-hm-ring {
+        stroke: #4df4ff;
+      }
+
+      @keyframes csHitmarkerPop {
+        0% {
+          opacity: 0;
+          transform: translate(-50%, -50%) scale(0.62);
+        }
+        22% {
+          opacity: 1;
+          transform: translate(-50%, -50%) scale(1.12);
+        }
+        62% {
+          opacity: 0.96;
+          transform: translate(-50%, -50%) scale(1);
+        }
+        100% {
+          opacity: 0;
+          transform: translate(-50%, -50%) scale(1.18);
+        }
+      }
+
+      /* ── Compact Tactical Combat Event Feed ── */
+      .cs-combat-feed {
+        position: fixed;
+        top: 108px;
+        left: 18px;
+        z-index: 16;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        max-width: 295px;
+        pointer-events: none;
+      }
+
+      .cs-cf-row {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        width: fit-content;
+        max-width: 100%;
+        padding: 5px 10px 5px 8px;
+        border-radius: 8px;
+        background: rgba(11, 24, 42, 0.86);
+        border: 1px solid rgba(148, 163, 184, 0.24);
+        border-left: 3px solid #38bdf8;
+        box-shadow: 0 6px 16px rgba(2, 8, 20, 0.38);
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #f1f5f9;
+        line-height: 1.25;
+        animation: csFeedIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+        transition: opacity 0.45s ease, transform 0.45s ease;
+      }
+
+      .cs-cf-row.cs-cf-out {
+        opacity: 0;
+        transform: translateX(-10px);
+      }
+
+      .cs-cf-glyph {
+        font-size: 11px;
+        font-weight: 900;
+        flex-shrink: 0;
+        color: #38bdf8;
+      }
+
+      .cs-cf-text {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .cs-cf-damage {
+        border-left-color: #fb923c;
+      }
+      .cs-cf-damage .cs-cf-glyph {
+        color: #fb923c;
+      }
+
+      .cs-cf-ko {
+        border-left-color: #f43f5e;
+        background: rgba(45, 14, 24, 0.9);
+        color: #ffe4e6;
+      }
+      .cs-cf-ko .cs-cf-glyph {
+        color: #fda4af;
+      }
+
+      .cs-cf-hazard {
+        border-left-color: #facc15;
+      }
+      .cs-cf-hazard .cs-cf-glyph {
+        color: #fde047;
+      }
+
+      .cs-cf-evo {
+        border-left-color: #34d399;
+      }
+      .cs-cf-evo .cs-cf-glyph {
+        color: #6ee7b7;
+      }
+
+      @keyframes csFeedIn {
+        from {
+          opacity: 0;
+          transform: translateX(-14px);
+        }
+        to {
+          opacity: 1;
+          transform: translateX(0);
+        }
       }
     </style>
   </head>

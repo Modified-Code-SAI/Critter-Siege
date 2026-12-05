@@ -131,7 +131,16 @@ export interface HudCallbacks {
   onUiFireRelease?: () => void;
   onUiFireCancel?: () => void;
   onDronePingCritter?: (critterId: string) => void;
+  onTogglePause?: () => void;
+  onResumeMatch?: () => void;
+  onRestartMatch?: () => void;
 }
+
+/** Visual style of the viewport-center AAA hit-confirm marker. */
+export type HitmarkerKind = "hit" | "big" | "ko" | "shield";
+
+/** Accent tone for tactical Combat Feed event entries. */
+export type CombatFeedTone = "damage" | "ko" | "hazard" | "evo" | "info";
 
 /** Per-frame dynamic HUD input during an active match. */
 export interface HudFrameState {
@@ -142,7 +151,10 @@ export interface HudFrameState {
   charging: boolean;
   chargePower: number;
   aimPower?: number;
+  aimPitchRad?: number;
   aimDistanceMeters?: number | null;
+  aimTargetLocked?: boolean;
+  aimLandsInWater?: boolean;
   distanceAdjustDir?: -1 | 0 | 1;
   muted: boolean;
   musicMuted: boolean;
@@ -225,15 +237,15 @@ const SPECIES_BADGE_META: Record<
   armadillo: { shortName: "Armadillo", traitLabel: "Roll", accent: "#c084fc" },
 };
 
-const MUTATION_STAT_CHIPS: Record<MutationId, readonly [string, string]> = {
-  glider_wings: ["+35% Glide", "High Air Control"],
-  bramble_shell: ["+50 Armor", "Knockback Resist"],
-  spring_paws: ["+30% Jump", "+20% Move Stamina"],
-  anchor_talons: ["+25 HP", "Slope Cling"],
-  twin_pod: ["+1 Mini Dart", "Bonus Damage"],
-  burrow_claws: ["+35% Carve", "[F] Foxhole"],
-  optic_visor: ["Full Arc Sight", "+15% Accuracy"],
-  aegis_crest: ["+45 Shield/Rd", "Blast Guard"],
+export const MUTATION_STAT_CHIPS: Record<MutationId, readonly [string, string]> = {
+  glider_wings: ["Glide Wings", "+60% Air Control"],
+  bramble_shell: ["+30 Max HP", "+15 Thorns · 20% KB"],
+  spring_paws: ["+24% Jump", "+12% Move Speed"],
+  anchor_talons: ["+15 Max HP", "40% KB · Slope Cling"],
+  twin_pod: ["+12% Blast Dmg", "+1 Mini Dart"],
+  burrow_claws: ["+30% Carve", "[F] Foxhole"],
+  optic_visor: ["Extended Arc", "+25% Carve"],
+  aegis_crest: ["1-Hit Shield/Rd", "+25 HP · 25% KB"],
 };
 
 const GADGET_SHORT_LABEL: Record<StandardGadgetId | OverdriveGadgetId, string> = {
@@ -353,6 +365,7 @@ export class HudController {
   private readonly droneOverlay: HTMLDivElement;
   private readonly draftModal: HTMLDivElement;
   private readonly armoryModal: HTMLDivElement;
+  private readonly pauseModal: HTMLDivElement;
   private readonly matchOverModal: HTMLDivElement;
   private readonly toastEl: HTMLDivElement;
 
@@ -381,6 +394,7 @@ export class HudController {
   private readonly musicMuteBtnEl: HTMLButtonElement;
   private readonly narratorMuteBtnEl: HTMLButtonElement;
   private readonly muteBtnEl: HTMLButtonElement;
+  private readonly pauseBtnEl: HTMLButtonElement;
   private readonly floodAlertEl: HTMLDivElement;
   private readonly chipcamBadgeEl: HTMLDivElement;
 
@@ -423,15 +437,28 @@ export class HudController {
   private readonly broadcastTagEl: HTMLSpanElement;
   private readonly broadcastTextEl: HTMLDivElement;
 
+  private readonly visorRangeEl: HTMLSpanElement;
+  private readonly visorPowerEl: HTMLSpanElement;
+  private readonly visorElevEl: HTMLSpanElement;
+  private readonly visorWindEl: HTMLSpanElement;
+  private readonly visorStatusEl: HTMLDivElement;
+  private readonly hitmarkerEl: HTMLDivElement;
+  private readonly hitmarkerLabelEl: HTMLSpanElement;
+  private readonly combatFeedEl: HTMLDivElement;
+
   private readonly droneBadgeEl: HTMLDivElement;
   private readonly droneCompassEl: HTMLDivElement;
   private readonly droneMarkersEl: HTMLDivElement;
   private readonly droneMarkerEls = new Map<string, HTMLDivElement>();
+  private readonly damageVignetteEl: HTMLDivElement;
 
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private bannerTimer: ReturnType<typeof setTimeout> | null = null;
   private broadcastTimer: ReturnType<typeof setTimeout> | null = null;
+  private damageVignetteTimer: ReturnType<typeof setTimeout> | null = null;
+  private hitmarkerTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly popupTimers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly combatFeedTimers = new Set<ReturnType<typeof setTimeout>>();
 
   private multiplayerOpen = false;
   private shopOpen = false;
@@ -442,6 +469,7 @@ export class HudController {
   private helpOpen = false;
   private standingsOpen = true;
   private armoryOpen = false;
+  private pauseOpen = false;
   private pendingSwapTarget: GadgetId | null = null;
 
   private lastHudAvatarSpecies: SpeciesId | null = null;
@@ -477,6 +505,12 @@ export class HudController {
     this.gameLayer.className = "cs-game-layer cs-hidden";
     this.root.appendChild(this.gameLayer);
 
+    // Subtle GPU-composited screen-edge damage flash & critical low-HP vignette
+    this.damageVignetteEl = document.createElement("div");
+    this.damageVignetteEl.className = "cs-damage-vignette";
+    this.damageVignetteEl.setAttribute("aria-hidden", "true");
+    this.gameLayer.appendChild(this.damageVignetteEl);
+
     // Top-center compact telemetry pill + compass pips + top-right camera switcher + ? help + Music + Narrator + SFX
     const topBar = document.createElement("div");
     topBar.className = "cs-top-bar";
@@ -505,26 +539,27 @@ export class HudController {
 
       <div class="cs-top-right-controls">
         <div class="cs-cam-switcher cs-glass" role="group" aria-label="Camera Mode">
-          <button type="button" class="cs-cam-pill" data-cam="over_shoulder" title="Over-the-Shoulder View">
+          <button type="button" tabindex="-1" class="cs-cam-pill" data-cam="over_shoulder" title="Over-the-Shoulder View">
             ${getUiIcon("cam_shoulder", 15)}
             <span>Shoulder</span>
           </button>
-          <button type="button" class="cs-cam-pill" data-cam="first_person" title="First-Person Optic Visor (Press V)">
+          <button type="button" tabindex="-1" class="cs-cam-pill" data-cam="first_person" title="First-Person Optic Visor (Press V)">
             ${getUiIcon("cam_visor", 15)}
             <span>Visor</span>
             <kbd>V</kbd>
           </button>
-          <button type="button" class="cs-cam-pill" data-cam="drone_recon" title="Tactical Drone Recon (Press Tab)">
+          <button type="button" tabindex="-1" class="cs-cam-pill" data-cam="drone_recon" title="Tactical Drone Recon (Press Tab)">
             ${getUiIcon("cam_drone", 15)}
             <span>Drone</span>
             <kbd>Tab</kbd>
           </button>
         </div>
-        <button type="button" class="cs-glass cs-mini-icon-btn cs-help-btn" data-ref="help-toggle" title="Controls Quick Guide (?)" aria-label="Controls Quick Guide">${getUiIcon("help", 17)}</button>
-        <button type="button" class="cs-glass cs-mini-icon-btn cs-music-btn" data-ref="music-mute" title="Toggle Music (N)" aria-label="Toggle Music"></button>
-        <button type="button" class="cs-glass cs-mini-icon-btn cs-narrator-btn" data-ref="narrator-mute" title="Toggle Sarcastic Announcer (K)" aria-label="Toggle Sarcastic Announcer"></button>
-        <button type="button" class="cs-glass cs-mini-icon-btn" data-ref="mute" title="Toggle Audio (M)" aria-label="Toggle Audio"></button>
-        <button type="button" class="cs-glass cs-mini-icon-btn" data-ref="exit-lobby" title="Return to Lobby" aria-label="Return to Lobby">
+        <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-help-btn" data-ref="help-toggle" title="Controls Quick Guide (?)" aria-label="Controls Quick Guide">${getUiIcon("help", 17)}</button>
+        <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-music-btn" data-ref="music-mute" title="Toggle Music (N)" aria-label="Toggle Music"></button>
+        <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-narrator-btn" data-ref="narrator-mute" title="Toggle Sarcastic Announcer (K)" aria-label="Toggle Sarcastic Announcer"></button>
+        <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn" data-ref="mute" title="Toggle Audio (M)" aria-label="Toggle Audio"></button>
+        <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-pause-btn" data-ref="pause-btn" title="Pause / Match Menu (P / Esc)" aria-label="Pause Match">${getUiIcon("pause", 16)}</button>
+        <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn" data-ref="exit-lobby" title="Return to Lobby" aria-label="Return to Lobby">
           ${getUiIcon("home", 16)}
         </button>
       </div>
@@ -549,6 +584,7 @@ export class HudController {
     this.musicMuteBtnEl = topBar.querySelector('[data-ref="music-mute"]') as HTMLButtonElement;
     this.narratorMuteBtnEl = topBar.querySelector('[data-ref="narrator-mute"]') as HTMLButtonElement;
     this.muteBtnEl = topBar.querySelector('[data-ref="mute"]') as HTMLButtonElement;
+    this.pauseBtnEl = topBar.querySelector('[data-ref="pause-btn"]') as HTMLButtonElement;
 
     // Non-blocking Round 5 Cataclysm Flood Alert Banner
     this.floodAlertEl = document.createElement("div");
@@ -593,12 +629,37 @@ export class HudController {
       <div class="cs-help-row">
         <div class="cs-help-icon" aria-hidden="true">${getUiIcon("broadcast_mic", 20)}</div>
         <div class="cs-help-text">
-          <strong>Specials, Armory &amp; Audio</strong>
-          <span><kbd>F</kbd> Special (Sky Bomber / Burrow) · <kbd>B</kbd> Armory · <kbd>L</kbd> Standings · <kbd>K</kbd> Announcer · <kbd>N</kbd> Music · <kbd>M</kbd> Mute</span>
+          <strong>Specials, Armory, Pause &amp; Audio</strong>
+          <span><kbd>F</kbd> Special · <kbd>B</kbd> Armory · <kbd>P</kbd> Pause · <kbd>L</kbd> Standings · <kbd>K</kbd> Announcer · <kbd>N</kbd> Music · <kbd>M</kbd> Mute</span>
         </div>
       </div>
     `;
     this.gameLayer.appendChild(this.helpCardEl);
+
+    // Compact Tactical Combat Event Feed (left margin below rival compass)
+    this.combatFeedEl = document.createElement("div");
+    this.combatFeedEl.className = "cs-combat-feed";
+    this.combatFeedEl.setAttribute("aria-live", "polite");
+    this.gameLayer.appendChild(this.combatFeedEl);
+
+    // Crisp AAA Viewport-Center Hit-Confirm Marker
+    this.hitmarkerEl = document.createElement("div");
+    this.hitmarkerEl.className = "cs-hitmarker";
+    this.hitmarkerEl.setAttribute("aria-hidden", "true");
+    this.hitmarkerEl.innerHTML = `
+      <svg viewBox="0 0 64 64" width="64" height="64">
+        <line x1="14" y1="14" x2="25" y2="25"></line>
+        <line x1="50" y1="14" x2="39" y2="25"></line>
+        <line x1="14" y1="50" x2="25" y2="39"></line>
+        <line x1="50" y1="50" x2="39" y2="39"></line>
+        <circle class="cs-hm-ring" cx="32" cy="32" r="19" fill="none"></circle>
+      </svg>
+      <span class="cs-hm-label" data-ref="hm-label"></span>
+    `;
+    this.gameLayer.appendChild(this.hitmarkerEl);
+    this.hitmarkerLabelEl = this.hitmarkerEl.querySelector(
+      '[data-ref="hm-label"]',
+    ) as HTMLSpanElement;
 
     // Collapsible Live 5-Round Standings Panel (top-right below camera pills, toggled by [L])
     this.standingsPanelEl = document.createElement("div");
@@ -631,29 +692,47 @@ export class HudController {
       this.toggleStandings();
     });
 
-    this.camShoulderBtn.addEventListener("click", () =>
-      this.callbacks.onSelectCameraMode?.("over_shoulder"),
-    );
-    this.camVisorBtn.addEventListener("click", () =>
-      this.callbacks.onSelectCameraMode?.("first_person"),
-    );
-    this.camDroneBtn.addEventListener("click", () =>
-      this.callbacks.onSelectCameraMode?.("drone_recon"),
-    );
-    this.helpBtnEl.addEventListener("click", () => this.toggleHelpCard());
+    this.camShoulderBtn.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.callbacks.onSelectCameraMode?.("over_shoulder");
+    });
+    this.camVisorBtn.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.callbacks.onSelectCameraMode?.("first_person");
+    });
+    this.camDroneBtn.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.callbacks.onSelectCameraMode?.("drone_recon");
+    });
+    this.helpBtnEl.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.toggleHelpCard();
+    });
     const helpCloseBtn = this.helpCardEl.querySelector(
       '[data-ref="help-close"]',
     ) as HTMLButtonElement | null;
     helpCloseBtn?.addEventListener("click", () => this.setHelpCardOpen(false));
-    this.musicMuteBtnEl.addEventListener("click", () =>
-      this.callbacks.onToggleMusicMute?.(),
-    );
-    this.narratorMuteBtnEl.addEventListener("click", () =>
-      this.callbacks.onToggleNarratorMute?.(),
-    );
-    this.muteBtnEl.addEventListener("click", () => this.callbacks.onToggleMute());
+    this.musicMuteBtnEl.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.callbacks.onToggleMusicMute?.();
+    });
+    this.narratorMuteBtnEl.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.callbacks.onToggleNarratorMute?.();
+    });
+    this.muteBtnEl.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.callbacks.onToggleMute();
+    });
+    this.pauseBtnEl.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.callbacks.onTogglePause?.();
+    });
     const exitBtn = topBar.querySelector('[data-ref="exit-lobby"]') as HTMLButtonElement;
-    exitBtn.addEventListener("click", () => this.callbacks.onBackToLobby());
+    exitBtn.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.callbacks.onBackToLobby();
+    });
 
     // Brief Animated Center Turn Banner with crisp 3D portrait (1.6s auto-fade)
     this.turnBannerEl = document.createElement("div");
@@ -786,14 +865,14 @@ export class HudController {
     bottomCenter.className = "cs-bottom-center";
     bottomCenter.innerHTML = `
       <div class="cs-look-hint-pill cs-glass cs-hidden" data-ref="look-hint">
-        Click to Look · Hold <kbd>RMB</kbd> Farther · Hold <kbd>LMB</kbd> Closer · <kbd>Shift</kbd>/<kbd>R</kbd>/<kbd>Enter</kbd> Launch
+        Click Viewport to Look
       </div>
       <div class="cs-power-bar-wrap cs-glass cs-hidden" data-ref="power-bar-wrap">
         <div class="cs-power-bar-head">
           <div class="cs-power-controls">
-            <span class="cs-power-chip cs-power-dec" data-ref="power-dec">[LMB − CLOSER]</span>
-            <span class="cs-power-bar-label" data-ref="power-bar-label">[SHIFT / R / ENTER LAUNCH]</span>
-            <span class="cs-power-chip cs-power-inc" data-ref="power-inc">[RMB + FARTHER]</span>
+            <span class="cs-power-chip cs-power-dec" data-ref="power-dec">[LMB −]</span>
+            <span class="cs-power-bar-label" data-ref="power-bar-label">SHIFT / R / ENTER LAUNCH</span>
+            <span class="cs-power-chip cs-power-inc" data-ref="power-inc">[RMB +]</span>
           </div>
           <span class="cs-power-bar-pct" data-ref="power-bar-pct">58%</span>
         </div>
@@ -804,11 +883,9 @@ export class HudController {
       <div class="cs-quickstart-pill cs-glass cs-hidden" data-ref="quickstart">
         <span><kbd>WASD</kbd> Move</span>
         <span class="cs-qs-dot"></span>
-        <span>Hold <kbd>RMB</kbd> Farther · <kbd>LMB</kbd> Closer</span>
+        <span><kbd>1–6</kbd> Gear · <kbd>7</kbd> Overdrive</span>
         <span class="cs-qs-dot"></span>
-        <span><kbd>Shift</kbd>/<kbd>R</kbd>/<kbd>Enter</kbd> Launch</span>
-        <span class="cs-qs-dot"></span>
-        <span><kbd>1–6</kbd> Gear · <kbd>7</kbd> Overdrive · <kbd>K</kbd> Announcer</span>
+        <span><kbd>Tab</kbd> Drone · <kbd>?</kbd> Guide</span>
       </div>
       <div class="cs-dock-row">
         <div class="cs-gadget-dock cs-glass" data-ref="hotbar"></div>
@@ -869,7 +946,7 @@ export class HudController {
       }
     });
 
-    // 3. First-Person Optic Visor Overlay (clean subtle reticle framing)
+    // 3. First-Person Optic Visor Overlay (AAA ballistic rangefinder reticle & telemetry)
     this.visorOverlay = document.createElement("div");
     this.visorOverlay.className = "cs-visor-overlay cs-hidden";
     this.visorOverlay.innerHTML = `
@@ -878,17 +955,45 @@ export class HudController {
       <div class="cs-visor-corner cs-vc-bl"></div>
       <div class="cs-visor-corner cs-vc-br"></div>
       <div class="cs-visor-reticle">
-        <svg viewBox="0 0 120 120" width="120" height="120" aria-hidden="true">
-          <circle cx="60" cy="60" r="24" fill="none" stroke="rgba(77,244,255,0.5)" stroke-width="1.4" stroke-dasharray="5 5"></circle>
-          <line x1="60" y1="22" x2="60" y2="48" stroke="rgba(77,244,255,0.85)" stroke-width="1.4"></line>
-          <line x1="60" y1="72" x2="60" y2="98" stroke="rgba(77,244,255,0.85)" stroke-width="1.4"></line>
-          <line x1="22" y1="60" x2="48" y2="60" stroke="rgba(77,244,255,0.85)" stroke-width="1.4"></line>
-          <line x1="72" y1="60" x2="98" y2="60" stroke="rgba(77,244,255,0.85)" stroke-width="1.4"></line>
-          <circle cx="60" cy="60" r="2.5" fill="#4df4ff"></circle>
+        <div class="cs-visor-wing cs-vw-left">
+          <span class="cs-vw-line" data-ref="visor-range">RNG --</span>
+          <span class="cs-vw-line cs-vw-sub" data-ref="visor-power">PWR 58%</span>
+        </div>
+        <svg class="cs-visor-svg" viewBox="0 0 156 156" width="156" height="156" aria-hidden="true">
+          <circle class="cs-vr-ring" cx="78" cy="78" r="32" fill="none" stroke-width="1.5" stroke-dasharray="6 5"></circle>
+          <path class="cs-vr-bracket" d="M 46 62 L 46 48 L 60 48 M 96 48 L 110 48 L 110 62 M 46 94 L 46 108 L 60 108 M 96 108 L 110 108 L 110 94" fill="none" stroke-width="2" stroke-linecap="round"></path>
+          <line class="cs-vr-axis" x1="78" y1="22" x2="78" y2="62" stroke-width="1.4"></line>
+          <line class="cs-vr-axis" x1="78" y1="94" x2="78" y2="136" stroke-width="1.4"></line>
+          <line class="cs-vr-axis" x1="22" y1="78" x2="62" y2="78" stroke-width="1.4"></line>
+          <line class="cs-vr-axis" x1="94" y1="78" x2="134" y2="78" stroke-width="1.4"></line>
+          <line class="cs-vr-mildot" x1="73" y1="104" x2="83" y2="104" stroke-width="1.3"></line>
+          <line class="cs-vr-mildot" x1="75" y1="115" x2="81" y2="115" stroke-width="1.2"></line>
+          <line class="cs-vr-mildot" x1="76" y1="126" x2="80" y2="126" stroke-width="1.1"></line>
+          <circle class="cs-vr-dot" cx="78" cy="78" r="2.7"></circle>
         </svg>
+        <div class="cs-visor-wing cs-vw-right">
+          <span class="cs-vw-line" data-ref="visor-elev">ELV +18°</span>
+          <span class="cs-vw-line cs-vw-sub" data-ref="visor-wind">WND 0.0</span>
+        </div>
+        <div class="cs-visor-status" data-ref="visor-status">OPTIC VISOR · [V] EXIT</div>
       </div>
     `;
     this.root.appendChild(this.visorOverlay);
+    this.visorRangeEl = this.visorOverlay.querySelector(
+      '[data-ref="visor-range"]',
+    ) as HTMLSpanElement;
+    this.visorPowerEl = this.visorOverlay.querySelector(
+      '[data-ref="visor-power"]',
+    ) as HTMLSpanElement;
+    this.visorElevEl = this.visorOverlay.querySelector(
+      '[data-ref="visor-elev"]',
+    ) as HTMLSpanElement;
+    this.visorWindEl = this.visorOverlay.querySelector(
+      '[data-ref="visor-wind"]',
+    ) as HTMLSpanElement;
+    this.visorStatusEl = this.visorOverlay.querySelector(
+      '[data-ref="visor-status"]',
+    ) as HTMLDivElement;
 
     // 4. Tactical Drone Recon / Spectator Drone Overlay
     this.droneOverlay = document.createElement("div");
@@ -944,6 +1049,17 @@ export class HudController {
     });
     this.root.appendChild(this.armoryModal);
 
+    // 6.5. Pause / Match Menu Modal
+    this.pauseModal = document.createElement("div");
+    this.pauseModal.className = "cs-modal-backdrop cs-hidden";
+    this.pauseModal.style.zIndex = "46";
+    this.pauseModal.addEventListener("click", (e) => {
+      if (e.target === this.pauseModal) {
+        this.callbacks.onResumeMatch?.();
+      }
+    });
+    this.root.appendChild(this.pauseModal);
+
     // 7. Match Over Summary Modal
     this.matchOverModal = document.createElement("div");
     this.matchOverModal.className = "cs-modal-backdrop cs-hidden";
@@ -970,6 +1086,11 @@ export class HudController {
     this.helpCardEl.classList.toggle("cs-hidden", !open);
     this.helpBtnEl.classList.toggle("cs-cam-active", open);
     this.standingsPanelEl.classList.toggle("cs-standings-obscured", open);
+  }
+
+  /** Whether the `?` quick-reference controls card is currently visible. */
+  public isHelpCardOpen(): boolean {
+    return this.helpOpen;
   }
 
   /** Toggle the collapsible live 5-round standings panel (`L` key). */
@@ -1015,7 +1136,53 @@ export class HudController {
     return this.armoryOpen;
   }
 
-  /** Display a short translucent toast notification. */
+  /** Open or close the Pause / Match Menu modal cleanly. */
+  public setPauseOpen(open: boolean, isOnline = false): void {
+    this.pauseOpen = open;
+    this.pauseBtnEl.classList.toggle("cs-cam-active", open);
+    if (!open) {
+      this.pauseModal.classList.add("cs-hidden");
+      return;
+    }
+    this.pauseModal.classList.remove("cs-hidden");
+    const subtitle = isOnline
+      ? "Online match continues live while menu is open."
+      : "Turn clock & bot AI paused — resume whenever you're ready.";
+    const restartBtnHtml = isOnline
+      ? ""
+      : `<button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-pause-action="restart">Restart Match</button>`;
+    this.pauseModal.innerHTML = `
+      <div class="cs-modal cs-glass cs-pause-modal" role="dialog" aria-modal="true" aria-labelledby="cs-pause-title">
+        <div class="cs-pause-badge">${isOnline ? "MATCH MENU" : "PAUSED"}</div>
+        <h2 id="cs-pause-title" class="cs-pause-title">${isOnline ? "Tactical Menu" : "Match Paused"}</h2>
+        <p class="cs-pause-sub">${escapeHtml(subtitle)}</p>
+        <div class="cs-pause-actions">
+          <button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-pause-action="resume">Resume Battle</button>
+          ${restartBtnHtml}
+          <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-pause-action="help">Controls Quick Guide</button>
+          <button type="button" class="cs-btn cs-btn-secondary cs-danger-pill cs-btn-full" data-pause-action="lobby">Return to Lobby</button>
+        </div>
+        <div class="cs-pause-foot"><kbd>P</kbd> or <kbd>Esc</kbd> to Resume · <kbd>M</kbd> Mute · <kbd>B</kbd> Armory</div>
+      </div>
+    `;
+    const resumeBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="resume"]');
+    resumeBtn?.addEventListener("click", () => this.callbacks.onResumeMatch?.());
+    const restartBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="restart"]');
+    restartBtn?.addEventListener("click", () => this.callbacks.onRestartMatch?.());
+    const helpBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="help"]');
+    helpBtn?.addEventListener("click", () => {
+      this.callbacks.onResumeMatch?.();
+      this.setHelpCardOpen(true);
+    });
+    const lobbyBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="lobby"]');
+    lobbyBtn?.addEventListener("click", () => this.callbacks.onBackToLobby());
+  }
+
+  /** Return whether the Pause / Match Menu modal is currently open. */
+  public isPauseOpen(): boolean {
+    return this.pauseOpen;
+  }
+
   /** Toggle the live Final-KO Chipcam broadcast slow-motion pill without 60Hz DOM churn. */
   public setChipcamActive(active: boolean): void {
     if (active === this.lastChipcamActive) {
@@ -1023,6 +1190,27 @@ export class HudController {
     }
     this.lastChipcamActive = active;
     this.chipcamBadgeEl.classList.toggle("cs-hidden", !active);
+  }
+
+  /** Pulse a brief peripheral crimson damage vignette when the local critter takes a hit. */
+  public triggerDamageVignette(intensity = 1): void {
+    const clamped = Number.isFinite(intensity)
+      ? Math.max(0.35, Math.min(1, intensity))
+      : 0.75;
+    this.damageVignetteEl.style.setProperty(
+      "--vignette-hit-alpha",
+      clamped.toFixed(2),
+    );
+    this.damageVignetteEl.classList.remove("cs-vignette-hit");
+    void this.damageVignetteEl.offsetWidth;
+    this.damageVignetteEl.classList.add("cs-vignette-hit");
+    if (this.damageVignetteTimer !== null) {
+      clearTimeout(this.damageVignetteTimer);
+    }
+    this.damageVignetteTimer = setTimeout(() => {
+      this.damageVignetteEl.classList.remove("cs-vignette-hit");
+      this.damageVignetteTimer = null;
+    }, 420);
   }
 
   public showToast(message: string, tone: "info" | "success" | "error" = "info"): void {
@@ -1067,6 +1255,85 @@ export class HudController {
       popup.remove();
     }, 1250);
     this.popupTimers.add(timer);
+  }
+
+  /** Flash the crisp viewport-center AAA hit-confirm marker when a local shot connects. */
+  public triggerHitmarker(
+    kind: HitmarkerKind = "hit",
+    label?: string,
+  ): void {
+    this.hitmarkerEl.classList.remove(
+      "cs-hm-active",
+      "cs-hm-hit",
+      "cs-hm-big",
+      "cs-hm-ko",
+      "cs-hm-shield",
+    );
+    void this.hitmarkerEl.offsetWidth;
+    this.hitmarkerLabelEl.textContent = label ?? "";
+    this.hitmarkerEl.classList.add("cs-hm-active", `cs-hm-${kind}`);
+    if (this.hitmarkerTimer !== null) {
+      clearTimeout(this.hitmarkerTimer);
+    }
+    const durMs = kind === "ko" ? 460 : kind === "big" ? 360 : 280;
+    this.hitmarkerTimer = setTimeout(() => {
+      this.hitmarkerEl.classList.remove(
+        "cs-hm-active",
+        "cs-hm-hit",
+        "cs-hm-big",
+        "cs-hm-ko",
+        "cs-hm-shield",
+      );
+      this.hitmarkerLabelEl.textContent = "";
+      this.hitmarkerTimer = null;
+    }, durMs);
+  }
+
+  /** Push a compact auto-fading tactical event row into the live Combat Event Feed (max 4 visible). */
+  public pushCombatFeed(
+    text: string,
+    tone: CombatFeedTone = "info",
+  ): void {
+    const clean = text.trim();
+    if (!clean) {
+      return;
+    }
+    const glyph =
+      tone === "ko"
+        ? "×"
+        : tone === "hazard"
+          ? "▲"
+          : tone === "evo"
+            ? "◆"
+            : "✦";
+    const row = document.createElement("div");
+    row.className = `cs-cf-row cs-cf-${tone}`;
+    row.innerHTML = `<span class="cs-cf-glyph" aria-hidden="true">${glyph}</span><span class="cs-cf-text">${escapeHtml(clean)}</span>`;
+    this.combatFeedEl.appendChild(row);
+
+    while (this.combatFeedEl.children.length > 4) {
+      this.combatFeedEl.firstElementChild?.remove();
+    }
+
+    const fadeTimer = setTimeout(() => {
+      row.classList.add("cs-cf-out");
+    }, 5800);
+    const removeTimer = setTimeout(() => {
+      this.combatFeedTimers.delete(fadeTimer);
+      this.combatFeedTimers.delete(removeTimer);
+      row.remove();
+    }, 6400);
+    this.combatFeedTimers.add(fadeTimer);
+    this.combatFeedTimers.add(removeTimer);
+  }
+
+  /** Clear all active entries from the Combat Event Feed cleanly. */
+  public clearCombatFeed(): void {
+    for (const timer of this.combatFeedTimers) {
+      clearTimeout(timer);
+    }
+    this.combatFeedTimers.clear();
+    this.combatFeedEl.innerHTML = "";
   }
 
   /** Show a brief bold animated center turn/event banner with optional 3D species portrait. */
@@ -1150,7 +1417,26 @@ export class HudController {
       clearTimeout(this.broadcastTimer);
       this.broadcastTimer = null;
     }
+    if (this.damageVignetteTimer !== null) {
+      clearTimeout(this.damageVignetteTimer);
+      this.damageVignetteTimer = null;
+    }
+    if (this.hitmarkerTimer !== null) {
+      clearTimeout(this.hitmarkerTimer);
+      this.hitmarkerTimer = null;
+    }
+    this.hitmarkerEl.classList.remove(
+      "cs-hm-active",
+      "cs-hm-hit",
+      "cs-hm-big",
+      "cs-hm-ko",
+      "cs-hm-shield",
+    );
+    this.hitmarkerLabelEl.textContent = "";
+    this.clearCombatFeed();
+    this.damageVignetteEl.classList.remove("cs-vignette-hit", "cs-vignette-critical");
     this.setHelpCardOpen(false);
+    this.setPauseOpen(false);
     if (this.armoryOpen) {
       this.setArmoryOpen(false);
     } else {
@@ -1391,20 +1677,33 @@ export class HudController {
       if (this.lastPowerBarDroneMode !== canAimInDrone) {
         this.lastPowerBarDroneMode = canAimInDrone;
         if (canAimInDrone) {
-          this.powerDecChipEl.textContent = "[↓ / − CLOSER]";
-          this.powerBarLabelEl.textContent = "[A/D YAW · W/S ARC · TAB RETURN]";
-          this.powerIncChipEl.textContent = "[↑ / + FARTHER]";
+          this.powerDecChipEl.textContent = "[↓ / −]";
+          this.powerBarLabelEl.textContent = "A/D YAW · W/S ARC · TAB RETURN";
+          this.powerIncChipEl.textContent = "[↑ / +]";
         } else {
-          this.powerDecChipEl.textContent = "[LMB − CLOSER]";
-          this.powerBarLabelEl.textContent = "[SHIFT / R / ENTER LAUNCH]";
-          this.powerIncChipEl.textContent = "[RMB + FARTHER]";
+          this.powerDecChipEl.textContent = "[LMB −]";
+          this.powerBarLabelEl.textContent = "SHIFT / R / ENTER LAUNCH";
+          this.powerIncChipEl.textContent = "[RMB +]";
         }
       }
       this.powerBarFillEl.style.width = `${(powerFrac * 100).toFixed(1)}%`;
-      this.powerBarPctEl.textContent = distMetersText;
+      const targetTag = frame.aimTargetLocked
+        ? " · LOCK"
+        : frame.aimLandsInWater
+          ? " · WATER"
+          : "";
+      this.powerBarPctEl.textContent = `${distMetersText}${targetTag}`;
+      this.powerBarWrapEl.classList.toggle(
+        "cs-power-locked",
+        Boolean(frame.aimTargetLocked),
+      );
+      this.powerBarWrapEl.classList.toggle(
+        "cs-power-water",
+        !frame.aimTargetLocked && Boolean(frame.aimLandsInWater),
+      );
     }
 
-    // Subtle Pointer-Lock free-look indicator pill (cached to avoid 60Hz DOM churn)
+    // Compact Pointer-Lock free-look indicator (never repeats RMB/LMB/Launch copy)
     const showLookHint = canInteract && !isAdjusting;
     this.lookHintEl.classList.toggle("cs-hidden", !showLookHint);
     if (showLookHint) {
@@ -1413,10 +1712,10 @@ export class HudController {
         this.lastPointerLocked = locked;
         if (locked) {
           this.lookHintEl.classList.add("cs-look-locked");
-          this.lookHintEl.innerHTML = `Mouse-Look Active · <kbd>RMB</kbd> Farther · <kbd>LMB</kbd> Closer · <kbd>Shift</kbd>/<kbd>R</kbd>/<kbd>Enter</kbd> Launch · <kbd>ESC</kbd> Cursor`;
+          this.lookHintEl.innerHTML = `Free-Look Active · <kbd>ESC</kbd> Cursor`;
         } else {
           this.lookHintEl.classList.remove("cs-look-locked");
-          this.lookHintEl.innerHTML = `Click to Look · Hold <kbd>RMB</kbd> Farther · <kbd>LMB</kbd> Closer · <kbd>Shift</kbd>/<kbd>R</kbd>/<kbd>Enter</kbd> Launch`;
+          this.lookHintEl.innerHTML = `Click Viewport to Look · <kbd>WASD</kbd> Move · <kbd>Tab</kbd> Drone`;
         }
       }
     }
@@ -1452,10 +1751,11 @@ export class HudController {
       }
     }
 
-    // Dismissible Turn-1 Quick-Start Pill
+    // Dismissible Turn-1 Quick-Start Pill (hidden while power bar is up so bars never stack over the critter)
     this.quickStartEl.classList.toggle(
       "cs-hidden",
       !frame.showQuickStartHint ||
+        showPowerBar ||
         isAdjusting ||
         isDrone ||
         cameraMode === "shot_cam" ||
@@ -1499,6 +1799,10 @@ export class HudController {
       this.blHpFillEl.dataset.tier =
         hpPct > 55 ? "high" : hpPct > 25 ? "mid" : "low";
       this.blHpTextEl.textContent = `${Math.ceil(localCritter.hp)}`;
+      this.damageVignetteEl.classList.toggle(
+        "cs-vignette-critical",
+        localCritter.alive && hpPct > 0 && hpPct <= 30,
+      );
 
       if (this.blMoveFillEl) {
         const movePct = Math.max(
@@ -1523,8 +1827,42 @@ export class HudController {
       this.syncHotbarDom(localCritter, selectedGadget, frame.dronePingActive);
     }
 
-    // First-Person Optic Visor subtle frame
-    this.visorOverlay.classList.toggle("cs-hidden", cameraMode !== "first_person");
+    // First-Person Optic Visor ballistic rangefinder HUD
+    const isVisor = cameraMode === "first_person";
+    this.visorOverlay.classList.toggle("cs-hidden", !isVisor);
+    if (isVisor) {
+      const distText =
+        frame.aimDistanceMeters !== undefined && frame.aimDistanceMeters !== null
+          ? `RNG ~${Math.round(frame.aimDistanceMeters)}m`
+          : "RNG --";
+      const rawPwr = frame.aimPower ?? frame.chargePower;
+      const pwrPct = Math.round(
+        Math.max(0, Math.min(1, Number.isFinite(rawPwr) ? rawPwr : 0)) * 100,
+      );
+      const elevDeg = Math.round(((frame.aimPitchRad ?? 0) * 180) / Math.PI);
+      const elevSign = elevDeg >= 0 ? "+" : "";
+      const windCompass = getWindCompassLabel(
+        matchState.wind.x,
+        matchState.wind.z,
+      );
+      this.visorRangeEl.textContent = distText;
+      this.visorPowerEl.textContent = `PWR ${pwrPct}%`;
+      this.visorElevEl.textContent = `ELV ${elevSign}${elevDeg}°`;
+      this.visorWindEl.textContent = `WND ${windSpeed.toFixed(1)} ${windCompass}`;
+      this.visorOverlay.classList.toggle(
+        "cs-visor-locked",
+        Boolean(frame.aimTargetLocked),
+      );
+      this.visorOverlay.classList.toggle(
+        "cs-visor-water",
+        !frame.aimTargetLocked && Boolean(frame.aimLandsInWater),
+      );
+      this.visorStatusEl.textContent = frame.aimTargetLocked
+        ? "TARGET LOCK · FIRE READY"
+        : frame.aimLandsInWater
+          ? "WATER IMPACT WARNING"
+          : "OPTIC VISOR · [V] EXIT";
+    }
 
     // Tactical Drone Recon / Spectator Drone overlay
     this.droneOverlay.classList.toggle("cs-hidden", !isDrone);
@@ -1573,10 +1911,19 @@ export class HudController {
       clearTimeout(this.broadcastTimer);
       this.broadcastTimer = null;
     }
+    if (this.damageVignetteTimer !== null) {
+      clearTimeout(this.damageVignetteTimer);
+      this.damageVignetteTimer = null;
+    }
+    if (this.hitmarkerTimer !== null) {
+      clearTimeout(this.hitmarkerTimer);
+      this.hitmarkerTimer = null;
+    }
     for (const timer of this.popupTimers) {
       clearTimeout(timer);
     }
     this.popupTimers.clear();
+    this.clearCombatFeed();
     this.droneMarkerEls.clear();
     this.root.innerHTML = "";
   }
@@ -1619,7 +1966,17 @@ export class HudController {
         el.title = "Click to GPS-lock Seeker Firefly";
       }
       el.style.setProperty("--dm-color", accentColor);
-      el.style.transform = `translate3d(${m.screenX.toFixed(1)}px, ${m.screenY.toFixed(1)}px, 0) translate(-50%, -100%)`;
+      const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
+      const vh = typeof window !== "undefined" ? window.innerHeight : 900;
+      const safeMinY = 146;
+      const safeMaxY = Math.max(safeMinY, vh - 178);
+      const drawY = Math.max(safeMinY, Math.min(safeMaxY, m.screenY));
+      const safeMinX = Math.min(138, vw * 0.45);
+      const rightPad =
+        this.standingsOpen && drawY < 310 ? 396 : 148;
+      const safeMaxX = Math.max(safeMinX, vw - rightPad);
+      const drawX = Math.max(safeMinX, Math.min(safeMaxX, m.screenX));
+      el.style.transform = `translate3d(${drawX.toFixed(1)}px, ${drawY.toFixed(1)}px, 0) translate(-50%, -100%)`;
 
       if (m.offscreen) {
         const deg = Number.isFinite(m.edgeAngleRad)
@@ -1792,7 +2149,7 @@ export class HudController {
         "--pip-color",
         rival.color ?? "#fb7185",
       );
-      this.compassRivalEl.textContent = `${arrow} ${Math.round(rival.distanceM)}m`;
+      this.compassRivalEl.textContent = `${arrow} RIVAL ${Math.round(rival.distanceM)}m`;
     } else {
       this.compassRivalEl.classList.add("cs-hidden");
     }

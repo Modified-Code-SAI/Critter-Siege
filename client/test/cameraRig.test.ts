@@ -778,6 +778,109 @@ describe("CameraRig", () => {
     expect(rigA.camera.position.distanceTo(rigB.camera.position)).toBeLessThan(0.001);
   });
 
+  it("applies clamped decaying kinetic FOV kicks and settles cleanly back to base FOV", () => {
+    const world = new SdfWorld(708, "emerald_spire");
+    const rig = new CameraRig(16 / 9);
+    const ctx = makeContext(world, { dtSec: 0.05 });
+
+    rig.update(ctx);
+    const baseFov = rig.camera.fov;
+
+    // Extreme kick clamps safely at +14 deg
+    rig.triggerFovKick(40, 0.25);
+    expect(rig.getFovKickOffset()).toBeLessThanOrEqual(14);
+    expect(rig.getFovKickOffset()).toBeGreaterThan(10);
+
+    rig.update(ctx);
+    expect(rig.camera.fov).toBeGreaterThan(baseFov + 5);
+
+    // After duration elapses, FOV settles cleanly back to baseFov
+    for (let i = 0; i < 10; i++) {
+      rig.update(ctx);
+    }
+    expect(rig.getFovKickOffset()).toBe(0);
+    expect(rig.camera.fov).toBeCloseTo(baseFov, 2);
+  });
+
+  it("detects live enemy target-lock inside blast radius and water splash warning on TrajectoryPreview", () => {
+    const world = new SdfWorld(709, "emerald_spire");
+    const preview = new TrajectoryPreview();
+    const sp = world.findSpawnPoints(1)[0];
+    expect(sp).toBeDefined();
+    const origin: Vec3 = {
+      x: sp?.x ?? world.centerX,
+      y: (sp?.y ?? 10) + 1.0,
+      z: sp?.z ?? world.centerZ,
+    };
+    const wind: Vec3 = { x: 0, y: 0, z: 0 };
+
+    // Aim downward at nearby terrain to determine exact landing point, then place an enemy right beside it
+    preview.update(
+      world,
+      {
+        gadgetId: "gale_mortar",
+        origin,
+        direction: { x: 0.35, y: -0.9, z: 0 },
+        power: 0.45,
+        waterLevel: 1.8,
+        elapsedSec: 0.5,
+      },
+      wind,
+      false,
+      true,
+    );
+    expect(preview.isTargetLocked()).toBe(false);
+    expect(preview.isLandingInWater()).toBe(false);
+
+    const landingRing = preview.group.getObjectByName("trajectory_landing_ring");
+    expect(landingRing).toBeInstanceOf(THREE.Mesh);
+    const hitPos: Vec3 = {
+      x: landingRing?.position.x ?? origin.x,
+      y: landingRing?.position.y ?? origin.y,
+      z: landingRing?.position.z ?? origin.z,
+    };
+
+    // Place an enemy within blast radius -> triggers live target lock
+    preview.update(
+      world,
+      {
+        gadgetId: "gale_mortar",
+        origin,
+        direction: { x: 0.35, y: -0.9, z: 0 },
+        power: 0.45,
+        waterLevel: 1.8,
+        enemyTargets: [{ x: hitPos.x + 0.5, y: hitPos.y, z: hitPos.z }],
+        elapsedSec: 1.1,
+      },
+      wind,
+      false,
+      true,
+    );
+    expect(preview.isTargetLocked()).toBe(true);
+    expect(preview.isLandingInWater()).toBe(false);
+
+    // Aim far off the island edge into open ocean -> triggers water landing warning
+    preview.update(
+      world,
+      {
+        gadgetId: "gale_mortar",
+        origin: { x: 2.0, y: 8.0, z: 2.0 },
+        direction: { x: -0.8, y: 0.1, z: -0.6 },
+        power: 0.85,
+        waterLevel: 1.8,
+        enemyTargets: [],
+        elapsedSec: 1.5,
+      },
+      wind,
+      false,
+      true,
+    );
+    expect(preview.isTargetLocked()).toBe(false);
+    expect(preview.isLandingInWater()).toBe(true);
+
+    preview.dispose();
+  });
+
   it("activates panoramic flood_cam during FINAL_FLOOD and stays cleanly above the rising waterLevel", () => {
     const world = new SdfWorld(808, "emerald_spire");
     const rig = new CameraRig(16 / 9);

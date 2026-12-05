@@ -223,6 +223,85 @@ describe("CritterRig & TerrainRenderer", () => {
     expect(shadowDisposeSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("drives emissive hit-flash shell decay, clamps intensity, toggles nameplate visibility, and disposes cleanly", () => {
+    const rig = new CritterRig("mole", "#f97316", "HeroMole", false);
+    const flash = rig.root.getObjectByName("hit_flash_shell");
+    expect(flash).toBeInstanceOf(THREE.Mesh);
+    if (!(flash instanceof THREE.Mesh)) return;
+    expect(flash.visible).toBe(false);
+    expect(rig.getHitFlashRemainingSec()).toBe(0);
+
+    rig.triggerHitFlash(1.3);
+    expect(flash.visible).toBe(true);
+    expect(rig.getHitFlashRemainingSec()).toBeCloseTo(0.16, 4);
+
+    // Mid-decay frame keeps shell visible and fades smoothly
+    rig.updateAnimation(0.06, false, 0, true, 0);
+    expect(rig.getHitFlashRemainingSec()).toBeGreaterThan(0.05);
+    expect(flash.visible).toBe(true);
+
+    // After full decay, shell hides automatically
+    rig.updateAnimation(0.1, false, 0, true, 0);
+    rig.updateAnimation(0.05, false, 0, true, 0);
+    expect(rig.getHitFlashRemainingSec()).toBe(0);
+    expect(flash.visible).toBe(false);
+
+    // Nameplate toggle works cleanly without errors in headless Node
+    rig.setNameplateVisible(false);
+    rig.setNameplateVisible(true);
+
+    const flashDisposeSpy = vi.spyOn(flash.geometry, "dispose");
+    rig.dispose();
+    expect(flashDisposeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("plays a 0.42s KO topple transition before hiding, resets cleanly on respawn, and drives fire recoil + landing squash", () => {
+    const rig = new CritterRig("badger", "#22c55e", "BadgerAce", false);
+    expect(rig.isVisuallyActive()).toBe(true);
+    expect(rig.isPlayingKoAnimation()).toBe(false);
+
+    // Fire recoil and landing squash trigger non-zero timers and decay cleanly to zero
+    rig.triggerFireRecoil(1.2);
+    rig.triggerLandingSquash(1.1);
+    expect(rig.getFireRecoilRemainingSec()).toBeCloseTo(0.2, 3);
+    expect(rig.getLandingSquashRemainingSec()).toBeCloseTo(0.16, 3);
+
+    rig.updateAnimation(0.08, false, 0, true, 0.1);
+    expect(rig.getFireRecoilRemainingSec()).toBeGreaterThan(0);
+    expect(rig.getLandingSquashRemainingSec()).toBeGreaterThan(0);
+
+    // updateAnimation clamps each frame step to <= 0.1s
+    rig.updateAnimation(0.1, false, 0, true, 0.1);
+    rig.updateAnimation(0.1, false, 0, true, 0.1);
+    expect(rig.getFireRecoilRemainingSec()).toBe(0);
+    expect(rig.getLandingSquashRemainingSec()).toBe(0);
+
+    // Transition from alive -> KO starts animated topple while keeping rig visually active
+    rig.setHp(0, 100, false);
+    expect(rig.isPlayingKoAnimation()).toBe(true);
+    expect(rig.isVisuallyActive()).toBe(true);
+
+    // Mid-KO frame remains active and tilted
+    rig.updateAnimation(0.1, false, 0, false, 0);
+    rig.updateAnimation(0.1, false, 0, false, 0);
+    expect(rig.isPlayingKoAnimation()).toBe(true);
+    expect(rig.isVisuallyActive()).toBe(true);
+
+    // After >0.42s total, KO transition finishes and rig hides cleanly
+    rig.updateAnimation(0.1, false, 0, false, 0);
+    rig.updateAnimation(0.1, false, 0, false, 0);
+    rig.updateAnimation(0.1, false, 0, false, 0);
+    expect(rig.isPlayingKoAnimation()).toBe(false);
+    expect(rig.isVisuallyActive()).toBe(false);
+
+    // Respawning in a new round restores active visual state cleanly
+    rig.setHp(100, 100, true);
+    expect(rig.isPlayingKoAnimation()).toBe(false);
+    expect(rig.isVisuallyActive()).toBe(true);
+
+    rig.dispose();
+  });
+
   it("builds smooth vertex-colored Surface Nets terrain chunks and rebuilds only dirty chunks on carve", () => {
     const world = new SdfWorld(42, "emerald_spire");
     const renderer = new TerrainRenderer(world);
@@ -566,4 +645,42 @@ describe("CritterRig & TerrainRenderer", () => {
       expect(spy).toHaveBeenCalledTimes(1);
     }
   });
+
+  it("spawns pooled lingering crater smolders on large blasts, caps active count at 8, and decays cleanly with zero leaked meshes", () => {
+    const vfx = new VfxSystem();
+    expect(vfx.getActiveCraterSmolderCount()).toBe(0);
+
+    // Small blasts (< 1.5m) or pull blasts do not spawn crater smolders
+    vfx.spawnExplosion({ x: 8, y: 6, z: 8 }, 0.85, false);
+    vfx.spawnExplosion({ x: 10, y: 6, z: 10 }, 2.4, true);
+    expect(vfx.getActiveCraterSmolderCount()).toBe(0);
+
+    // Large blasts (>= 1.5m) and barrel blasts auto-spawn crater smolders (barrel upgrades in-place instead of duplicating)
+    vfx.spawnExplosion({ x: 12, y: 6, z: 12 }, 2.2, false);
+    vfx.spawnBarrelExplosion({ x: 18, y: 6, z: 14 }, 2.8);
+    expect(vfx.getActiveCraterSmolderCount()).toBe(2);
+
+    // Cap at 8 concurrent distinct crater smolders
+    for (let i = 0; i < 12; i++) {
+      vfx.spawnCraterSmolder({ x: 10 + i * 3, y: 6, z: 10 }, 2.0, 1.2, i % 2 === 0);
+    }
+    expect(vfx.getActiveCraterSmolderCount()).toBe(8);
+
+    // Tick past max smolder lifetime and verify automatic expiry + zero leaked meshes in particleGroup
+    for (let step = 0; step < 120; step++) {
+      vfx.update(0.05, step * 0.05);
+    }
+    expect(vfx.getActiveCraterSmolderCount()).toBe(0);
+    const particleGroup = vfx.group.getObjectByName("vfx_particles");
+    expect(particleGroup?.children.length).toBe(0);
+
+    // Explicit clearCraterSmolders resets immediately
+    vfx.spawnCraterSmolder({ x: 14, y: 6, z: 14 }, 2.5, 4.0, true);
+    expect(vfx.getActiveCraterSmolderCount()).toBe(1);
+    vfx.clearCraterSmolders();
+    expect(vfx.getActiveCraterSmolderCount()).toBe(0);
+
+    vfx.dispose();
+  });
 });
+

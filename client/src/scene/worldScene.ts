@@ -918,6 +918,9 @@ export class WorldScene {
   private currentRound = 1;
   private currentMaxRounds = 5;
   private floodIntensity = 0;
+  private contextLost = false;
+  private readonly onContextLostBound: (e: Event) => void;
+  private readonly onContextRestoredBound: () => void;
 
   public constructor(container: HTMLElement) {
     const initialAtm = getThemeAtmosphere(this.activeTheme);
@@ -961,6 +964,26 @@ export class WorldScene {
     } else {
       this.appendedToContainer = false;
     }
+
+    this.onContextLostBound = (e: Event) => {
+      e.preventDefault();
+      this.contextLost = true;
+    };
+    this.onContextRestoredBound = () => {
+      this.contextLost = false;
+      const atm = getThemeAtmosphere(this.activeTheme);
+      const sunDir = this.computeSunOffsetVector(atm).clone().normalize();
+      this.rebuildEnvironmentMap(atm, sunDir);
+      this.applyAtmosphere();
+    };
+    this.renderer.domElement.addEventListener(
+      "webglcontextlost",
+      this.onContextLostBound,
+    );
+    this.renderer.domElement.addEventListener(
+      "webglcontextrestored",
+      this.onContextRestoredBound,
+    );
 
     // Theme-tailored hemisphere + warm directional sun (2048x2048 soft shadows) + cool sky fill
     this.hemiLight = new THREE.HemisphereLight(
@@ -1493,13 +1516,24 @@ export class WorldScene {
     }
   }
 
-  /** Render the scene with the active Three.js camera. */
+  /** Render the scene with the active Three.js camera (skipped safely while WebGL context is lost). */
   public render(camera: THREE.Camera): void {
+    if (this.contextLost) {
+      return;
+    }
     this.renderer.render(this.scene, camera);
   }
 
   /** Dispose all scene geometries, materials, textures, PMREM IBL, shadow maps, and WebGL resources. */
   public dispose(): void {
+    this.renderer.domElement.removeEventListener(
+      "webglcontextlost",
+      this.onContextLostBound,
+    );
+    this.renderer.domElement.removeEventListener(
+      "webglcontextrestored",
+      this.onContextRestoredBound,
+    );
     if (this.envRenderTarget) {
       this.scene.environment = null;
       this.envRenderTarget.dispose();

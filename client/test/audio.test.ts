@@ -1125,4 +1125,63 @@ describe("MusicEngine & SynthAudio atmospheric adaptive soundtrack and SFX", () 
     }
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("synthesizes tactile hit-confirm cues across hit, big, ko, and shield variants cleanly with headless/muted/disposed safety", () => {
+    const kinds = ["hit", "big", "ko", "shield"] as const;
+
+    // Headless safety
+    const headless = new SynthAudio();
+    expect(() => {
+      for (const k of kinds) {
+        headless.playHitConfirm(k);
+      }
+      headless.dispose();
+      headless.playHitConfirm("ko");
+    }).not.toThrow();
+
+    // Mocked AudioContext verification
+    vi.useFakeTimers();
+    const harness = createMockAudioContext({ minimal: false });
+    stubGlobalAudioContext(harness.ctx);
+    const audio = new SynthAudio();
+    audio.unlockAndStartMusic();
+
+    const oscHit0 = harness.oscillators.length;
+    const bufHit0 = harness.bufferSources.length;
+    audio.playHitConfirm("hit");
+    expect(harness.oscillators.length - oscHit0).toBe(1);
+    expect(harness.bufferSources.length - bufHit0).toBe(1);
+
+    const oscBig0 = harness.oscillators.length;
+    const bufBig0 = harness.bufferSources.length;
+    audio.playHitConfirm("big");
+    expect(harness.oscillators.length - oscBig0).toBe(2);
+    expect(harness.bufferSources.length - bufBig0).toBe(1);
+
+    const oscKo0 = harness.oscillators.length;
+    const bufKo0 = harness.bufferSources.length;
+    audio.playHitConfirm("ko");
+    expect(harness.oscillators.length - oscKo0).toBe(4);
+    expect(harness.bufferSources.length - bufKo0).toBe(1);
+
+    const oscShield0 = harness.oscillators.length;
+    audio.playHitConfirm("shield");
+    expect(harness.oscillators.length - oscShield0).toBe(2);
+
+    // Muted suppresses hit-confirm cues
+    audio.setMuted(true);
+    const oscMuted = harness.oscillators.length;
+    for (const k of kinds) {
+      audio.playHitConfirm(k);
+    }
+    expect(harness.oscillators.length).toBe(oscMuted);
+
+    for (const num of harness.recordedParamNumbers) {
+      expect(Number.isFinite(num)).toBe(true);
+    }
+
+    audio.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
+

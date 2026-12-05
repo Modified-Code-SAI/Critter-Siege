@@ -831,6 +831,45 @@ export class SynthAudio {
   }
 
   /**
+   * Crisp AAA hit-confirm audio tick when the local player's shot damages a rival,
+   * triggers a heavy blast (>= 50 dmg), scores a KO, or shatters an Aegis Shield.
+   */
+  public playHitConfirm(kind: "hit" | "big" | "ko" | "shield" = "hit"): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const now = ctx.currentTime;
+
+    if (kind === "shield") {
+      this.playTone(ctx, master, "sine", 1860, 2480, 0.12, 0.16, now);
+      this.playTone(ctx, master, "triangle", 1240, 1620, 0.09, 0.12, now + 0.015);
+      return;
+    }
+
+    if (kind === "ko") {
+      // Punchy tactile snap + triumphant ascending elimination chime
+      this.playFilteredNoise(ctx, master, "bandpass", 3600, 1800, 0.045, 0.22, 2.0, now);
+      this.playTone(ctx, master, "sine", 240, 110, 0.12, 0.24, now);
+      this.playTone(ctx, master, "triangle", 880, 880, 0.14, 0.2, now + 0.01);
+      this.playTone(ctx, master, "sine", 1318.5, 1318.5, 0.18, 0.22, now + 0.055);
+      this.playTone(ctx, master, "sine", 1760, 1780, 0.26, 0.19, now + 0.105);
+      return;
+    }
+
+    if (kind === "big") {
+      // Heavy direct-hit double tick + resonant golden overtone
+      this.playFilteredNoise(ctx, master, "bandpass", 3200, 1500, 0.04, 0.2, 2.2, now);
+      this.playTone(ctx, master, "triangle", 1180, 940, 0.08, 0.2, now);
+      this.playTone(ctx, master, "sine", 1680, 1520, 0.12, 0.18, now + 0.032);
+      return;
+    }
+
+    // Standard crisp tactical hit-confirm tick
+    this.playFilteredNoise(ctx, master, "bandpass", 3400, 1900, 0.032, 0.16, 2.4, now);
+    this.playTone(ctx, master, "triangle", 1480, 980, 0.055, 0.17, now);
+  }
+
+  /**
    * Comedic 4-note descending brassy "wah-wah-wah-waaaah" sad trombone sting
    * for total whiffs, self-hits, and turn timeouts.
    */

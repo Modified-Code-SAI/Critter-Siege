@@ -863,6 +863,7 @@ export class EnvironmentProps {
 
   private readonly anchors: TrackedPropAnchor[] = [];
   private readonly hazardVisuals = new Map<string, HazardVisual>();
+  private readonly aimDirtyMeshes = new Set<THREE.InstancedMesh>();
 
   private treeCount = 0;
   private floraCount = 0;
@@ -1208,7 +1209,8 @@ export class EnvironmentProps {
    * (without affecting permanent carve visibility or prop counts) and restore them once clear.
    */
   public updateAimOcclusion(query: AimOcclusionQuery | null): number {
-    const dirtyMeshes = new Set<THREE.InstancedMesh>();
+    const dirtyMeshes = this.aimDirtyMeshes;
+    dirtyMeshes.clear();
     let hiddenCount = 0;
 
     for (const anchor of this.anchors) {

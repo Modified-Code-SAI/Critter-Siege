@@ -230,6 +230,7 @@ export class GameClient {
     string,
     ReturnType<typeof setTimeout>
   >();
+  private sandboxPaused = false;
 
   // Online WebSocket runtime
   private ws: WebSocket | null = null;
@@ -258,6 +259,31 @@ export class GameClient {
   /** Return the most recent LobbyViewState. */
   public getLobbyState(): LobbyViewState | null {
     return this.lobbyView;
+  }
+
+  /** Pause or resume local sandbox simulation & bot AI timers cleanly without time jumps. */
+  public setSandboxPaused(paused: boolean): void {
+    if (this.mode !== "sandbox" || !this.sandboxEngine) {
+      this.sandboxPaused = false;
+      return;
+    }
+    if (this.sandboxPaused === paused) {
+      return;
+    }
+    this.sandboxPaused = paused;
+    if (paused) {
+      this.clearSandboxBotTimers();
+    } else {
+      const now = Date.now();
+      this.sandboxLastTickMs = now;
+      this.sandboxLastSnapMs = now;
+      this.syncSandboxBots();
+    }
+  }
+
+  /** Return true when local sandbox simulation is currently paused. */
+  public isSandboxPaused(): boolean {
+    return this.sandboxPaused;
   }
 
   /**
@@ -924,7 +950,7 @@ export class GameClient {
   }
 
   private tickSandbox(): void {
-    if (!this.sandboxEngine) {
+    if (!this.sandboxEngine || this.sandboxPaused) {
       return;
     }
     const now = Date.now();
@@ -967,7 +993,7 @@ export class GameClient {
   }
 
   private syncSandboxBots(existingSnap?: MatchState): void {
-    if (!this.sandboxEngine) {
+    if (!this.sandboxEngine || this.sandboxPaused) {
       return;
     }
     const snap = existingSnap ?? this.sandboxEngine.getSnapshot();
@@ -1226,6 +1252,7 @@ export class GameClient {
       this.sandboxTickTimer = null;
     }
     this.clearSandboxBotTimers();
+    this.sandboxPaused = false;
     this.sandboxEngine = null;
 
     if (this.ws) {

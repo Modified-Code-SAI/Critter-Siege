@@ -1464,6 +1464,8 @@ export class CritterRig {
   private readonly selectionHaloTexture: THREE.CanvasTexture | null;
   private readonly dropShadow: THREE.Mesh;
   private readonly dropShadowTexture: THREE.CanvasTexture | null;
+  private readonly hitFlashMesh: THREE.Mesh;
+  private readonly hitFlashMat: THREE.MeshBasicMaterial;
   private readonly teamColor: string;
   private readonly label: string;
 
@@ -1475,12 +1477,21 @@ export class CritterRig {
   private hpCanvas: HTMLCanvasElement | null = null;
   private hpTexture: THREE.CanvasTexture | null = null;
   private hpSprite: THREE.Sprite | null = null;
+  private nameplateVisible = true;
   private currentHp = 100;
   private currentMaxHp = 100;
   private lastHp = 100;
   private lastMaxHp = 100;
   private animTime = 0;
   private backflipTimerSec = 0;
+  private hitFlashTimerSec = 0;
+  private hitFlashIntensity = 1;
+  private fireRecoilTimerSec = 0;
+  private fireRecoilIntensity = 1;
+  private landingSquashTimerSec = 0;
+  private landingSquashIntensity = 1;
+  private aliveState = true;
+  private koTimerSec = 0;
   private baseRingScale = 1.0;
   private disposed = false;
 
@@ -1568,6 +1579,21 @@ export class CritterRig {
     this.dropShadow.position.y = 0.04;
     this.dropShadow.renderOrder = 1;
     this.root.add(this.dropShadow);
+
+    const flashGeo = new THREE.SphereGeometry(0.64, 16, 12);
+    this.hitFlashMat = new THREE.MeshBasicMaterial({
+      color: 0xfff4d6,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.hitFlashMesh = new THREE.Mesh(flashGeo, this.hitFlashMat);
+    this.hitFlashMesh.name = "hit_flash_shell";
+    this.hitFlashMesh.position.set(0, 0.56, 0);
+    this.hitFlashMesh.visible = false;
+    this.hitFlashMesh.renderOrder = 3;
+    this.bodyGroup.add(this.hitFlashMesh);
 
     this.initHpBarSprite();
 
@@ -1685,11 +1711,36 @@ export class CritterRig {
     }
   }
 
-  /** Update displayed HP bar ratio and alive visibility state. */
+  /** Update displayed HP bar ratio and alive/KO-topple visibility state. */
   public setHp(hp: number, maxHp: number, alive: boolean): void {
     const nextHp = Math.max(0, hp);
     const nextMaxHp = Math.max(1, maxHp);
-    this.root.visible = alive;
+    if (!alive && this.aliveState) {
+      this.aliveState = false;
+      this.koTimerSec = 0.42;
+      this.root.visible = true;
+      if (this.hpSprite) {
+        this.hpSprite.visible = false;
+      }
+      this.selectionRing.visible = false;
+      this.selectionHalo.visible = false;
+      this.aimIndicator.visible = false;
+    } else if (alive) {
+      if (!this.aliveState) {
+        this.bodyGroup.scale.set(1, 1, 1);
+        this.bodyGroup.rotation.set(0, 0, 0);
+        this.bodyGroup.position.set(0, 0, 0);
+      }
+      this.aliveState = true;
+      this.koTimerSec = 0;
+      this.root.visible = true;
+      if (this.hpSprite) {
+        this.hpSprite.visible = this.nameplateVisible;
+      }
+    } else if (this.koTimerSec <= 0) {
+      this.root.visible = false;
+    }
+
     if (nextHp !== this.lastHp || nextMaxHp !== this.lastMaxHp) {
       this.currentHp = nextHp;
       this.currentMaxHp = nextMaxHp;
@@ -1697,6 +1748,67 @@ export class CritterRig {
       this.lastMaxHp = nextMaxHp;
       this.redrawHpBar();
     }
+  }
+
+  /** Return true when this critter is currently playing its brief KO topple/shrink transition. */
+  public isPlayingKoAnimation(): boolean {
+    return !this.aliveState && this.koTimerSec > 0;
+  }
+
+  /** Return true if this critter should remain visible in the scene (alive or mid-KO topple). */
+  public isVisuallyActive(): boolean {
+    return this.aliveState || this.koTimerSec > 0;
+  }
+
+  /** Show or hide the 3D overhead nameplate sprite (hidden for the local critter in Shoulder/Visor aim views). */
+  public setNameplateVisible(visible: boolean): void {
+    this.nameplateVisible = visible;
+    if (this.hpSprite) {
+      this.hpSprite.visible = visible && this.aliveState;
+    }
+  }
+
+  /** Trigger a punchy brief emissive hit-flash shell & recoil squash when taking damage. */
+  public triggerHitFlash(intensity = 1): void {
+    const clamped = Number.isFinite(intensity)
+      ? Math.max(0.4, Math.min(1.6, intensity))
+      : 1;
+    this.hitFlashIntensity = clamped;
+    this.hitFlashTimerSec = 0.16;
+    this.hitFlashMesh.visible = true;
+  }
+
+  /** Trigger a punchy recoil kickback & squash when firing a weapon or melee blast. */
+  public triggerFireRecoil(intensity = 1): void {
+    const clamped = Number.isFinite(intensity)
+      ? Math.max(0.4, Math.min(1.6, intensity))
+      : 1;
+    this.fireRecoilIntensity = clamped;
+    this.fireRecoilTimerSec = 0.2;
+  }
+
+  /** Trigger a snappy landing squash when touching down from a jump or fall. */
+  public triggerLandingSquash(intensity = 1): void {
+    const clamped = Number.isFinite(intensity)
+      ? Math.max(0.35, Math.min(1.5, intensity))
+      : 1;
+    this.landingSquashIntensity = clamped;
+    this.landingSquashTimerSec = 0.16;
+  }
+
+  /** Return remaining hit-flash timer seconds (used by tests and animation verification). */
+  public getHitFlashRemainingSec(): number {
+    return this.hitFlashTimerSec;
+  }
+
+  /** Return remaining fire-recoil timer seconds (used by tests). */
+  public getFireRecoilRemainingSec(): number {
+    return this.fireRecoilTimerSec;
+  }
+
+  /** Return remaining landing-squash timer seconds (used by tests). */
+  public getLandingSquashRemainingSec(): number {
+    return this.landingSquashTimerSec;
   }
 
   /**
@@ -1738,18 +1850,89 @@ export class CritterRig {
     const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0;
     this.animTime += safeDt;
 
+    // Animated 0.42s KO tumble & shrink-out before hiding defeated critters
+    if (!this.aliveState) {
+      this.selectionRing.visible = false;
+      this.selectionHalo.visible = false;
+      this.aimIndicator.visible = false;
+      if (this.hpSprite) {
+        this.hpSprite.visible = false;
+      }
+      if (this.koTimerSec > 0) {
+        this.koTimerSec = Math.max(0, this.koTimerSec - safeDt);
+        const p = 1 - this.koTimerSec / 0.42;
+        const hopY = Math.sin(p * Math.PI) * 0.42 - p * p * 0.28;
+        const shrink = Math.max(0.02, 1 - p * p * 0.98);
+        this.bodyGroup.position.set(0, hopY, 0);
+        this.bodyGroup.rotation.set(p * 1.15, p * 4.2, p * 1.45);
+        this.bodyGroup.scale.setScalar(shrink);
+        this.dropShadow.scale.setScalar(this.baseRingScale * shrink);
+        if (this.hitFlashMesh.visible) {
+          this.hitFlashMat.opacity = Math.max(0, (1 - p) * 0.68);
+        }
+        if (this.koTimerSec <= 0) {
+          this.hitFlashMesh.visible = false;
+          this.root.visible = false;
+        }
+      } else {
+        this.root.visible = false;
+      }
+      return;
+    }
+
     const bobSpeed = moving ? 12.5 : 3.2;
     const bobAmp = moving ? 0.085 : 0.022;
     const bobWave = Math.sin(this.animTime * bobSpeed);
     const bobY = Math.max(0, bobWave) * bobAmp;
-    this.bodyGroup.position.y = bobY;
 
     const safeVy = Number.isFinite(velocityY) ? velocityY : 0;
     const airborneStretch = Math.max(-0.08, Math.min(0.11, safeVy * 0.015));
     const hopSquash = moving ? bobWave * 0.05 : Math.sin(this.animTime * 3.2) * 0.014;
-    const scaleY = 1.0 + airborneStretch + hopSquash;
-    const scaleXZ = 1.0 / Math.sqrt(Math.max(0.84, scaleY));
-    const lerpK = Math.min(1, safeDt * 14);
+
+    let hitSquash = 0;
+    let hitRecoilPitch = 0;
+    if (this.hitFlashTimerSec > 0) {
+      this.hitFlashTimerSec = Math.max(0, this.hitFlashTimerSec - safeDt);
+      const frac = this.hitFlashTimerSec / 0.16;
+      const eased = frac * frac;
+      hitSquash = -0.14 * eased * this.hitFlashIntensity;
+      hitRecoilPitch = -0.24 * eased * this.hitFlashIntensity;
+      this.hitFlashMesh.visible = this.hitFlashTimerSec > 0.002;
+      this.hitFlashMat.opacity = Math.min(0.78, eased * 0.72 * this.hitFlashIntensity);
+      const shellScale = 1.0 + (1 - frac) * 0.36;
+      this.hitFlashMesh.scale.set(shellScale, shellScale * 0.92, shellScale);
+    } else if (this.hitFlashMesh.visible) {
+      this.hitFlashMesh.visible = false;
+      this.hitFlashMat.opacity = 0;
+    }
+
+    let fireRecoilZ = 0;
+    let fireRecoilPitch = 0;
+    let fireSquash = 0;
+    if (this.fireRecoilTimerSec > 0) {
+      this.fireRecoilTimerSec = Math.max(0, this.fireRecoilTimerSec - safeDt);
+      const frac = this.fireRecoilTimerSec / 0.2;
+      const eased = frac * frac;
+      fireRecoilZ = -0.18 * eased * this.fireRecoilIntensity;
+      fireRecoilPitch = -0.22 * eased * this.fireRecoilIntensity;
+      fireSquash = -0.1 * eased * this.fireRecoilIntensity;
+    }
+
+    let landSquash = 0;
+    if (this.landingSquashTimerSec > 0) {
+      this.landingSquashTimerSec = Math.max(0, this.landingSquashTimerSec - safeDt);
+      const frac = this.landingSquashTimerSec / 0.16;
+      landSquash = -0.16 * frac * frac * this.landingSquashIntensity;
+    }
+
+    this.bodyGroup.position.set(0, bobY, fireRecoilZ);
+
+    const scaleY = Math.max(
+      0.72,
+      1.0 + airborneStretch + hopSquash + hitSquash + fireSquash + landSquash,
+    );
+    const scaleXZ = 1.0 / Math.sqrt(Math.max(0.72, scaleY));
+    const lerpK = Math.min(1, safeDt * 18);
     this.bodyGroup.scale.x += (scaleXZ - this.bodyGroup.scale.x) * lerpK;
     this.bodyGroup.scale.y += (scaleY - this.bodyGroup.scale.y) * lerpK;
     this.bodyGroup.scale.z += (scaleXZ - this.bodyGroup.scale.z) * lerpK;
@@ -1758,11 +1941,16 @@ export class CritterRig {
       this.backflipTimerSec = Math.max(0, this.backflipTimerSec - safeDt);
       const flipProgress = 1 - this.backflipTimerSec / BACKFLIP_ANIM_SEC;
       this.bodyGroup.rotation.x = -flipProgress * Math.PI * 2;
+      this.bodyGroup.rotation.y = 0;
       this.bodyGroup.rotation.z *= 0.85;
     } else {
-      const targetPitch = Math.max(-0.26, Math.min(0.26, -safeVy * 0.036));
+      const targetPitch =
+        Math.max(-0.26, Math.min(0.26, -safeVy * 0.036)) +
+        hitRecoilPitch +
+        fireRecoilPitch;
       const moveRoll = moving ? Math.sin(this.animTime * 12.5) * 0.085 : 0;
-      this.bodyGroup.rotation.x += (targetPitch - this.bodyGroup.rotation.x) * Math.min(1, safeDt * 12);
+      this.bodyGroup.rotation.x += (targetPitch - this.bodyGroup.rotation.x) * Math.min(1, safeDt * 14);
+      this.bodyGroup.rotation.y *= Math.max(0, 1 - safeDt * 12);
       this.bodyGroup.rotation.z += (moveRoll - this.bodyGroup.rotation.z) * Math.min(1, safeDt * 12);
     }
 
@@ -1831,6 +2019,10 @@ export class CritterRig {
     if (this.selectionHaloTexture) {
       this.selectionHaloTexture.dispose();
     }
+
+    this.bodyGroup.remove(this.hitFlashMesh);
+    this.hitFlashMesh.geometry.dispose();
+    this.hitFlashMat.dispose();
 
     this.root.remove(this.dropShadow);
     this.dropShadow.geometry.dispose();
@@ -1905,7 +2097,8 @@ export class CritterRig {
     const sprite = new THREE.Sprite(spriteMat);
     sprite.name = "hp_bar_sprite";
     sprite.position.set(0, 1.56, 0);
-    sprite.scale.set(1.55, 0.44, 1);
+    sprite.scale.set(1.34, 0.36, 1);
+    sprite.visible = this.nameplateVisible;
     this.hpSprite = sprite;
     this.root.add(sprite);
     this.redrawHpBar();
@@ -1923,33 +2116,40 @@ export class CritterRig {
     const h = this.hpCanvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Rounded dark pill backing
-    ctx.fillStyle = "rgba(15, 23, 38, 0.78)";
+    // Sleek dark pill backing with subtle team accent border
+    ctx.fillStyle = "rgba(10, 18, 32, 0.82)";
     ctx.beginPath();
-    ctx.roundRect(8, 6, w - 16, h - 12, 14);
+    ctx.roundRect(10, 8, w - 20, h - 16, 14);
     ctx.fill();
 
     ctx.strokeStyle = this.teamColor;
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 2.5;
     ctx.stroke();
 
-    // Label text
+    // Name + live numeric HP readout so lethal range is clear at a glance
+    const displayHp = Math.ceil(this.currentHp);
     ctx.fillStyle = "#f8fafc";
-    ctx.font = "bold 20px system-ui, sans-serif";
-    ctx.textAlign = "center";
+    ctx.font = "700 18px system-ui, sans-serif";
+    ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(this.label.slice(0, 14), w * 0.5, 24);
+    ctx.fillText(this.label.slice(0, 11), 24, 25);
+
+    ctx.fillStyle =
+      displayHp <= 65 ? "#fca5a5" : "#cbd5e1";
+    ctx.font = "800 17px ui-monospace, SFMono-Regular, monospace";
+    ctx.textAlign = "right";
+    ctx.fillText(`${displayHp}`, w - 24, 25);
 
     // HP bar track & fill
     const ratio = Math.max(0, Math.min(1, this.currentHp / this.currentMaxHp));
     const barX = 24;
     const barY = 42;
     const barW = w - 48;
-    const barH = 14;
+    const barH = 12;
 
     ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
     ctx.beginPath();
-    ctx.roundRect(barX, barY, barW, barH, 7);
+    ctx.roundRect(barX, barY, barW, barH, 6);
     ctx.fill();
 
     const fillColor =
@@ -1957,7 +2157,7 @@ export class CritterRig {
     ctx.fillStyle = fillColor;
     if (ratio > 0) {
       ctx.beginPath();
-      ctx.roundRect(barX, barY, Math.max(8, barW * ratio), barH, 7);
+      ctx.roundRect(barX, barY, Math.max(8, barW * ratio), barH, 6);
       ctx.fill();
     }
 

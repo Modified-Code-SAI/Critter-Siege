@@ -28,6 +28,7 @@ export const UI_ICON_NAMES = [
   "overdrive",
   "fire",
   "broadcast_mic",
+  "pause",
 ] as const;
 
 /** Valid stylized UI icon identifier. */
@@ -580,6 +581,13 @@ export function getUiIcon(name: UiIconName, size = 16): string {
         `<rect x="8.8" y="3.4" width="6.4" height="9.4" rx="3.2" fill="#fb7185" stroke="#fde68a" stroke-width="1.3"/>
          <path d="M6.2 11.2a5.8 5.8 0 0 0 11.6 0M12 17v3.4M9 20.4h6" stroke="#38f5ff" stroke-width="1.8" stroke-linecap="round"/>
          <path d="M4.2 6.6a5.4 5.4 0 0 0 0 6.8M19.8 6.6a5.4 5.4 0 0 1 0 6.8" stroke="#fbbf24" stroke-width="1.5" stroke-linecap="round"/>`,
+        s,
+      );
+
+    case "pause":
+      return wrapSvg(
+        `<rect x="5.5" y="4.5" width="4.4" height="15" rx="1.6" fill="#38f5ff" stroke="#e0f2fe" stroke-width="1.3"/>
+         <rect x="14.1" y="4.5" width="4.4" height="15" rx="1.6" fill="#fbbf24" stroke="#fef3c7" stroke-width="1.3"/>`,
         s,
       );
   }

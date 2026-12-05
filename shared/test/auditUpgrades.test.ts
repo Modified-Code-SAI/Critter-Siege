@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  BARREL_DAMAGE,
+  MatchEngine,
+  SPARK_MINE_DAMAGE,
   SdfWorld,
+  THORN_DAMAGE,
   clamp,
   clamp01,
   compactCarveLog,
+  planBotTurn,
   distToHorizontalSegment,
   distToSegment3D,
   isCarveSubsumedBySphere,
@@ -103,5 +108,37 @@ describe("shared audit upgrades: math, carve compaction, SdfWorld air-cull & pro
       type: "ENGINE_EVENTS",
       events: [],
     });
+  });
+
+  it("exports authoritative hazard damage constants and prioritizes lethal-range targets in Bot AI", () => {
+    expect(BARREL_DAMAGE).toBe(48);
+    expect(SPARK_MINE_DAMAGE).toBe(42);
+    expect(THORN_DAMAGE).toBe(18);
+
+    const engine = new MatchEngine({
+      seed: 707,
+      theme: "emerald_spire",
+      mode: "ffa",
+      players: [
+        { id: "bot1", name: "Bot", species: "mole", color: "#38bdf8", isBot: true },
+        { id: "full", name: "FullHP", species: "badger", color: "#22c55e", isBot: false },
+        { id: "low", name: "LowHP", species: "norway_rat", color: "#f97316", isBot: false },
+      ],
+    });
+    const snap = engine.getSnapshot();
+    const bot = snap.critters.find((c) => c.id === "bot1");
+    const full = snap.critters.find((c) => c.id === "full");
+    const low = snap.critters.find((c) => c.id === "low");
+    expect(bot && full && low).toBeTruthy();
+    if (!bot || !full || !low) return;
+
+    // Place full-HP enemy slightly closer on +X and lethal-HP enemy slightly farther on -X
+    full.position = { x: bot.position.x + 12, y: bot.position.y, z: bot.position.z };
+    low.position = { x: bot.position.x - 16, y: bot.position.y, z: bot.position.z };
+    low.hp = 35;
+
+    const plan = planBotTurn(snap, engine.world, "bot1");
+    // Aiming toward -X proves the bot prioritized the lethal-range 35 HP rival
+    expect(plan.direction.x).toBeLessThan(0);
   });
 });

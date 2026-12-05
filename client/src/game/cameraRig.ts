@@ -115,6 +115,10 @@ export class CameraRig {
   private shakeElapsedSec = 0;
   private shakePhase = 0;
 
+  private fovKickDelta = 0;
+  private fovKickDurationSec = 0;
+  private fovKickElapsedSec = 0;
+
   public constructor(aspect = 16 / 9) {
     const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
     this.camera = new THREE.PerspectiveCamera(
@@ -225,6 +229,32 @@ export class CameraRig {
       safeDuration,
     );
     this.shakeElapsedSec = 0;
+  }
+
+  /** Trigger a brief decaying kinetic FOV punch on heavy launches, explosions, and Overdrive impacts. */
+  public triggerFovKick(deltaFov: number, durationSec = 0.26): void {
+    const safeDelta = clamp(finiteOr(deltaFov, 0), -10, 14);
+    const safeDuration = clamp(finiteOr(durationSec, 0.26), 0.06, 0.9);
+    if (Math.abs(safeDelta) < 0.1) {
+      return;
+    }
+    if (Math.abs(safeDelta) >= Math.abs(this.fovKickDelta)) {
+      this.fovKickDelta = safeDelta;
+    }
+    this.fovKickDurationSec = Math.max(
+      this.fovKickDurationSec - this.fovKickElapsedSec,
+      safeDuration,
+    );
+    this.fovKickElapsedSec = 0;
+  }
+
+  /** Return the current instantaneous FOV kick offset in degrees (used by tests). */
+  public getFovKickOffset(): number {
+    if (this.fovKickDurationSec <= 0 || this.fovKickElapsedSec >= this.fovKickDurationSec) {
+      return 0;
+    }
+    const remain = 1 - this.fovKickElapsedSec / this.fovKickDurationSec;
+    return this.fovKickDelta * remain * remain;
   }
 
   /** Update viewport aspect ratio cleanly. */
@@ -380,19 +410,31 @@ export class CameraRig {
       }
     }
 
+    let fovKick = 0;
+    if (this.fovKickDurationSec > 0) {
+      this.fovKickElapsedSec += safeDt;
+      if (this.fovKickElapsedSec >= this.fovKickDurationSec) {
+        this.fovKickDelta = 0;
+        this.fovKickDurationSec = 0;
+        this.fovKickElapsedSec = 0;
+      } else {
+        const remain = 1 - this.fovKickElapsedSec / this.fovKickDurationSec;
+        fovKick = this.fovKickDelta * remain * remain;
+      }
+    }
+
     const fovAlpha =
       snapImmediate || this.mode === "first_person"
         ? 1
         : safeDt > 0
           ? 1 - Math.exp(-14 * safeDt)
           : 1;
-    const nextFov = this.currentFov + (targetFov - this.currentFov) * fovAlpha;
-    if (Math.abs(nextFov - this.camera.fov) > 0.01) {
-      this.currentFov = nextFov;
-      this.camera.fov = nextFov;
+    const baseNextFov = this.currentFov + (targetFov - this.currentFov) * fovAlpha;
+    this.currentFov = Math.abs(baseNextFov - targetFov) > 0.01 ? baseNextFov : targetFov;
+    const finalFov = clamp(this.currentFov + fovKick, 42, 84);
+    if (Math.abs(finalFov - this.camera.fov) > 0.01) {
+      this.camera.fov = finalFov;
       this.camera.updateProjectionMatrix();
-    } else {
-      this.currentFov = targetFov;
     }
 
     this.camera.position.copy(this.currentPos);

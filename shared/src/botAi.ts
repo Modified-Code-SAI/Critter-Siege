@@ -750,7 +750,7 @@ export function planBotTurn(
     };
   }
 
-  // Pick nearest / weakest enemy using deterministic composite score
+  // Pick nearest / weakest / killable enemy using deterministic composite score
   let target = enemies[0] ?? null;
   let bestScore = Infinity;
   for (const enemy of enemies) {
@@ -760,7 +760,9 @@ export function planBotTurn(
       enemy.position.z - bot.position.z,
     );
     const hpRatio = enemy.maxHp > 0 ? enemy.hp / enemy.maxHp : 1;
-    const score = dist * 0.75 + hpRatio * 8.0;
+    // Strongly prioritize finishing enemies within 1-shot lethal range (~65 HP)
+    const lethalBonus = enemy.hp <= 65 ? -10.0 : enemy.hp <= 95 ? -4.0 : 0;
+    const score = dist * 0.75 + hpRatio * 8.0 + lethalBonus;
     if (score < bestScore) {
       bestScore = score;
       target = enemy;

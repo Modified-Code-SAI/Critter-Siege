@@ -238,6 +238,16 @@ export class VfxSystem {
   private readonly tempQuat = new THREE.Quaternion();
 
   private readonly particles: DynamicParticle[] = [];
+  private readonly craterSmolders: Array<{
+    x: number;
+    y: number;
+    z: number;
+    radius: number;
+    remainingSec: number;
+    maxSec: number;
+    emitCooldownSec: number;
+    fiery: boolean;
+  }> = [];
   private readonly evoPods: Map<string, EvoPodVisual> = new Map();
   private readonly prismWallVisuals = new Map<string, PrismWallVisual>();
   private readonly windRibbons: WindRibbon[] = [];
@@ -262,8 +272,10 @@ export class VfxSystem {
   private readonly scatterFuseTipLocal: THREE.Vector3;
   private readonly scatterBombletGroup: THREE.Group;
   private readonly scatterBomblets: THREE.Group[];
-  private readonly scatterBombletLastPos: (THREE.Vector3 | null)[];
-  private lastProjectilePos: THREE.Vector3 | null = null;
+  private readonly scatterBombletLastPos: THREE.Vector3[];
+  private readonly scatterBombletHasLastPos: boolean[];
+  private readonly lastProjectilePosVec = new THREE.Vector3();
+  private hasLastProjectilePos = false;
   private readonly lastProjectileDir = new THREE.Vector3(0, 1, 0);
   private trailEmitCounter = 0;
   private drillIsBoring = false;
@@ -591,7 +603,10 @@ export class VfxSystem {
     const bombletsBuilt = this.createScatterBombletsVisual();
     this.scatterBombletGroup = bombletsBuilt.group;
     this.scatterBomblets = bombletsBuilt.bomblets;
-    this.scatterBombletLastPos = bombletsBuilt.bomblets.map(() => null);
+    this.scatterBombletLastPos = bombletsBuilt.bomblets.map(
+      () => new THREE.Vector3(),
+    );
+    this.scatterBombletHasLastPos = bombletsBuilt.bomblets.map(() => false);
     this.group.add(this.scatterBombletGroup);
 
     // Glowing cyan drone recon target ping + GPS target-lock crosshair reticle
@@ -848,12 +863,71 @@ export class VfxSystem {
         colorHex: paletteColor,
       });
     }
+
+    if (!isPull && safeRadius >= 1.5) {
+      this.spawnCraterSmolder(position, safeRadius, 4.4, false);
+    }
+  }
+
+  /**
+   * Register a lightweight lingering smoke & glowing ember emitter inside a fresh blast crater.
+   * Strictly reuses pooled smoke & glow sprites (zero per-frame mesh or material allocations).
+   */
+  public spawnCraterSmolder(
+    position: Vec3,
+    radius: number,
+    durationSec = 4.6,
+    fiery = false,
+  ): void {
+    const safeRadius = Number.isFinite(radius)
+      ? Math.max(0.8, Math.min(8.0, radius))
+      : 2.0;
+    const safeDur = Number.isFinite(durationSec)
+      ? Math.max(0.8, Math.min(10.0, durationSec))
+      : 4.6;
+    // Upgrade an existing smolder at virtually the same crater (e.g. barrel blast on top of base explosion)
+    for (const existing of this.craterSmolders) {
+      const dx = existing.x - position.x;
+      const dy = existing.y - position.y;
+      const dz = existing.z - position.z;
+      if (dx * dx + dy * dy + dz * dz <= 1.44) {
+        existing.radius = Math.max(existing.radius, safeRadius);
+        existing.remainingSec = Math.max(existing.remainingSec, safeDur);
+        existing.maxSec = Math.max(existing.maxSec, safeDur);
+        existing.fiery = existing.fiery || fiery;
+        return;
+      }
+    }
+    if (this.craterSmolders.length >= 8) {
+      this.craterSmolders.shift();
+    }
+    this.craterSmolders.push({
+      x: position.x,
+      y: position.y,
+      z: position.z,
+      radius: safeRadius,
+      remainingSec: safeDur,
+      maxSec: safeDur,
+      emitCooldownSec: 0.14,
+      fiery,
+    });
+  }
+
+  /** Clear all active lingering crater smolder emitters (e.g. on round reset or return to lobby). */
+  public clearCraterSmolders(): void {
+    this.craterSmolders.length = 0;
+  }
+
+  /** Number of currently active lingering crater smolder emitters. */
+  public getActiveCraterSmolderCount(): number {
+    return this.craterSmolders.length;
   }
 
   /** Spawn a fiery crimson-amber Blast Barrel chain-explosion with double shockwave, fireball glow & pooled ember shower. */
   public spawnBarrelExplosion(position: Vec3, radius = 2.8): void {
     const safeRadius = Number.isFinite(radius) ? Math.max(1.4, radius) : 2.8;
     this.spawnExplosion(position, safeRadius, false);
+    this.spawnCraterSmolder(position, safeRadius * 1.1, 5.4, true);
 
     // Secondary fiery crimson shockwave ring
     const crimsonRingMat = new THREE.MeshBasicMaterial({
@@ -3326,9 +3400,9 @@ export class VfxSystem {
     const dir = hasWind
       ? this.tempVec.set(wind.x / speed, wind.y / speed, wind.z / speed)
       : this.tempVec.set(1, 0, 0);
-    const quat = new THREE.Quaternion().setFromUnitVectors(FORWARD_Z, dir);
+    const quat = this.tempQuat.setFromUnitVectors(FORWARD_Z, dir);
     const driftSpeed = hasWind ? Math.max(2.0, speed * 1.45) : 0.45;
-    const targetOpacity = hasWind ? Math.min(0.46, 0.13 + speed * 0.045) : 0.06;
+    const targetOpacity = hasWind ? Math.min(0.28, 0.08 + speed * 0.032) : 0.04;
 
     for (const ribbon of this.windRibbons) {
       ribbon.mesh.quaternion.copy(quat);
@@ -3365,7 +3439,7 @@ export class VfxSystem {
       this.drillGroup.visible = false;
       this.scatterCanisterGroup.visible = false;
       this.gpsLockBeam.visible = false;
-      this.lastProjectilePos = null;
+      this.hasLastProjectilePos = false;
       this.trailEmitCounter = 0;
       this.drillIsBoring = false;
       this.bombRotatedThisTick = false;
@@ -3385,11 +3459,11 @@ export class VfxSystem {
 
     // Infer fallback travel direction from previous position if caller omitted direction
     let fallbackDir: THREE.Vector3 | undefined;
-    if (this.lastProjectilePos) {
+    if (this.hasLastProjectilePos) {
       this.tempVec.set(
-        px - this.lastProjectilePos.x,
-        py - this.lastProjectilePos.y,
-        pz - this.lastProjectilePos.z,
+        px - this.lastProjectilePosVec.x,
+        py - this.lastProjectilePosVec.y,
+        pz - this.lastProjectilePosVec.z,
       );
       if (this.tempVec.lengthSq() > 1e-5) {
         fallbackDir = this.tempVec.normalize();
@@ -3397,8 +3471,8 @@ export class VfxSystem {
     }
 
     const movedEnough =
-      !this.lastProjectilePos ||
-      this.lastProjectilePos.distanceToSquared(
+      !this.hasLastProjectilePos ||
+      this.lastProjectilePosVec.distanceToSquared(
         this.tempOrigin.set(px, py, pz),
       ) > 0.04;
 
@@ -3467,7 +3541,8 @@ export class VfxSystem {
             rotationSpeed: 0,
           });
         }
-        this.lastProjectilePos = new THREE.Vector3(px, py, pz);
+        this.lastProjectilePosVec.set(px, py, pz);
+        this.hasLastProjectilePos = true;
       }
       return;
     }
@@ -3487,7 +3562,8 @@ export class VfxSystem {
 
       if (movedEnough) {
         this.spawnScatterCanisterTrail(px, py, pz);
-        this.lastProjectilePos = new THREE.Vector3(px, py, pz);
+        this.lastProjectilePosVec.set(px, py, pz);
+        this.hasLastProjectilePos = true;
       }
       return;
     }
@@ -3531,7 +3607,8 @@ export class VfxSystem {
 
       if (movedEnough) {
         this.spawnMissileTrail(px, py, pz, dir);
-        this.lastProjectilePos = new THREE.Vector3(px, py, pz);
+        this.lastProjectilePosVec.set(px, py, pz);
+        this.hasLastProjectilePos = true;
       }
       return;
     }
@@ -3557,7 +3634,8 @@ export class VfxSystem {
 
       if (movedEnough) {
         this.spawnDrillTrail(px, py, pz, dir, this.drillIsBoring);
-        this.lastProjectilePos = new THREE.Vector3(px, py, pz);
+        this.lastProjectilePosVec.set(px, py, pz);
+        this.hasLastProjectilePos = true;
       }
       return;
     }
@@ -3636,7 +3714,8 @@ export class VfxSystem {
           });
         }
       }
-      this.lastProjectilePos = new THREE.Vector3(px, py, pz);
+      this.lastProjectilePosVec.set(px, py, pz);
+      this.hasLastProjectilePos = true;
     }
   }
 
@@ -3661,7 +3740,7 @@ export class VfxSystem {
         !Number.isFinite(pose.position.z)
       ) {
         bomblet.visible = false;
-        this.scatterBombletLastPos[i] = null;
+        this.scatterBombletHasLastPos[i] = false;
         continue;
       }
 
@@ -3682,8 +3761,10 @@ export class VfxSystem {
         bomblet.rotation.z += safeDt * 6.4;
       }
 
-      const lastPos = this.scatterBombletLastPos[i] ?? null;
+      const lastPos = this.scatterBombletLastPos[i];
+      const hasLast = this.scatterBombletHasLastPos[i] === true;
       const moved =
+        !hasLast ||
         !lastPos ||
         lastPos.distanceToSquared(this.tempOrigin.set(px, py, pz)) > 0.08;
       if (moved) {
@@ -3711,8 +3792,7 @@ export class VfxSystem {
         }
         if (lastPos) {
           lastPos.set(px, py, pz);
-        } else {
-          this.scatterBombletLastPos[i] = new THREE.Vector3(px, py, pz);
+          this.scatterBombletHasLastPos[i] = true;
         }
       }
     }
@@ -3725,7 +3805,7 @@ export class VfxSystem {
       if (bomblet) {
         bomblet.visible = false;
       }
-      this.scatterBombletLastPos[i] = null;
+      this.scatterBombletHasLastPos[i] = false;
     }
   }
 
@@ -3948,6 +4028,60 @@ export class VfxSystem {
     this.updateInstancedPool(this.sparkPool, safeDt);
     this.updateInstancedPool(this.dropletPool, safeDt);
 
+    // Emit gentle lingering smoke wisps & glowing embers from fresh blast craters
+    if (this.craterSmolders.length > 0 && safeDt > 0) {
+      const windDriftX = this.lastWind.x * 0.24;
+      const windDriftZ = this.lastWind.z * 0.24;
+      for (let i = this.craterSmolders.length - 1; i >= 0; i--) {
+        const sm = this.craterSmolders[i];
+        if (!sm) continue;
+        sm.remainingSec -= safeDt;
+        if (sm.remainingSec <= 0) {
+          this.craterSmolders.splice(i, 1);
+          continue;
+        }
+        sm.emitCooldownSec -= safeDt;
+        if (sm.emitCooldownSec <= 0) {
+          const lifeFrac = Math.max(0, Math.min(1, sm.remainingSec / sm.maxSec));
+          sm.emitCooldownSec = (sm.fiery ? 0.22 : 0.34) + this.nextRand() * 0.16;
+          const angle = this.nextRand() * Math.PI * 2;
+          const radial = this.nextRand() * sm.radius * 0.42;
+          this.emitSpriteFromPool(this.smokeSpritePool, {
+            x: sm.x + Math.cos(angle) * radial,
+            y: sm.y + 0.12,
+            z: sm.z + Math.sin(angle) * radial,
+            vx: windDriftX + (this.nextRand() - 0.5) * 0.4,
+            vy: 0.9 + this.nextRand() * 0.65,
+            vz: windDriftZ + (this.nextRand() - 0.5) * 0.4,
+            gravity: -0.25,
+            maxAge: 1.05 + this.nextRand() * 0.45,
+            startScale: 0.48 + sm.radius * 0.12,
+            endScale: 1.85 + sm.radius * 0.28,
+            colorHex: sm.fiery ? 0x564b47 : 0x8d837c,
+            baseOpacity: (sm.fiery ? 0.38 : 0.26) * lifeFrac,
+            rotationSpeed: (this.nextRand() - 0.5) * 0.8,
+          });
+          if (sm.fiery || this.nextRand() < 0.45) {
+            this.emitSpriteFromPool(this.glowSpritePool, {
+              x: sm.x + Math.cos(angle) * radial * 0.8,
+              y: sm.y + 0.14,
+              z: sm.z + Math.sin(angle) * radial * 0.8,
+              vx: windDriftX * 0.7 + (this.nextRand() - 0.5) * 0.75,
+              vy: 1.45 + this.nextRand() * 1.15,
+              vz: windDriftZ * 0.7 + (this.nextRand() - 0.5) * 0.75,
+              gravity: -0.1,
+              maxAge: 0.65 + this.nextRand() * 0.35,
+              startScale: 0.22 + sm.radius * 0.04,
+              endScale: 0.05,
+              colorHex: sm.fiery ? 0xff7b29 : 0xffb347,
+              baseOpacity: 0.75 * lifeFrac,
+              rotationSpeed: 0,
+            });
+          }
+        }
+      }
+    }
+
     // Advance pooled billboard glow & smoke sprites
     this.updateSpritePool(this.glowSpritePool, safeDt);
     this.updateSpritePool(this.smokeSpritePool, safeDt);
@@ -4026,6 +4160,7 @@ export class VfxSystem {
       this.disposeParticle(p);
     }
     this.particles.length = 0;
+    this.craterSmolders.length = 0;
 
     // Dispose pooled InstancedMesh materials & pooled SpriteMaterials cleanly
     disposeObjectTree(this.poolGroup);

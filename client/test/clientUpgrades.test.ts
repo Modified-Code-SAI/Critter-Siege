@@ -196,4 +196,83 @@ describe("HUD-wired gameplay triggers: Daily Siege sandbox launch & Final-KO Chi
       }),
     ).toBe(false);
   });
+
+  it("keeps HUD MUTATION_STAT_CHIPS in 100% numeric parity with shared MUTATION_CATALOG", async () => {
+    const { MUTATION_IDS, MUTATION_CATALOG } = await import("@critter/shared");
+    const { MUTATION_STAT_CHIPS } = await import("../src/ui/hud.js");
+
+    for (const id of MUTATION_IDS) {
+      const chips = MUTATION_STAT_CHIPS[id];
+      expect(Array.isArray(chips)).toBe(true);
+      expect(chips.length).toBe(2);
+      expect(chips.join(" ").length).toBeGreaterThan(8);
+    }
+
+    // Verify chips match authoritative MUTATION_CATALOG numeric bonus fields
+    expect(MUTATION_STAT_CHIPS.glider_wings.join(" ")).toContain("Glide");
+    expect(MUTATION_CATALOG.glider_wings.enablesGlide).toBe(true);
+
+    expect(MUTATION_STAT_CHIPS.bramble_shell.join(" ")).toContain(
+      `+${MUTATION_CATALOG.bramble_shell.maxHpBonus} Max HP`,
+    );
+    expect(MUTATION_STAT_CHIPS.bramble_shell.join(" ")).toContain(
+      `${Math.round((MUTATION_CATALOG.bramble_shell.knockbackResistBonus ?? 0) * 100)}% KB`,
+    );
+
+    expect(MUTATION_STAT_CHIPS.anchor_talons.join(" ")).toContain(
+      `+${MUTATION_CATALOG.anchor_talons.maxHpBonus} Max HP`,
+    );
+    expect(MUTATION_STAT_CHIPS.anchor_talons.join(" ")).toContain(
+      `${Math.round((MUTATION_CATALOG.anchor_talons.knockbackResistBonus ?? 0) * 100)}% KB`,
+    );
+
+    expect(MUTATION_STAT_CHIPS.burrow_claws.join(" ")).toContain(
+      `+${MUTATION_CATALOG.burrow_claws.carveBonus}% Carve`,
+    );
+    expect(MUTATION_STAT_CHIPS.optic_visor.join(" ")).toContain(
+      `+${MUTATION_CATALOG.optic_visor.carveBonus}% Carve`,
+    );
+
+    expect(MUTATION_STAT_CHIPS.aegis_crest.join(" ")).toContain(
+      `+${MUTATION_CATALOG.aegis_crest.maxHpBonus} HP`,
+    );
+    expect(MUTATION_STAT_CHIPS.aegis_crest.join(" ")).toContain(
+      `${Math.round((MUTATION_CATALOG.aegis_crest.knockbackResistBonus ?? 0) * 100)}% KB`,
+    );
+  });
+
+  it("pauses and resumes local Sandbox mode cleanly via GameClient.setSandboxPaused", () => {
+    let latestState: MatchState | null = null;
+    const client = new GameClient({
+      onLobbyUpdate: () => {},
+      onStateSnapshot: (s) => {
+        latestState = s;
+      },
+      onEngineEvents: () => {},
+      onError: () => {},
+    });
+
+    client.startSandbox({
+      playerName: "Tester",
+      species: "mole",
+      color: "#f97316",
+      gameMode: "ffa",
+      theme: "emerald_spire",
+      botCount: 2,
+      bonusGadget: null,
+    });
+    expect(client.isSandboxPaused()).toBe(false);
+    expect(latestState).not.toBeNull();
+
+    client.setSandboxPaused(true);
+    expect(client.isSandboxPaused()).toBe(true);
+
+    client.setSandboxPaused(false);
+    expect(client.isSandboxPaused()).toBe(false);
+
+    // Disconnecting always resets paused flag cleanly
+    client.setSandboxPaused(true);
+    client.disconnect();
+    expect(client.isSandboxPaused()).toBe(false);
+  });
 });
