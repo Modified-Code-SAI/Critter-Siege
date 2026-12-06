@@ -520,12 +520,18 @@ describe("CameraRig", () => {
     expect(controller.getAimPower()).toBeCloseTo(mid.aimPower, 4);
     expect(firedPowers.length).toBe(0);
 
-    // Fire via Enter at exact persisted aimPower (bare ShiftLeft never misfires)
+    // Charge via Enter and release to fire (bare ShiftLeft never misfires; dialed aimPower preserved)
     windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
     expect(firedPowers.length).toBe(0);
     windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
+    const enterChargeSnap = controller.update(0.25);
+    expect(enterChargeSnap.lmbCharging).toBe(true);
+    expect(enterChargeSnap.aimPower).toBeCloseTo(mid.aimPower, 4);
+    expect(firedPowers.length).toBe(0);
+    windowBus.dispatch("keyup", { code: "Enter" } as unknown as Event);
     expect(firedPowers.length).toBe(1);
-    expect(firedPowers[0]).toBeCloseTo(mid.aimPower, 4);
+    expect(firedPowers[0]).toBeCloseTo(enterChargeSnap.chargePower, 4);
+    expect(controller.getAimPower()).toBeCloseTo(mid.aimPower, 4);
 
     // 4. Q / E smoothly rotate camera yaw (Q turns left +yaw, E turns right -yaw) and E never triggers wind nudge
     controller.setAim(0, 0.18);
@@ -540,7 +546,7 @@ describe("CameraRig", () => {
     expect(afterE.yaw).toBeCloseTo(0, 2);
     expect(nudgeCalls).toBe(0);
 
-    // 5. Accessible FIRE UI API (triggerUiFire & legacy startUiFireCharge) + Enter fire cleanly even when unlocked
+    // 5. Accessible FIRE UI API (triggerUiFire) + Enter charge-release fire cleanly even when unlocked
     controller.triggerUiFire();
     expect(firedPowers.length).toBe(2);
     expect(firedPowers[1]).toBeCloseTo(mid.aimPower, 4);
@@ -551,9 +557,11 @@ describe("CameraRig", () => {
     // Exiting pointer lock preserves dialed aimPower!
     expect(controller.getAimPower()).toBeCloseTo(mid.aimPower, 4);
     windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
+    const unlockedEnterSnap = controller.update(0.2);
     windowBus.dispatch("keyup", { code: "Enter" } as unknown as Event);
     expect(firedPowers.length).toBe(3);
-    expect(firedPowers[2]).toBeCloseTo(mid.aimPower, 4);
+    expect(firedPowers[2]).toBeCloseTo(unlockedEnterSnap.chargePower, 4);
+    expect(controller.getAimPower()).toBeCloseTo(mid.aimPower, 4);
 
     // 6. Double-tap Space within 280ms while stationary triggers backflipPressed; slow tap or walking does not
     windowBus.dispatch("keydown", { code: "Space", repeat: false } as unknown as Event);
@@ -806,7 +814,7 @@ describe("CameraRig", () => {
     expect(rig.camera.fov).toBeCloseTo(baseFov, 2);
   });
 
-  it("detects live enemy target-lock inside blast radius and water splash warning on TrajectoryPreview", () => {
+  it("disables oracle target-lock on standard ballistics, enables GPS lock only on Seeker Firefly, and preserves water splash warning on TrajectoryPreview", () => {
     const world = new SdfWorld(709, "emerald_spire");
     const preview = new TrajectoryPreview();
     const sp = world.findSpawnPoints(1)[0];
@@ -818,7 +826,7 @@ describe("CameraRig", () => {
     };
     const wind: Vec3 = { x: 0, y: 0, z: 0 };
 
-    // Aim downward at nearby terrain to determine exact landing point, then place an enemy right beside it
+    // Aim downward at nearby terrain to determine exact calm-air landing point
     preview.update(
       world,
       {
@@ -844,7 +852,7 @@ describe("CameraRig", () => {
       z: landingRing?.position.z ?? origin.z,
     };
 
-    // Place an enemy within blast radius -> triggers live target lock
+    // Placing an enemy directly on gale_mortar's landing point MUST NOT trigger an oracle target-lock cheat light
     preview.update(
       world,
       {
@@ -860,8 +868,26 @@ describe("CameraRig", () => {
       false,
       true,
     );
-    expect(preview.isTargetLocked()).toBe(true);
+    expect(preview.isTargetLocked()).toBe(false);
     expect(preview.isLandingInWater()).toBe(false);
+
+    // Seeker Firefly with an active droneTarget DOES report true GPS homing lock
+    preview.update(
+      world,
+      {
+        gadgetId: "seeker_firefly",
+        origin,
+        direction: { x: 0.35, y: 0.5, z: 0 },
+        power: 0.45,
+        droneTarget: hitPos,
+        waterLevel: 1.8,
+        elapsedSec: 1.2,
+      },
+      wind,
+      false,
+      true,
+    );
+    expect(preview.isTargetLocked()).toBe(true);
 
     // Aim far off the island edge into open ocean -> triggers water landing warning
     preview.update(
@@ -1327,5 +1353,86 @@ describe("CameraRig", () => {
     expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
 
     controller.dispose();
+  });
+
+  it("elevates over_shoulder camera, pulls back slightly, and frames horizon/ridge during high-lob aiming (pitch = 0.95) while staying clear of solid terrain", () => {
+    const world = new SdfWorld(612, "emerald_spire");
+    const spawn = world.findSpawnPoints(2)[0];
+    expect(spawn).toBeDefined();
+    if (!spawn) return;
+
+    // Pick an open elevated perch so both flat & high-lob poses settle unobstructed
+    const perch: Vec3 = {
+      x: spawn.x,
+      y: Math.max(spawn.y, 14.0) + 4.0,
+      z: spawn.z,
+    };
+    const yaw = Math.atan2(world.centerX - perch.x, world.centerZ - perch.z);
+
+    const flatRig = new CameraRig(16 / 9);
+    for (let i = 0; i < 40; i++) {
+      flatRig.update(
+        makeContext(world, {
+          targetPos: perch,
+          yaw,
+          pitch: 0.15,
+          dtSec: 0.05,
+        }),
+      );
+    }
+
+    const lobRig = new CameraRig(16 / 9);
+    for (let i = 0; i < 40; i++) {
+      lobRig.update(
+        makeContext(world, {
+          targetPos: perch,
+          yaw,
+          pitch: 0.95,
+          dtSec: 0.05,
+        }),
+      );
+    }
+
+    // 1. High-lob pose elevates camera noticeably above flat-pitch height and pulls slightly further back
+    expect(lobRig.camera.position.y).toBeGreaterThan(
+      flatRig.camera.position.y + 1.2,
+    );
+    const flatHorizDist = Math.hypot(
+      flatRig.camera.position.x - perch.x,
+      flatRig.camera.position.z - perch.z,
+    );
+    const lobHorizDist = Math.hypot(
+      lobRig.camera.position.x - perch.x,
+      lobRig.camera.position.z - perch.z,
+    );
+    expect(lobHorizDist).toBeGreaterThan(flatHorizDist + 0.8);
+
+    // 2. Look direction is biased downward from pure sky (pitch 0.95 -> lookPitch ~0.53 rad) so horizon/ridge stays framed
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(
+      lobRig.camera.quaternion,
+    );
+    const actualLookPitch = Math.asin(Math.max(-1, Math.min(1, forward.y)));
+    expect(actualLookPitch).toBeLessThan(0.55);
+    expect(actualLookPitch).toBeGreaterThan(0.05);
+
+    // 3. Even directly against a solid cliff face, high-lob pose never enters solid SDF rock
+    const cliffRig = new CameraRig(16 / 9);
+    for (let i = 0; i < 20; i++) {
+      cliffRig.update(
+        makeContext(world, {
+          targetPos: { x: spawn.x, y: spawn.y, z: spawn.z },
+          yaw: yaw + Math.PI,
+          pitch: 0.95,
+          dtSec: 0.05,
+        }),
+      );
+    }
+    expect(
+      world.isSolid(
+        cliffRig.camera.position.x,
+        cliffRig.camera.position.y,
+        cliffRig.camera.position.z,
+      ),
+    ).toBe(false);
   });
 });

@@ -70,8 +70,8 @@ const GRAND_TURN_DURATION_SEC = 35.0;
 const DEFAULT_RETREAT_DURATION_SEC = 6.0;
 const DEFAULT_DRAFT_DURATION_SEC = 18.0;
 const INITIAL_WATER_LEVEL = 1.5;
-const MIN_WIND_SPEED = 1.8;
-const MAX_WIND_SPEED = 6.0;
+const MIN_WIND_SPEED = 0.8;
+const MAX_WIND_SPEED = 3.4;
 const MAX_ACTIVE_PODS = 4;
 
 const COINS_ENEMY_KO = 40;
@@ -1061,6 +1061,7 @@ export class MatchEngine {
       direction: Vec3;
       power: number;
       droneTarget?: Vec3;
+      perfectLaunch?: boolean;
     },
   ): EngineEvent[] {
     if (this.phase !== "ACTIVE" || playerId !== this.activePlayerId) {
@@ -1108,6 +1109,7 @@ export class MatchEngine {
       ...(fire.droneTarget && isFiniteVec3(fire.droneTarget)
         ? { droneTarget: { ...fire.droneTarget } }
         : {}),
+      ...(fire.perfectLaunch === true ? { perfectLaunch: true } : {}),
       species: shooter.species,
       equipped: { ...shooter.equipped },
       apex: shooter.apex,
@@ -1998,7 +2000,7 @@ export class MatchEngine {
 
   private rollWind(): void {
     const angle = this.rng() * Math.PI * 2;
-    const speed = MIN_WIND_SPEED + this.rng() * (4.8 - MIN_WIND_SPEED);
+    const speed = MIN_WIND_SPEED + this.rng() * (3.0 - MIN_WIND_SPEED);
     this.wind = clampWind({
       x: Math.cos(angle) * speed,
       y: 0,
@@ -2007,8 +2009,8 @@ export class MatchEngine {
   }
 
   private shiftWindSlightly(): void {
-    const dx = (this.rng() * 2 - 1) * 1.2;
-    const dz = (this.rng() * 2 - 1) * 1.2;
+    const dx = (this.rng() * 2 - 1) * 0.45;
+    const dz = (this.rng() * 2 - 1) * 0.45;
     this.wind = this.enforceMinimumBreeze({
       x: this.wind.x + dx,
       y: 0,

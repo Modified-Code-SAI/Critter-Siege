@@ -212,7 +212,14 @@ describe("getCompactWeaponCue", () => {
     }
   });
 
-  it("adapts the 1-line cue to Retreat, Rival Turn, Seeker Homing Lock, Water Warning, Target Lock, and Wind Drift", () => {
+  it("adapts the 1-line cue to Retreat, Rival Turn, Seeker Homing Lock, Water Warning, and Wind Drift without oracle target-lock on standard ballistics", () => {
+    const pickEnemyStep = TUTORIAL_STEPS.find((s) => s.id === "pick_enemy");
+    const fireLaunchStep = TUTORIAL_STEPS.find((s) => s.id === "fire_launch");
+    expect(pickEnemyStep?.subline).toContain("pin them");
+    expect(pickEnemyStep?.subline).toContain("wind");
+    expect(fireLaunchStep?.subline).toContain("gold notch");
+    expect(fireLaunchStep?.subline).toContain("+10% Perfect Launch");
+
     const retreat = getCompactWeaponCue(makeBaseContext({ phase: "RETREAT" }));
     expect(retreat.tone).toBe("ready");
     expect(retreat.headline).toContain("RETREAT");
@@ -246,20 +253,22 @@ describe("getCompactWeaponCue", () => {
     expect(water.tone).toBe("warn");
     expect(water.headline).toContain("WATER SPLASH");
 
-    const lockedGuarded = getCompactWeaponCue(
+    // Even if aimTargetLocked were passed true for gale_mortar, no oracle TARGET LOCKED / TARGET IN BLAST ZONE cue appears
+    const noOracleLock = getCompactWeaponCue(
       makeBaseContext({ aimTargetLocked: true, anyRivalGuarded: true }),
     );
-    expect(lockedGuarded.tone).toBe("ready");
-    expect(lockedGuarded.headline).toContain("TARGET IN BLAST ZONE");
-    expect(lockedGuarded.headline).toContain("GUARD");
+    expect(noOracleLock.headline).not.toContain("TARGET IN BLAST ZONE");
+    expect(noOracleLock.headline).not.toContain("TARGET LOCKED");
+    expect(noOracleLock.headline).toContain("gold notch");
 
     const windy = getCompactWeaponCue(
       makeBaseContext({
-        windSpeed: 5.5,
+        windSpeed: 2.8,
         windDrift: { totalMeters: 4.1, lateralMeters: 3.6, rangeMeters: 1.0 },
       }),
     );
     expect(windy.tone).toBe("wind");
     expect(windy.headline).toContain("LEFT (upwind)");
+    expect(windy.headline).toContain("gold notch");
   });
 });

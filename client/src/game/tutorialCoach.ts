@@ -126,13 +126,13 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
   },
   {
     id: "pick_enemy",
-    headline: "CLICK ANY ENEMY BADGE TO AIM",
-    subline: "Tap a glowing rival tag on the island to line up your distance—or press the button below.",
+    headline: "CLICK ANY ENEMY BADGE TO PIN",
+    subline: "Tap a rival tag to pin them and align your bearing—then read the wind and launch!",
     spotlight: "drone_rival_badge",
     pointerLabel: "CLICK ENEMY",
     action: "drone_target",
     buttons: [
-      { command: "pick_nearest_enemy", label: "Aim at Nearest Enemy", primary: true },
+      { command: "pick_nearest_enemy", label: "Pin Nearest Enemy", primary: true },
     ],
   },
   {
@@ -171,10 +171,10 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
   },
   {
     id: "fire_launch",
-    headline: "TAP LAUNCH TO FIRE YOUR SHOT!",
-    subline: "Use − / + Power to fine-tune distance, then hit the big orange LAUNCH button!",
+    headline: "HOLD LAUNCH & RELEASE ON GOLD NOTCH!",
+    subline: "Hold LMB (or Hold LAUNCH) and release on the gold notch for a +10% Perfect Launch!",
     spotlight: "launch_btn",
-    pointerLabel: "CLICK TO FIRE!",
+    pointerLabel: "HOLD TO FIRE!",
     action: "fire_shot",
     buttons: [
       { command: "select_mortar", label: "Mortar (1)", primary: false },
@@ -194,7 +194,7 @@ interface StaticCompactWeaponCue {
 const WEAPON_ONE_LINERS: Readonly<Record<GadgetId, StaticCompactWeaponCue>> = {
   gale_mortar: {
     shortName: "MORTAR",
-    bestLine: "Click enemy in Drone → Nudge upwind → Tap LAUNCH",
+    bestLine: "Pin rival in Drone → Read wind arrow → Hold & release on gold notch!",
     quickButtons: [
       { command: "open_drone", label: "Drone", primary: false },
       { command: "toggle_arc", label: "Lob / Flat", primary: false },
@@ -636,32 +636,20 @@ export function getCompactWeaponCue(ctx: LiveShotContext): CompactWeaponCue {
     };
   }
 
-  if (ctx.aimTargetLocked) {
-    return {
-      gadgetId: ctx.gadgetId,
-      gadgetName: def.name,
-      tone: "ready",
-      headline: ctx.anyRivalGuarded
-        ? "TARGET IN BLAST ZONE! Click LAUNCH (GUARD foes take −35%)"
-        : "TARGET IN BLAST ZONE! Click LAUNCH to fire now!",
-      quickButtons: [{ command: "fire_now", label: "LAUNCH NOW!", primary: true }],
-    };
-  }
-
   const driftM = ctx.windDrift?.totalMeters ?? 0;
-  if (ctx.gadgetId !== "burrow_bore" && driftM >= 1.8) {
+  if (def.windAffected && driftM >= 1.2) {
     const lat = ctx.windDrift?.lateralMeters ?? 0;
     const nudge =
       Math.abs(lat) >= 0.8
         ? lat > 0
           ? "Aim slightly LEFT (upwind)"
           : "Aim slightly RIGHT (upwind)"
-        : "Tweak Power for wind";
+        : "Tweak Range for wind";
     return {
       gadgetId: ctx.gadgetId,
       gadgetName: def.name,
       tone: "wind",
-      headline: `${base.shortName}: Wind pushes ${driftM.toFixed(1)}m — ${nudge} → LAUNCH`,
+      headline: `${base.shortName}: Wind pushes ~${driftM.toFixed(1)}m — ${nudge} & release on gold notch`,
       quickButtons: base.quickButtons,
     };
   }

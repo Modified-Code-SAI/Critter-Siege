@@ -923,6 +923,7 @@ export class RoomManager {
       direction: msg.direction,
       power: msg.power,
       ...(msg.targetPing ? { droneTarget: msg.targetPing } : {}),
+      ...(msg.perfectLaunch === true ? { perfectLaunch: true } : {}),
     });
 
     if (events.length === 0) {

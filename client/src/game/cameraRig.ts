@@ -583,10 +583,7 @@ export class CameraRig {
     pitch: number,
     world: SdfWorld,
   ): boolean {
-    const cosPitch = Math.cos(pitch);
-    const aimX = Math.sin(yaw) * cosPitch;
     const aimY = Math.sin(pitch);
-    const aimZ = Math.cos(yaw) * cosPitch;
 
     const horizForwardX = Math.sin(yaw);
     const horizForwardZ = Math.cos(yaw);
@@ -598,11 +595,17 @@ export class CameraRig {
     const pivotY = ty + OVER_SHOULDER_PIVOT_Y;
     const pivotZ = tz;
 
+    // Smart High-Lob Framing: elevate and pull back slightly on high arcs so the horizon,
+    // ridge crest ahead, and ascending cyan arc remain visible instead of staring into sky.
+    const lobFactor =
+      pitch > 0.3 ? clamp((pitch - 0.3) / 0.75, 0, 1) : 0;
+    const backDist = OVER_SHOULDER_BACK + lobFactor * 1.4;
     const idealX =
-      tx - horizForwardX * OVER_SHOULDER_BACK + rightX * OVER_SHOULDER_RIGHT;
-    const idealY = ty + OVER_SHOULDER_UP - aimY * 1.15;
+      tx - horizForwardX * backDist + rightX * OVER_SHOULDER_RIGHT;
+    const idealY =
+      ty + OVER_SHOULDER_UP + lobFactor * 1.85 - Math.min(0, aimY) * 1.15;
     const idealZ =
-      tz - horizForwardZ * OVER_SHOULDER_BACK + rightZ * OVER_SHOULDER_RIGHT;
+      tz - horizForwardZ * backDist + rightZ * OVER_SHOULDER_RIGHT;
 
     const rayDx = idealX - pivotX;
     const rayDy = idealY - pivotY;
@@ -623,7 +626,7 @@ export class CameraRig {
         const py = pivotY + uy * dist;
         const pz = pivotZ + uz * dist;
 
-        const spineDist = Math.min(dist, OVER_SHOULDER_BACK);
+        const spineDist = Math.min(dist, backDist);
         const sx = pivotX - horizForwardX * spineDist;
         const sy = pivotY + (idealY - pivotY) * (dist / rayLen);
         const sz = pivotZ - horizForwardZ * spineDist;
@@ -662,10 +665,16 @@ export class CameraRig {
       pulledIn = true;
     }
 
+    const lookPitch = pitch - lobFactor * 0.48;
+    const lookCosP = Math.cos(lookPitch);
+    const lookX = Math.sin(yaw) * lookCosP;
+    const lookY = Math.sin(lookPitch);
+    const lookZ = Math.cos(yaw) * lookCosP;
+
     this.desiredLookAt.set(
-      pivotX + aimX * 14,
-      pivotY + aimY * 14,
-      pivotZ + aimZ * 14,
+      pivotX + lookX * 14,
+      pivotY + lookY * 14,
+      pivotZ + lookZ * 14,
     );
 
     return pulledIn;

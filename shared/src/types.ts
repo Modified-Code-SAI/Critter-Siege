@@ -125,6 +125,10 @@ export interface CritterHitResult {
   openingGuarded?: boolean;
   /** Defender critter ID responsible when this hit represents reflected melee thorns damage. */
   thornsSourceId?: string;
+  /** True when the blast or close-range strike landed within the direct-hit core radius. */
+  directHit?: boolean;
+  /** True when the shot was released inside the Charge-to-Notch sweet spot (+10% precision damage). */
+  perfectLaunch?: boolean;
   knockbackVelocity: Vec3;
   newPosition: Vec3;
   newHp: number;

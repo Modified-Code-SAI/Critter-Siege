@@ -5,10 +5,11 @@ import {
   GRAVITY,
   getGravityScale,
   getLaunchSpeedBounds,
+  powerFromLaunchSpeed,
   simulateAimLandingPoint,
 } from "./physics.js";
 import type { SdfWorld } from "./sdf.js";
-import type { GadgetId, PrismWallState, Vec3 } from "./types.js";
+import type { GadgetId, MapScale, PrismWallState, Vec3 } from "./types.js";
 
 /** Trajectory elevation preference: low flat direct shot vs high arcing mortar lob. */
 export type BallisticArcMode = "direct" | "lob";
@@ -85,8 +86,8 @@ function solveAnalyticalForTime(
   wy: number,
   wz: number,
   gravity: number,
-  minSpd: number,
-  maxSpd: number,
+  gadgetId: GadgetId,
+  mapScale: MapScale,
 ): {
   yaw: number;
   pitch: number;
@@ -106,8 +107,7 @@ function solveAnalyticalForTime(
   if (!Number.isFinite(speed) || speed < 1e-4) {
     return null;
   }
-  const span = Math.max(1e-4, maxSpd - minSpd);
-  const rawPower = (speed - minSpd) / span;
+  const rawPower = powerFromLaunchSpeed(gadgetId, speed, mapScale);
   const horizSpeed = Math.hypot(vx, vz);
   const yaw = Math.atan2(vx, vz);
   const rawPitch = Math.atan2(vy, Math.max(1e-5, horizSpeed));
@@ -218,10 +218,7 @@ function solveSingleArcMode(
   const wx = gadget.windAffected && Number.isFinite(wind.x) ? wind.x : 0;
   const wy = gadget.windAffected && Number.isFinite(wind.y) ? wind.y : 0;
   const wz = gadget.windAffected && Number.isFinite(wind.z) ? wind.z : 0;
-  const { min: minSpd, max: maxSpd } = getLaunchSpeedBounds(
-    gadgetId,
-    world.mapScale,
-  );
+  const { max: maxSpd } = getLaunchSpeedBounds(gadgetId, world.mapScale);
 
   // Sweep flight times analytically to gather valid direct or lob trajectories
   const maxFlightSec =
@@ -247,8 +244,8 @@ function solveSingleArcMode(
       wy,
       wz,
       gravity,
-      minSpd,
-      maxSpd,
+      gadgetId,
+      world.mapScale,
     );
     if (!sol) continue;
     if (
@@ -401,8 +398,8 @@ function solveSingleArcMode(
       wy,
       wz,
       gravity,
-      minSpd,
-      maxSpd,
+      gadgetId,
+      world.mapScale,
     );
     if (!nextSol) break;
     const nextEval = evaluateCandidateOnWorld(
@@ -479,6 +476,93 @@ export function computeWindDriftReadout(
     rangeMeters: driftX * fwdX + driftZ * fwdZ,
     totalMeters,
     calmLandingPoint: { ...calmLandingPoint },
+  };
+}
+
+/** Estimated downwind drift corridor and shooter-relative wind telemetry for calm-air aiming. */
+export interface WindDriftZone {
+  /** Estimated horizontal wind displacement vector (`0.5 * wind * t * (t + 0.025)`, `y = 0`). */
+  driftVec: Vec3;
+  /** Magnitude of horizontal wind displacement in meters. */
+  driftMeters: number;
+  /** Uncertainty halo radius in meters (tightened by 50% when Optic Visor is equipped). */
+  uncertaintyRadius: number;
+  /** Signed lateral drift in meters along shooter's right-hand axis (+right, -left). */
+  lateralMeters: number;
+  /** Signed range drift in meters along shooter's forward aim axis (+tailwind, -headwind). */
+  rangeMeters: number;
+  /** Horizontal wind angle relative to shooter forward XZ vector (0 = tailwind, +PI/2 = right, -PI/2 = left, ±PI = headwind). */
+  relativeWindAngleRad: number;
+}
+
+/**
+ * Pure estimator for the downwind drift corridor projected from a calm-air trajectory's
+ * flight duration (`calmFlightSec`). Uses the exact semi-implicit Euler wind integral
+ * `0.5 * wind * t * (t + 0.025)` without revealing the wind-solved landing pixel.
+ */
+export function estimateWindDriftZone(
+  aimDirection: Vec3,
+  calmFlightSec: number,
+  wind: Vec3,
+  windAffected: boolean,
+  hasOpticVisor: boolean,
+): WindDriftZone {
+  const wx = Number.isFinite(wind.x) ? wind.x : 0;
+  const wz = Number.isFinite(wind.z) ? wind.z : 0;
+  const aimX = Number.isFinite(aimDirection.x) ? aimDirection.x : 0;
+  const aimZ = Number.isFinite(aimDirection.z) ? aimDirection.z : 0;
+  const horizLen = Math.hypot(aimX, aimZ);
+  const windHoriz = Math.hypot(wx, wz);
+
+  let fwdX = 0;
+  let fwdZ = 0;
+  let rightX = 0;
+  let rightZ = 0;
+  let relativeWindAngleRad = 0;
+
+  if (horizLen >= 1e-4) {
+    fwdX = aimX / horizLen;
+    fwdZ = aimZ / horizLen;
+    // Right-handed Y-up basis: right = forward × up = (-fwdZ, 0, fwdX)
+    rightX = -fwdZ;
+    rightZ = fwdX;
+    if (windHoriz >= 1e-6) {
+      const windFwd = wx * fwdX + wz * fwdZ;
+      const windRight = wx * rightX + wz * rightZ;
+      relativeWindAngleRad = Math.atan2(windRight, windFwd);
+    }
+  }
+
+  if (!windAffected || !Number.isFinite(calmFlightSec) || calmFlightSec <= 0) {
+    return {
+      driftVec: { x: 0, y: 0, z: 0 },
+      driftMeters: 0,
+      uncertaintyRadius: 0,
+      lateralMeters: 0,
+      rangeMeters: 0,
+      relativeWindAngleRad,
+    };
+  }
+
+  const halfT2 = 0.5 * calmFlightSec * (calmFlightSec + 0.025);
+  const driftX = wx * halfT2;
+  const driftZ = wz * halfT2;
+  const driftMeters = Math.hypot(driftX, driftZ);
+
+  const uncertaintyRadius =
+    driftMeters < 0.15
+      ? 0
+      : hasOpticVisor
+        ? clamp(driftMeters * 0.28, 0.85, 2.4)
+        : clamp(driftMeters * 0.58, 1.4, 4.5);
+
+  return {
+    driftVec: { x: driftX, y: 0, z: driftZ },
+    driftMeters,
+    uncertaintyRadius,
+    lateralMeters: horizLen >= 1e-4 ? driftX * rightX + driftZ * rightZ : 0,
+    rangeMeters: horizLen >= 1e-4 ? driftX * fwdX + driftZ * fwdZ : 0,
+    relativeWindAngleRad,
   };
 }
 
