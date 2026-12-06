@@ -182,6 +182,21 @@ describe("HUD-wired gameplay triggers: Daily Siege sandbox launch & Final-KO Chi
       }),
     ).toBe(true);
 
+    // Reaching 3 KOs triggers Final-KO Chipcam even when another rival is still alive
+    expect(
+      isFinalKoShot({
+        shooterId: "p1",
+        hits: [{ critterId: "b1", knockedOut: true }],
+        critters: [
+          { id: "p1", team: null, alive: true, kills: 3 },
+          { id: "b1", team: null, alive: true, kills: 0 },
+          { id: "b2", team: null, alive: true, kills: 0 },
+        ],
+        mode: "ffa",
+        hasBatchRoundOrMatchEnd: false,
+      }),
+    ).toBe(true);
+
     // Self-KO alone -> false
     expect(
       isFinalKoShot({
@@ -274,5 +289,118 @@ describe("HUD-wired gameplay triggers: Daily Siege sandbox launch & Final-KO Chi
     client.setSandboxPaused(true);
     client.disconnect();
     expect(client.isSandboxPaused()).toBe(false);
+  });
+
+  it("computes up to 3 deterministic post-match MVP highlights with zero-stat and Iron Survivor fallbacks", async () => {
+    const { computeMatchHighlights } = await import("../src/ui/hud.js");
+    const { GADGET_IDS } = await import("@critter/shared");
+
+    const makeCritter = (
+      id: string,
+      name: string,
+      color: string,
+      overrides: Partial<MatchState["critters"][number]> = {},
+    ): MatchState["critters"][number] => {
+      const gadgetCharges = Object.fromEntries(
+        GADGET_IDS.map((gid) => [gid, null]),
+      ) as MatchState["critters"][number]["gadgetCharges"];
+      return {
+        id,
+        name,
+        species: "mole",
+        isBot: false,
+        team: null,
+        seatIndex: 0,
+        connected: true,
+        position: { x: 0, y: 5, z: 0 },
+        velocity: { x: 0, y: 0, z: 0 },
+        yaw: 0,
+        pitch: 0,
+        hp: 100,
+        maxHp: 100,
+        moveStamina: 8,
+        maxMoveDistance: 8,
+        alive: true,
+        evoCharge: 0,
+        pendingEvoDraft: false,
+        equipped: {},
+        apex: null,
+        coins: 45,
+        loadout: ["gale_mortar"],
+        gadgetCharges,
+        roundShieldRemaining: 0,
+        kills: 0,
+        damageDealt: 0,
+        podsCollected: 0,
+        score: 0,
+        droneNudgeUsedThisTurn: false,
+        retreatBurrowUsedThisTurn: false,
+        skyBomberDropUsedThisTurn: false,
+        grappleUsedThisTurn: false,
+        colorIndex: 0,
+        color,
+        ...overrides,
+      };
+    };
+
+    // Empty roster returns no highlights
+    expect(computeMatchHighlights([])).toEqual([]);
+
+    const c1 = makeCritter("p1", "Alpha", "#f97316", {
+      damageDealt: 186.4,
+      kills: 1,
+      podsCollected: 1,
+    });
+    const c2 = makeCritter("p2", "Bravo", "#22c55e", {
+      damageDealt: 142.0,
+      kills: 2,
+      podsCollected: 0,
+    });
+    const c3 = makeCritter("p3", "Cobalt", "#38bdf8", {
+      damageDealt: 64.0,
+      kills: 0,
+      podsCollected: 3,
+    });
+
+    const fullHighlights = computeMatchHighlights([c1, c2, c3]);
+    expect(fullHighlights).toHaveLength(3);
+    expect(fullHighlights[0]).toMatchObject({
+      id: "damage",
+      title: "Heavy Hitter",
+      playerName: "Alpha",
+      valueText: "186 DMG",
+    });
+    expect(fullHighlights[1]).toMatchObject({
+      id: "kos",
+      title: "Apex Hunter",
+      playerName: "Bravo",
+      valueText: "2 KOs",
+    });
+    expect(fullHighlights[2]).toMatchObject({
+      id: "pods",
+      title: "Pod Scavenger",
+      playerName: "Cobalt",
+      valueText: "3 PODS",
+    });
+
+    // Zero KOs and zero pods -> falls back to Iron Survivor for highest remaining HP
+    c1.kills = 0;
+    c1.podsCollected = 0;
+    c1.hp = 44;
+    c2.kills = 0;
+    c2.podsCollected = 0;
+    c2.hp = 92;
+    c3.kills = 0;
+    c3.podsCollected = 0;
+    c3.alive = false;
+    c3.hp = 0;
+
+    const survivorHighlights = computeMatchHighlights([c1, c2, c3]);
+    expect(survivorHighlights.map((h) => h.id)).toEqual(["damage", "survivor"]);
+    expect(survivorHighlights[1]).toMatchObject({
+      title: "Iron Survivor",
+      playerName: "Bravo",
+      valueText: "92 HP",
+    });
   });
 });

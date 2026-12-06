@@ -29,6 +29,7 @@ export interface DronePlayerMarkerData {
   readonly team: TeamId | null;
   readonly isLocal: boolean;
   readonly isActiveTurn: boolean;
+  readonly openingGuarded: boolean;
   readonly distanceMeters: number | null;
   readonly screenX: number;
   readonly screenY: number;
@@ -178,6 +179,7 @@ export function projectDroneMarkers(
       team: critter.team,
       isLocal,
       isActiveTurn,
+      openingGuarded: critter.actedThisRound === false,
       distanceMeters,
       screenX,
       screenY,

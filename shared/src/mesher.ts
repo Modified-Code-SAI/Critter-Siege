@@ -1,9 +1,9 @@
 import { clamp01, smoothstep } from "./math.js";
+import type { SdfWorld } from "./sdf.js";
+import type { CarveOp } from "./types.js";
 
 const REUSABLE_CHUNK_SLAB = new Float32Array(24 * 24 * 24);
 const REUSABLE_CELL_TO_VERT = new Int32Array(20 * 20 * 20);
-import type { SdfWorld } from "./sdf.js";
-import type { CarveOp } from "./types.js";
 
 /** Indexed smooth triangle mesh buffers produced for a single terrain chunk. */
 export interface ChunkMeshData {
@@ -468,7 +468,7 @@ export function meshChunkSurfaceNets(
   const minIz = vs * 2.0;
   const maxIz = (nz - 3.0) * vs;
 
-  const allCarves = world.getCarveLog();
+  const allCarves = world.getCarveLogReadonly();
   const nearbyCarves =
     allCarves.length > 0
       ? filterChunkCarves(

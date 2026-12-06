@@ -1134,6 +1134,18 @@
         font-size: 12px;
       }
 
+      .cs-bl-guard {
+        font-size: 9px;
+        font-weight: 900;
+        letter-spacing: 0.07em;
+        padding: 1.5px 6px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.22);
+        border: 1px solid rgba(125, 211, 252, 0.62);
+        color: #bae6fd;
+        box-shadow: 0 0 8px rgba(56, 189, 248, 0.3);
+      }
+
       .cs-hp-track {
         position: relative;
         width: 116px;
@@ -1651,6 +1663,17 @@
         background: rgba(77, 244, 255, 0.2);
         border: 1px solid rgba(77, 244, 255, 0.42);
         color: #cffafe;
+      }
+
+      .cs-dm-guard {
+        font-size: 9px;
+        font-weight: 900;
+        letter-spacing: 0.07em;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.24);
+        border: 1px solid rgba(125, 211, 252, 0.65);
+        color: #bae6fd;
       }
 
       .cs-dm-turn-dot {
@@ -2201,7 +2224,7 @@
       }
 
       .cs-power-bar-wrap {
-        width: min(460px, calc(100vw - 36px));
+        width: min(520px, calc(100vw - 36px));
         padding: 6px 12px 8px;
         border-radius: 14px;
         display: flex;
@@ -2219,6 +2242,12 @@
         border-color: rgba(251, 191, 36, 0.88);
         box-shadow: 0 0 28px rgba(251, 191, 36, 0.36),
           0 10px 28px rgba(4, 12, 24, 0.6);
+      }
+
+      .cs-power-bar-wrap.cs-power-lmb-charging {
+        border-color: rgba(251, 113, 133, 0.96);
+        box-shadow: 0 0 30px rgba(251, 113, 133, 0.44),
+          0 10px 28px rgba(4, 12, 24, 0.62);
       }
 
       .cs-power-bar-wrap.cs-power-locked {
@@ -2252,6 +2281,41 @@
         gap: 5px;
         flex-wrap: nowrap;
         min-width: 0;
+      }
+
+      .cs-power-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        flex-shrink: 0;
+      }
+
+      .cs-arc-mode-btn {
+        pointer-events: auto;
+        cursor: pointer;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 9.5px;
+        font-weight: 800;
+        letter-spacing: 0.05em;
+        background: rgba(56, 245, 255, 0.16);
+        border: 1px solid rgba(56, 245, 255, 0.45);
+        color: #a5f3fc;
+        white-space: nowrap;
+        transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease, transform 0.1s ease;
+      }
+
+      .cs-arc-mode-btn:hover {
+        background: rgba(56, 245, 255, 0.28);
+        color: #ffffff;
+        transform: translateY(-1px);
+      }
+
+      .cs-arc-mode-btn.cs-arc-lob {
+        background: rgba(251, 191, 36, 0.24);
+        border-color: rgba(251, 191, 36, 0.78);
+        color: #fef08a;
+        box-shadow: 0 0 12px rgba(251, 191, 36, 0.35);
       }
 
       .cs-power-chip {
@@ -3644,13 +3708,7 @@
         height: 9px;
         border-radius: 50%;
         background: #fb7185;
-        box-shadow: 0 0 10px #fb7185;
-        animation: csPulseDot 0.7s ease-in-out infinite alternate;
-      }
-
-      @keyframes csPulseDot {
-        from { opacity: 0.45; transform: scale(0.88); }
-        to { opacity: 1; transform: scale(1.18); }
+        box-shadow: 0 0 8px rgba(251, 113, 133, 0.72);
       }
 
       .cs-pause-modal {
@@ -3774,6 +3832,17 @@
         font-size: 10px;
         font-weight: 700;
         color: #7dd3fc;
+      }
+
+      .cs-vw-drift {
+        font-size: 10px;
+        font-weight: 800;
+        color: #fde68a;
+        letter-spacing: 0.04em;
+      }
+
+      .cs-vw-drift-homing {
+        color: #6ee7b7;
       }
 
       .cs-visor-status {
@@ -4005,6 +4074,648 @@
         to {
           opacity: 1;
           transform: translateX(0);
+        }
+      }
+
+      /* Keyboard-first Evolution Draft keycap badges & hint */
+      .cs-draft-top-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .cs-draft-key {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 22px;
+        height: 22px;
+        padding: 0 5px;
+        border-radius: 6px;
+        background: rgba(77, 244, 255, 0.18);
+        border: 1px solid rgba(77, 244, 255, 0.45);
+        color: #cffafe;
+        font-size: 11px;
+        font-weight: 900;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .cs-draft-hint {
+        text-align: center;
+        font-size: 11.5px;
+        font-weight: 700;
+        color: var(--text-dim);
+        letter-spacing: 0.03em;
+      }
+
+      /* Unboxed Post-Match MVP Highlights Strip */
+      .cs-mvp-strip {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 14px;
+        padding: 8px 4px 12px;
+        border-top: 1px solid rgba(255, 255, 255, 0.12);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+      }
+
+      .cs-mvp-item {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 118px;
+        flex: 1 1 0;
+      }
+
+      .cs-mvp-title {
+        font-size: 10px;
+        font-weight: 900;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+        color: var(--text-dim);
+      }
+
+      .cs-mvp-player {
+        font-size: 14px;
+        font-weight: 900;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .cs-mvp-val {
+        font-size: 12px;
+        font-weight: 800;
+        color: #fef08a;
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Global keyboard accessibility focus ring */
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible,
+      [tabindex]:focus-visible {
+        outline: 2px solid #4df4ff;
+        outline-offset: 2px;
+      }
+
+      /* Respect OS reduced-motion preferences */
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation-duration: 0.01ms !important;
+          animation-iteration-count: 1 !important;
+          transition-duration: 0.01ms !important;
+        }
+      }
+
+      /* Standings 2/3 KO match-point highlight */
+      .cs-st-matchpoint {
+        color: #fef08a !important;
+        font-weight: 900;
+      }
+
+      /* Match Over Champion Winner Spotlight */
+      .cs-winner-spotlight {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 12px 16px;
+        border-radius: 14px;
+        background: linear-gradient(
+          90deg,
+          rgba(250, 204, 21, 0.16) 0%,
+          rgba(77, 244, 255, 0.12) 100%
+        );
+        border: 1px solid rgba(250, 204, 21, 0.45);
+      }
+
+      .cs-ws-portraits {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+
+      .cs-ws-avatar {
+        width: 52px;
+        height: 52px;
+        border-radius: 50%;
+        object-fit: cover;
+        border: 2.5px solid #facc15;
+        box-shadow: 0 0 14px rgba(250, 204, 21, 0.35);
+      }
+
+      .cs-ws-info {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+        flex: 1;
+      }
+
+      .cs-ws-tag {
+        font-size: 10px;
+        font-weight: 900;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: #fef08a;
+      }
+
+      .cs-ws-name {
+        font-size: 18px;
+        font-weight: 900;
+        color: #ffffff;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .cs-ws-ko-stat {
+        font-size: 16px;
+        font-weight: 900;
+        color: #fef08a;
+        font-variant-numeric: tabular-nums;
+        flex-shrink: 0;
+      }
+
+      /* ── Big Bold Top-Center Interactive Tutorial Banner + Real-Button Spotlights ── */
+      .cs-timer-paused {
+        font-family: var(--font-ui);
+        font-size: 11px;
+        font-weight: 900;
+        letter-spacing: 0.08em;
+        color: #fde047;
+        background: rgba(250, 204, 21, 0.16);
+        border: 1px solid rgba(250, 204, 21, 0.55);
+        border-radius: 999px;
+        padding: 2px 8px;
+        text-shadow: 0 0 10px rgba(250, 204, 21, 0.45);
+      }
+
+      .cs-tutorial-btn {
+        height: 34px;
+        padding: 0 10px;
+        border-radius: 999px;
+        color: #e2f1ff;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11.5px;
+        font-weight: 800;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease,
+          transform 0.12s ease;
+      }
+
+      .cs-tutorial-btn:hover {
+        color: #ffffff;
+        border-color: var(--cyan);
+        transform: translateY(-1px);
+      }
+
+      .cs-tutorial-btn.cs-cam-active {
+        background: rgba(77, 244, 255, 0.22);
+        border-color: rgba(77, 244, 255, 0.72);
+        color: #ffffff;
+        box-shadow: 0 0 14px rgba(77, 244, 255, 0.24);
+      }
+
+      .cs-tutorial-btn kbd {
+        font-size: 9.5px;
+        padding: 1px 4px;
+        opacity: 0.85;
+      }
+
+      .cs-tutorial-banner {
+        position: fixed;
+        top: 92px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: min(616px, calc(100vw - 440px));
+        min-width: 340px;
+        border-radius: 18px;
+        padding: 12px 16px 13px;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        background: rgba(7, 16, 32, 0.94);
+        border: 2px solid rgba(250, 204, 21, 0.82);
+        box-shadow: 0 14px 38px rgba(2, 8, 22, 0.62),
+          0 0 26px rgba(250, 204, 21, 0.22);
+        pointer-events: auto;
+        z-index: 23;
+        color: #ffffff;
+        transition: top 0.16s ease, border-color 0.16s ease;
+      }
+
+      .cs-tutorial-banner.cs-tut-drone-shift {
+        top: 104px;
+      }
+
+      .cs-tutorial-banner.cs-tut-compact {
+        top: 66px;
+        width: fit-content;
+        min-width: 0;
+        max-width: min(780px, calc(100vw - 400px));
+        padding: 8px 12px;
+        border-radius: 999px;
+        border-width: 1.5px;
+        border-color: rgba(77, 244, 255, 0.62);
+        box-shadow: 0 12px 30px rgba(2, 8, 22, 0.56),
+          0 0 18px rgba(56, 245, 255, 0.18);
+      }
+
+      .cs-tutorial-banner.cs-tut-compact.cs-tut-drone-shift {
+        top: 102px;
+      }
+
+      .cs-tutorial-banner.cs-tut-compact[data-tone="ready"],
+      .cs-tutorial-banner.cs-tut-compact[data-tone="homing"] {
+        border-color: rgba(52, 211, 153, 0.82);
+        box-shadow: 0 12px 30px rgba(2, 8, 22, 0.56),
+          0 0 20px rgba(52, 211, 153, 0.26);
+      }
+
+      .cs-tutorial-banner.cs-tut-compact[data-tone="warn"],
+      .cs-tutorial-banner.cs-tut-compact[data-tone="wind"] {
+        border-color: rgba(250, 204, 21, 0.82);
+        box-shadow: 0 12px 30px rgba(2, 8, 22, 0.56),
+          0 0 20px rgba(250, 204, 21, 0.24);
+      }
+
+      .cs-tut-top-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .cs-tut-step-meta {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .cs-tut-step-pill {
+        font-size: 11px;
+        font-weight: 900;
+        letter-spacing: 0.08em;
+        color: #071324;
+        background: #facc15;
+        border-radius: 999px;
+        padding: 2px 9px;
+        white-space: nowrap;
+      }
+
+      .cs-tut-pips {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+
+      .cs-tut-pip {
+        width: 16px;
+        height: 5px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.2);
+      }
+
+      .cs-tut-pip.cs-done {
+        background: #34d399;
+      }
+
+      .cs-tut-pip.cs-active {
+        background: #facc15;
+        box-shadow: 0 0 8px rgba(250, 204, 21, 0.85);
+      }
+
+      .cs-tut-clock-chip {
+        font-size: 10.5px;
+        font-weight: 800;
+        letter-spacing: 0.04em;
+        color: #a7f3d0;
+        background: rgba(16, 185, 129, 0.2);
+        border: 1px solid rgba(52, 211, 153, 0.45);
+        border-radius: 999px;
+        padding: 2px 8px;
+        white-space: nowrap;
+      }
+
+      .cs-tut-top-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+
+      .cs-tut-mini-btn {
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        background: rgba(255, 255, 255, 0.08);
+        color: #e2e8f0;
+        border-radius: 999px;
+        padding: 3px 9px;
+        font-size: 11px;
+        font-weight: 800;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+      }
+
+      .cs-tut-mini-btn:hover {
+        background: rgba(77, 244, 255, 0.2);
+        border-color: rgba(77, 244, 255, 0.65);
+        color: #ffffff;
+      }
+
+      .cs-tut-mini-off:hover {
+        background: rgba(251, 113, 133, 0.24);
+        border-color: rgba(251, 113, 133, 0.72);
+        color: #ffffff;
+      }
+
+      .cs-tut-mini-btn kbd {
+        font-size: 9px;
+        padding: 0 4px;
+      }
+
+      .cs-tut-headline {
+        font-family: var(--font-display);
+        font-size: clamp(18px, 1.8vw, 22px);
+        font-weight: 700;
+        line-height: 1.15;
+        letter-spacing: 0.02em;
+        color: #ffffff;
+        text-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+      }
+
+      .cs-tut-subline {
+        font-size: 13.5px;
+        font-weight: 600;
+        line-height: 1.32;
+        color: #e2f1ff;
+      }
+
+      .cs-tut-cta-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-top: 2px;
+      }
+
+      .cs-tut-cta-group {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+
+      .cs-tut-cta-btn {
+        min-height: 40px;
+        padding: 0 16px;
+        border-radius: 12px;
+        border: 1.5px solid rgba(77, 244, 255, 0.62);
+        background: rgba(14, 116, 144, 0.42);
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 800;
+        letter-spacing: 0.01em;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: transform 0.12s ease, filter 0.12s ease, background 0.12s ease;
+      }
+
+      .cs-tut-cta-btn:hover {
+        transform: translateY(-1px);
+        filter: brightness(1.1);
+        background: rgba(14, 116, 144, 0.62);
+      }
+
+      .cs-tut-cta-primary {
+        background: linear-gradient(135deg, #fde047 0%, #fb923c 100%) !important;
+        border-color: #fef08a !important;
+        color: #071324 !important;
+        box-shadow: 0 6px 20px rgba(251, 146, 60, 0.42);
+      }
+
+      .cs-tut-cta-primary:hover {
+        filter: brightness(1.06);
+      }
+
+      .cs-tut-step-arrows {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+
+      .cs-tut-arrow-btn {
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        background: rgba(255, 255, 255, 0.08);
+        color: #ffffff;
+        font-size: 15px;
+        font-weight: 800;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .cs-tut-arrow-btn:hover:not(:disabled) {
+        border-color: var(--cyan);
+        background: rgba(77, 244, 255, 0.2);
+      }
+
+      .cs-tut-arrow-btn:disabled {
+        opacity: 0.35;
+        cursor: not-allowed;
+      }
+
+      /* Post-Walkthrough Compact 1-Line Bold Weapon Cue */
+      .cs-tut-compact-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .cs-tut-compact-icon {
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: color-mix(in srgb, var(--slot-accent, #38bdf8) 22%, rgba(15, 23, 42, 0.9));
+        border: 1.5px solid color-mix(in srgb, var(--slot-accent, #38bdf8) 70%, #ffffff);
+        flex-shrink: 0;
+      }
+
+      .cs-tut-compact-text {
+        font-size: 14.5px;
+        font-weight: 800;
+        line-height: 1.2;
+        color: #ffffff;
+        letter-spacing: 0.01em;
+      }
+
+      .cs-tut-compact-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+
+      .cs-tut-quick-btn {
+        height: 30px;
+        padding: 0 11px;
+        border-radius: 999px;
+        border: 1px solid rgba(77, 244, 255, 0.55);
+        background: rgba(14, 116, 144, 0.44);
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: transform 0.12s ease, filter 0.12s ease;
+      }
+
+      .cs-tut-quick-btn:hover {
+        transform: translateY(-1px);
+        filter: brightness(1.1);
+      }
+
+      /* Glowing Spotlight Ring + Floating "CLICK HERE" Pointer on Real HUD Buttons */
+      .cs-tut-spotlight {
+        position: relative !important;
+        z-index: 32 !important;
+        border-color: #fde047 !important;
+        box-shadow: 0 0 0 3px #facc15, 0 0 0 7px rgba(56, 245, 255, 0.48),
+          0 0 28px rgba(250, 204, 21, 0.92) !important;
+        animation: csTutHaloPulse 1.15s ease-in-out infinite;
+      }
+
+      .cs-tut-spotlight[data-tut-pointer]::before {
+        content: attr(data-tut-pointer);
+        position: absolute;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 5px 11px;
+        border-radius: 999px;
+        background: #facc15;
+        color: #071324;
+        border: 2px solid #ffffff;
+        font-family: var(--font-ui);
+        font-size: 11.5px;
+        font-weight: 900;
+        letter-spacing: 0.05em;
+        line-height: 1.1;
+        white-space: nowrap;
+        pointer-events: none;
+        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.6);
+        z-index: 40;
+      }
+
+      .cs-tut-spotlight.cs-tut-pointer-below[data-tut-pointer]::before {
+        top: calc(100% + 12px);
+        animation: csTutBounceDown 0.95s ease-in-out infinite;
+      }
+
+      .cs-tut-spotlight.cs-tut-pointer-above[data-tut-pointer]::before {
+        bottom: calc(100% + 12px);
+        animation: csTutBounceUp 0.95s ease-in-out infinite;
+      }
+
+      @keyframes csTutHaloPulse {
+        0%, 100% {
+          box-shadow: 0 0 0 3px #facc15, 0 0 0 6px rgba(56, 245, 255, 0.44),
+            0 0 22px rgba(250, 204, 21, 0.85);
+        }
+        50% {
+          box-shadow: 0 0 0 4px #fef08a, 0 0 0 11px rgba(56, 245, 255, 0.72),
+            0 0 34px rgba(250, 204, 21, 1);
+        }
+      }
+
+      @keyframes csTutBounceDown {
+        0%, 100% {
+          transform: translateX(-50%) translateY(0);
+        }
+        50% {
+          transform: translateX(-50%) translateY(5px);
+        }
+      }
+
+      @keyframes csTutBounceUp {
+        0%, 100% {
+          transform: translateX(-50%) translateY(0);
+        }
+        50% {
+          transform: translateX(-50%) translateY(-5px);
+        }
+      }
+
+      /* Glowing Spotlight on Nearest Clickable Rival Badge in Drone Recon */
+      .cs-drone-marker.cs-dm-spotlight {
+        z-index: 20 !important;
+      }
+
+      .cs-drone-marker.cs-dm-spotlight .cs-dm-pill {
+        border-color: #fde047 !important;
+        box-shadow: 0 0 0 3px #facc15, 0 0 0 7px rgba(56, 245, 255, 0.55),
+          0 0 28px rgba(250, 204, 21, 0.95) !important;
+        animation: csTutHaloPulse 1.15s ease-in-out infinite;
+      }
+
+      .cs-dm-pointer-tag {
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: #facc15;
+        color: #071324;
+        border: 2px solid #ffffff;
+        font-size: 11px;
+        font-weight: 900;
+        letter-spacing: 0.05em;
+        white-space: nowrap;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.58);
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .cs-tut-spotlight,
+        .cs-tut-spotlight::before,
+        .cs-drone-marker.cs-dm-spotlight .cs-dm-pill {
+          animation: none !important;
+        }
+      }
+
+      @media (max-width: 1180px) {
+        .cs-tutorial-banner {
+          width: min(560px, calc(100vw - 24px));
+          top: 64px;
+          padding: 10px 13px;
+        }
+
+        .cs-tutorial-banner.cs-tut-compact {
+          max-width: calc(100vw - 24px);
+          border-radius: 16px;
+        }
+
+        .cs-tut-compact-row {
+          flex-wrap: wrap;
+        }
+
+        .cs-tutorial-btn span {
+          display: none;
         }
       }
     </style>

@@ -61,11 +61,15 @@ import type {
 
 export type { EngineEvent, MatchConfig, MatchPlayerSeed, PrismWallState };
 
+/** Automatic early match victory threshold when any critter reaches 3 KOs. */
+export const KO_WIN_TARGET = 3;
+
 const DUEL_TURN_DURATION_SEC = 28.0;
 const GRAND_TURN_DURATION_SEC = 35.0;
 const DEFAULT_RETREAT_DURATION_SEC = 6.0;
 const DEFAULT_DRAFT_DURATION_SEC = 18.0;
 const INITIAL_WATER_LEVEL = 1.5;
+const MIN_WIND_SPEED = 1.8;
 const MAX_WIND_SPEED = 6.0;
 const MAX_ACTIVE_PODS = 4;
 
@@ -208,6 +212,7 @@ export class MatchEngine {
   private hazards: HazardState[] = [];
   private readonly thornTriggeredThisTurn = new Set<string>();
   private readonly fallPeakY = new Map<string, number>();
+  private readonly roundKills = new Map<string, number>();
   private pendingDrafts: PendingDraftState[] = [];
   private teamScores: Record<TeamId, number> = { A: 0, B: 0 };
   private winnerId: string | null = null;
@@ -279,6 +284,7 @@ export class MatchEngine {
     this.initializeCritters();
     this.rollWind();
     this.activePlayerId = this.selectInitialActiveCritter();
+    this.markCritterActed(this.activePlayerId);
     this.phase = "ACTIVE";
     this.phaseTimeRemainingSec = this.turnDurationSec;
   }
@@ -296,6 +302,16 @@ export class MatchEngine {
   /** Fast O(1) read of the current active player ID without cloning full match state. */
   public getActivePlayerId(): string | null {
     return this.activePlayerId;
+  }
+
+  /** Fast O(1) read of whether the final-round warning tide countdown is active without cloning match state. */
+  public isWarningTideActive(): boolean {
+    return (
+      this.round >= this.maxRounds &&
+      this.roundTimeRemainingSec <= 60 &&
+      this.phase !== "FINAL_FLOOD" &&
+      this.phase !== "MATCH_OVER"
+    );
   }
 
   /** Fast O(1) cloned read of a single critter by player ID without cloning carveLog/hazards/pods. */
@@ -436,6 +452,13 @@ export class MatchEngine {
     // Check water contact (Cycle 1-8 Rescue Parachute -35 HP vs Sudden Death Lethal)
     if (critter.alive && critter.position.y <= this.waterLevel) {
       events.push(...this.resolveWaterContact(critter));
+    }
+
+    // Check 3-KO automatic early match win before round/turn transitions
+    const koLimitWinner = this.findKoLimitWinner();
+    if (koLimitWinner) {
+      events.push(...this.concludeMatchByKoLimit(koLimitWinner));
+      return events;
     }
 
     // Check KO from drowning, spark mine, thorn, or fall
@@ -644,6 +667,11 @@ export class MatchEngine {
         if (critter.alive && critter.position.y <= this.waterLevel) {
           events.push(...this.resolveWaterContact(critter));
         }
+        const grappleKoWinner = this.findKoLimitWinner();
+        if (grappleKoWinner) {
+          events.push(...this.concludeMatchByKoLimit(grappleKoWinner));
+          return events;
+        }
         if (!critter.alive) {
           critter.hp = 0;
           if (this.checkRoundEnded()) {
@@ -735,6 +763,11 @@ export class MatchEngine {
         this.prismWalls,
       );
       events.push(...this.applySimulationOutcome(critter, "gale_mortar", sim));
+      const dropKoWinner = this.findKoLimitWinner();
+      if (dropKoWinner) {
+        events.push(...this.concludeMatchByKoLimit(dropKoWinner));
+        return events;
+      }
       if (this.checkRoundEnded()) {
         events.push(...this.finishRound());
       } else if (!critter.alive) {
@@ -955,6 +988,10 @@ export class MatchEngine {
   public completeResolving(): EngineEvent[] {
     if (this.phase !== "RESOLVING") {
       return [];
+    }
+    const koLimitWinner = this.findKoLimitWinner();
+    if (koLimitWinner) {
+      return this.concludeMatchByKoLimit(koLimitWinner);
     }
     if (this.checkRoundEnded()) {
       return this.finishRound();
@@ -1230,15 +1267,26 @@ export class MatchEngine {
             });
           }
         }
-        this.winnerId = null;
-        this.winnerTeam = null;
-        this.matchEndReason = "flood_draw";
+        const matchDecision = this.evaluateMatchWinner();
         this.phase = "MATCH_OVER";
         this.activePlayerId = null;
-        events.push({
-          type: "MATCH_ENDED",
-          winnerLabel: "No Winner — Engulfed by the Ocean",
-        });
+        if (!matchDecision.tied) {
+          this.winnerId = matchDecision.winnerId;
+          this.winnerTeam = matchDecision.winnerTeam;
+          this.matchEndReason = "flood_ko";
+          events.push({
+            type: "MATCH_ENDED",
+            winnerLabel: matchDecision.label,
+          });
+        } else {
+          this.winnerId = null;
+          this.winnerTeam = null;
+          this.matchEndReason = "flood_draw";
+          events.push({
+            type: "MATCH_ENDED",
+            winnerLabel: "No Winner — Engulfed by the Ocean",
+          });
+        }
         events.push({
           type: "PHASE_CHANGED",
           phase: "MATCH_OVER",
@@ -1351,16 +1399,16 @@ export class MatchEngine {
           return events;
         }
         if (this.round >= this.maxRounds) {
-          this.roundWinners.push(null);
+          const roundResult = this.recordRoundWinner();
           events.push({
             type: "ROUND_ENDED",
             round: this.round,
-            winnerLabel: "Draw",
+            winnerLabel: roundResult.winnerLabel,
           });
           events.push(...this.startFinalFlood());
           return events;
         }
-        events.push(...this.finishRoundAsTimeUpDraw());
+        events.push(...this.finishRoundOnTimeUp());
         return events;
       }
     }
@@ -1473,7 +1521,7 @@ export class MatchEngine {
   private awardHazardEnemyDamageCoins(
     attacker: CritterState,
     damage: number,
-    source: "spark_mine" | "blast_barrel",
+    source: "spark_mine" | "blast_barrel" | "thorn_patch",
   ): EngineEvent[] {
     const events: EngineEvent[] = [];
     if (damage > 0) {
@@ -1636,12 +1684,14 @@ export class MatchEngine {
         retreatBurrowUsedThisTurn: false,
         skyBomberDropUsedThisTurn: false,
         grappleUsedThisTurn: false,
+        actedThisRound: false,
         colorIndex: idx,
         color: p.color ?? DEFAULT_COLORS[idx % DEFAULT_COLORS.length] ?? "#e67e22",
       };
     });
     this.hazards = Hazards.createRoundHazards(this._world, this.round, spawns);
     this.thornTriggeredThisTurn.clear();
+    this.roundKills.clear();
   }
 
   private findCritter(id: string): CritterState | undefined {
@@ -1659,6 +1709,10 @@ export class MatchEngine {
 
   private awardEnemyKo(attacker: CritterState): EngineEvent[] {
     attacker.kills += 1;
+    this.roundKills.set(
+      attacker.id,
+      (this.roundKills.get(attacker.id) ?? 0) + 1,
+    );
     attacker.score += 1;
     if (this.config.mode === "2v2" && attacker.team) {
       this.teamScores[attacker.team] += 1;
@@ -1670,16 +1724,43 @@ export class MatchEngine {
     return [this.awardCoins(attacker, COINS_ENEMY_KO, "enemy_ko")];
   }
 
+  private markCritterActed(playerId: string | null): void {
+    if (!playerId) return;
+    const active = this.findCritter(playerId);
+    if (active) {
+      active.actedThisRound = true;
+    }
+  }
+
+  private enforceMinimumBreeze(wind: Vec3): Vec3 {
+    const clamped = clampWind(wind);
+    const speed = Math.hypot(clamped.x, clamped.z);
+    if (speed >= MIN_WIND_SPEED) {
+      return clamped;
+    }
+    const angle =
+      speed > 1e-4 ? Math.atan2(clamped.z, clamped.x) : this.rng() * Math.PI * 2;
+    return clampWind({
+      x: Math.cos(angle) * MIN_WIND_SPEED,
+      y: 0,
+      z: Math.sin(angle) * MIN_WIND_SPEED,
+    });
+  }
+
   private rollWind(): void {
-    const wx = (this.rng() * 2 - 1) * 4.0;
-    const wz = (this.rng() * 2 - 1) * 4.0;
-    this.wind = clampWind({ x: wx, y: 0, z: wz });
+    const angle = this.rng() * Math.PI * 2;
+    const speed = MIN_WIND_SPEED + this.rng() * (4.8 - MIN_WIND_SPEED);
+    this.wind = clampWind({
+      x: Math.cos(angle) * speed,
+      y: 0,
+      z: Math.sin(angle) * speed,
+    });
   }
 
   private shiftWindSlightly(): void {
     const dx = (this.rng() * 2 - 1) * 1.2;
     const dz = (this.rng() * 2 - 1) * 1.2;
-    this.wind = clampWind({
+    this.wind = this.enforceMinimumBreeze({
       x: this.wind.x + dx,
       y: 0,
       z: this.wind.z + dz,
@@ -1718,30 +1799,36 @@ export class MatchEngine {
     }
     if (this.config.mode === "2v2") {
       this.teamCursor = { A: 0, B: 0 };
-      const teamA = this.critters.filter((c) => c.team === "A");
-      const firstA = teamA.find((c) => c.alive);
-      if (firstA) {
-        const idxInTeam = teamA.indexOf(firstA);
-        this.teamCursor.A = (idxInTeam + 1) % Math.max(1, teamA.length);
-        this.lastTeamTurn = "A";
-        return firstA.id;
-      }
-      const teamB = this.critters.filter((c) => c.team === "B");
-      const firstB = teamB.find((c) => c.alive);
-      if (firstB) {
-        const idxInTeam = teamB.indexOf(firstB);
-        this.teamCursor.B = (idxInTeam + 1) % Math.max(1, teamB.length);
-        this.lastTeamTurn = "B";
-        return firstB.id;
+      const startTeam: TeamId = (this.round - 1) % 2 === 0 ? "A" : "B";
+      const orderedTeams: TeamId[] =
+        startTeam === "A" ? ["A", "B"] : ["B", "A"];
+      for (const team of orderedTeams) {
+        const members = this.critters.filter((c) => c.team === team);
+        if (members.length === 0) continue;
+        const memberOffset = Math.floor((this.round - 1) / 2) % members.length;
+        for (let step = 0; step < members.length; step++) {
+          const idxInTeam = (memberOffset + step) % members.length;
+          const candidate = members[idxInTeam];
+          if (candidate?.alive) {
+            this.teamCursor[team] = (idxInTeam + 1) % members.length;
+            this.lastTeamTurn = team;
+            return candidate.id;
+          }
+        }
       }
       return null;
     }
 
-    this.ffaCursor = 0;
-    const firstAlive = this.critters.find((c) => c.alive);
-    if (firstAlive) {
-      this.ffaCursor = firstAlive.seatIndex;
-      return firstAlive.id;
+    const startOffset =
+      ((this.round - 1) % this.critters.length + this.critters.length) %
+      this.critters.length;
+    for (let step = 0; step < this.critters.length; step++) {
+      const idx = (startOffset + step) % this.critters.length;
+      const candidate = this.critters[idx];
+      if (candidate?.alive) {
+        this.ffaCursor = idx;
+        return candidate.id;
+      }
     }
     return null;
   }
@@ -2171,6 +2258,7 @@ export class MatchEngine {
       events.push(...this.finishRound());
       return events;
     }
+    this.markCritterActed(this.activePlayerId);
 
     this.phase = "ACTIVE";
     this.phaseTimeRemainingSec = this.turnDurationSec;
@@ -2264,7 +2352,7 @@ export class MatchEngine {
     return events;
   }
 
-  private enterRoundDraft(): EngineEvent[] {
+  private enterRoundDraft(preserveActiveTurn = false): EngineEvent[] {
     const events: EngineEvent[] = [];
     const trailingIds = this.getTrailingPlayerIds();
     events.push(...this.awardEndOfRoundStipends(trailingIds));
@@ -2290,9 +2378,8 @@ export class MatchEngine {
       });
       return events;
     }
-    if (this.activePlayerId) {
-      this.roundCarryoverPlayerId = this.activePlayerId;
-    }
+    this.roundCarryoverPlayerId =
+      preserveActiveTurn && this.activePlayerId ? this.activePlayerId : null;
     this.phase = "ROUND_DRAFT";
     this.activePlayerId = null;
     this.phaseTimeRemainingSec = DEFAULT_DRAFT_DURATION_SEC;
@@ -2304,64 +2391,203 @@ export class MatchEngine {
     return events;
   }
 
-  private finishRoundAsTimeUpDraw(): EngineEvent[] {
-    const events: EngineEvent[] = [];
+  private findKoLimitWinner(): {
+    winnerId: string | null;
+    winnerTeam: TeamId | null;
+    label: string;
+  } | null {
+    const reached = this.critters
+      .filter((c) => c.kills >= KO_WIN_TARGET)
+      .sort(
+        (a, b) =>
+          b.kills - a.kills ||
+          b.score - a.score ||
+          b.damageDealt - a.damageDealt,
+      );
+    const champ = reached[0];
+    if (!champ) {
+      return null;
+    }
+    if (this.config.mode === "2v2" && champ.team) {
+      return {
+        winnerId: champ.id,
+        winnerTeam: champ.team,
+        label: champ.team === "A" ? "Team A" : "Team B",
+      };
+    }
+    return {
+      winnerId: champ.id,
+      winnerTeam: null,
+      label: champ.name,
+    };
+  }
+
+  private concludeMatchByKoLimit(winner: {
+    winnerId: string | null;
+    winnerTeam: TeamId | null;
+    label: string;
+  }): EngineEvent[] {
+    this.phase = "MATCH_OVER";
+    this.activePlayerId = null;
+    this.phaseTimeRemainingSec = 0;
+    this.winnerId = winner.winnerId;
+    this.winnerTeam = winner.winnerTeam;
+    this.matchEndReason = "ko_limit";
+    return [
+      {
+        type: "MATCH_ENDED",
+        winnerLabel: winner.label,
+      },
+      {
+        type: "PHASE_CHANGED",
+        phase: "MATCH_OVER",
+        activePlayerId: null,
+      },
+    ];
+  }
+
+  /**
+   * Determine and credit the round winner at the end of a round (elimination or time-up).
+   * Most KOs in the round wins; zero-KO rounds fall back to sole survivor, then total match KOs.
+   */
+  private recordRoundWinner(): {
+    winnerLabel: string;
+    noSurvivors: boolean;
+  } {
+    if (this.config.mode === "2v2") {
+      const aliveA = this.critters.some((c) => c.team === "A" && c.alive);
+      const aliveB = this.critters.some((c) => c.team === "B" && c.alive);
+      const noSurvivors = !aliveA && !aliveB;
+
+      const roundKillsA = this.critters
+        .filter((c) => c.team === "A")
+        .reduce((sum, c) => sum + (this.roundKills.get(c.id) ?? 0), 0);
+      const roundKillsB = this.critters
+        .filter((c) => c.team === "B")
+        .reduce((sum, c) => sum + (this.roundKills.get(c.id) ?? 0), 0);
+
+      let winTeam: TeamId | null = null;
+      if (roundKillsA !== roundKillsB) {
+        winTeam = roundKillsA > roundKillsB ? "A" : "B";
+      } else {
+        const totalKillsA = this.critters
+          .filter((c) => c.team === "A")
+          .reduce((sum, c) => sum + c.kills, 0);
+        const totalKillsB = this.critters
+          .filter((c) => c.team === "B")
+          .reduce((sum, c) => sum + c.kills, 0);
+        if (roundKillsA > 0 && totalKillsA !== totalKillsB) {
+          winTeam = totalKillsA > totalKillsB ? "A" : "B";
+        } else if (aliveA && !aliveB) {
+          winTeam = "A";
+        } else if (aliveB && !aliveA) {
+          winTeam = "B";
+        } else if (totalKillsA !== totalKillsB) {
+          winTeam = totalKillsA > totalKillsB ? "A" : "B";
+        }
+      }
+
+      if (winTeam) {
+        this.teamScores[winTeam] += 2;
+        this.roundWinners.push(winTeam);
+        return {
+          winnerLabel: winTeam === "A" ? "Team A" : "Team B",
+          noSurvivors,
+        };
+      }
+      this.roundWinners.push(null);
+      return { winnerLabel: "Draw", noSurvivors };
+    }
+
+    const aliveCritters = this.critters.filter((c) => c.alive);
+    const noSurvivors = aliveCritters.length === 0;
+    const soleSurvivor = aliveCritters.length === 1 ? aliveCritters[0] : null;
+
+    let winner: CritterState | null = null;
+    const byRoundKills = [...this.critters].sort((a, b) => {
+      const rkDiff =
+        (this.roundKills.get(b.id) ?? 0) - (this.roundKills.get(a.id) ?? 0);
+      if (rkDiff !== 0) return rkDiff;
+      if (b.kills !== a.kills) return b.kills - a.kills;
+      if (a.alive !== b.alive) return a.alive ? -1 : 1;
+      return b.damageDealt - a.damageDealt;
+    });
+    const topRk = byRoundKills[0];
+    const secondRk = byRoundKills[1];
+    const topRkCount = topRk ? (this.roundKills.get(topRk.id) ?? 0) : 0;
+    const secondRkCount = secondRk
+      ? (this.roundKills.get(secondRk.id) ?? 0)
+      : 0;
+
+    if (topRk && topRkCount > 0) {
+      if (
+        !secondRk ||
+        topRkCount > secondRkCount ||
+        topRk.kills > secondRk.kills ||
+        (topRk.alive && !secondRk.alive) ||
+        topRk.damageDealt > secondRk.damageDealt
+      ) {
+        winner = topRk;
+      }
+    } else if (soleSurvivor) {
+      winner = soleSurvivor;
+    } else {
+      const byTotalKills = [...this.critters].sort((a, b) => b.kills - a.kills);
+      const topTk = byTotalKills[0];
+      const secondTk = byTotalKills[1];
+      if (
+        topTk &&
+        topTk.kills > 0 &&
+        (!secondTk || topTk.kills > secondTk.kills)
+      ) {
+        winner = topTk;
+      }
+    }
+
+    if (winner) {
+      winner.score += 2;
+      this.roundWinners.push(winner.id);
+      return { winnerLabel: winner.name, noSurvivors };
+    }
     this.roundWinners.push(null);
+    return { winnerLabel: "Draw", noSurvivors };
+  }
+
+  private finishRoundOnTimeUp(): EngineEvent[] {
+    const events: EngineEvent[] = [];
+    const roundResult = this.recordRoundWinner();
     events.push({
       type: "ROUND_ENDED",
       round: this.round,
-      winnerLabel: "Draw",
+      winnerLabel: roundResult.winnerLabel,
     });
-    events.push(...this.enterRoundDraft());
+    events.push(...this.enterRoundDraft(true));
     return events;
   }
 
   private finishRound(): EngineEvent[] {
-    const events: EngineEvent[] = [];
-    let winnerLabel = "Draw";
-    let roundWasDraw = false;
-
-    if (this.config.mode === "2v2") {
-      const aliveA = this.critters.some((c) => c.team === "A" && c.alive);
-      const aliveB = this.critters.some((c) => c.team === "B" && c.alive);
-      if (aliveA && !aliveB) {
-        winnerLabel = "Team A";
-        this.teamScores.A += 2;
-        this.roundWinners.push("A");
-      } else if (aliveB && !aliveA) {
-        winnerLabel = "Team B";
-        this.teamScores.B += 2;
-        this.roundWinners.push("B");
-      } else {
-        roundWasDraw = true;
-        this.roundWinners.push(null);
-      }
-    } else {
-      const survivor = this.critters.find((c) => c.alive);
-      if (survivor) {
-        winnerLabel = survivor.name;
-        survivor.score += 2;
-        this.roundWinners.push(survivor.id);
-      } else {
-        roundWasDraw = true;
-        this.roundWinners.push(null);
-      }
+    const koLimitWinner = this.findKoLimitWinner();
+    if (koLimitWinner) {
+      return this.concludeMatchByKoLimit(koLimitWinner);
     }
+
+    const events: EngineEvent[] = [];
+    const roundResult = this.recordRoundWinner();
 
     events.push({
       type: "ROUND_ENDED",
       round: this.round,
-      winnerLabel,
+      winnerLabel: roundResult.winnerLabel,
     });
 
     // Play all rounds 1..maxRounds: rounds before maxRounds advance into ROUND_DRAFT & full respawn!
     if (this.round < this.maxRounds) {
-      events.push(...this.enterRoundDraft());
+      events.push(...this.enterRoundDraft(false));
       return events;
     }
 
-    // Final round simultaneous 0-survivor KO triggers Stage 2 Ocean Deluge tiebreaker!
-    if (roundWasDraw) {
+    // Final round simultaneous 0-survivor KO triggers Stage 2 Ocean Deluge (which still crowns the KO leader!)
+    if (roundResult.noSurvivors) {
       events.push(...this.startFinalFlood());
       return events;
     }
@@ -2387,8 +2613,8 @@ export class MatchEngine {
   }
 
   /**
-   * Evaluate final match winner by Total Score (+2/Round Win, +1/KO),
-   * breaking ties by Total Kills, then Total Damage Dealt.
+   * Evaluate final match winner by Most KOs first,
+   * breaking ties by Total Score (+2/Round Win, +1/KO), then Total Damage Dealt.
    */
   private evaluateMatchWinner(): {
     tied: boolean;
@@ -2397,16 +2623,6 @@ export class MatchEngine {
     label: string;
   } {
     if (this.config.mode === "2v2") {
-      if (this.teamScores.A !== this.teamScores.B) {
-        const winTeam: TeamId = this.teamScores.A > this.teamScores.B ? "A" : "B";
-        return {
-          tied: false,
-          winnerId: null,
-          winnerTeam: winTeam,
-          label: winTeam === "A" ? "Team A" : "Team B",
-        };
-      }
-
       const killsA = this.critters
         .filter((c) => c.team === "A")
         .reduce((sum, c) => sum + c.kills, 0);
@@ -2415,6 +2631,16 @@ export class MatchEngine {
         .reduce((sum, c) => sum + c.kills, 0);
       if (killsA !== killsB) {
         const winTeam: TeamId = killsA > killsB ? "A" : "B";
+        return {
+          tied: false,
+          winnerId: null,
+          winnerTeam: winTeam,
+          label: winTeam === "A" ? "Team A" : "Team B",
+        };
+      }
+
+      if (this.teamScores.A !== this.teamScores.B) {
+        const winTeam: TeamId = this.teamScores.A > this.teamScores.B ? "A" : "B";
         return {
           tied: false,
           winnerId: null,
@@ -2443,8 +2669,8 @@ export class MatchEngine {
     }
 
     const sorted = [...this.critters].sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
       if (b.kills !== a.kills) return b.kills - a.kills;
+      if (b.score !== a.score) return b.score - a.score;
       return b.damageDealt - a.damageDealt;
     });
     const first = sorted[0];
@@ -2454,8 +2680,8 @@ export class MatchEngine {
     }
     if (
       second &&
-      first.score === second.score &&
       first.kills === second.kills &&
+      first.score === second.score &&
       first.damageDealt === second.damageDealt
     ) {
       return { tied: true, winnerId: null, winnerTeam: null, label: "Draw" };
@@ -2576,6 +2802,7 @@ export class MatchEngine {
     this.evoPods = [];
     this.prismWalls = [];
     this.pendingDrafts = [];
+    this.roundKills.clear();
 
     // Keep the persistent carved SDF world & cumulative carveLog intact across all rounds,
     // while respawning ALL critters at full maxHp with persistent score, coins, loadout & mutations!
@@ -2608,6 +2835,7 @@ export class MatchEngine {
       c.retreatBurrowUsedThisTurn = false;
       c.skyBomberDropUsedThisTurn = false;
       c.grappleUsedThisTurn = false;
+      c.actedThisRound = false;
       c.overdriveGadget = null;
       c.gadgetCharges = createRoundLoadoutCharges(c.loadout);
       for (const overdriveId of OVERDRIVE_GADGET_IDS) {
@@ -2632,6 +2860,7 @@ export class MatchEngine {
     if (!this.activePlayerId) {
       return this.finishRound();
     }
+    this.markCritterActed(this.activePlayerId);
     this.phase = "ACTIVE";
     this.phaseTimeRemainingSec = this.turnDurationSec;
 

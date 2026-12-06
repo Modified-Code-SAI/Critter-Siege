@@ -10,6 +10,8 @@ import {
 import {
   GALE_SCATTER_REACH,
   GRAVITY,
+  getGravityScale,
+  getLaunchSpeedBounds,
   safeNormalizeVec3,
 } from "./physics.js";
 import type { SdfWorld } from "./sdf.js";
@@ -272,9 +274,10 @@ function checkArcClearsObstacles(
   const maxCheck = Math.max(1, Math.floor(steps * 0.82));
   for (let i = 1; i <= maxCheck; i++) {
     const t = (flightTime * i) / steps;
-    const px = origin.x + dir.x * speed * t + 0.5 * wx * t * t;
-    const py = origin.y + dir.y * speed * t + 0.5 * (wy - effG) * t * t;
-    const pz = origin.z + dir.z * speed * t + 0.5 * wz * t * t;
+    const halfT2 = 0.5 * t * (t + 0.025);
+    const px = origin.x + dir.x * speed * t + wx * halfT2;
+    const py = origin.y + dir.y * speed * t + (wy - effG) * halfT2;
+    const pz = origin.z + dir.z * speed * t + wz * halfT2;
     if (world.isSolid(px, py, pz)) {
       return false;
     }
@@ -327,9 +330,10 @@ function solveBallisticAim(
   let bestScore = Infinity;
 
   for (const t of candidates) {
-    const vx = (dx - 0.5 * wx * t * t) / t;
-    const vy = (dy + 0.5 * (effGravity - wy) * t * t) / t;
-    const vz = (dz - 0.5 * wz * t * t) / t;
+    const halfT2 = 0.5 * t * (t + 0.025);
+    const vx = (dx - wx * halfT2) / t;
+    const vy = (dy + (effGravity - wy) * halfT2) / t;
+    const vz = (dz - wz * halfT2) / t;
     const speed = Math.hypot(vx, vy, vz);
     const dir = safeNormalizeVec3({ x: vx, y: vy, z: vz });
     if (!dir) continue;
@@ -862,10 +866,12 @@ export function planBotTurn(
   }
 
   const isGrand = world.mapScale === "grand";
-  const mortarSpeedMin = isGrand ? 11.0 : 9.0;
-  const mortarSpeedRange = isGrand ? 31.0 : 18.5;
-  const boreSpeedMin = isGrand ? 20.0 : 15.0;
-  const boreSpeedRange = isGrand ? 20.0 : 14.0;
+  const mortarBounds = getLaunchSpeedBounds("gale_mortar", world.mapScale);
+  const mortarSpeedMin = mortarBounds.min;
+  const mortarSpeedRange = mortarBounds.max - mortarBounds.min;
+  const boreBounds = getLaunchSpeedBounds("burrow_bore", world.mapScale);
+  const boreSpeedMin = boreBounds.min;
+  const boreSpeedRange = boreBounds.max - boreBounds.min;
 
   // 0. Prioritize active Final-Minute Overdrive super-weapon when charged (avoiding point-blank nuke/singularity self-blast)
   const overdriveId = bot.overdriveGadget;
@@ -878,14 +884,7 @@ export function planBotTurn(
     )
   ) {
     const overdriveDef = GADGET_CATALOG[overdriveId];
-    const gravScale =
-      overdriveId === "thunder_barrage"
-        ? 0.85
-        : overdriveId === "meteor_swarm"
-          ? 0.88
-          : overdriveId === "acorn_nuke"
-            ? 1.08
-            : 1.0;
+    const gravScale = getGravityScale(overdriveId);
     const solved = solveBallisticAim(
       world,
       origin,
@@ -1063,11 +1062,21 @@ export function planBotTurn(
   const gadgetId: GadgetId =
     dist >= 10.0 && hasCharge("spore_burst") ? "spore_burst" : "gale_mortar";
 
+  // Match human wind-reading skill curve: bots without Optic Visor have modest deterministic wind-estimate variance
+  const hasVisor = bot.equipped.crest === "optic_visor";
+  const hash = ((state.turnNumber * 37 + bot.seatIndex * 13 + state.round * 7) % 11) - 5;
+  const windReadFactor = hasVisor ? 0.98 : 0.86 + hash * 0.025;
+  const perceivedWind: Vec3 = {
+    x: state.wind.x * windReadFactor,
+    y: state.wind.y * windReadFactor,
+    z: state.wind.z * windReadFactor,
+  };
+
   const solved = solveBallisticAim(
     world,
     origin,
     targetAimPos,
-    state.wind,
+    perceivedWind,
     true,
     1.0,
     mortarSpeedMin,

@@ -58,6 +58,12 @@ export const ROUND5_WARNING_WINDOW_SEC = 60;
 /** Stage 1 gradual tide rise in meters over the final round warning window. */
 export const ROUND5_WARNING_TIDE_RISE = 2.5;
 
+/** Turn-1 Opening Guard damage multiplier for critters that have not yet acted in the current round. */
+export const OPENING_GUARD_DAMAGE_MULT = 0.65;
+
+/** Turn-1 Opening Guard knockback multiplier for critters that have not yet acted in the current round. */
+export const OPENING_GUARD_KNOCKBACK_MULT = 0.65;
+
 /** Ordered physical hardpoint slots on every critter rig. */
 export const HARDPOINT_SLOTS: readonly HardpointSlot[] = [
   "back",
@@ -287,7 +293,7 @@ export const MUTATION_CATALOG: Readonly<
     name: "Optic Visor",
     slot: "crest",
     description:
-      "Targeting monocle boosting crater carve +25% and extending live trajectory preview.",
+      "Targeting monocle boosting crater carve +25%, extending trajectory preview, and revealing the calm-air wind-offset marker.",
     carveBonus: 25,
     extendedTrajectory: true,
   },
@@ -432,7 +438,7 @@ export const GADGET_CATALOG: Readonly<
     id: "seeker_firefly",
     name: "Seeker Firefly",
     description:
-      "Guided bioluminescent round that arcs cleanly onto a Drone Recon target ping.",
+      "Guided bioluminescent homing round that ignores wind and curves over cliffs onto a Drone Recon lock.",
     bonusLobbyOnly: false,
     unlockCost: 0,
     chargesPerRound: 1,
@@ -441,8 +447,8 @@ export const GADGET_CATALOG: Readonly<
     refillCost: 40,
     turnEnding: true,
     windAffected: false,
-    baseDamage: 58,
-    carveRadius: 2.8,
+    baseDamage: 74,
+    carveRadius: 3.0,
     knockback: 11,
     requiresDronePing: true,
   },

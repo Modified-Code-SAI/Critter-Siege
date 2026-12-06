@@ -36,6 +36,7 @@ export interface RoomManagerOptions {
   roomCleanupIntervalMs?: number;
   finishedRoomTtlMs?: number;
   idleRoomTtlMs?: number;
+  maxActiveRooms?: number;
 }
 
 /** Minimal WebSocket-compatible interface for decoupling room logic from concrete socket implementations. */
@@ -53,6 +54,7 @@ const DEFAULT_ROOM_CLEANUP_INTERVAL_MS = 30_000;
 const DEFAULT_FINISHED_ROOM_TTL_MS = 60_000;
 const DEFAULT_IDLE_ROOM_TTL_MS = 300_000;
 const MAX_ROOM_PLAYERS = 4;
+const DEFAULT_MAX_ACTIVE_ROOMS = 256;
 const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ";
 
 const BOT_SPECIES_CYCLE: readonly SpeciesId[] = [
@@ -124,6 +126,7 @@ export class RoomManager {
   private readonly roomCleanupIntervalMs: number;
   private readonly finishedRoomTtlMs: number;
   private readonly idleRoomTtlMs: number;
+  private readonly maxActiveRooms: number;
   private readonly roundDurationSec?: number;
   private readonly maxRounds?: number;
   private readonly floodDurationSec?: number;
@@ -157,6 +160,10 @@ export class RoomManager {
     this.idleRoomTtlMs = Math.max(
       0,
       options?.idleRoomTtlMs ?? DEFAULT_IDLE_ROOM_TTL_MS,
+    );
+    this.maxActiveRooms = Math.max(
+      1,
+      options?.maxActiveRooms ?? DEFAULT_MAX_ACTIVE_ROOMS,
     );
     if (options?.roundDurationSec !== undefined) {
       this.roundDurationSec = options.roundDurationSec;
@@ -346,6 +353,14 @@ export class RoomManager {
   ): void {
     if (this.socketBindings.has(socket)) {
       this.sendError(socket, "ALREADY_IN_ROOM", "Socket is already in a room.");
+      return;
+    }
+    if (this.rooms.size >= this.maxActiveRooms) {
+      this.sendError(
+        socket,
+        "SERVER_BUSY",
+        "Server is at room capacity. Please try again shortly.",
+      );
       return;
     }
 
@@ -1001,17 +1016,13 @@ export class RoomManager {
       } else {
         const phase = room.engine.getPhase();
         if (phase !== "MATCH_OVER" && phase !== "LOBBY") {
-          const intervalMs = phase === "FINAL_FLOOD" ? 100 : 250;
-          if (now - room.lastSnapshotMs >= intervalMs) {
+          const isFloodOrWarning =
+            phase === "FINAL_FLOOD" || room.engine.isWarningTideActive();
+          const targetIntervalMs = isFloodOrWarning ? 100 : 500;
+          if (now - room.lastSnapshotMs >= targetIntervalMs) {
+            room.lastSnapshotMs = now;
             const snap = this.buildMatchSnapshot(room);
-            const isFloodOrWarning =
-              snap.phase === "FINAL_FLOOD" ||
-              (snap.round >= snap.maxRounds && snap.roundTimeRemainingSec <= 60);
-            const targetIntervalMs = isFloodOrWarning ? 100 : 500;
-            if (now - room.lastSnapshotMs >= targetIntervalMs) {
-              room.lastSnapshotMs = now;
-              this.broadcastSnapshot(room, undefined, snap);
-            }
+            this.broadcastSnapshot(room, undefined, snap);
           }
         }
       }
@@ -1164,16 +1175,32 @@ export class RoomManager {
     if (this.botPool.isWorkerEnabled()) {
       void this.botPool
         .planTurnAsync(snap, playerId, room.engine.world)
-        .then((plan) => {
-          this.applyPlannedBotTurn(
-            room,
-            playerId,
-            requireDisconnected,
-            expectedRound,
-            expectedTurnNumber,
-            plan,
-          );
-        });
+        .then(
+          (plan) => {
+            this.applyPlannedBotTurn(
+              room,
+              playerId,
+              requireDisconnected,
+              expectedRound,
+              expectedTurnNumber,
+              plan,
+            );
+          },
+          () => {
+            if (this.disposed || !room.engine || !this.rooms.has(room.roomCode)) {
+              return;
+            }
+            const fallbackPlan = planBotTurn(snap, room.engine.world, playerId);
+            this.applyPlannedBotTurn(
+              room,
+              playerId,
+              requireDisconnected,
+              expectedRound,
+              expectedTurnNumber,
+              fallbackPlan,
+            );
+          },
+        );
       return;
     }
 
@@ -1196,7 +1223,7 @@ export class RoomManager {
     expectedTurnNumber: number,
     plan: BotPlan,
   ): void {
-    if (this.disposed || !room.engine || ! this.rooms.has(room.roomCode)) {
+    if (this.disposed || !room.engine || !this.rooms.has(room.roomCode)) {
       return;
     }
     if (requireDisconnected) {

@@ -1,4 +1,5 @@
 import {
+  KO_WIN_TARGET,
   clamp,
   type ClientMessage,
   type CritterState,
@@ -126,7 +127,9 @@ export function decodeReplayFromUrlHash(hash: string): CompactMatchReplay | null
 export function isFinalKoShot(params: {
   shooterId: string;
   hits: readonly ShotHitKoCandidate[];
-  critters: readonly Pick<CritterState, "id" | "team" | "alive">[];
+  critters: readonly (Pick<CritterState, "id" | "team" | "alive"> & {
+    kills?: number;
+  })[];
   mode: GameMode;
   hasBatchRoundOrMatchEnd: boolean;
 }): boolean {
@@ -154,6 +157,10 @@ export function isFinalKoShot(params: {
   }
 
   if (params.hasBatchRoundOrMatchEnd) {
+    return true;
+  }
+
+  if (shooter && (shooter.kills ?? 0) >= KO_WIN_TARGET) {
     return true;
   }
 

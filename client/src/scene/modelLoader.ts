@@ -31,14 +31,37 @@ function getLoader(): GLTFLoader {
   return sharedLoader;
 }
 
+const TEXTURE_PROP_KEYS = [
+  "map",
+  "normalMap",
+  "roughnessMap",
+  "metalnessMap",
+  "emissiveMap",
+  "aoMap",
+  "bumpMap",
+  "alphaMap",
+  "lightMap",
+] as const;
+
+function disposeSingleMaterial(material: THREE.Material): void {
+  const matRecord = material as unknown as Record<string, unknown>;
+  for (const key of TEXTURE_PROP_KEYS) {
+    const tex = matRecord[key];
+    if (tex instanceof THREE.Texture) {
+      tex.dispose();
+    }
+  }
+  material.dispose();
+}
+
 function disposeMaterial(material: THREE.Material | THREE.Material[]): void {
   if (Array.isArray(material)) {
     for (const item of material) {
-      item.dispose();
+      disposeSingleMaterial(item);
     }
     return;
   }
-  material.dispose();
+  disposeSingleMaterial(material);
 }
 
 function disposeTemplateTree(root: THREE.Object3D): void {
@@ -163,14 +186,20 @@ export async function loadSpeciesModel(
   let pending = templateCache.get(species);
   if (!pending) {
     const loader = getLoader();
-    pending = loader
+    const request = loader
       .loadAsync(url)
       .then((gltf) => {
         const normalized = normalizeGlbModel(gltf.scene, species);
         resolvedTemplates.set(species, normalized);
         return normalized;
       })
-      .catch(() => null);
+      .catch(() => {
+        if (templateCache.get(species) === request) {
+          templateCache.delete(species);
+        }
+        return null;
+      });
+    pending = request;
     templateCache.set(species, pending);
   }
 
@@ -258,14 +287,20 @@ export async function loadPropModel(
   let pending = propTemplateCache.get(kind);
   if (!pending) {
     const loader = getLoader();
-    pending = loader
+    const request = loader
       .loadAsync(getPropModelUrl(kind))
       .then((gltf) => {
         const normalized = normalizePropGlbModel(gltf.scene, kind);
         resolvedPropTemplates.set(kind, normalized);
         return normalized;
       })
-      .catch(() => null);
+      .catch(() => {
+        if (propTemplateCache.get(kind) === request) {
+          propTemplateCache.delete(kind);
+        }
+        return null;
+      });
+    pending = request;
     propTemplateCache.set(kind, pending);
   }
 

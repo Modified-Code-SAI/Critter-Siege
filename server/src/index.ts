@@ -19,11 +19,15 @@ export const DEFAULT_MAX_WS_PAYLOAD_BYTES = 64 * 1024;
 /** Default concurrent WebSocket connections permitted per client IP address. */
 export const DEFAULT_MAX_CONNECTIONS_PER_IP = 24;
 
+/** Default maximum WebSocket messages per second accepted per client socket. */
+export const DEFAULT_MAX_MESSAGES_PER_SECOND = 120;
+
 /** Options accepted by startServer, extending RoomManagerOptions with keepalive, hardening, and HTTP fallback settings. */
 export interface StartServerOptions extends RoomManagerOptions {
   heartbeatIntervalMs?: number;
   maxPayloadBytes?: number;
   maxConnectionsPerIp?: number;
+  maxMessagesPerSecond?: number;
   host?: string;
   fallbackHandler?: (req: IncomingMessage, res: ServerResponse) => void;
   onClose?: () => Promise<void> | void;
@@ -79,23 +83,44 @@ export function createStaticClientHandler(
     res.end(JSON.stringify({ ok: false, error: "Not Found" }));
   };
 
+  const statFileIfExists = (filePath: string): fs.Stats | null => {
+    try {
+      const stat = fs.statSync(filePath);
+      return stat.isFile() ? stat : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const pipeFileStream = (
+    filePath: string,
+    res: ServerResponse,
+    range?: { start: number; end: number },
+  ): void => {
+    const stream = range
+      ? fs.createReadStream(filePath, range)
+      : fs.createReadStream(filePath);
+    stream.on("error", () => {
+      if (!res.headersSent) {
+        sendNotFound(res);
+      } else if (!res.writableEnded) {
+        res.destroy();
+      }
+    });
+    res.on("close", () => {
+      if (!stream.destroyed) {
+        stream.destroy();
+      }
+    });
+    stream.pipe(res);
+  };
+
   const serveFile = (
     req: IncomingMessage,
     res: ServerResponse,
     filePath: string,
+    stat: fs.Stats,
   ): void => {
-    let stat: fs.Stats;
-    try {
-      stat = fs.statSync(filePath);
-      if (!stat.isFile()) {
-        sendNotFound(res);
-        return;
-      }
-    } catch {
-      sendNotFound(res);
-      return;
-    }
-
     const ext = path.extname(filePath).toLowerCase();
     const contentType = STATIC_MIME_TYPES[ext] ?? "application/octet-stream";
     const isHashedAsset = filePath.includes(`${path.sep}assets${path.sep}`);
@@ -132,7 +157,7 @@ export function createStaticClientHandler(
           "Cache-Control": cacheControl,
           "X-Content-Type-Options": "nosniff",
         });
-        fs.createReadStream(filePath, { start, end }).pipe(res);
+        pipeFileStream(filePath, res, { start, end });
         return;
       }
     }
@@ -148,7 +173,7 @@ export function createStaticClientHandler(
       res.end();
       return;
     }
-    fs.createReadStream(filePath).pipe(res);
+    pipeFileStream(filePath, res);
   };
 
   return (req: IncomingMessage, res: ServerResponse): void => {
@@ -166,6 +191,10 @@ export function createStaticClientHandler(
       sendNotFound(res);
       return;
     }
+    if (decodedPath.includes("\0")) {
+      sendNotFound(res);
+      return;
+    }
 
     const relativePath = decodedPath.replace(/^\/+/, "");
     const candidatePath = path.resolve(rootDir, relativePath || "index.html");
@@ -177,14 +206,18 @@ export function createStaticClientHandler(
       return;
     }
 
-    if (fs.existsSync(candidatePath) && fs.statSync(candidatePath).isFile()) {
-      serveFile(req, res, candidatePath);
+    const candidateStat = statFileIfExists(candidatePath);
+    if (candidateStat) {
+      serveFile(req, res, candidatePath, candidateStat);
       return;
     }
 
-    if (path.extname(relativePath) === "" && fs.existsSync(indexHtmlPath)) {
-      serveFile(req, res, indexHtmlPath);
-      return;
+    if (path.extname(relativePath) === "") {
+      const indexStat = statFileIfExists(indexHtmlPath);
+      if (indexStat) {
+        serveFile(req, res, indexHtmlPath, indexStat);
+        return;
+      }
     }
 
     sendNotFound(res);
@@ -260,7 +293,7 @@ function createHttpHandler(
 
 /**
  * Start the authoritative Critter Siege HTTP + WebSocket room server.
- * Serves `GET /health` and WebSocket room connections at `/ws` with payload & per-IP limits.
+ * Serves `GET /health` and WebSocket room connections at `/ws` with payload, rate, & per-IP limits.
  */
 export function startServer(
   port: number,
@@ -276,6 +309,10 @@ export function startServer(
   const maxConnectionsPerIp = Math.max(
     1,
     options?.maxConnectionsPerIp ?? DEFAULT_MAX_CONNECTIONS_PER_IP,
+  );
+  const maxMessagesPerSecond = Math.max(
+    5,
+    options?.maxMessagesPerSecond ?? DEFAULT_MAX_MESSAGES_PER_SECOND,
   );
 
   let wssRef: WebSocketServer | null = null;
@@ -328,11 +365,34 @@ export function startServer(
       manager.handleDisconnect(ws);
     };
 
+    let rateWindowStartMs = Date.now();
+    let rateWindowCount = 0;
+
     aliveSockets.set(ws, true);
     ws.on("pong", () => {
       aliveSockets.set(ws, true);
     });
     ws.on("message", (data) => {
+      const nowMs = Date.now();
+      if (nowMs - rateWindowStartMs >= 1000) {
+        rateWindowStartMs = nowMs;
+        rateWindowCount = 1;
+      } else {
+        rateWindowCount += 1;
+        if (rateWindowCount > maxMessagesPerSecond) {
+          if (ws.readyState === ws.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: "ERROR",
+                code: "RATE_LIMITED",
+                message: "Message rate limit exceeded.",
+              }),
+            );
+          }
+          ws.close(1008, "Message rate limit exceeded.");
+          return;
+        }
+      }
       manager.handleMessage(ws, rawDataToString(data));
     });
     ws.on("close", releaseConnection);

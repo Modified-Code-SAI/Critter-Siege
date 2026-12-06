@@ -12,9 +12,10 @@ export interface InputCallbacks {
   onSelectGadgetIndex: (index: number) => void;
   onToggleDrone: () => void;
   onFirstPersonChange: (active: boolean) => void;
+  onToggleArcMode?: () => void;
 }
 
-/** Per-frame polled movement, aim, backflip, and manual distance-dial snapshot. */
+/** Per-frame polled movement, aim, backflip, charge, and visor-zoom snapshot. */
 export interface MovementInput {
   forward: number;
   right: number;
@@ -27,6 +28,10 @@ export interface MovementInput {
   distanceAdjustDir: -1 | 0 | 1;
   charging: boolean;
   chargePower: number;
+  /** True specifically while holding LMB to sweep-charge a ballistic shot (release to fire, RMB to cancel). */
+  lmbCharging: boolean;
+  /** True while holding RMB for smooth Optic Visor zoom. */
+  rmbZooming: boolean;
 }
 
 /** Structural subset of HTMLElement required by InputController for canvas events. */
@@ -93,6 +98,10 @@ export const MIN_AIM_POWER = 0.15;
 export const MAX_AIM_POWER = 1.0;
 export const DEFAULT_AIM_POWER = 0.58;
 export const POWER_ADJUST_RATE = 0.68;
+export const WHEEL_POWER_STEP = 0.04;
+export const HOLD_CHARGE_THRESHOLD_SEC = 0.18;
+export const HOLD_CHARGE_SWEEP_RATE = 0.72;
+export const VISOR_AIM_SENSITIVITY_MULT = 0.55;
 export const DRONE_FINE_YAW_RATE = 1.15;
 export const DRONE_FINE_PITCH_RATE = 0.78;
 export const DRONE_FINE_POWER_RATE = 0.52;
@@ -107,6 +116,7 @@ const DRAG_THRESHOLD_PX = 6;
 const DOUBLE_TAP_SPACE_WINDOW_SEC = 0.28;
 const MAX_LOCKED_DELTA_PX = 220;
 const MAX_UNLOCKED_DELTA_PX = 48;
+const WHEEL_FEEDBACK_DURATION_SEC = 0.18;
 
 const DIGIT_TO_INDEX: Readonly<Record<string, number>> = {
   Digit1: 0,
@@ -117,7 +127,6 @@ const DIGIT_TO_INDEX: Readonly<Record<string, number>> = {
   Digit6: 5,
   Digit7: 6,
 };
-
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!target || typeof target !== "object") {
@@ -153,11 +162,13 @@ export function isInstantFireGadget(gadgetId: GadgetId): boolean {
 }
 
 /**
- * Tactile 3D artillery keyboard + mouse controller for Critter Siege.
- * Supports manual distance dialing (Hold RMB increase / Hold LMB decrease) both locked and
- * unlocked, unified immediate firing (Shift, Enter, Middle-Click, or HUD FIRE button),
- * Pointer Lock free mouse-look with zero click-swallowing, Q/E turning, double-tap Space
- * backflip detection, hotbar slots 1..7, and strict listener cleanup in dispose().
+ * Hybrid Modern Artillery keyboard + mouse controller for Critter Siege.
+ * - Left-Click ALWAYS fires: tap LMB to fire at dialed power, or hold LMB (>= 0.18s)
+ *   to smoothly sweep-charge power along the live 3D arc and release to fire (RMB cancels charge).
+ * - Mouse Wheel (and `[`/`]` or `-`/`+` keys) dials power smoothly without conflicting with fire.
+ * - Hold Right-Click smoothly zooms into First-Person Optic Visor (`0.55x` precision aim); `V` toggles sticky Visor.
+ * - Press `C` or Middle-Click to toggle High-Lob vs Flat-Shot arc trajectories.
+ * - Drone Recon (`Tab`) supports clicking terrain/rivals to auto-aim AND direct firing (`Space`/`Enter`/`Shift`/`LAUNCH`).
  */
 export class InputController {
   private readonly canvas: InputCanvasTarget;
@@ -184,10 +195,24 @@ export class InputController {
   private spaceTapCooldownSec = 0;
 
   private aimPower = DEFAULT_AIM_POWER;
+  private wheelAdjustDir: -1 | 0 | 1 = 0;
+  private wheelAdjustTimerSec = 0;
 
+  // Hybrid LMB click-to-fire / hold-to-charge state
+  private lmbHeld = false;
+  private lmbHoldSec = 0;
+  private lmbCharging = false;
+  private lmbChargeDir: 1 | -1 = 1;
+  private lmbPreChargePower = DEFAULT_AIM_POWER;
+  private lmbChargeCancelled = false;
+  private lmbActionConsumed = false;
+
+  // Optic Visor sticky toggle (V) + Hold-RMB zoom state
   private firstPersonToggled = false;
   private rmbHeld = false;
-  private lmbHeld = false;
+  private rmbZoomActive = false;
+  private lastEffectiveFirstPerson = false;
+
   private mmbHeld = false;
   private unlockedOrbitActive = false;
   private pointerLastX = 0;
@@ -303,7 +328,7 @@ export class InputController {
     }
   }
 
-  /** Return the current persisted manual aim distance power in [MIN_AIM_POWER, MAX_AIM_POWER]. */
+  /** Return the current persisted aim distance power in [MIN_AIM_POWER, MAX_AIM_POWER]. */
   public getAimPower(): number {
     return this.aimPower;
   }
@@ -315,7 +340,12 @@ export class InputController {
     }
   }
 
-  /** Fire the currently selected gadget immediately from an on-screen HUD FIRE button. */
+  /** Return true when Optic Visor is active via sticky `V` toggle or Hold-RMB zoom. */
+  public isFirstPersonActive(): boolean {
+    return !this.isDroneMode && (this.firstPersonToggled || this.rmbZoomActive);
+  }
+
+  /** Fire the currently selected gadget immediately from an on-screen HUD FIRE button (works in Drone Recon too). */
   public triggerUiFire(): void {
     this.fireCurrentGadget();
   }
@@ -325,21 +355,36 @@ export class InputController {
     this.triggerUiFire();
   }
 
-  /** Legacy UI fire release hook: clean no-op under manual distance aiming. */
+  /** Legacy UI fire release hook: clean no-op since UI button triggers immediately. */
   public releaseUiFireCharge(): void {
-    // No-op: firing occurs immediately on triggerUiFire() / Shift / Enter / Middle-Click.
+    // No-op: firing occurs immediately on triggerUiFire().
   }
 
-  /** Stop active mouse-button distance dialing cleanly while preserving dialed aimPower. */
+  /** Stop active LMB charge or RMB visor zoom cleanly while restoring pre-charge aimPower. */
   public cancelCharge(): void {
+    if (this.lmbCharging) {
+      this.aimPower = this.lmbPreChargePower;
+    }
     this.lmbHeld = false;
+    this.lmbHoldSec = 0;
+    this.lmbCharging = false;
+    this.lmbChargeCancelled = false;
+    this.lmbActionConsumed = false;
     this.rmbHeld = false;
     this.unlockedOrbitActive = false;
+    if (this.rmbZoomActive) {
+      this.rmbZoomActive = false;
+      this.syncEffectiveFirstPerson(true);
+    }
   }
 
-  /** Sync external HUD camera-mode changes so pressing V always toggles cleanly in 1 keypress. */
+  /** Sync external HUD camera-mode changes so pressing V or holding RMB always toggles cleanly. */
   public syncFirstPerson(active: boolean): void {
     this.firstPersonToggled = active;
+    if (!active) {
+      this.rmbZoomActive = false;
+    }
+    this.lastEffectiveFirstPerson = this.isFirstPersonActive();
   }
 
   /** Configure whether the local player can move, fire, or is in drone/spectator mode. */
@@ -355,6 +400,16 @@ export class InputController {
 
     if (enteringDrone) {
       this.exitPointerLock();
+      this.cancelCharge();
+    }
+    if (!this.canFire && this.lmbCharging) {
+      this.aimPower = this.lmbPreChargePower;
+      this.lmbCharging = false;
+      this.lmbChargeCancelled = true;
+    }
+    if (!this.canMove && !this.canFire && this.rmbZoomActive) {
+      this.rmbZoomActive = false;
+      this.syncEffectiveFirstPerson(true);
     }
     if (!this.canMove || this.isDroneMode) {
       this.jumpQueued = false;
@@ -363,17 +418,22 @@ export class InputController {
     }
   }
 
-  /** Provide terrain meshes used for Drone Recon click-to-ping raycasting. */
+  /** Provide terrain meshes used for Drone Recon click-to-aim & ping raycasting. */
   public setRaycastTargets(meshes: readonly THREE.Object3D[]): void {
     this.raycastTargets = meshes;
   }
 
   /** Sync currently selected gadget so utility gadgets and Gale Scatter trigger appropriately. */
   public setSelectedGadget(gadgetId: GadgetId): void {
+    if (this.selectedGadget !== gadgetId && this.lmbCharging) {
+      this.aimPower = this.lmbPreChargePower;
+      this.lmbCharging = false;
+      this.lmbChargeCancelled = true;
+    }
     this.selectedGadget = gadgetId;
   }
 
-  /** Sync current aim yaw/pitch (e.g., when starting a new turn). */
+  /** Sync current aim yaw/pitch (e.g., when starting a new turn or after Drone click auto-aim). */
   public setAim(yaw: number, pitch: number): void {
     if (Number.isFinite(yaw)) {
       this.yaw = yaw;
@@ -388,7 +448,7 @@ export class InputController {
     this.droneOrbitHandler = handler;
   }
 
-  /** Advance manual distance dial, Q/E turning, double-tap Space timer, and return movement/aim snapshot. */
+  /** Advance hold-to-charge sweep, keyboard power dial, Q/E turning, double-tap Space timer, and return movement/aim snapshot. */
   public update(dtSec: number): MovementInput {
     const safeDt = Number.isFinite(dtSec)
       ? Math.max(0, Math.min(dtSec, 0.25))
@@ -396,6 +456,12 @@ export class InputController {
 
     if (this.spaceTapCooldownSec > 0) {
       this.spaceTapCooldownSec = Math.max(0, this.spaceTapCooldownSec - safeDt);
+    }
+    if (this.wheelAdjustTimerSec > 0) {
+      this.wheelAdjustTimerSec = Math.max(0, this.wheelAdjustTimerSec - safeDt);
+      if (this.wheelAdjustTimerSec <= 0) {
+        this.wheelAdjustDir = 0;
+      }
     }
 
     // Smooth Q (left) / E (right) keyboard camera turning for accessible keyboard-only play
@@ -405,13 +471,17 @@ export class InputController {
       if (this.isDroneMode) {
         this.droneOrbitHandler?.(turnDir * KEY_TURN_SPEED_RAD * safeDt, 0, 0);
       } else {
-        this.yaw += turnDir * KEY_TURN_SPEED_RAD * safeDt;
+        const sensMult = this.isFirstPersonActive()
+          ? VISOR_AIM_SENSITIVITY_MULT
+          : 1.0;
+        this.yaw += turnDir * KEY_TURN_SPEED_RAD * sensMult * safeDt;
       }
     }
 
     let distanceAdjustDir: -1 | 0 | 1 = 0;
+
     if (this.canFire && this.isDroneMode && safeDt > 0) {
-      // Tactical Drone Recon shot fine-tuning: A/D or Left/Right yaw, W/S pitch, Up/Down or +/- power
+      // Tactical Drone Recon shot fine-tuning: A/D or Left/Right yaw, W/S pitch, Up/Down or [/] or +/- power
       const fineYawDir =
         (this.keysHeld.has("KeyA") || this.keysHeld.has("ArrowLeft") ? 1 : 0) -
         (this.keysHeld.has("KeyD") || this.keysHeld.has("ArrowRight") ? 1 : 0);
@@ -434,11 +504,13 @@ export class InputController {
         const incHeld =
           this.keysHeld.has("ArrowUp") ||
           this.keysHeld.has("Equal") ||
-          this.keysHeld.has("NumpadAdd");
+          this.keysHeld.has("NumpadAdd") ||
+          this.keysHeld.has("BracketRight");
         const decHeld =
           this.keysHeld.has("ArrowDown") ||
           this.keysHeld.has("Minus") ||
-          this.keysHeld.has("NumpadSubtract");
+          this.keysHeld.has("NumpadSubtract") ||
+          this.keysHeld.has("BracketLeft");
         if (incHeld && !decHeld) {
           distanceAdjustDir = 1;
           this.aimPower = clamp(
@@ -460,23 +532,80 @@ export class InputController {
       !this.isDroneMode &&
       !isInstantFireGadget(this.selectedGadget)
     ) {
-      if (this.rmbHeld && !this.lmbHeld) {
-        distanceAdjustDir = 1;
-        this.aimPower = clamp(
-          this.aimPower + POWER_ADJUST_RATE * safeDt,
-          MIN_AIM_POWER,
-          MAX_AIM_POWER,
-        );
-      } else if (this.lmbHeld && !this.rmbHeld) {
-        distanceAdjustDir = -1;
-        this.aimPower = clamp(
-          this.aimPower - POWER_ADJUST_RATE * safeDt,
-          MIN_AIM_POWER,
-          MAX_AIM_POWER,
-        );
+      // 1. Tactile Hold-LMB-to-Charge sweep (activates after HOLD_CHARGE_THRESHOLD_SEC)
+      if (
+        this.lmbHeld &&
+        !this.lmbChargeCancelled &&
+        !this.lmbActionConsumed
+      ) {
+        const isUnlockedDrag =
+          !this.isPointerLocked() &&
+          !this.lmbCharging &&
+          this.pointerDragDist >= DRAG_THRESHOLD_PX;
+        if (!isUnlockedDrag && safeDt > 0) {
+          this.lmbHoldSec += safeDt;
+          if (!this.lmbCharging && this.lmbHoldSec >= HOLD_CHARGE_THRESHOLD_SEC) {
+            this.lmbCharging = true;
+            this.lmbChargeDir = 1;
+            const excessDt = this.lmbHoldSec - HOLD_CHARGE_THRESHOLD_SEC;
+            this.aimPower = clamp(
+              MIN_AIM_POWER + excessDt * HOLD_CHARGE_SWEEP_RATE,
+              MIN_AIM_POWER,
+              MAX_AIM_POWER,
+            );
+          } else if (this.lmbCharging) {
+            let nextPower =
+              this.aimPower +
+              this.lmbChargeDir * HOLD_CHARGE_SWEEP_RATE * safeDt;
+            if (nextPower >= MAX_AIM_POWER) {
+              nextPower = MAX_AIM_POWER;
+              this.lmbChargeDir = -1;
+            } else if (nextPower <= MIN_AIM_POWER) {
+              nextPower = MIN_AIM_POWER;
+              this.lmbChargeDir = 1;
+            }
+            this.aimPower = nextPower;
+          }
+        }
+        if (this.lmbCharging) {
+          distanceAdjustDir = this.lmbChargeDir;
+        }
+      }
+
+      // 2. Trackpad-friendly keyboard power keys ([ / ] and - / +)
+      if (!this.lmbCharging && safeDt > 0) {
+        const incHeld =
+          this.keysHeld.has("BracketRight") ||
+          this.keysHeld.has("Equal") ||
+          this.keysHeld.has("NumpadAdd");
+        const decHeld =
+          this.keysHeld.has("BracketLeft") ||
+          this.keysHeld.has("Minus") ||
+          this.keysHeld.has("NumpadSubtract");
+        if (incHeld && !decHeld) {
+          distanceAdjustDir = 1;
+          this.aimPower = clamp(
+            this.aimPower + POWER_ADJUST_RATE * safeDt,
+            MIN_AIM_POWER,
+            MAX_AIM_POWER,
+          );
+        } else if (decHeld && !incHeld) {
+          distanceAdjustDir = -1;
+          this.aimPower = clamp(
+            this.aimPower - POWER_ADJUST_RATE * safeDt,
+            MIN_AIM_POWER,
+            MAX_AIM_POWER,
+          );
+        }
+      }
+
+      // 3. Brief HUD/audio indicator after Scroll Wheel notch adjustments
+      if (distanceAdjustDir === 0 && this.wheelAdjustDir !== 0) {
+        distanceAdjustDir = this.wheelAdjustDir;
       }
     }
-    const dialing = distanceAdjustDir !== 0;
+
+    const dialing = this.lmbCharging || distanceAdjustDir !== 0;
 
     let forward = 0;
     let right = 0;
@@ -519,6 +648,8 @@ export class InputController {
       distanceAdjustDir,
       charging: dialing,
       chargePower: this.aimPower,
+      lmbCharging: this.lmbCharging,
+      rmbZooming: this.rmbZoomActive,
     };
   }
 
@@ -571,16 +702,33 @@ export class InputController {
     this.keysHeld.clear();
     this.raycastTargets = [];
     this.lmbHeld = false;
+    this.lmbHoldSec = 0;
+    this.lmbCharging = false;
+    this.lmbChargeCancelled = false;
+    this.lmbActionConsumed = false;
     this.rmbHeld = false;
+    this.rmbZoomActive = false;
     this.mmbHeld = false;
     this.unlockedOrbitActive = false;
     this.jumpQueued = false;
     this.backflipQueued = false;
     this.spaceTapCooldownSec = 0;
+    this.wheelAdjustDir = 0;
+    this.wheelAdjustTimerSec = 0;
+  }
+
+  private syncEffectiveFirstPerson(emit: boolean): void {
+    const next = this.isFirstPersonActive();
+    if (next !== this.lastEffectiveFirstPerson) {
+      this.lastEffectiveFirstPerson = next;
+      if (emit && !this.disposed) {
+        this.callbacks.onFirstPersonChange(next);
+      }
+    }
   }
 
   private fireCurrentGadget(): void {
-    if (this.disposed || !this.canFire || this.isDroneMode) {
+    if (this.disposed || !this.canFire) {
       return;
     }
     if (isUtilityGadget(this.selectedGadget)) {
@@ -628,7 +776,7 @@ export class InputController {
     if (this.disposed) {
       return;
     }
-    // Dropping Pointer Lock NEVER resets aimPower and NEVER cancels dialed distance.
+    // Dropping Pointer Lock NEVER resets aimPower and NEVER breaks aiming.
     this.unlockedOrbitActive = false;
   }
 
@@ -652,11 +800,15 @@ export class InputController {
     this.pointerDragDist = 0;
     this.unlockedOrbitActive = false;
 
-    if (button === 1 && !this.isDroneMode && typeof mouse.preventDefault === "function") {
+    if (
+      button === 1 &&
+      !this.isDroneMode &&
+      typeof mouse.preventDefault === "function"
+    ) {
       mouse.preventDefault();
     }
 
-    // Non-blocking Pointer Lock request on canvas click — never swallows LMB/RMB dialing or MMB fire!
+    // Non-blocking Pointer Lock request on canvas click — never swallows fire or visor zoom!
     if (
       (button === 0 || button === 1 || button === 2) &&
       !this.isPointerLocked() &&
@@ -666,15 +818,37 @@ export class InputController {
       this.requestPointerLockSafe();
     }
 
+    // Right-Click: cancel active LMB charge OR hold to smoothly zoom into Optic Visor
     if (button === 2) {
       this.rmbHeld = true;
+      if (
+        !this.isDroneMode &&
+        this.lmbHeld &&
+        !this.lmbActionConsumed &&
+        !this.lmbChargeCancelled &&
+        this.canFire &&
+        !isInstantFireGadget(this.selectedGadget)
+      ) {
+        this.lmbChargeCancelled = true;
+        if (this.lmbCharging) {
+          this.aimPower = this.lmbPreChargePower;
+        }
+        this.lmbCharging = false;
+        this.lmbHoldSec = 0;
+        return;
+      }
+      if (!this.isDroneMode && (this.canMove || this.canFire)) {
+        this.rmbZoomActive = true;
+        this.syncEffectiveFirstPerson(true);
+      }
       return;
     }
 
+    // Middle-Click: toggle High-Lob vs Flat-Shot arc mode (when on turn)
     if (button === 1) {
       this.mmbHeld = true;
-      if (!this.isDroneMode) {
-        this.fireCurrentGadget();
+      if (this.canFire) {
+        this.callbacks.onToggleArcMode?.();
       }
       return;
     }
@@ -684,11 +858,21 @@ export class InputController {
     }
 
     this.lmbHeld = true;
+    this.lmbHoldSec = 0;
+    this.lmbCharging = false;
+    this.lmbChargeDir = 1;
+    this.lmbPreChargePower = this.aimPower;
+    this.lmbChargeCancelled = false;
+    this.lmbActionConsumed = false;
+
+    // Instant-fire gadgets fire immediately on locked LMB press; unlocked waits for clean click on mouseup
     if (
       this.canFire &&
       !this.isDroneMode &&
-      isInstantFireGadget(this.selectedGadget)
+      isInstantFireGadget(this.selectedGadget) &&
+      this.isPointerLocked()
     ) {
+      this.lmbActionConsumed = true;
       this.fireCurrentGadget();
     }
   }
@@ -756,8 +940,11 @@ export class InputController {
       this.unlockedOrbitActive = true;
     }
 
-    this.yaw -= dx * AIM_SENSITIVITY;
-    this.pitch = clamp(this.pitch - dy * AIM_SENSITIVITY, MIN_PITCH, MAX_PITCH);
+    const sens =
+      AIM_SENSITIVITY *
+      (this.isFirstPersonActive() ? VISOR_AIM_SENSITIVITY_MULT : 1.0);
+    this.yaw -= dx * sens;
+    this.pitch = clamp(this.pitch - dy * sens, MIN_PITCH, MAX_PITCH);
   }
 
   private handleWindowMouseUp(event: Event): void {
@@ -769,6 +956,10 @@ export class InputController {
 
     if (button === 2 && this.rmbHeld) {
       this.rmbHeld = false;
+      if (this.rmbZoomActive) {
+        this.rmbZoomActive = false;
+        this.syncEffectiveFirstPerson(true);
+      }
       if (!this.lmbHeld && !this.mmbHeld) {
         this.unlockedOrbitActive = false;
       }
@@ -787,37 +978,84 @@ export class InputController {
       return;
     }
 
+    const wasCharging = this.lmbCharging;
+    const wasCancelled = this.lmbChargeCancelled;
+    const wasConsumed = this.lmbActionConsumed;
     this.lmbHeld = false;
+    this.lmbHoldSec = 0;
+    this.lmbCharging = false;
+    this.lmbChargeCancelled = false;
+    this.lmbActionConsumed = false;
+
     if (!this.rmbHeld && !this.mmbHeld) {
       this.unlockedOrbitActive = false;
     }
 
+    const cx =
+      typeof mouse.clientX === "number" ? mouse.clientX : this.pointerDownX;
+    const cy =
+      typeof mouse.clientY === "number" ? mouse.clientY : this.pointerDownY;
+    const totalMove = Math.max(
+      this.pointerDragDist,
+      Math.hypot(cx - this.pointerDownX, cy - this.pointerDownY),
+    );
+
     if (this.isDroneMode) {
-      const cx =
-        typeof mouse.clientX === "number" ? mouse.clientX : this.pointerDownX;
-      const cy =
-        typeof mouse.clientY === "number" ? mouse.clientY : this.pointerDownY;
-      const totalMove = Math.max(
-        this.pointerDragDist,
-        Math.hypot(cx - this.pointerDownX, cy - this.pointerDownY),
-      );
       if (totalMove < DRAG_THRESHOLD_PX) {
         this.tryDronePingRaycast(cx, cy);
       }
+      return;
+    }
+
+    if (!this.canFire || wasConsumed || wasCancelled) {
+      return;
+    }
+
+    if (wasCharging) {
+      this.fireCurrentGadget();
+      return;
+    }
+
+    // Quick click fires at pre-dialed power (ignore unlocked drags that were camera-look gestures)
+    if (this.isPointerLocked() || totalMove < DRAG_THRESHOLD_PX) {
+      this.fireCurrentGadget();
     }
   }
 
   private handleCanvasWheel(event: Event): void {
-    if (this.disposed || !this.isDroneMode) {
+    if (this.disposed) {
       return;
     }
     const wheel = event as WheelEvent;
-    if (typeof wheel.preventDefault === "function") {
-      wheel.preventDefault();
-    }
     const deltaY = typeof wheel.deltaY === "number" ? wheel.deltaY : 0;
-    if (deltaY !== 0) {
+    if (deltaY === 0) {
+      return;
+    }
+
+    if (this.isDroneMode) {
+      if (typeof wheel.preventDefault === "function") {
+        wheel.preventDefault();
+      }
       this.droneOrbitHandler?.(0, 0, Math.sign(deltaY) * 1.8);
+      return;
+    }
+
+    if (
+      this.canFire &&
+      !isInstantFireGadget(this.selectedGadget) &&
+      !this.lmbCharging
+    ) {
+      if (typeof wheel.preventDefault === "function") {
+        wheel.preventDefault();
+      }
+      const dir: -1 | 1 = deltaY < 0 ? 1 : -1;
+      this.aimPower = clamp(
+        this.aimPower + dir * WHEEL_POWER_STEP,
+        MIN_AIM_POWER,
+        MAX_AIM_POWER,
+      );
+      this.wheelAdjustDir = dir;
+      this.wheelAdjustTimerSec = WHEEL_FEEDBACK_DURATION_SEC;
     }
   }
 
@@ -868,7 +1106,13 @@ export class InputController {
     }
 
     if (code === "Space") {
-      if (this.canMove && !this.isDroneMode) {
+      if (this.isDroneMode) {
+        if (this.canFire) {
+          this.fireCurrentGadget();
+        }
+        return;
+      }
+      if (this.canMove) {
         if (this.spaceTapCooldownSec > 0 && !this.hasDirectionalMoveHeld()) {
           this.backflipQueued = true;
           this.jumpQueued = false;
@@ -891,9 +1135,19 @@ export class InputController {
       return;
     }
 
+    if (code === "KeyC") {
+      if (this.canFire) {
+        this.callbacks.onToggleArcMode?.();
+      }
+      return;
+    }
+
     if (code === "KeyV") {
       this.firstPersonToggled = !this.firstPersonToggled;
-      this.callbacks.onFirstPersonChange(this.firstPersonToggled);
+      if (!this.firstPersonToggled) {
+        this.rmbZoomActive = false;
+      }
+      this.syncEffectiveFirstPerson(true);
       return;
     }
 
@@ -938,14 +1192,27 @@ export class InputController {
   }
 
   private handleWindowBlur(): void {
+    if (this.lmbCharging) {
+      this.aimPower = this.lmbPreChargePower;
+    }
     this.keysHeld.clear();
     this.lmbHeld = false;
+    this.lmbHoldSec = 0;
+    this.lmbCharging = false;
+    this.lmbChargeCancelled = false;
+    this.lmbActionConsumed = false;
     this.rmbHeld = false;
+    if (this.rmbZoomActive) {
+      this.rmbZoomActive = false;
+      this.syncEffectiveFirstPerson(true);
+    }
     this.mmbHeld = false;
     this.unlockedOrbitActive = false;
     this.jumpQueued = false;
     this.backflipQueued = false;
     this.spaceTapCooldownSec = 0;
+    this.wheelAdjustDir = 0;
+    this.wheelAdjustTimerSec = 0;
   }
 
   private tryDronePingRaycast(clientX: number, clientY: number): void {

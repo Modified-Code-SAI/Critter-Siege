@@ -1459,6 +1459,8 @@ export class CritterRig {
   private readonly bodyGroup: THREE.Group;
   private readonly apexGroup: THREE.Group;
   private readonly aimIndicator: THREE.Group;
+  private readonly aimMuzzleOrb: THREE.Mesh;
+  private readonly aimMuzzleOrbMat: THREE.MeshBasicMaterial;
   private readonly selectionRing: THREE.Mesh;
   private readonly selectionHalo: THREE.Mesh;
   private readonly selectionHaloTexture: THREE.CanvasTexture | null;
@@ -1490,6 +1492,7 @@ export class CritterRig {
   private fireRecoilIntensity = 1;
   private landingSquashTimerSec = 0;
   private landingSquashIntensity = 1;
+  private chargeGlowIntensity = 0;
   private aliveState = true;
   private koTimerSec = 0;
   private baseRingScale = 1.0;
@@ -1530,6 +1533,20 @@ export class CritterRig {
 
     this.aimIndicator = withMaterialCache(() => buildAimIndicator(teamColor));
     this.aimIndicator.position.set(0, 0.54, 0.24);
+    const orbGeo = new THREE.SphereGeometry(0.095, 12, 10);
+    this.aimMuzzleOrbMat = new THREE.MeshBasicMaterial({
+      color: 0x4df4ff,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.aimMuzzleOrb = new THREE.Mesh(orbGeo, this.aimMuzzleOrbMat);
+    this.aimMuzzleOrb.name = "aim_muzzle_orb";
+    this.aimMuzzleOrb.position.set(0.24, 0, 0.48);
+    this.aimMuzzleOrb.renderOrder = 3;
+    this.aimMuzzleOrb.visible = false;
+    this.aimIndicator.add(this.aimMuzzleOrb);
     this.bodyGroup.add(this.aimIndicator);
 
     const ringGeo = new THREE.TorusGeometry(0.56, 0.036, 10, 28);
@@ -1839,6 +1856,26 @@ export class CritterRig {
     this.backflipTimerSec = BACKFLIP_ANIM_SEC;
   }
 
+  /** Set active muzzle energy telegraph glow (0..1) and optional weapon signature color. */
+  public setChargeGlow(intensity: number, colorHex?: number): void {
+    const clamped = Number.isFinite(intensity)
+      ? Math.max(0, Math.min(1, intensity))
+      : 0;
+    this.chargeGlowIntensity = clamped;
+    if (colorHex !== undefined && Number.isFinite(colorHex)) {
+      this.aimMuzzleOrbMat.color.setHex(colorHex);
+    }
+    if (clamped <= 0.01) {
+      this.aimMuzzleOrb.visible = false;
+      this.aimMuzzleOrbMat.opacity = 0;
+    }
+  }
+
+  /** Return the current normalized muzzle charge telegraph glow (0..1). */
+  public getChargeGlowIntensity(): number {
+    return this.chargeGlowIntensity;
+  }
+
   /** Advance idle breathing, lively hop & squash-stretch, backflip spin, aiming barrel pitch, and active ring pulse. */
   public updateAnimation(
     dtSec: number,
@@ -1855,6 +1892,8 @@ export class CritterRig {
       this.selectionRing.visible = false;
       this.selectionHalo.visible = false;
       this.aimIndicator.visible = false;
+      this.aimMuzzleOrb.visible = false;
+      this.aimMuzzleOrbMat.opacity = 0;
       if (this.hpSprite) {
         this.hpSprite.visible = false;
       }
@@ -1964,6 +2003,22 @@ export class CritterRig {
         ? Math.max(-0.85, Math.min(1.15, aimPitch))
         : 0;
       this.aimIndicator.rotation.x = -clampedAimPitch;
+      if (this.chargeGlowIntensity > 0.01) {
+        const pulse = 1 + Math.sin(this.animTime * 14) * 0.14;
+        const orbScale = (0.65 + this.chargeGlowIntensity * 1.15) * pulse;
+        this.aimMuzzleOrb.visible = true;
+        this.aimMuzzleOrb.scale.setScalar(orbScale);
+        this.aimMuzzleOrbMat.opacity = Math.min(
+          0.92,
+          0.22 + this.chargeGlowIntensity * 0.66,
+        );
+      } else {
+        this.aimMuzzleOrb.visible = false;
+        this.aimMuzzleOrbMat.opacity = 0;
+      }
+    } else if (this.aimMuzzleOrb.visible) {
+      this.aimMuzzleOrb.visible = false;
+      this.aimMuzzleOrbMat.opacity = 0;
     }
 
     this.selectionRing.visible = isActive;

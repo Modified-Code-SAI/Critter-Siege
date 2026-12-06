@@ -209,4 +209,22 @@ describe("Siege Essence progression", () => {
     expect(reloaded.unlockedCosmetics).toEqual(["neon_cyan"]);
     expect(reloaded.selectedColor).toBe("#22d3ee");
   });
+
+  it("rejects non-hex selectedColor values from storage and selectColor()", () => {
+    const storage = createMemoryStorage({
+      [PROFILE_STORAGE_KEY]: JSON.stringify({
+        displayName: "HexTester",
+        selectedColor: "red; background-image: url(javascript:alert(1))",
+      }),
+    });
+    const store = new ProgressionStore(storage);
+    const loaded = store.getProfile();
+    expect(loaded.selectedColor).toMatch(/^#[0-9a-fA-F]{6}$/);
+
+    const afterBad = store.selectColor("not-a-hex");
+    expect(afterBad.selectedColor).toBe(loaded.selectedColor);
+
+    const afterGood = store.selectColor("#38bdf8");
+    expect(afterGood.selectedColor).toBe("#38bdf8");
+  });
 });

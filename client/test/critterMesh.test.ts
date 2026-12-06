@@ -255,6 +255,44 @@ describe("CritterRig & TerrainRenderer", () => {
     expect(flashDisposeSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("drives 3D muzzle charge glow telegraph orb with clamping, weapon color tint, KO/inactive hiding, and clean disposal", () => {
+    const rig = new CritterRig("mole", "#f97316", "ChargeMole", false);
+    const orb = rig.root.getObjectByName("aim_muzzle_orb");
+    expect(orb).toBeInstanceOf(THREE.Mesh);
+    if (!(orb instanceof THREE.Mesh)) return;
+    expect(orb.geometry.type).not.toBe("BoxGeometry");
+    expect(orb.visible).toBe(false);
+    expect(rig.getChargeGlowIntensity()).toBe(0);
+
+    // Clamp intensity into [0, 1] and tint with weapon color
+    rig.setChargeGlow(1.6, 0x38bdf8);
+    expect(rig.getChargeGlowIntensity()).toBe(1);
+    rig.updateAnimation(0.03, false, 0, true, 0.25);
+    expect(orb.visible).toBe(true);
+    expect(orb.scale.x).toBeGreaterThan(1.4);
+    expect((orb.material as THREE.MeshBasicMaterial).color.getHex()).toBe(0x38bdf8);
+
+    // Inactive critter hides orb cleanly
+    rig.updateAnimation(0.03, false, 0, false, 0);
+    expect(orb.visible).toBe(false);
+
+    // KO'd critter hides orb cleanly even when charge glow was non-zero
+    rig.setChargeGlow(0.8);
+    rig.updateAnimation(0.03, false, 0, true, 0);
+    expect(orb.visible).toBe(true);
+    rig.setHp(0, 100, false);
+    rig.updateAnimation(0.03, false, 0, true, 0);
+    expect(orb.visible).toBe(false);
+
+    // Clearing intensity hides orb immediately
+    rig.setChargeGlow(-0.5);
+    expect(rig.getChargeGlowIntensity()).toBe(0);
+
+    const orbDisposeSpy = vi.spyOn(orb.geometry, "dispose");
+    rig.dispose();
+    expect(orbDisposeSpy).toHaveBeenCalledTimes(1);
+  });
+
   it("plays a 0.42s KO topple transition before hiding, resets cleanly on respawn, and drives fire recoil + landing squash", () => {
     const rig = new CritterRig("badger", "#22c55e", "BadgerAce", false);
     expect(rig.isVisuallyActive()).toBe(true);

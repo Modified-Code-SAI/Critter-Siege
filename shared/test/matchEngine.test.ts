@@ -6,6 +6,8 @@ import {
   GALE_SCATTER_REACH,
   GRAVITY,
   MatchEngine,
+  OPENING_GUARD_DAMAGE_MULT,
+  OPENING_GUARD_KNOCKBACK_MULT,
   SCATTER_BOMB_SPLIT_BASE_SEC,
   SCATTER_BOMB_SPLIT_STAGGER_SEC,
   SDF_DIMS,
@@ -15,6 +17,7 @@ import {
   sampleAimArc,
   sampleGrappleTarget,
   simulateShot,
+  solveBallisticAim,
   type CritterState,
   type EvoPodState,
   type MatchConfig,
@@ -2293,7 +2296,8 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     const mutualDraftSnap = mutualEngine.getSnapshot();
     expect(mutualDraftSnap.phase).toBe("ROUND_DRAFT");
     expect(mutualDraftSnap.round).toBe(1);
-    expect(mutualDraftSnap.roundWinners).toEqual([null]);
+    // p1 scored 1 KO against p2 on the mutual blast, so p1 wins Round 1 by most KOs
+    expect(mutualDraftSnap.roundWinners).toEqual(["p1"]);
     expect(mutualDraftSnap.pendingDrafts.map((d) => d.playerId)).toEqual(["p1", "p2"]);
 
     completeAllPendingDrafts(mutualEngine, true);
@@ -2695,9 +2699,10 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     simEngine.tick(4.5);
     const simEnd = simEngine.getSnapshot();
     expect(simEnd.phase).toBe("MATCH_OVER");
-    expect(simEnd.winnerId).toBeNull();
+    // Even after the flood engulfs the whole island, p1 has 1 KO vs p2's 0 KOs -> p1 wins!
+    expect(simEnd.winnerId).toBe("p1");
     expect(simEnd.winnerTeam).toBeNull();
-    expect(simEnd.matchEndReason).toBe("flood_draw");
+    expect(simEnd.matchEndReason).toBe("flood_ko");
   });
 
   it("enforces 10-ability Siege Coin economy, mend_brew +45 HP non-turn-ending heal, anytime armory buys/refills/50% trade-in swaps, and persistent free per-round refills", () => {
@@ -3444,21 +3449,28 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       y: ownWall.position.y + ownWall.height * 0.5,
       z: ownWall.position.z,
     };
-    const rdx = retTarget.x - retOrigin.x;
-    const rdy = retTarget.y - retOrigin.y;
-    const rdz = retTarget.z - retOrigin.z;
-    const retSpeed = 9.0 + 0.65 * 18.5;
-    const retT = Math.max(0.12, Math.hypot(rdx, rdy, rdz) / retSpeed);
+    const retSol = solveBallisticAim(engine.world, {
+      origin: retOrigin,
+      target: retTarget,
+      gadgetId: "gale_mortar",
+      wind: preReturnSnap.wind,
+      arcMode: "direct",
+      waterLevel: preReturnSnap.waterLevel,
+      prismWalls: preReturnSnap.prismWalls,
+      shooterId: "p2",
+      allowFallbackArcMode: true,
+    });
+    const retCosP = Math.cos(retSol.pitch);
     const returnAimDir = {
-      x: rdx - 0.5 * preReturnSnap.wind.x * retT * retT,
-      y: rdy + 0.5 * GRAVITY * retT * retT,
-      z: rdz - 0.5 * preReturnSnap.wind.z * retT * retT,
+      x: Math.sin(retSol.yaw) * retCosP,
+      y: Math.sin(retSol.pitch),
+      z: Math.cos(retSol.yaw) * retCosP,
     };
 
     const returnEvents = engine.applyFire("p2", {
       gadgetId: "gale_mortar",
       direction: returnAimDir,
-      power: 0.65,
+      power: retSol.power,
     });
     expect(
       returnEvents.some((e) => e.type === "PRISM_WALL_SHATTERED"),
@@ -4974,5 +4986,392 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
     for (const pt of oceanSim.path) {
       expect(pt.y).toBeGreaterThanOrEqual(waterLevel - 1e-5);
     }
+  });
+
+  it("crowns the player with the most KOs at round end and after full-island flood, and grants an automatic early win at 3 KOs", () => {
+    const chipLow = (eng: MatchEngine, id: string): void => {
+      for (let g = 0; g < 8 && eng.getSnapshot().activePlayerId !== id; g++) {
+        eng.tick(36);
+      }
+      const c = eng.getSnapshot().critters.find((x) => x.id === id);
+      if (!c || !c.alive) return;
+      const base = { ...c.position };
+      for (let d = 0; d < 12; d++) {
+        const cur = eng.getSnapshot().critters.find((x) => x.id === id);
+        if (!cur || !cur.alive || cur.hp <= 20) break;
+        eng.applyMove(id, { x: base.x, y: base.y + 15.0, z: base.z }, 0, 0);
+        eng.applyMove(id, base, 0, 0);
+      }
+    };
+
+    const scoreDirectKo = (
+      eng: MatchEngine,
+      attackerId: string,
+      victimId: string,
+    ): ReturnType<MatchEngine["completeResolving"]> => {
+      chipLow(eng, victimId);
+      const victim = eng.getSnapshot().critters.find((c) => c.id === victimId);
+      expect(victim).toBeDefined();
+      if (!victim) return [];
+      const inwardX = victim.position.x < eng.world.centerX ? 1 : -1;
+      advanceAndWalkTo(
+        eng,
+        attackerId,
+        {
+          x: victim.position.x + inwardX * 2.2,
+          y: victim.position.y,
+          z: victim.position.z,
+        },
+        14,
+      );
+      for (
+        let g = 0;
+        g < 8 && eng.getSnapshot().activePlayerId !== attackerId;
+        g++
+      ) {
+        eng.tick(36);
+      }
+      const att = eng.getSnapshot().critters.find((c) => c.id === attackerId);
+      const vic = eng.getSnapshot().critters.find((c) => c.id === victimId);
+      if (!att || !vic) return [];
+      const dx = vic.position.x - att.position.x;
+      const dy = vic.position.y - att.position.y;
+      const dz = vic.position.z - att.position.z;
+      const len = Math.max(0.001, Math.hypot(dx, dy, dz));
+      eng.applyFire(attackerId, {
+        gadgetId: "gale_mortar",
+        direction: { x: dx / len, y: dy / len, z: dz / len },
+        power: 0.25,
+      });
+      return eng.completeResolving();
+    };
+
+    // Part A: Round ends on time-up -> whoever has the most KOs wins the round;
+    // then in the final round, even if the flood engulfs the whole island, whoever has the most KOs wins the match!
+    const floodKoEngine = new MatchEngine({
+      roomCode: "FLKO",
+      mode: "ffa",
+      theme: "emerald_spire",
+      seed: 9801,
+      mapScale: "duel",
+      maxRounds: 2,
+      roundDurationSec: 3600,
+      floodDurationSec: 4.0,
+      players: [
+        { id: "p1", name: "Milo", species: "mole", color: "#e67e22" },
+        { id: "p2", name: "Remy", species: "norway_rat", color: "#3498db" },
+        { id: "p3", name: "Bram", species: "badger", color: "#2ecc71" },
+      ],
+    });
+
+    // p1 KOs p2 in Round 1 (p1 and p3 both remain alive)
+    scoreDirectKo(floodKoEngine, "p1", "p2");
+    expect(
+      floodKoEngine.getSnapshot().critters.find((c) => c.id === "p1")?.kills,
+    ).toBe(1);
+    expect(floodKoEngine.getSnapshot().phase).not.toBe("MATCH_OVER");
+
+    // Advance past retreat if needed, then expire Round 1 clock -> p1 wins Round 1 by most KOs!
+    if (floodKoEngine.getSnapshot().phase === "RETREAT") {
+      floodKoEngine.tick(10);
+    }
+    const r1TimeUpEvs = floodKoEngine.tick(3600);
+    expect(
+      r1TimeUpEvs.some(
+        (e) => e.type === "ROUND_ENDED" && e.round === 1 && e.winnerLabel === "Milo",
+      ),
+    ).toBe(true);
+    expect(floodKoEngine.getSnapshot().roundWinners).toEqual(["p1"]);
+    expect(floodKoEngine.getSnapshot().phase).toBe("ROUND_DRAFT");
+
+    // Enter final Round 2 and let the round clock expire -> triggers FINAL_FLOOD engulfing whole island
+    completeAllPendingDrafts(floodKoEngine, true);
+    expect(floodKoEngine.getSnapshot().round).toBe(2);
+    const floodStartEvs = floodKoEngine.tick(3600);
+    expect(floodStartEvs.some((e) => e.type === "FINAL_FLOOD_STARTED")).toBe(true);
+    expect(floodKoEngine.getSnapshot().phase).toBe("FINAL_FLOOD");
+
+    // Tick through full-island flood -> all critters engulfed, yet Milo (most KOs) wins the match!
+    const floodFinishEvs = floodKoEngine.tick(5.0);
+    const floodSnap = floodKoEngine.getSnapshot();
+    expect(floodSnap.phase).toBe("MATCH_OVER");
+    expect(floodSnap.critters.every((c) => !c.alive && c.hp === 0)).toBe(true);
+    expect(floodSnap.winnerId).toBe("p1");
+    expect(floodSnap.winnerTeam).toBeNull();
+    expect(floodSnap.matchEndReason).toBe("flood_ko");
+    expect(
+      floodFinishEvs.some(
+        (e) => e.type === "MATCH_ENDED" && e.winnerLabel === "Milo",
+      ),
+    ).toBe(true);
+
+    // Part B: Reaching 3 KOs ends a 5-round match EARLY with an automatic win!
+    const earlyKoEngine = new MatchEngine({
+      roomCode: "KO3W",
+      mode: "ffa",
+      theme: "emerald_spire",
+      seed: 9802,
+      mapScale: "duel",
+      maxRounds: 5,
+      roundDurationSec: 3600,
+      players: [
+        { id: "p1", name: "Milo", species: "mole", color: "#e67e22" },
+        { id: "p2", name: "Remy", species: "norway_rat", color: "#3498db" },
+        { id: "p3", name: "Bram", species: "badger", color: "#2ecc71" },
+        { id: "p4", name: "Pip", species: "glider_squirrel", color: "#a855f7" },
+      ],
+    });
+
+    // KO #1 (p2)
+    scoreDirectKo(earlyKoEngine, "p1", "p2");
+    expect(
+      earlyKoEngine.getSnapshot().critters.find((c) => c.id === "p1")?.kills,
+    ).toBe(1);
+    expect(earlyKoEngine.getSnapshot().phase).not.toBe("MATCH_OVER");
+    if (earlyKoEngine.getSnapshot().phase === "RETREAT") {
+      earlyKoEngine.tick(10);
+    }
+
+    // KO #2 (p3)
+    scoreDirectKo(earlyKoEngine, "p1", "p3");
+    expect(
+      earlyKoEngine.getSnapshot().critters.find((c) => c.id === "p1")?.kills,
+    ).toBe(2);
+    expect(earlyKoEngine.getSnapshot().phase).not.toBe("MATCH_OVER");
+    if (earlyKoEngine.getSnapshot().phase === "RETREAT") {
+      earlyKoEngine.tick(10);
+    }
+
+    // KO #3 (p4) in Round 1 of a 5-round match -> immediate automatic match win!
+    const thirdKoEvs = scoreDirectKo(earlyKoEngine, "p1", "p4");
+    const earlyWinSnap = earlyKoEngine.getSnapshot();
+    expect(earlyWinSnap.round).toBe(1);
+    expect(earlyWinSnap.phase).toBe("MATCH_OVER");
+    expect(earlyWinSnap.winnerId).toBe("p1");
+    expect(earlyWinSnap.matchEndReason).toBe("ko_limit");
+    expect(
+      earlyWinSnap.critters.find((c) => c.id === "p1")?.kills,
+    ).toBe(3);
+    expect(
+      thirdKoEvs.some(
+        (e) => e.type === "MATCH_ENDED" && e.winnerLabel === "Milo",
+      ),
+    ).toBe(true);
+  });
+
+  it("applies Turn-1 Opening Guard (-35% damage & knockback) to unacted critters and drops it once their turn begins", () => {
+    const world = new SdfWorld(44, "emerald_spire", "duel");
+    const sp = world.findSpawnPoints(1)[0];
+    expect(sp).toBeDefined();
+    if (!sp) return;
+
+    const guardedTarget = makeDummyCritter({
+      id: "guarded",
+      species: "norway_rat",
+      position: { x: sp.x, y: sp.y, z: sp.z },
+      hp: 240,
+      maxHp: 240,
+      actedThisRound: false,
+    });
+    const unguardedTarget = makeDummyCritter({
+      id: "unguarded",
+      species: "norway_rat",
+      position: { x: sp.x, y: sp.y, z: sp.z },
+      hp: 240,
+      maxHp: 240,
+      actedThisRound: true,
+    });
+
+    const shotBase: ShotParams = {
+      shooterId: "attacker",
+      gadgetId: "gale_mortar",
+      origin: { x: sp.x, y: sp.y + 1.8, z: sp.z },
+      direction: { x: 0, y: -1, z: 0 },
+      power: 0.5,
+      species: "mole",
+      equipped: {},
+      apex: null,
+    };
+
+    const guardedRes = simulateShot(
+      world,
+      [guardedTarget],
+      shotBase,
+      { x: 0, y: 0, z: 0 },
+      1.5,
+    );
+    const unguardedRes = simulateShot(
+      world,
+      [unguardedTarget],
+      shotBase,
+      { x: 0, y: 0, z: 0 },
+      1.5,
+    );
+
+    const gHit = guardedRes.hits.find((h) => h.critterId === "guarded");
+    const uHit = unguardedRes.hits.find((h) => h.critterId === "unguarded");
+    expect(gHit).toBeDefined();
+    expect(uHit).toBeDefined();
+    if (gHit && uHit) {
+      expect(gHit.openingGuarded).toBe(true);
+      expect(uHit.openingGuarded).toBeUndefined();
+      expect(gHit.damage).toBe(
+        Math.max(1, Math.round(uHit.damage * OPENING_GUARD_DAMAGE_MULT)),
+      );
+      const gKb = Math.hypot(
+        gHit.knockbackVelocity.x,
+        gHit.knockbackVelocity.y,
+        gHit.knockbackVelocity.z,
+      );
+      const uKb = Math.hypot(
+        uHit.knockbackVelocity.x,
+        uHit.knockbackVelocity.y,
+        uHit.knockbackVelocity.z,
+      );
+      expect(gKb).toBeCloseTo(uKb * OPENING_GUARD_KNOCKBACK_MULT, 3);
+    }
+
+    // Engine lifecycle: active starter p1 has actedThisRound=true; waiting p2 has actedThisRound=false until p2's turn starts
+    const engine = new MatchEngine(makeBaseConfig({ seed: 441 }));
+    const snap1 = engine.getSnapshot();
+    expect(snap1.activePlayerId).toBe("p1");
+    expect(snap1.critters.find((c) => c.id === "p1")?.actedThisRound).toBe(true);
+    expect(snap1.critters.find((c) => c.id === "p2")?.actedThisRound).toBe(false);
+
+    // Advance past p1's turn -> p2 becomes active and drops Opening Guard
+    engine.tick(29);
+    const snap2 = engine.getSnapshot();
+    expect(snap2.activePlayerId).toBe("p2");
+    expect(snap2.critters.find((c) => c.id === "p2")?.actedThisRound).toBe(true);
+  });
+
+  it("enforces minimum island breeze (>= 1.8 m/s) and rotates round-start turn order fairly across elimination rounds in FFA and 2v2", () => {
+    // 1. Guaranteed minimum island breeze across seeds and turn shifts
+    for (const seed of [101, 202, 303, 404, 505, 606]) {
+      const eng = new MatchEngine(makeBaseConfig({ seed }));
+      const w0 = eng.getSnapshot().wind;
+      expect(Math.hypot(w0.x, w0.z)).toBeGreaterThanOrEqual(1.79);
+      for (let t = 0; t < 4; t++) {
+        eng.tick(29);
+        const wt = eng.getSnapshot().wind;
+        expect(Math.hypot(wt.x, wt.z)).toBeGreaterThanOrEqual(1.79);
+      }
+    }
+
+    // 2. Rotating FFA round starters on elimination-ended rounds (R1: p1, R2: p2, R3: p3)
+    const ffaEngine = new MatchEngine({
+      roomCode: "ROTF",
+      mode: "ffa",
+      theme: "emerald_spire",
+      seed: 9101,
+      mapScale: "duel",
+      maxRounds: 5,
+      roundDurationSec: 3600,
+      players: [
+        { id: "p1", name: "Milo", species: "mole", color: "#e67e22" },
+        { id: "p2", name: "Remy", species: "norway_rat", color: "#3498db" },
+        { id: "p3", name: "Bram", species: "badger", color: "#2ecc71" },
+      ],
+    });
+
+    const eliminateAllButOne = (eng: MatchEngine, survivorId: string): void => {
+      for (let guard = 0; guard < 80; guard++) {
+        const s = eng.getSnapshot();
+        if (s.phase === "ROUND_DRAFT" || s.phase === "MATCH_OVER") break;
+        if (s.phase === "DRAFT_IF_READY") {
+          for (const d of s.pendingDrafts) {
+            const opt = d.options[0];
+            if (opt) eng.applyMutationPick(d.playerId, opt);
+          }
+          continue;
+        }
+        const activeId = s.activePlayerId;
+        if (activeId && activeId !== survivorId && s.phase === "ACTIVE") {
+          const cur = s.critters.find((c) => c.id === activeId);
+          if (cur && cur.alive) {
+            // Self-drop repeatedly to eliminate cleanly without triggering 3-KO early win
+            const base = { ...cur.position };
+            for (let d = 0; d < 20; d++) {
+              const latest = eng.getSnapshot().critters.find((c) => c.id === activeId);
+              if (!latest || !latest.alive) break;
+              eng.applyMove(activeId, { x: base.x, y: base.y + 18, z: base.z }, 0, 0);
+              eng.applyMove(activeId, base, 0, 0);
+            }
+            continue;
+          }
+        }
+        eng.tick(29);
+      }
+      // Complete round draft to advance to next round
+      const draftSnap = eng.getSnapshot();
+      expect(draftSnap.phase).toBe("ROUND_DRAFT");
+      for (const d of draftSnap.pendingDrafts) {
+        const opt = d.options[0];
+        if (opt) eng.applyMutationPick(d.playerId, opt);
+      }
+    };
+
+    expect(ffaEngine.getSnapshot().round).toBe(1);
+    expect(ffaEngine.getSnapshot().activePlayerId).toBe("p1");
+
+    eliminateAllButOne(ffaEngine, "p1");
+    const r2Snap = ffaEngine.getSnapshot();
+    expect(r2Snap.round).toBe(2);
+    expect(r2Snap.activePlayerId).toBe("p2");
+    expect(r2Snap.critters.find((c) => c.id === "p2")?.actedThisRound).toBe(true);
+    expect(r2Snap.critters.find((c) => c.id === "p1")?.actedThisRound).toBe(false);
+    expect(r2Snap.critters.find((c) => c.id === "p3")?.actedThisRound).toBe(false);
+
+    eliminateAllButOne(ffaEngine, "p2");
+    const r3Snap = ffaEngine.getSnapshot();
+    expect(r3Snap.round).toBe(3);
+    expect(r3Snap.activePlayerId).toBe("p3");
+
+    // 3. Rotating 2v2 round starters: R1 starts with Team A (A1), R2 rotates to Team B (B1)
+    const duoEngine = new MatchEngine({
+      roomCode: "ROT2",
+      mode: "2v2",
+      theme: "emerald_spire",
+      seed: 9102,
+      mapScale: "duel",
+      maxRounds: 5,
+      roundDurationSec: 3600,
+      players: [
+        { id: "A1", name: "A1", species: "mole", team: 0, color: "#e74c3c" },
+        { id: "A2", name: "A2", species: "norway_rat", team: 0, color: "#c0392b" },
+        { id: "B1", name: "B1", species: "badger", team: 1, color: "#3498db" },
+        { id: "B2", name: "B2", species: "glider_squirrel", team: 1, color: "#2980b9" },
+      ],
+    });
+    expect(duoEngine.getSnapshot().activePlayerId).toBe("A1");
+    // Eliminate Team B so Round 1 ends by elimination
+    for (let guard = 0; guard < 80; guard++) {
+      const s = duoEngine.getSnapshot();
+      if (s.phase === "ROUND_DRAFT" || s.phase === "MATCH_OVER") break;
+      const activeId = s.activePlayerId;
+      if ((activeId === "B1" || activeId === "B2") && s.phase === "ACTIVE") {
+        const cur = s.critters.find((c) => c.id === activeId);
+        if (cur && cur.alive) {
+          const base = { ...cur.position };
+          for (let d = 0; d < 20; d++) {
+            const latest = duoEngine.getSnapshot().critters.find((c) => c.id === activeId);
+            if (!latest || !latest.alive) break;
+            duoEngine.applyMove(activeId, { x: base.x, y: base.y + 18, z: base.z }, 0, 0);
+            duoEngine.applyMove(activeId, base, 0, 0);
+          }
+          continue;
+        }
+      }
+      duoEngine.tick(29);
+    }
+    const duoDraft = duoEngine.getSnapshot();
+    expect(duoDraft.phase).toBe("ROUND_DRAFT");
+    for (const d of duoDraft.pendingDrafts) {
+      const opt = d.options[0];
+      if (opt) duoEngine.applyMutationPick(d.playerId, opt);
+    }
+    const duoR2 = duoEngine.getSnapshot();
+    expect(duoR2.round).toBe(2);
+    expect(duoR2.activePlayerId).toBe("B1");
   });
 });

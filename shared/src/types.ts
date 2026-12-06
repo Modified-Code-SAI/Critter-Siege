@@ -121,6 +121,8 @@ export interface CritterHitResult {
   critterId: string;
   damage: number;
   shieldAbsorbed: boolean;
+  /** True when Turn-1 Opening Guard mitigated incoming damage and knockback on an unacted critter. */
+  openingGuarded?: boolean;
   knockbackVelocity: Vec3;
   newPosition: Vec3;
   newHp: number;
@@ -270,6 +272,8 @@ export interface CritterState {
   retreatBurrowUsedThisTurn: boolean;
   skyBomberDropUsedThisTurn: boolean;
   grappleUsedThisTurn: boolean;
+  /** False until this critter's first turn of the current round starts (grants Turn-1 Opening Guard). */
+  actedThisRound?: boolean;
   colorIndex: number;
   color: string;
 }
@@ -410,7 +414,12 @@ export interface MatchConfig {
 }
 
 /** Terminal reason explaining how the match concluded. */
-export type MatchEndReason = "elimination" | "score" | "flood_draw";
+export type MatchEndReason =
+  | "elimination"
+  | "score"
+  | "ko_limit"
+  | "flood_ko"
+  | "flood_draw";
 
 /** Authoritative runtime state for a deployed temporary crystal Prism Wall barrier. */
 export interface PrismWallState {

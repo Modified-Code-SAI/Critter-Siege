@@ -903,6 +903,8 @@ export class WorldScene {
   private readonly focusScratch = new THREE.Vector3();
   private readonly snappedTargetScratch = new THREE.Vector3();
   private readonly worldUp = new THREE.Vector3(0, 1, 0);
+  private readonly atmColorScratch = new THREE.Color();
+  private readonly atmFogScratch = new THREE.Color();
 
   private activeTheme: ThemeId = "emerald_spire";
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
@@ -1677,13 +1679,14 @@ export class WorldScene {
     const rp = state.roundProgress;
     const flood = state.floodIntensity;
 
-    // Layer progressive Round 1-5 atmosphere smoothly on top of the active theme palette
+    // Layer progressive Round 1-5 atmosphere smoothly on top of the active theme palette (zero allocations)
     const blendThemeColor = (
+      out: THREE.Color,
       themeHex: number,
       afternoonCol: THREE.Color,
       sunsetCol: THREE.Color,
     ): THREE.Color => {
-      const out = new THREE.Color(themeHex);
+      out.setHex(themeHex);
       if (rp <= 0.5) {
         out.lerp(afternoonCol, rp * 2);
       } else {
@@ -1692,58 +1695,6 @@ export class WorldScene {
       return out;
     };
 
-    const zenithColor = blendThemeColor(
-      atm.skyZenith,
-      ATMOSPHERE_AFTERNOON.zenith,
-      ATMOSPHERE_SUNSET_STORM.zenith,
-    );
-    const midSkyColor = blendThemeColor(
-      atm.skyMid,
-      ATMOSPHERE_AFTERNOON.midSky,
-      ATMOSPHERE_SUNSET_STORM.midSky,
-    );
-    const horizonColor = blendThemeColor(
-      atm.skyHorizon,
-      ATMOSPHERE_AFTERNOON.horizon,
-      ATMOSPHERE_SUNSET_STORM.horizon,
-    );
-    const oceanBounceColor = blendThemeColor(
-      atm.oceanBounce,
-      ATMOSPHERE_AFTERNOON.oceanBounce,
-      ATMOSPHERE_SUNSET_STORM.oceanBounce,
-    );
-    const sunColor = blendThemeColor(
-      atm.sunColor,
-      ATMOSPHERE_AFTERNOON.sunColor,
-      ATMOSPHERE_SUNSET_STORM.sunColor,
-    );
-    const hemiSkyColor = blendThemeColor(
-      atm.hemiSkyColor,
-      ATMOSPHERE_AFTERNOON.hemiSky,
-      ATMOSPHERE_SUNSET_STORM.hemiSky,
-    );
-    const hemiGroundColor = blendThemeColor(
-      atm.hemiGroundColor,
-      ATMOSPHERE_AFTERNOON.hemiGround,
-      ATMOSPHERE_SUNSET_STORM.hemiGround,
-    );
-    const fillColor = blendThemeColor(
-      atm.fillColor,
-      ATMOSPHERE_AFTERNOON.fillColor,
-      ATMOSPHERE_SUNSET_STORM.fillColor,
-    );
-    const fogColor = blendThemeColor(
-      atm.fogColor,
-      ATMOSPHERE_AFTERNOON.fogColor,
-      ATMOSPHERE_SUNSET_STORM.fogColor,
-    ).lerp(STORM_FOG_TINT, flood * 0.58);
-
-    if (flood > 0) {
-      zenithColor.lerp(STORM_FOG_TINT, flood * 0.25);
-      midSkyColor.lerp(STORM_FOG_TINT, flood * 0.35);
-      oceanBounceColor.lerp(OCEAN_DEEP_STORM, flood * 0.45);
-    }
-
     // Scale theme light intensities proportionally so PMREM IBL exposure stays balanced
     const sunScale = state.sunIntensity / ATMOSPHERE_MORNING.sunIntensity;
     const hemiScale = state.hemiIntensity / ATMOSPHERE_MORNING.hemiIntensity;
@@ -1751,45 +1702,88 @@ export class WorldScene {
 
     const zenithUniform = this.skyMat.uniforms.uZenithColor;
     if (zenithUniform && zenithUniform.value instanceof THREE.Color) {
-      zenithUniform.value.copy(zenithColor);
+      blendThemeColor(
+        zenithUniform.value,
+        atm.skyZenith,
+        ATMOSPHERE_AFTERNOON.zenith,
+        ATMOSPHERE_SUNSET_STORM.zenith,
+      );
+      if (flood > 0) {
+        zenithUniform.value.lerp(STORM_FOG_TINT, flood * 0.25);
+      }
     }
     const midSkyUniform = this.skyMat.uniforms.uMidSkyColor;
     if (midSkyUniform && midSkyUniform.value instanceof THREE.Color) {
-      midSkyUniform.value.copy(midSkyColor);
+      blendThemeColor(
+        midSkyUniform.value,
+        atm.skyMid,
+        ATMOSPHERE_AFTERNOON.midSky,
+        ATMOSPHERE_SUNSET_STORM.midSky,
+      );
+      if (flood > 0) {
+        midSkyUniform.value.lerp(STORM_FOG_TINT, flood * 0.35);
+      }
     }
     const horizonUniform = this.skyMat.uniforms.uHorizonColor;
     if (horizonUniform && horizonUniform.value instanceof THREE.Color) {
-      horizonUniform.value.copy(horizonColor);
+      blendThemeColor(
+        horizonUniform.value,
+        atm.skyHorizon,
+        ATMOSPHERE_AFTERNOON.horizon,
+        ATMOSPHERE_SUNSET_STORM.horizon,
+      );
     }
     const oceanBounceUniform = this.skyMat.uniforms.uOceanBounceColor;
     if (oceanBounceUniform && oceanBounceUniform.value instanceof THREE.Color) {
-      oceanBounceUniform.value.copy(oceanBounceColor);
+      blendThemeColor(
+        oceanBounceUniform.value,
+        atm.oceanBounce,
+        ATMOSPHERE_AFTERNOON.oceanBounce,
+        ATMOSPHERE_SUNSET_STORM.oceanBounce,
+      );
+      if (flood > 0) {
+        oceanBounceUniform.value.lerp(OCEAN_DEEP_STORM, flood * 0.45);
+      }
     }
 
-    this.sunLight.color.copy(sunColor);
+    blendThemeColor(
+      this.sunLight.color,
+      atm.sunColor,
+      ATMOSPHERE_AFTERNOON.sunColor,
+      ATMOSPHERE_SUNSET_STORM.sunColor,
+    );
     this.sunLight.intensity = atm.sunIntensity * sunScale;
-    this.hemiLight.color.copy(hemiSkyColor);
-    this.hemiLight.groundColor.copy(hemiGroundColor);
+    blendThemeColor(
+      this.hemiLight.color,
+      atm.hemiSkyColor,
+      ATMOSPHERE_AFTERNOON.hemiSky,
+      ATMOSPHERE_SUNSET_STORM.hemiSky,
+    );
+    blendThemeColor(
+      this.hemiLight.groundColor,
+      atm.hemiGroundColor,
+      ATMOSPHERE_AFTERNOON.hemiGround,
+      ATMOSPHERE_SUNSET_STORM.hemiGround,
+    );
     this.hemiLight.intensity = atm.hemiIntensity * hemiScale;
-    this.fillLight.color.copy(fillColor);
+    blendThemeColor(
+      this.fillLight.color,
+      atm.fillColor,
+      ATMOSPHERE_AFTERNOON.fillColor,
+      ATMOSPHERE_SUNSET_STORM.fillColor,
+    );
     this.fillLight.intensity = atm.fillIntensity * fillScale;
 
-    if (this.scene.fog instanceof THREE.FogExp2) {
-      this.scene.fog.color.copy(fogColor);
-    }
+    blendThemeColor(
+      this.atmFogScratch,
+      atm.fogColor,
+      ATMOSPHERE_AFTERNOON.fogColor,
+      ATMOSPHERE_SUNSET_STORM.fogColor,
+    ).lerp(STORM_FOG_TINT, flood * 0.58);
 
-    const shallowOceanColor = new THREE.Color(atm.oceanShallow).lerp(
-      OCEAN_SHALLOW_STORM,
-      flood,
-    );
-    const midOceanColor = new THREE.Color(atm.oceanMid).lerp(
-      OCEAN_MID_STORM,
-      flood,
-    );
-    const deepOceanColor = new THREE.Color(atm.oceanDeep).lerp(
-      OCEAN_DEEP_STORM,
-      flood,
-    );
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.copy(this.atmFogScratch);
+    }
 
     const waveAmpUniform = this.oceanMat.uniforms.uWaveAmp;
     if (waveAmpUniform) {
@@ -1801,19 +1795,24 @@ export class WorldScene {
     }
     const shallowUniform = this.oceanMat.uniforms.uShallowColor;
     if (shallowUniform && shallowUniform.value instanceof THREE.Color) {
-      shallowUniform.value.copy(shallowOceanColor);
+      this.atmColorScratch
+        .setHex(atm.oceanShallow)
+        .lerp(OCEAN_SHALLOW_STORM, flood);
+      shallowUniform.value.copy(this.atmColorScratch);
     }
     const midUniform = this.oceanMat.uniforms.uMidColor;
     if (midUniform && midUniform.value instanceof THREE.Color) {
-      midUniform.value.copy(midOceanColor);
+      this.atmColorScratch.setHex(atm.oceanMid).lerp(OCEAN_MID_STORM, flood);
+      midUniform.value.copy(this.atmColorScratch);
     }
     const deepUniform = this.oceanMat.uniforms.uDeepColor;
     if (deepUniform && deepUniform.value instanceof THREE.Color) {
-      deepUniform.value.copy(deepOceanColor);
+      this.atmColorScratch.setHex(atm.oceanDeep).lerp(OCEAN_DEEP_STORM, flood);
+      deepUniform.value.copy(this.atmColorScratch);
     }
     const oceanFogUniform = this.oceanMat.uniforms.uFogColor;
     if (oceanFogUniform && oceanFogUniform.value instanceof THREE.Color) {
-      oceanFogUniform.value.copy(fogColor);
+      oceanFogUniform.value.copy(this.atmFogScratch);
     }
   }
 

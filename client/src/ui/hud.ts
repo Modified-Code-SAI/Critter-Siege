@@ -5,12 +5,14 @@ import {
   STANDARD_GADGET_IDS,
   GAME_TITLE,
   HARDPOINT_SLOTS,
+  KO_WIN_TARGET,
   MAX_LOADOUT_SLOTS,
   MUTATION_CATALOG,
   PLAYER_COLOR_PALETTE,
   SPECIES_CATALOG,
   SPECIES_IDS,
   validateAndBuildStartingLoadout,
+  type BallisticArcMode,
   type CritterState,
   type GadgetId,
   type GameMode,
@@ -24,11 +26,19 @@ import {
   type SpeciesId,
   type StandardGadgetId,
   type ThemeId,
+  type WindDriftReadout,
 } from "@critter/shared";
 import type { AnnouncerCaption } from "../audio/announcer.js";
 import type { CameraMode } from "../game/cameraRig.js";
 import { buildDailySiegePuzzle } from "../game/dailySiegePuzzle.js";
 import type { DronePlayerMarkerData } from "../game/droneProjection.js";
+import {
+  getCompactWeaponCue,
+  TUTORIAL_STEPS,
+  type TutorialBannerCommand,
+  type TutorialSpotlightTarget,
+  type TutorialState,
+} from "../game/tutorialCoach.js";
 import type { LobbyViewState } from "../net/gameClient.js";
 import {
   COSMETIC_ACCENT_CATALOG,
@@ -69,6 +79,97 @@ export interface MatchEssenceBreakdown {
   winBonus: number;
   totalEarned: number;
   newBalance: number;
+}
+
+/** Single post-match standout accolade displayed above the Match Over scoreboard. */
+export interface MatchHighlight {
+  id: "damage" | "kos" | "pods" | "survivor";
+  title: string;
+  playerName: string;
+  playerColor: string;
+  valueText: string;
+}
+
+/** Compute up to 3 deterministic post-match MVP highlights from final critter stats. */
+export function computeMatchHighlights(
+  critters: readonly CritterState[],
+): MatchHighlight[] {
+  if (critters.length === 0) {
+    return [];
+  }
+  const highlights: MatchHighlight[] = [];
+  const byDamage = [...critters].sort(
+    (a, b) =>
+      b.damageDealt - a.damageDealt ||
+      b.kills - a.kills ||
+      b.score - a.score ||
+      a.id.localeCompare(b.id),
+  );
+  const topDmg = byDamage[0];
+  if (topDmg && topDmg.damageDealt > 0) {
+    highlights.push({
+      id: "damage",
+      title: "Heavy Hitter",
+      playerName: topDmg.name,
+      playerColor: topDmg.color,
+      valueText: `${Math.round(topDmg.damageDealt)} DMG`,
+    });
+  }
+
+  const byKills = [...critters].sort(
+    (a, b) =>
+      b.kills - a.kills ||
+      b.damageDealt - a.damageDealt ||
+      b.score - a.score ||
+      a.id.localeCompare(b.id),
+  );
+  const topKo = byKills[0];
+  if (topKo && topKo.kills > 0) {
+    highlights.push({
+      id: "kos",
+      title: "Apex Hunter",
+      playerName: topKo.name,
+      playerColor: topKo.color,
+      valueText: `${topKo.kills} ${topKo.kills === 1 ? "KO" : "KOs"}`,
+    });
+  }
+
+  const byPods = [...critters].sort(
+    (a, b) =>
+      b.podsCollected - a.podsCollected ||
+      b.score - a.score ||
+      a.id.localeCompare(b.id),
+  );
+  const topPods = byPods[0];
+  if (topPods && topPods.podsCollected > 0) {
+    highlights.push({
+      id: "pods",
+      title: "Pod Scavenger",
+      playerName: topPods.name,
+      playerColor: topPods.color,
+      valueText: `${topPods.podsCollected} ${topPods.podsCollected === 1 ? "POD" : "PODS"}`,
+    });
+  }
+
+  if (highlights.length < 3) {
+    const aliveCritters = critters
+      .filter((c) => c.alive && c.hp > 0)
+      .sort(
+        (a, b) => b.hp - a.hp || b.score - a.score || a.id.localeCompare(b.id),
+      );
+    const topAlive = aliveCritters[0];
+    if (topAlive) {
+      highlights.push({
+        id: "survivor",
+        title: "Iron Survivor",
+        playerName: topAlive.name,
+        playerColor: topAlive.color,
+        valueText: `${Math.ceil(topAlive.hp)} HP`,
+      });
+    }
+  }
+
+  return highlights.slice(0, 3);
 }
 
 /** Directional target pip rendered on the top compass bar. */
@@ -131,9 +232,17 @@ export interface HudCallbacks {
   onUiFireRelease?: () => void;
   onUiFireCancel?: () => void;
   onDronePingCritter?: (critterId: string) => void;
+  onToggleArcMode?: () => void;
   onTogglePause?: () => void;
   onResumeMatch?: () => void;
   onRestartMatch?: () => void;
+  onToggleTutorial?: () => void;
+  onSetTutorialEnabled?: (enabled: boolean) => void;
+  onTutorialCommand?: (command: TutorialBannerCommand) => void;
+  onTutorialSkip?: () => void;
+  onTutorialReplay?: () => void;
+  onTutorialPrevStep?: () => void;
+  onTutorialNextStep?: () => void;
 }
 
 /** Visual style of the viewport-center AAA hit-confirm marker. */
@@ -150,11 +259,16 @@ export interface HudFrameState {
   selectedGadget: GadgetId;
   charging: boolean;
   chargePower: number;
+  lmbCharging?: boolean;
+  rmbZooming?: boolean;
+  arcMode?: BallisticArcMode;
   aimPower?: number;
   aimPitchRad?: number;
   aimDistanceMeters?: number | null;
   aimTargetLocked?: boolean;
   aimLandsInWater?: boolean;
+  windDrift?: WindDriftReadout | null;
+  seekerHomingLocked?: boolean;
   distanceAdjustDir?: -1 | 0 | 1;
   muted: boolean;
   musicMuted: boolean;
@@ -169,6 +283,8 @@ export interface HudFrameState {
   shotPlaybackActive?: boolean;
   localMoveStamina?: number;
   droneMarkers?: readonly DronePlayerMarkerData[];
+  tutorialState?: TutorialState;
+  tutorialClockFrozen?: boolean;
 }
 
 /** Local lobby selection state managed between HudController and main.ts. */
@@ -181,6 +297,7 @@ export interface LobbySelectionState {
   bonusGadget: GadgetId | null;
   startingLoadout: GadgetId[];
   joinCodeInput: string;
+  tutorialEnabled?: boolean;
 }
 
 const THEME_META: ReadonlyArray<{ id: ThemeId; shortLabel: string; label: string }> = [
@@ -244,7 +361,7 @@ export const MUTATION_STAT_CHIPS: Record<MutationId, readonly [string, string]> 
   anchor_talons: ["+15 Max HP", "40% KB · Slope Cling"],
   twin_pod: ["+12% Blast Dmg", "+1 Mini Dart"],
   burrow_claws: ["+30% Carve", "[F] Foxhole"],
-  optic_visor: ["Extended Arc", "+25% Carve"],
+  optic_visor: ["Extended Arc", "Calm-Air Ring · +25% Carve"],
   aegis_crest: ["1-Hit Shield/Rd", "+25 HP · 25% KB"],
 };
 
@@ -290,7 +407,7 @@ const GADGET_SHORT_TOOLTIP: Record<StandardGadgetId | OverdriveGadgetId, string>
   vine_grapple: "Vine Grapple — Climb cliffs or rappel safely down (6/rd, 1/turn)",
   spore_burst: "Scatter Bomb — Bouncing canister that bursts into 5 fragmentation bomblets",
   burrow_bore: "Burrow Bore — Drills straight through rock walls",
-  seeker_firefly: "Seeker Firefly — Guided GPS homing missile onto your Drone Ping",
+  seeker_firefly: "Seeker Firefly — True wind-ignoring GPS homing missile onto your Drone Ping",
   gravity_mine: "Gravity Mine — Pulls rivals inward before blast",
   prism_wall: "Prism Wall — Raises sculpted cover shelter (non-turn-ending)",
   shock_magnet: "Shock Magnet — Snaps onto rock and jolts rivals away",
@@ -308,7 +425,7 @@ const GADGET_CONCISE_EFFECT: Record<StandardGadgetId | OverdriveGadgetId, string
   vine_grapple: "Free-action cliff zip & rappel",
   spore_burst: "Bursts into 5 fragmentation bomblets",
   burrow_bore: "Drills 0.6s through solid rock",
-  seeker_firefly: "Guided GPS homing missile",
+  seeker_firefly: "Wind-ignoring GPS homing missile",
   gravity_mine: "Vortex implosion yanks rivals",
   prism_wall: "Free-action crystal cover wall",
   shock_magnet: "Electrified ledge-jolt beacon",
@@ -345,6 +462,25 @@ function getWindCompassLabel(vx: number, vz: number): string {
   const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
   const idx = Math.round(deg / 45) % 8;
   return dirs[idx] ?? "N";
+}
+
+const VALID_TUTORIAL_COMMANDS: ReadonlySet<string> = new Set<TutorialBannerCommand>([
+  "open_drone",
+  "pick_nearest_enemy",
+  "toggle_arc",
+  "open_visor",
+  "select_mortar",
+  "select_scatter",
+  "select_grapple",
+  "power_down",
+  "power_up",
+  "fire_now",
+]);
+
+function isTutorialBannerCommand(
+  value: string | undefined,
+): value is TutorialBannerCommand {
+  return value !== undefined && VALID_TUTORIAL_COMMANDS.has(value);
 }
 
 /**
@@ -385,6 +521,8 @@ export class HudController {
   private readonly camShoulderBtn: HTMLButtonElement;
   private readonly camVisorBtn: HTMLButtonElement;
   private readonly camDroneBtn: HTMLButtonElement;
+  private readonly tutorialToggleBtnEl: HTMLButtonElement;
+  private readonly tutorialBannerEl: HTMLElement;
   private readonly helpBtnEl: HTMLButtonElement;
   private readonly helpCardEl: HTMLDivElement;
   private readonly standingsPanelEl: HTMLDivElement;
@@ -410,6 +548,7 @@ export class HudController {
   private readonly blAvatarEl: HTMLImageElement;
   private readonly blTeamEl: HTMLSpanElement;
   private readonly blShieldEl: HTMLSpanElement;
+  private readonly blGuardEl: HTMLSpanElement;
   private readonly blHpTextEl: HTMLSpanElement;
   private readonly blHpFillEl: HTMLDivElement;
   private blHpGhostEl: HTMLDivElement | null = null;
@@ -427,7 +566,9 @@ export class HudController {
   private readonly powerDecChipEl: HTMLSpanElement;
   private readonly powerBarLabelEl: HTMLSpanElement;
   private readonly powerIncChipEl: HTMLSpanElement;
-  private lastPowerBarDroneMode: boolean | null = null;
+  private readonly arcModeBtnEl: HTMLButtonElement;
+  private lastPowerBarModeSig = "";
+  private lastArcMode: BallisticArcMode | null = null;
   private readonly quickStartEl: HTMLDivElement;
   private readonly hotbarListEl: HTMLDivElement;
   private readonly armoryBtnEl: HTMLButtonElement;
@@ -441,6 +582,7 @@ export class HudController {
   private readonly visorPowerEl: HTMLSpanElement;
   private readonly visorElevEl: HTMLSpanElement;
   private readonly visorWindEl: HTMLSpanElement;
+  private readonly visorDriftEl: HTMLSpanElement;
   private readonly visorStatusEl: HTMLDivElement;
   private readonly hitmarkerEl: HTMLDivElement;
   private readonly hitmarkerLabelEl: HTMLSpanElement;
@@ -471,6 +613,8 @@ export class HudController {
   private armoryOpen = false;
   private pauseOpen = false;
   private pendingSwapTarget: GadgetId | null = null;
+  private lastMatchState: MatchState | null = null;
+  private lastLocalPlayerId: string | null = null;
 
   private lastHudAvatarSpecies: SpeciesId | null = null;
   private lastPointerLocked: boolean | null = null;
@@ -488,6 +632,13 @@ export class HudController {
   private lastMatchOverSig = "";
   private lastLobbySig = "";
   private lastTopTelemetrySig = "";
+  private lastStatusSig = "";
+  private lastVisorSig = "";
+  private lastTutorialSig = "";
+  private lastTutorialEnabled = true;
+  private activeSpotlightTarget: TutorialSpotlightTarget = "none";
+  private activeSpotlightLabel = "";
+  private spotlightEls: HTMLElement[] = [];
 
   public constructor(root: HTMLElement, callbacks: HudCallbacks) {
     this.root = root;
@@ -554,6 +705,11 @@ export class HudController {
             <kbd>Tab</kbd>
           </button>
         </div>
+        <button type="button" tabindex="-1" class="cs-glass cs-tutorial-btn" data-ref="tutorial-toggle" title="Toggle Tutorial & Shot Coach (T)" aria-label="Toggle Tutorial Coach" aria-pressed="true">
+          ${getUiIcon("tutorial", 15)}
+          <span>Tutorial</span>
+          <kbd>T</kbd>
+        </button>
         <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-help-btn" data-ref="help-toggle" title="Controls Quick Guide (?)" aria-label="Controls Quick Guide">${getUiIcon("help", 17)}</button>
         <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-music-btn" data-ref="music-mute" title="Toggle Music (N)" aria-label="Toggle Music"></button>
         <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-narrator-btn" data-ref="narrator-mute" title="Toggle Sarcastic Announcer (K)" aria-label="Toggle Sarcastic Announcer"></button>
@@ -580,6 +736,7 @@ export class HudController {
     this.camShoulderBtn = topBar.querySelector('[data-cam="over_shoulder"]') as HTMLButtonElement;
     this.camVisorBtn = topBar.querySelector('[data-cam="first_person"]') as HTMLButtonElement;
     this.camDroneBtn = topBar.querySelector('[data-cam="drone_recon"]') as HTMLButtonElement;
+    this.tutorialToggleBtnEl = topBar.querySelector('[data-ref="tutorial-toggle"]') as HTMLButtonElement;
     this.helpBtnEl = topBar.querySelector('[data-ref="help-toggle"]') as HTMLButtonElement;
     this.musicMuteBtnEl = topBar.querySelector('[data-ref="music-mute"]') as HTMLButtonElement;
     this.narratorMuteBtnEl = topBar.querySelector('[data-ref="narrator-mute"]') as HTMLButtonElement;
@@ -615,26 +772,69 @@ export class HudController {
       <div class="cs-help-row">
         <div class="cs-help-icon" aria-hidden="true">${getUiIcon("cam_visor", 20)}</div>
         <div class="cs-help-text">
-          <strong>Look &amp; Views</strong>
-          <span><kbd>Click</kbd> Free Mouse-Look (<kbd>ESC</kbd> cursor) · <kbd>Q</kbd>/<kbd>E</kbd> Turn · <kbd>V</kbd> Visor · <kbd>Tab</kbd> Drone (live arc &amp; fine-tune)</span>
+          <strong>Look, Visor &amp; Drone Recon</strong>
+          <span>Hold <kbd>RMB</kbd> Zoom Visor (wind drift) · <kbd>V</kbd> Sticky Visor · <kbd>Q</kbd>/<kbd>E</kbd> Turn · <kbd>Tab</kbd> Drone (click target to estimate range, adjust for wind &amp; fire!)</span>
         </div>
       </div>
       <div class="cs-help-row">
         <div class="cs-help-icon" aria-hidden="true">${getUiIcon("fire", 20)}</div>
         <div class="cs-help-text">
-          <strong>Ground Target Aim &amp; Launch</strong>
-          <span>Hold <kbd>RMB</kbd> Farther · Hold <kbd>LMB</kbd> Closer · <kbd>Shift</kbd> / <kbd>R</kbd> / <kbd>Enter</kbd> / <b>LAUNCH</b> · <kbd>1–6</kbd> Gear · <kbd>7</kbd> Overdrive</span>
+          <strong>Aim, Power &amp; Launch</strong>
+          <span><kbd>LMB</kbd> Tap Fire or Hold Charge (<kbd>RMB</kbd> cancel) · <kbd>Scroll</kbd> / <kbd>[</kbd><kbd>]</kbd> Power · <kbd>C</kbd> / <kbd>MMB</kbd> Flat/Lob Arc · <kbd>1–7</kbd> Gear</span>
         </div>
       </div>
       <div class="cs-help-row">
         <div class="cs-help-icon" aria-hidden="true">${getUiIcon("broadcast_mic", 20)}</div>
         <div class="cs-help-text">
-          <strong>Specials, Armory, Pause &amp; Audio</strong>
-          <span><kbd>F</kbd> Special · <kbd>B</kbd> Armory · <kbd>P</kbd> Pause · <kbd>L</kbd> Standings · <kbd>K</kbd> Announcer · <kbd>N</kbd> Music · <kbd>M</kbd> Mute</span>
+          <strong>Specials, Armory, Tutorial &amp; Audio</strong>
+          <span><kbd>T</kbd> Tutorial · <kbd>F</kbd> Special · <kbd>B</kbd> Armory · <kbd>P</kbd> Pause · <kbd>L</kbd> Standings · <kbd>K</kbd> Announcer · <kbd>N</kbd> Music · <kbd>M</kbd> Mute</span>
         </div>
       </div>
     `;
     this.gameLayer.appendChild(this.helpCardEl);
+
+    // Toggleable Big Bold Top-Center Tutorial Action Banner + Compact 1-Line Weapon Cue
+    this.tutorialBannerEl = document.createElement("aside");
+    this.tutorialBannerEl.className = "cs-tutorial-banner cs-glass cs-hidden";
+    this.tutorialBannerEl.setAttribute("role", "region");
+    this.tutorialBannerEl.setAttribute("aria-label", "Interactive Tutorial Guide");
+    this.gameLayer.appendChild(this.tutorialBannerEl);
+    this.tutorialBannerEl.addEventListener("mousedown", (e) => {
+      e.stopPropagation();
+    });
+    this.tutorialBannerEl.addEventListener("wheel", (e) => {
+      e.stopPropagation();
+    });
+    this.tutorialBannerEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const target = e.target as HTMLElement | null;
+      const cmdBtn = target?.closest<HTMLButtonElement>("[data-tut-cmd]");
+      if (cmdBtn) {
+        cmdBtn.blur();
+        const cmd = cmdBtn.dataset.tutCmd;
+        if (isTutorialBannerCommand(cmd)) {
+          this.callbacks.onTutorialCommand?.(cmd);
+        }
+        return;
+      }
+      const btn = target?.closest<HTMLButtonElement>("[data-tut-action]");
+      if (!btn) {
+        return;
+      }
+      btn.blur();
+      const action = btn.dataset.tutAction;
+      if (action === "turn-off") {
+        this.callbacks.onSetTutorialEnabled?.(false);
+      } else if (action === "skip") {
+        this.callbacks.onTutorialSkip?.();
+      } else if (action === "replay") {
+        this.callbacks.onTutorialReplay?.();
+      } else if (action === "prev-step") {
+        this.callbacks.onTutorialPrevStep?.();
+      } else if (action === "next-step") {
+        this.callbacks.onTutorialNextStep?.();
+      }
+    });
 
     // Compact Tactical Combat Event Feed (left margin below rival compass)
     this.combatFeedEl = document.createElement("div");
@@ -704,6 +904,10 @@ export class HudController {
       (e.currentTarget as HTMLButtonElement).blur();
       this.callbacks.onSelectCameraMode?.("drone_recon");
     });
+    this.tutorialToggleBtnEl.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.callbacks.onToggleTutorial?.();
+    });
     this.helpBtnEl.addEventListener("click", (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
       this.toggleHelpCard();
@@ -742,7 +946,7 @@ export class HudController {
         <img class="cs-banner-avatar cs-hidden" data-ref="banner-avatar" src="${getSpeciesPortraitUrl("mole")}" alt="" />
         <div class="cs-banner-copy">
           <div class="cs-banner-title" data-ref="banner-title">YOUR TURN</div>
-          <div class="cs-banner-sub" data-ref="banner-sub">Hold RMB Farther · Hold LMB Closer · Shift / R / Enter Launch</div>
+          <div class="cs-banner-sub" data-ref="banner-sub">Scroll / Hold LMB Power · Click LMB Fire · Hold RMB Visor · C Arc</div>
         </div>
       </div>
     `;
@@ -801,6 +1005,7 @@ export class HudController {
             <span class="cs-hp-big" data-ref="bl-hp-text">140</span>
             <span class="cs-bl-team cs-hidden" data-ref="bl-team">A</span>
             <span class="cs-bl-shield cs-hidden" data-ref="bl-shield" title="Round Shield Active">${getUiIcon("shield", 15)}</span>
+            <span class="cs-bl-guard cs-hidden" data-ref="bl-guard" title="Opening Guard: -35% incoming damage &amp; knockback until your first turn this round">GUARD</span>
           </div>
           <div class="cs-hp-track">
             <div class="cs-hp-ghost" data-ref="bl-hp-ghost"></div>
@@ -821,6 +1026,7 @@ export class HudController {
     this.blAvatarEl = bottomLeft.querySelector('[data-ref="bl-avatar"]') as HTMLImageElement;
     this.blTeamEl = bottomLeft.querySelector('[data-ref="bl-team"]') as HTMLSpanElement;
     this.blShieldEl = bottomLeft.querySelector('[data-ref="bl-shield"]') as HTMLSpanElement;
+    this.blGuardEl = bottomLeft.querySelector('[data-ref="bl-guard"]') as HTMLSpanElement;
     this.blHpGhostEl = bottomLeft.querySelector<HTMLDivElement>(
       '[data-ref="bl-hp-ghost"]',
     );
@@ -870,11 +1076,14 @@ export class HudController {
       <div class="cs-power-bar-wrap cs-glass cs-hidden" data-ref="power-bar-wrap">
         <div class="cs-power-bar-head">
           <div class="cs-power-controls">
-            <span class="cs-power-chip cs-power-dec" data-ref="power-dec">[LMB −]</span>
-            <span class="cs-power-bar-label" data-ref="power-bar-label">SHIFT / R / ENTER LAUNCH</span>
-            <span class="cs-power-chip cs-power-inc" data-ref="power-inc">[RMB +]</span>
+            <span class="cs-power-chip cs-power-dec" data-ref="power-dec">[SCROLL −]</span>
+            <span class="cs-power-bar-label" data-ref="power-bar-label">LMB FIRE · RMB VISOR</span>
+            <span class="cs-power-chip cs-power-inc" data-ref="power-inc">[SCROLL +]</span>
           </div>
-          <span class="cs-power-bar-pct" data-ref="power-bar-pct">58%</span>
+          <div class="cs-power-right">
+            <button type="button" tabindex="-1" class="cs-arc-mode-btn" data-ref="arc-mode-btn" title="Switch Flat Direct vs High Lob Arc (Press C or Middle-Click)">FLAT · C</button>
+            <span class="cs-power-bar-pct" data-ref="power-bar-pct">58%</span>
+          </div>
         </div>
         <div class="cs-power-bar-track">
           <div class="cs-power-bar-fill" data-ref="power-bar-fill"></div>
@@ -883,16 +1092,16 @@ export class HudController {
       <div class="cs-quickstart-pill cs-glass cs-hidden" data-ref="quickstart">
         <span><kbd>WASD</kbd> Move</span>
         <span class="cs-qs-dot"></span>
-        <span><kbd>1–6</kbd> Gear · <kbd>7</kbd> Overdrive</span>
+        <span><kbd>Scroll</kbd> Power · <kbd>LMB</kbd> Fire</span>
         <span class="cs-qs-dot"></span>
-        <span><kbd>Tab</kbd> Drone · <kbd>?</kbd> Guide</span>
+        <span><kbd>RMB</kbd> Visor · <kbd>Tab</kbd> Drone</span>
       </div>
       <div class="cs-dock-row">
         <div class="cs-gadget-dock cs-glass" data-ref="hotbar"></div>
         <button type="button" class="cs-armory-pill-btn cs-glass" data-ref="armory-btn" title="Open Tactical Armory (B)">
           ${getUiIcon("coin", 16)}<span>0</span><span class="cs-armory-sep">·</span>${getUiIcon("armory", 15)}<span>Armory</span><kbd>B</kbd>
         </button>
-        <button type="button" class="cs-hold-fire-btn cs-hidden" data-ref="hold-fire" title="Launch Selected Weapon (Shift / R / Enter / MMB)">
+        <button type="button" class="cs-hold-fire-btn cs-hidden" data-ref="hold-fire" title="Launch Selected Weapon (Left-Click / Space in Drone / Enter)">
           ${getUiIcon("fire", 18)}<span>LAUNCH · 58%</span>
         </button>
       </div>
@@ -919,6 +1128,9 @@ export class HudController {
     this.powerIncChipEl = bottomCenter.querySelector(
       '[data-ref="power-inc"]',
     ) as HTMLSpanElement;
+    this.arcModeBtnEl = bottomCenter.querySelector(
+      '[data-ref="arc-mode-btn"]',
+    ) as HTMLButtonElement;
     this.quickStartEl = bottomCenter.querySelector(
       '[data-ref="quickstart"]',
     ) as HTMLDivElement;
@@ -931,6 +1143,12 @@ export class HudController {
     this.holdFireBtnEl = bottomCenter.querySelector(
       '[data-ref="hold-fire"]',
     ) as HTMLButtonElement;
+
+    this.arcModeBtnEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.callbacks.onToggleArcMode?.();
+    });
 
     this.armoryBtnEl.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -974,6 +1192,7 @@ export class HudController {
         <div class="cs-visor-wing cs-vw-right">
           <span class="cs-vw-line" data-ref="visor-elev">ELV +18°</span>
           <span class="cs-vw-line cs-vw-sub" data-ref="visor-wind">WND 0.0</span>
+          <span class="cs-vw-line cs-vw-drift cs-hidden" data-ref="visor-drift">DRIFT 0.0m</span>
         </div>
         <div class="cs-visor-status" data-ref="visor-status">OPTIC VISOR · [V] EXIT</div>
       </div>
@@ -990,6 +1209,9 @@ export class HudController {
     ) as HTMLSpanElement;
     this.visorWindEl = this.visorOverlay.querySelector(
       '[data-ref="visor-wind"]',
+    ) as HTMLSpanElement;
+    this.visorDriftEl = this.visorOverlay.querySelector(
+      '[data-ref="visor-drift"]',
     ) as HTMLSpanElement;
     this.visorStatusEl = this.visorOverlay.querySelector(
       '[data-ref="visor-status"]',
@@ -1093,6 +1315,19 @@ export class HudController {
     return this.helpOpen;
   }
 
+  /** Immediately reflect tutorial ON/OFF state on toggle button, banner, and real-button spotlights without waiting for next frame. */
+  public syncTutorialEnabledUi(enabled: boolean): void {
+    this.lastTutorialEnabled = enabled;
+    this.tutorialToggleBtnEl.classList.toggle("cs-cam-active", enabled);
+    this.tutorialToggleBtnEl.setAttribute("aria-pressed", enabled ? "true" : "false");
+    if (!enabled) {
+      this.tutorialBannerEl.classList.add("cs-hidden");
+      this.clearTutorialSpotlights();
+    } else {
+      this.lastTutorialSig = "";
+    }
+  }
+
   /** Toggle the collapsible live 5-round standings panel (`L` key). */
   public toggleStandings(): void {
     this.setStandingsOpen(!this.standingsOpen);
@@ -1126,6 +1361,15 @@ export class HudController {
     }
     this.armoryBtnEl.classList.toggle("cs-active", open);
     this.lastArmorySig = "";
+    if (open && this.lastMatchState) {
+      const localCritter =
+        this.lastMatchState.critters.find(
+          (c) => c.id === this.lastLocalPlayerId,
+        ) ??
+        this.lastMatchState.critters[0] ??
+        null;
+      this.syncArmoryModal(this.lastMatchState, localCritter);
+    }
     if (changed) {
       this.callbacks.onArmoryOpenChange?.(open);
     }
@@ -1137,8 +1381,15 @@ export class HudController {
   }
 
   /** Open or close the Pause / Match Menu modal cleanly. */
-  public setPauseOpen(open: boolean, isOnline = false): void {
+  public setPauseOpen(
+    open: boolean,
+    isOnline = false,
+    tutorialEnabled?: boolean,
+  ): void {
     this.pauseOpen = open;
+    if (tutorialEnabled !== undefined) {
+      this.lastTutorialEnabled = tutorialEnabled;
+    }
     this.pauseBtnEl.classList.toggle("cs-cam-active", open);
     if (!open) {
       this.pauseModal.classList.add("cs-hidden");
@@ -1151,6 +1402,9 @@ export class HudController {
     const restartBtnHtml = isOnline
       ? ""
       : `<button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-pause-action="restart">Restart Match</button>`;
+    const tutorialLabel = this.lastTutorialEnabled
+      ? "Tutorial Coach: ON (Turn Off)"
+      : "Tutorial Coach: OFF (Turn On)";
     this.pauseModal.innerHTML = `
       <div class="cs-modal cs-glass cs-pause-modal" role="dialog" aria-modal="true" aria-labelledby="cs-pause-title">
         <div class="cs-pause-badge">${isOnline ? "MATCH MENU" : "PAUSED"}</div>
@@ -1159,16 +1413,25 @@ export class HudController {
         <div class="cs-pause-actions">
           <button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-pause-action="resume">Resume Battle</button>
           ${restartBtnHtml}
+          <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-pause-action="toggle-tutorial">${tutorialLabel}</button>
           <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-pause-action="help">Controls Quick Guide</button>
           <button type="button" class="cs-btn cs-btn-secondary cs-danger-pill cs-btn-full" data-pause-action="lobby">Return to Lobby</button>
         </div>
-        <div class="cs-pause-foot"><kbd>P</kbd> or <kbd>Esc</kbd> to Resume · <kbd>M</kbd> Mute · <kbd>B</kbd> Armory</div>
+        <div class="cs-pause-foot"><kbd>P</kbd> or <kbd>Esc</kbd> Resume · <kbd>T</kbd> Tutorial · <kbd>M</kbd> Mute · <kbd>B</kbd> Armory</div>
       </div>
     `;
     const resumeBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="resume"]');
     resumeBtn?.addEventListener("click", () => this.callbacks.onResumeMatch?.());
     const restartBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="restart"]');
     restartBtn?.addEventListener("click", () => this.callbacks.onRestartMatch?.());
+    const tutorialBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="toggle-tutorial"]');
+    tutorialBtn?.addEventListener("click", () => {
+      this.lastTutorialEnabled = !this.lastTutorialEnabled;
+      this.callbacks.onToggleTutorial?.();
+      tutorialBtn.textContent = this.lastTutorialEnabled
+        ? "Tutorial Coach: ON (Turn Off)"
+        : "Tutorial Coach: OFF (Turn On)";
+    });
     const helpBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="help"]');
     helpBtn?.addEventListener("click", () => {
       this.callbacks.onResumeMatch?.();
@@ -1404,6 +1667,8 @@ export class HudController {
   ): void {
     this.lobbyLayer.classList.remove("cs-hidden");
     this.gameLayer.classList.add("cs-hidden");
+    this.lastMatchState = null;
+    this.lastLocalPlayerId = null;
     this.visorOverlay.classList.add("cs-hidden");
     this.droneOverlay.classList.add("cs-hidden");
     this.syncDroneMarkersDom(undefined, false);
@@ -1436,6 +1701,8 @@ export class HudController {
     this.clearCombatFeed();
     this.damageVignetteEl.classList.remove("cs-vignette-hit", "cs-vignette-critical");
     this.setHelpCardOpen(false);
+    this.tutorialBannerEl.classList.add("cs-hidden");
+    this.clearTutorialSpotlights();
     this.setPauseOpen(false);
     if (this.armoryOpen) {
       this.setArmoryOpen(false);
@@ -1487,6 +1754,8 @@ export class HudController {
     }
 
     const { matchState, localPlayerId, cameraMode, selectedGadget } = frame;
+    this.lastMatchState = matchState;
+    this.lastLocalPlayerId = localPlayerId;
     const activeCritter = matchState.critters.find(
       (c) => c.id === matchState.activePlayerId,
     );
@@ -1513,7 +1782,8 @@ export class HudController {
     const topPhaseSec = Math.max(0, Math.ceil(matchState.phaseTimeRemainingSec));
     const qWindX = Math.round(matchState.wind.x * 20);
     const qWindZ = Math.round(matchState.wind.z * 20);
-    const topSig = `${matchState.round}/${matchState.maxRounds}|${matchState.phase}|${topRoundSec}|${topPhaseSec}|${matchState.activePlayerId ?? ""}|${localPlayerId ?? ""}|${qWindX},${qWindZ}`;
+    const clockFrozen = Boolean(frame.tutorialClockFrozen);
+    const topSig = `${matchState.round}/${matchState.maxRounds}|${matchState.phase}|${topRoundSec}|${topPhaseSec}|${matchState.activePlayerId ?? ""}|${localPlayerId ?? ""}|${qWindX},${qWindZ}|${clockFrozen ? 1 : 0}`;
     const windSpeed = Math.hypot(matchState.wind.x, matchState.wind.z);
     const isMyTurn =
       localPlayerId !== null && matchState.activePlayerId === localPlayerId;
@@ -1568,17 +1838,29 @@ export class HudController {
         this.lastTimerIsFlood = true;
         this.topTimerEl.innerHTML = getUiIcon("flood", 18);
       }
+    } else if (clockFrozen && matchState.phase === "ACTIVE") {
+      this.lastTimerIsFlood = false;
+      this.topTimerEl.textContent = "PAUSED";
     } else {
       this.lastTimerIsFlood = false;
       this.topTimerEl.textContent = `${secs}s`;
     }
     this.topTimerEl.classList.toggle(
+      "cs-timer-paused",
+      !isFinalFlood && clockFrozen && matchState.phase === "ACTIVE",
+    );
+    this.topTimerEl.classList.toggle(
       "cs-timer-warn",
-      !isFinalFlood && matchState.phase === "ACTIVE" && secs >= 4 && secs <= 10,
+      !isFinalFlood &&
+        !clockFrozen &&
+        matchState.phase === "ACTIVE" &&
+        secs >= 4 &&
+        secs <= 10,
     );
     this.topTimerEl.classList.toggle(
       "cs-timer-urgent",
       !isFinalFlood &&
+        !clockFrozen &&
         ((matchState.phase === "ACTIVE" && secs >= 1 && secs <= 3) ||
           (matchState.phase === "RETREAT" && secs >= 1 && secs <= 5)),
     );
@@ -1634,10 +1916,11 @@ export class HudController {
           Boolean(localCritter?.alive) &&
           matchState.phase === "ACTIVE" &&
           cameraMode !== "shot_cam");
-    const canFireNow = canFireInTurn && !isDrone;
     const canAimInDrone = canFireInTurn && cameraMode === "drone_recon";
+    const canFireNow =
+      canFireInTurn && cameraMode !== "spectator_drone";
 
-    // Live Manual Distance Power Bar + Center Reticle Arc (works in over-shoulder, visor, & Drone Recon!)
+    // Live Hybrid Distance / Charge Power Bar + Center Reticle Arc (works in shoulder, visor, & Drone Recon!)
     const rawPower =
       frame.aimPower !== undefined ? frame.aimPower : frame.chargePower;
     const powerFrac = Math.max(
@@ -1654,7 +1937,8 @@ export class HudController {
       ? `~${Math.max(1, Math.round(frame.aimDistanceMeters ?? 0))}m · ${powerPct}%`
       : `${powerPct}%`;
     const adjustDir: -1 | 0 | 1 = frame.distanceAdjustDir ?? 0;
-    const isAdjusting = Boolean(frame.charging) || adjustDir !== 0;
+    const isLmbCharging = Boolean(frame.lmbCharging);
+    const isAdjusting = isLmbCharging || Boolean(frame.charging) || adjustDir !== 0;
     const isInstant =
       selectedGadget === "quake_club" ||
       selectedGadget === "vine_grapple" ||
@@ -1671,20 +1955,48 @@ export class HudController {
 
     this.powerBarWrapEl.classList.toggle("cs-hidden", !showPowerBar);
     this.powerBarWrapEl.classList.toggle("cs-power-adjusting", isAdjusting);
+    this.powerBarWrapEl.classList.toggle("cs-power-lmb-charging", isLmbCharging);
     this.powerDecChipEl.classList.toggle("cs-power-chip-active", adjustDir === -1);
     this.powerIncChipEl.classList.toggle("cs-power-chip-active", adjustDir === 1);
     if (showPowerBar) {
-      if (this.lastPowerBarDroneMode !== canAimInDrone) {
-        this.lastPowerBarDroneMode = canAimInDrone;
-        if (canAimInDrone) {
+      const isSeekerSelected = selectedGadget === "seeker_firefly";
+      const modeSig = isLmbCharging
+        ? "charging"
+        : canAimInDrone
+          ? isSeekerSelected
+            ? "drone_seeker"
+            : "drone"
+          : "normal";
+      if (this.lastPowerBarModeSig !== modeSig) {
+        this.lastPowerBarModeSig = modeSig;
+        if (isLmbCharging) {
+          this.powerDecChipEl.textContent = "[RMB CANCEL]";
+          this.powerBarLabelEl.textContent = "RELEASE LMB TO FIRE";
+          this.powerIncChipEl.textContent = "[CHARGING]";
+        } else if (canAimInDrone && isSeekerSelected) {
+          this.powerDecChipEl.textContent = "[NO WIND]";
+          this.powerBarLabelEl.textContent = "CLICK TARGET HOMING · SPACE FIRE";
+          this.powerIncChipEl.textContent = "[GPS LOCK]";
+        } else if (canAimInDrone) {
           this.powerDecChipEl.textContent = "[↓ / −]";
-          this.powerBarLabelEl.textContent = "A/D YAW · W/S ARC · TAB RETURN";
+          this.powerBarLabelEl.textContent =
+            "CLICK ESTIMATE · ADJUST WIND · SPACE FIRE";
           this.powerIncChipEl.textContent = "[↑ / +]";
         } else {
-          this.powerDecChipEl.textContent = "[LMB −]";
-          this.powerBarLabelEl.textContent = "SHIFT / R / ENTER LAUNCH";
-          this.powerIncChipEl.textContent = "[RMB +]";
+          this.powerDecChipEl.textContent = "[SCROLL −]";
+          this.powerBarLabelEl.textContent = "LMB FIRE · RMB VISOR";
+          this.powerIncChipEl.textContent = "[SCROLL +]";
         }
+      }
+      const effectiveArcMode: BallisticArcMode = frame.arcMode ?? "direct";
+      if (this.lastArcMode !== effectiveArcMode) {
+        this.lastArcMode = effectiveArcMode;
+        this.arcModeBtnEl.textContent =
+          effectiveArcMode === "lob" ? "LOB · C" : "FLAT · C";
+        this.arcModeBtnEl.classList.toggle(
+          "cs-arc-lob",
+          effectiveArcMode === "lob",
+        );
       }
       this.powerBarFillEl.style.width = `${(powerFrac * 100).toFixed(1)}%`;
       const targetTag = frame.aimTargetLocked
@@ -1703,7 +2015,7 @@ export class HudController {
       );
     }
 
-    // Compact Pointer-Lock free-look indicator (never repeats RMB/LMB/Launch copy)
+    // Compact Pointer-Lock free-look indicator
     const showLookHint = canInteract && !isAdjusting;
     this.lookHintEl.classList.toggle("cs-hidden", !showLookHint);
     if (showLookHint) {
@@ -1715,7 +2027,7 @@ export class HudController {
           this.lookHintEl.innerHTML = `Free-Look Active · <kbd>ESC</kbd> Cursor`;
         } else {
           this.lookHintEl.classList.remove("cs-look-locked");
-          this.lookHintEl.innerHTML = `Click Viewport to Look · <kbd>WASD</kbd> Move · <kbd>Tab</kbd> Drone`;
+          this.lookHintEl.innerHTML = `Hold <kbd>RMB</kbd> Zoom &amp; Look · <kbd>Scroll</kbd> Power · <kbd>LMB</kbd> Fire · <kbd>Tab</kbd> Drone`;
         }
       }
     }
@@ -1751,10 +2063,11 @@ export class HudController {
       }
     }
 
-    // Dismissible Turn-1 Quick-Start Pill (hidden while power bar is up so bars never stack over the critter)
+    // Dismissible Turn-1 Quick-Start Pill (hidden while power bar or Tutorial banner is up so controls never stack)
     this.quickStartEl.classList.toggle(
       "cs-hidden",
       !frame.showQuickStartHint ||
+        Boolean(frame.tutorialState?.enabled) ||
         showPowerBar ||
         isAdjusting ||
         isDrone ||
@@ -1764,64 +2077,75 @@ export class HudController {
 
     // Minimal Bottom-Left Status Cluster with real 3D character portrait
     if (localCritter) {
-      if (this.lastHudAvatarSpecies !== localCritter.species) {
-        this.lastHudAvatarSpecies = localCritter.species;
-        this.blAvatarEl.src = getSpeciesPortraitUrl(localCritter.species);
-        this.blAvatarEl.alt = SPECIES_CATALOG[localCritter.species].name;
-      }
-      this.blAvatarEl.style.borderColor = localCritter.color;
-
-      if (matchState.mode === "2v2" && localCritter.team) {
-        this.blTeamEl.textContent = `T${localCritter.team}`;
-        this.blTeamEl.classList.remove("cs-hidden");
-      } else {
-        this.blTeamEl.classList.add("cs-hidden");
-      }
-
-      this.blShieldEl.classList.toggle(
-        "cs-hidden",
-        localCritter.roundShieldRemaining <= 0,
-      );
-
+      const hpCeil = Math.ceil(localCritter.hp);
       const hpPct = Math.max(
         0,
         Math.min(100, (localCritter.hp / Math.max(1, localCritter.maxHp)) * 100),
       );
-      if (this.blHpGhostEl) {
-        this.blHpGhostEl.classList.toggle(
-          "cs-hp-ghost-snap",
-          hpPct >= this.lastHudHpPct,
-        );
-        this.blHpGhostEl.style.width = `${hpPct.toFixed(1)}%`;
-      }
-      this.lastHudHpPct = hpPct;
-      this.blHpFillEl.style.width = `${hpPct.toFixed(1)}%`;
-      this.blHpFillEl.dataset.tier =
-        hpPct > 55 ? "high" : hpPct > 25 ? "mid" : "low";
-      this.blHpTextEl.textContent = `${Math.ceil(localCritter.hp)}`;
-      this.damageVignetteEl.classList.toggle(
-        "cs-vignette-critical",
-        localCritter.alive && hpPct > 0 && hpPct <= 30,
+      const hpPctFixed = hpPct.toFixed(1);
+      const movePct = Math.max(
+        0,
+        Math.min(100, frame.localMoveStamina ?? localCritter.moveStamina),
       );
-
-      if (this.blMoveFillEl) {
-        const movePct = Math.max(
-          0,
-          Math.min(100, frame.localMoveStamina ?? localCritter.moveStamina),
-        );
-        this.blMoveFillEl.style.width = `${movePct.toFixed(1)}%`;
-        this.blMoveFillEl.dataset.tier =
-          movePct > 35 ? "high" : movePct > 0 ? "low" : "empty";
-      }
-
+      const movePctFixed = movePct.toFixed(1);
       const evoFrac = localCritter.pendingEvoDraft
         ? 1
         : Math.max(0, Math.min(1, localCritter.evoCharge / 100));
-      const evoCirc = 88;
-      this.blEvoCircleEl.style.strokeDashoffset = `${(evoCirc * (1 - evoFrac)).toFixed(1)}`;
-      this.blEvoTextEl.textContent = localCritter.pendingEvoDraft
-        ? "★"
-        : `${Math.round(evoFrac * 100)}`;
+      const evoPctRound = Math.round(evoFrac * 100);
+      const showGuard = localCritter.alive && localCritter.actedThisRound === false;
+      const statusSig = `${localCritter.species}|${localCritter.color}|${matchState.mode}|${localCritter.team ?? ""}|${localCritter.roundShieldRemaining}|${showGuard ? 1 : 0}|${hpCeil}|${hpPctFixed}|${localCritter.alive ? 1 : 0}|${movePctFixed}|${localCritter.pendingEvoDraft ? 1 : 0}|${evoPctRound}`;
+
+      if (statusSig !== this.lastStatusSig) {
+        this.lastStatusSig = statusSig;
+        if (this.lastHudAvatarSpecies !== localCritter.species) {
+          this.lastHudAvatarSpecies = localCritter.species;
+          this.blAvatarEl.src = getSpeciesPortraitUrl(localCritter.species);
+          this.blAvatarEl.alt = SPECIES_CATALOG[localCritter.species].name;
+        }
+        this.blAvatarEl.style.borderColor = localCritter.color;
+
+        if (matchState.mode === "2v2" && localCritter.team) {
+          this.blTeamEl.textContent = `T${localCritter.team}`;
+          this.blTeamEl.classList.remove("cs-hidden");
+        } else {
+          this.blTeamEl.classList.add("cs-hidden");
+        }
+
+        this.blShieldEl.classList.toggle(
+          "cs-hidden",
+          localCritter.roundShieldRemaining <= 0,
+        );
+        this.blGuardEl.classList.toggle("cs-hidden", !showGuard);
+
+        if (this.blHpGhostEl) {
+          this.blHpGhostEl.classList.toggle(
+            "cs-hp-ghost-snap",
+            hpPct >= this.lastHudHpPct,
+          );
+          this.blHpGhostEl.style.width = `${hpPctFixed}%`;
+        }
+        this.lastHudHpPct = hpPct;
+        this.blHpFillEl.style.width = `${hpPctFixed}%`;
+        this.blHpFillEl.dataset.tier =
+          hpPct > 55 ? "high" : hpPct > 25 ? "mid" : "low";
+        this.blHpTextEl.textContent = `${hpCeil}`;
+        this.damageVignetteEl.classList.toggle(
+          "cs-vignette-critical",
+          localCritter.alive && hpPct > 0 && hpPct <= 30,
+        );
+
+        if (this.blMoveFillEl) {
+          this.blMoveFillEl.style.width = `${movePctFixed}%`;
+          this.blMoveFillEl.dataset.tier =
+            movePct > 35 ? "high" : movePct > 0 ? "low" : "empty";
+        }
+
+        const evoCirc = 88;
+        this.blEvoCircleEl.style.strokeDashoffset = `${(evoCirc * (1 - evoFrac)).toFixed(1)}`;
+        this.blEvoTextEl.textContent = localCritter.pendingEvoDraft
+          ? "★"
+          : `${evoPctRound}`;
+      }
 
       this.syncHardpointsDom(localCritter);
       this.syncHotbarDom(localCritter, selectedGadget, frame.dronePingActive);
@@ -1831,37 +2155,75 @@ export class HudController {
     const isVisor = cameraMode === "first_person";
     this.visorOverlay.classList.toggle("cs-hidden", !isVisor);
     if (isVisor) {
-      const distText =
+      const distRound =
         frame.aimDistanceMeters !== undefined && frame.aimDistanceMeters !== null
-          ? `RNG ~${Math.round(frame.aimDistanceMeters)}m`
-          : "RNG --";
+          ? Math.round(frame.aimDistanceMeters)
+          : -1;
       const rawPwr = frame.aimPower ?? frame.chargePower;
       const pwrPct = Math.round(
         Math.max(0, Math.min(1, Number.isFinite(rawPwr) ? rawPwr : 0)) * 100,
       );
       const elevDeg = Math.round(((frame.aimPitchRad ?? 0) * 180) / Math.PI);
-      const elevSign = elevDeg >= 0 ? "+" : "";
       const windCompass = getWindCompassLabel(
         matchState.wind.x,
         matchState.wind.z,
       );
-      this.visorRangeEl.textContent = distText;
-      this.visorPowerEl.textContent = `PWR ${pwrPct}%`;
-      this.visorElevEl.textContent = `ELV ${elevSign}${elevDeg}°`;
-      this.visorWindEl.textContent = `WND ${windSpeed.toFixed(1)} ${windCompass}`;
-      this.visorOverlay.classList.toggle(
-        "cs-visor-locked",
-        Boolean(frame.aimTargetLocked),
-      );
-      this.visorOverlay.classList.toggle(
-        "cs-visor-water",
-        !frame.aimTargetLocked && Boolean(frame.aimLandsInWater),
-      );
-      this.visorStatusEl.textContent = frame.aimTargetLocked
-        ? "TARGET LOCK · FIRE READY"
-        : frame.aimLandsInWater
-          ? "WATER IMPACT WARNING"
-          : "OPTIC VISOR · [V] EXIT";
+      const windFixed = windSpeed.toFixed(1);
+      const driftSig = frame.windDrift
+        ? `${frame.windDrift.totalMeters.toFixed(1)},${frame.windDrift.lateralMeters.toFixed(1)},${frame.windDrift.rangeMeters.toFixed(1)}`
+        : "";
+      const visorSig = `${distRound}|${pwrPct}|${elevDeg}|${windFixed}|${windCompass}|${selectedGadget}|${frame.seekerHomingLocked ? 1 : 0}|${driftSig}|${frame.aimTargetLocked ? 1 : 0}|${frame.aimLandsInWater ? 1 : 0}|${isLmbCharging ? 1 : 0}|${frame.rmbZooming ? 1 : 0}`;
+      if (visorSig !== this.lastVisorSig) {
+        this.lastVisorSig = visorSig;
+        const distText = distRound >= 0 ? `RNG ~${distRound}m` : "RNG --";
+        const elevSign = elevDeg >= 0 ? "+" : "";
+        this.visorRangeEl.textContent = distText;
+        this.visorPowerEl.textContent = `PWR ${pwrPct}%`;
+        this.visorElevEl.textContent = `ELV ${elevSign}${elevDeg}°`;
+        this.visorWindEl.textContent = `WND ${windFixed} ${windCompass}`;
+        if (selectedGadget === "seeker_firefly") {
+          this.visorDriftEl.textContent = frame.seekerHomingLocked
+            ? "HOMING LOCK · NO WIND"
+            : "HOMING · NO WIND";
+          this.visorDriftEl.classList.remove("cs-hidden");
+          this.visorDriftEl.classList.add("cs-vw-drift-homing");
+        } else if (frame.windDrift && frame.windDrift.totalMeters >= 0.45) {
+          const lat = frame.windDrift.lateralMeters;
+          const rng = frame.windDrift.rangeMeters;
+          const absLat = Math.abs(lat);
+          const absRng = Math.abs(rng);
+          let driftLabel: string;
+          if (absLat >= 0.45 && absRng >= 0.6) {
+            driftLabel = `DRIFT ${absLat.toFixed(1)}m ${lat > 0 ? "→ R" : "← L"} · ${rng > 0 ? "+" : "−"}${absRng.toFixed(1)}m`;
+          } else if (absLat >= 0.45) {
+            driftLabel = `DRIFT ${absLat.toFixed(1)}m ${lat > 0 ? "→ R" : "← L"}`;
+          } else {
+            driftLabel = `WIND ${rng > 0 ? "PUSH +" : "PULL −"}${absRng.toFixed(1)}m`;
+          }
+          this.visorDriftEl.textContent = driftLabel;
+          this.visorDriftEl.classList.remove("cs-hidden", "cs-vw-drift-homing");
+        } else {
+          this.visorDriftEl.classList.add("cs-hidden");
+          this.visorDriftEl.classList.remove("cs-vw-drift-homing");
+        }
+        this.visorOverlay.classList.toggle(
+          "cs-visor-locked",
+          Boolean(frame.aimTargetLocked),
+        );
+        this.visorOverlay.classList.toggle(
+          "cs-visor-water",
+          !frame.aimTargetLocked && Boolean(frame.aimLandsInWater),
+        );
+        this.visorStatusEl.textContent = isLmbCharging
+          ? "CHARGING · RELEASE LMB TO FIRE · RMB CANCEL"
+          : frame.aimTargetLocked
+            ? "TARGET LOCK · LMB FIRE"
+            : frame.aimLandsInWater
+              ? "WATER IMPACT WARNING"
+              : frame.rmbZooming
+                ? "OPTIC VISOR · RELEASE RMB EXIT"
+                : "OPTIC VISOR · [V] EXIT";
+      }
     }
 
     // Tactical Drone Recon / Spectator Drone overlay
@@ -1872,16 +2234,17 @@ export class HudController {
         this.droneBadgeEl.textContent = canNudge
           ? "SPECTATOR DRONE · [X] NUDGE WIND"
           : "SPECTATOR DRONE · NUDGE USED";
+      } else if (canAimInDrone && selectedGadget === "seeker_firefly") {
+        this.droneBadgeEl.textContent =
+          "DRONE RECON · CLICK TARGET FOR HOMING LOCK (IGNORES WIND) · [SPACE] FIRE";
       } else {
         this.droneBadgeEl.textContent = canAimInDrone
-          ? "DRONE RECON · A/D YAW · W/S ARC · ↑/↓ POWER · CLICK PING · [TAB] RETURN"
+          ? "DRONE RECON · CLICK TARGET TO ESTIMATE RANGE · ADJUST FOR WIND · [SPACE] FIRE"
           : "DRONE RECON · CLICK ISLAND TO PING · [TAB] EXIT";
       }
       const compass = getWindCompassLabel(matchState.wind.x, matchState.wind.z);
       this.droneCompassEl.textContent = `WIND ${compass} · ${windSpeed.toFixed(1)} m/s`;
     }
-    this.syncDroneMarkersDom(frame.droneMarkers, isDrone);
-
     // Live Collapsible 5-Round Standings Panel
     this.syncStandingsDom(matchState, localPlayerId);
 
@@ -1895,6 +2258,272 @@ export class HudController {
       this.syncMatchOverModal(matchState, localPlayerId, frame.essenceBreakdown);
     }
     this.syncArmoryModal(matchState, localCritter);
+    this.syncTutorialBanner(frame, matchState, localCritter, isMyTurn, windSpeed);
+    const spotlightNearestRival =
+      this.activeSpotlightTarget === "drone_rival_badge";
+    this.syncDroneMarkersDom(
+      frame.droneMarkers,
+      isDrone,
+      spotlightNearestRival,
+      this.activeSpotlightLabel,
+    );
+  }
+
+  private clearTutorialSpotlights(): void {
+    for (const el of this.spotlightEls) {
+      el.classList.remove(
+        "cs-tut-spotlight",
+        "cs-tut-pointer-below",
+        "cs-tut-pointer-above",
+      );
+      delete el.dataset.tutPointer;
+    }
+    this.spotlightEls = [];
+    this.activeSpotlightTarget = "none";
+    this.activeSpotlightLabel = "";
+  }
+
+  private applyTutorialSpotlight(
+    target: TutorialSpotlightTarget,
+    pointerLabel: string,
+  ): void {
+    if (
+      target === this.activeSpotlightTarget &&
+      pointerLabel === this.activeSpotlightLabel &&
+      (target === "none" ||
+        target === "drone_rival_badge" ||
+        this.spotlightEls.every((el) => el.isConnected))
+    ) {
+      return;
+    }
+    this.clearTutorialSpotlights();
+    this.activeSpotlightTarget = target;
+    this.activeSpotlightLabel = pointerLabel;
+    if (target === "none" || target === "drone_rival_badge") {
+      return;
+    }
+
+    const mark = (
+      el: HTMLElement | null,
+      pos: "above" | "below",
+      label?: string,
+    ): void => {
+      if (!el) return;
+      el.classList.add(
+        "cs-tut-spotlight",
+        pos === "below" ? "cs-tut-pointer-below" : "cs-tut-pointer-above",
+      );
+      if (label) {
+        el.dataset.tutPointer = label;
+      }
+      this.spotlightEls.push(el);
+    };
+
+    if (target === "drone_btn") {
+      mark(this.camDroneBtn, "below", `${pointerLabel} ▲`);
+    } else if (target === "visor_btn") {
+      mark(this.camVisorBtn, "below", `${pointerLabel} ▲`);
+    } else if (target === "arc_btn") {
+      mark(this.arcModeBtnEl, "above", `${pointerLabel} ▼`);
+    } else if (target === "launch_btn") {
+      mark(this.holdFireBtnEl, "above", `${pointerLabel} ▼`);
+    } else if (target === "weapon_slots") {
+      const slots = Array.from(
+        this.hotbarListEl.querySelectorAll<HTMLButtonElement>(
+          ".cs-dock-slot[data-gadget]:not(:disabled)",
+        ),
+      );
+      const targets = slots.length > 1 ? slots.slice(1, 3) : slots.slice(0, 1);
+      targets.forEach((slotEl, idx) => {
+        mark(slotEl, "above", idx === 0 ? `${pointerLabel} ▼` : undefined);
+      });
+    }
+  }
+
+  private syncTutorialBanner(
+    frame: HudFrameState,
+    matchState: MatchState,
+    localCritter: CritterState | null,
+    isMyTurn: boolean,
+    windSpeed: number,
+  ): void {
+    const tutState = frame.tutorialState;
+    const enabled = tutState ? tutState.enabled : false;
+    this.lastTutorialEnabled = enabled;
+    this.tutorialToggleBtnEl.classList.toggle("cs-cam-active", enabled);
+    this.tutorialToggleBtnEl.setAttribute("aria-pressed", enabled ? "true" : "false");
+
+    const hideForOverlay =
+      !enabled ||
+      !tutState ||
+      this.armoryOpen ||
+      this.pauseOpen ||
+      this.lastChipcamActive ||
+      matchState.phase === "MATCH_OVER" ||
+      matchState.phase === "ROUND_DRAFT" ||
+      matchState.phase === "DRAFT_IF_READY" ||
+      frame.cameraMode === "shot_cam";
+
+    this.tutorialBannerEl.classList.toggle("cs-hidden", hideForOverlay);
+    if (hideForOverlay || !tutState) {
+      this.clearTutorialSpotlights();
+      return;
+    }
+
+    const isDrone =
+      frame.cameraMode === "drone_recon" ||
+      frame.cameraMode === "spectator_drone";
+    this.tutorialBannerEl.classList.toggle("cs-tut-drone-shift", isDrone);
+
+    // Mode A: Guided 6-step walkthrough with big bold top action banner + glowing real-button spotlights
+    if (!tutState.walkthroughCompleted) {
+      this.tutorialBannerEl.classList.remove("cs-tut-compact");
+      const activeStep =
+        TUTORIAL_STEPS[tutState.currentStepIndex] ?? TUTORIAL_STEPS[0];
+      if (!activeStep) {
+        this.clearTutorialSpotlights();
+        return;
+      }
+
+      const canInteractThisTurn = isMyTurn && matchState.phase === "ACTIVE";
+      const clockFrozen = Boolean(frame.tutorialClockFrozen);
+      const effectiveSpotlight: TutorialSpotlightTarget = canInteractThisTurn
+        ? activeStep.spotlight
+        : "none";
+      this.applyTutorialSpotlight(effectiveSpotlight, activeStep.pointerLabel);
+
+      const sig = `g|${activeStep.id}|${tutState.currentStepIndex}|${tutState.completedSteps.join(",")}|${canInteractThisTurn ? 1 : 0}|${clockFrozen ? 1 : 0}|${matchState.phase}`;
+      if (sig === this.lastTutorialSig) {
+        return;
+      }
+      this.lastTutorialSig = sig;
+      this.tutorialBannerEl.dataset.tone = canInteractThisTurn ? "guided" : "info";
+
+      const completedSet = new Set(tutState.completedSteps);
+      const totalSteps = TUTORIAL_STEPS.length;
+      const dotsHtml = TUTORIAL_STEPS.map((step, idx) => {
+        const done = completedSet.has(step.id);
+        const current = idx === tutState.currentStepIndex;
+        return `<span class="cs-tut-pip ${current ? "cs-active" : ""} ${done ? "cs-done" : ""}" aria-hidden="true"></span>`;
+      }).join("");
+
+      const clockChipHtml = clockFrozen
+        ? `<span class="cs-tut-clock-chip">CLOCK PAUSED · TAKE YOUR TIME</span>`
+        : "";
+
+      if (!canInteractThisTurn) {
+        const waitHeadline =
+          matchState.phase === "RETREAT" && isMyTurn
+            ? "DUCK BEHIND COVER WITH WASD!"
+            : "RIVAL TURN — YOUR NEXT STEP IS READY IN A SECOND";
+        this.tutorialBannerEl.innerHTML = `
+          <div class="cs-tut-top-row">
+            <div class="cs-tut-step-meta">
+              <span class="cs-tut-step-pill">STEP ${tutState.currentStepIndex + 1} OF ${totalSteps}</span>
+              <div class="cs-tut-pips">${dotsHtml}</div>
+            </div>
+            <div class="cs-tut-top-actions">
+              <button type="button" class="cs-tut-mini-btn" data-tut-action="skip">Skip</button>
+              <button type="button" class="cs-tut-mini-btn cs-tut-mini-off" data-tut-action="turn-off">Off <kbd>T</kbd></button>
+            </div>
+          </div>
+          <div class="cs-tut-headline">${escapeHtml(waitHeadline)}</div>
+        `;
+        return;
+      }
+
+      const buttonsHtml = activeStep.buttons
+        .map(
+          (btn) =>
+            `<button type="button" class="cs-tut-cta-btn ${btn.primary ? "cs-tut-cta-primary" : ""}" data-tut-cmd="${btn.command}">${escapeHtml(btn.label)}</button>`,
+        )
+        .join("");
+
+      this.tutorialBannerEl.innerHTML = `
+        <div class="cs-tut-top-row">
+          <div class="cs-tut-step-meta">
+            <span class="cs-tut-step-pill">STEP ${tutState.currentStepIndex + 1} OF ${totalSteps}</span>
+            <div class="cs-tut-pips">${dotsHtml}</div>
+            ${clockChipHtml}
+          </div>
+          <div class="cs-tut-top-actions">
+            <button type="button" class="cs-tut-mini-btn" data-tut-action="skip" title="Skip walkthrough to 1-line weapon cues">Skip</button>
+            <button type="button" class="cs-tut-mini-btn cs-tut-mini-off" data-tut-action="turn-off" title="Turn off Tutorial (press T anytime)">Off <kbd>T</kbd></button>
+          </div>
+        </div>
+        <div class="cs-tut-headline">${escapeHtml(activeStep.headline)}</div>
+        <div class="cs-tut-subline">${escapeHtml(activeStep.subline)}</div>
+        <div class="cs-tut-cta-row">
+          <div class="cs-tut-cta-group">${buttonsHtml}</div>
+          <div class="cs-tut-step-arrows">
+            <button type="button" class="cs-tut-arrow-btn" data-tut-action="prev-step" title="Previous step" aria-label="Previous step" ${tutState.currentStepIndex === 0 ? "disabled" : ""}>←</button>
+            <button type="button" class="cs-tut-arrow-btn" data-tut-action="next-step" title="Next step" aria-label="Next step">→</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    // Mode B: Post-walkthrough big 1-line bold weapon cue while Tutorial stays ON
+    this.clearTutorialSpotlights();
+    this.tutorialBannerEl.classList.add("cs-tut-compact");
+
+    const anyRivalGuarded = matchState.critters.some(
+      (c) =>
+        c.alive &&
+        c.id !== localCritter?.id &&
+        (localCritter?.team === null || c.team !== localCritter?.team) &&
+        c.actedThisRound === false,
+    );
+
+    const cue = getCompactWeaponCue({
+      gadgetId: frame.selectedGadget,
+      cameraMode: frame.cameraMode,
+      arcMode: frame.arcMode ?? "direct",
+      windSpeed,
+      windDrift: frame.windDrift ?? null,
+      aimTargetLocked: Boolean(frame.aimTargetLocked),
+      aimLandsInWater: Boolean(frame.aimLandsInWater),
+      dronePingActive: frame.dronePingActive,
+      seekerHomingLocked: Boolean(frame.seekerHomingLocked),
+      anyRivalGuarded,
+      isMyTurn,
+      phase: matchState.phase,
+    });
+
+    let btnSig = "";
+    for (let i = 0; i < cue.quickButtons.length; i++) {
+      const b = cue.quickButtons[i];
+      if (b) {
+        btnSig += `${i > 0 ? "," : ""}${b.command}:${b.label}`;
+      }
+    }
+    const sig = `c|${cue.gadgetId}|${cue.tone}|${cue.headline}|${btnSig}`;
+    if (sig === this.lastTutorialSig) {
+      return;
+    }
+    this.lastTutorialSig = sig;
+    this.tutorialBannerEl.dataset.tone = cue.tone;
+
+    const accent = GADGET_SLOT_ACCENT[cue.gadgetId];
+    const quickBtnsHtml = cue.quickButtons
+      .map(
+        (btn) =>
+          `<button type="button" class="cs-tut-quick-btn ${btn.primary ? "cs-tut-cta-primary" : ""}" data-tut-cmd="${btn.command}">${escapeHtml(btn.label)}</button>`,
+      )
+      .join("");
+
+    this.tutorialBannerEl.innerHTML = `
+      <div class="cs-tut-compact-row">
+        <div class="cs-tut-compact-icon" style="--slot-accent:${accent}">${getGadgetSvgIcon(cue.gadgetId, 22)}</div>
+        <div class="cs-tut-compact-text">${escapeHtml(cue.headline)}</div>
+        <div class="cs-tut-compact-actions">
+          ${quickBtnsHtml}
+          <button type="button" class="cs-tut-mini-btn" data-tut-action="replay" title="Replay 6-step guided tutorial">Replay</button>
+          <button type="button" class="cs-tut-mini-btn cs-tut-mini-off" data-tut-action="turn-off" title="Turn off Tutorial (press T anytime)">Off <kbd>T</kbd></button>
+        </div>
+      </div>
+    `;
   }
 
   /** Clean up timers and detach HUD DOM. */
@@ -1931,6 +2560,8 @@ export class HudController {
   private syncDroneMarkersDom(
     markers: readonly DronePlayerMarkerData[] | undefined,
     visible: boolean,
+    spotlightNearestRival = false,
+    spotlightLabel = "CLICK ENEMY",
   ): void {
     if (!visible || !markers || markers.length === 0) {
       if (this.droneMarkerEls.size > 0) {
@@ -1938,6 +2569,19 @@ export class HudController {
         this.droneMarkerEls.clear();
       }
       return;
+    }
+
+    let nearestRivalId: string | null = null;
+    if (spotlightNearestRival) {
+      let bestDist = Infinity;
+      for (const m of markers) {
+        if (m.isLocal) continue;
+        const d = m.distanceMeters ?? Infinity;
+        if (d < bestDist || nearestRivalId === null) {
+          bestDist = d;
+          nearestRivalId = m.id;
+        }
+      }
     }
 
     const seen = new Set<string>();
@@ -1956,26 +2600,36 @@ export class HudController {
         this.droneMarkerEls.set(m.id, el);
       }
 
+      const isSpotlightRival = !m.isLocal && m.id === nearestRivalId;
       const accentColor = m.isLocal ? "#facc15" : m.color;
-      el.className = `cs-drone-marker${m.isLocal ? " cs-dm-local" : " cs-dm-clickable"}${m.isActiveTurn ? " cs-dm-active" : ""}${m.offscreen ? " cs-dm-offscreen" : ""}`;
+      el.className = `cs-drone-marker${m.isLocal ? " cs-dm-local" : " cs-dm-clickable"}${m.isActiveTurn ? " cs-dm-active" : ""}${m.offscreen ? " cs-dm-offscreen" : ""}${isSpotlightRival ? " cs-dm-spotlight" : ""}`;
       if (m.isLocal) {
         delete el.dataset.critterId;
         el.title = "";
       } else {
         el.dataset.critterId = m.id;
-        el.title = "Click to GPS-lock Seeker Firefly";
+        el.title = "Click for Calm-Air Range Estimate / Seeker Lock";
       }
       el.style.setProperty("--dm-color", accentColor);
       const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
       const vh = typeof window !== "undefined" ? window.innerHeight : 900;
       const safeMinY = 146;
       const safeMaxY = Math.max(safeMinY, vh - 178);
-      const drawY = Math.max(safeMinY, Math.min(safeMaxY, m.screenY));
-      const safeMinX = Math.min(138, vw * 0.45);
+      const safeMinX = Math.min(182, vw * 0.45);
       const rightPad =
-        this.standingsOpen && drawY < 310 ? 396 : 148;
+        this.standingsOpen && m.screenY < 310 ? 396 : 168;
       const safeMaxX = Math.max(safeMinX, vw - rightPad);
       const drawX = Math.max(safeMinX, Math.min(safeMaxX, m.screenX));
+      let drawY = Math.max(safeMinY, Math.min(safeMaxY, m.screenY));
+      const bannerVisible = !this.tutorialBannerEl.classList.contains("cs-hidden");
+      if (bannerVisible) {
+        const isCompact = this.tutorialBannerEl.classList.contains("cs-tut-compact");
+        const clearHalfW = isCompact ? 500 : 485;
+        const clearBottomY = isCompact ? 196 : 338;
+        if (Math.abs(drawX - vw * 0.5) < clearHalfW && drawY < clearBottomY) {
+          drawY = Math.min(safeMaxY, clearBottomY);
+        }
+      }
       el.style.transform = `translate3d(${drawX.toFixed(1)}px, ${drawY.toFixed(1)}px, 0) translate(-50%, -100%)`;
 
       if (m.offscreen) {
@@ -1986,11 +2640,14 @@ export class HudController {
       }
 
       const hpVal = Math.max(0, Math.ceil(m.hp));
-      const sig = `${m.isLocal ? 1 : 0}|${m.isActiveTurn ? 1 : 0}|${m.offscreen ? 1 : 0}|${m.name}|${m.speciesName}|${hpVal}|${m.team ?? ""}|${m.distanceMeters ?? ""}`;
+      const sig = `${m.isLocal ? 1 : 0}|${m.isActiveTurn ? 1 : 0}|${m.openingGuarded ? 1 : 0}|${m.offscreen ? 1 : 0}|${isSpotlightRival ? spotlightLabel : ""}|${m.name}|${m.speciesName}|${hpVal}|${m.team ?? ""}|${m.distanceMeters ?? ""}`;
       if (el.dataset.sig !== sig) {
         el.dataset.sig = sig;
         const turnDot = m.isActiveTurn
           ? `<span class="cs-dm-turn-dot" title="Active Turn"></span>`
+          : "";
+        const guardTag = m.openingGuarded
+          ? `<span class="cs-dm-guard" title="Opening Guard: -35% damage &amp; knockback until first turn">GUARD</span>`
           : "";
         const indicator = m.offscreen
           ? `<div class="cs-dm-arrow" aria-hidden="true">➤</div>`
@@ -2000,6 +2657,7 @@ export class HudController {
           el.innerHTML = `
             <div class="cs-dm-pill">
               <span class="cs-dm-star">★ YOU · ${escapeHtml(m.name)}</span>
+              ${guardTag}
               ${turnDot}
               <span class="cs-dm-hp">${hpVal} HP</span>
             </div>
@@ -2013,11 +2671,16 @@ export class HudController {
             m.distanceMeters !== null
               ? `<span class="cs-dm-dist">${m.distanceMeters}m</span>`
               : "";
+          const pointerTag = isSpotlightRival
+            ? `<div class="cs-dm-pointer-tag">${escapeHtml(spotlightLabel)} ▼</div>`
+            : "";
           el.innerHTML = `
+            ${pointerTag}
             <div class="cs-dm-pill">
               <span class="cs-dm-dot"></span>
               <span class="cs-dm-name">${escapeHtml(m.name)}</span>
               ${teamTag}
+              ${guardTag}
               ${turnDot}
               <span class="cs-dm-meta">${escapeHtml(m.speciesName)} · ${hpVal} HP</span>
               ${distTag}
@@ -2054,8 +2717,8 @@ export class HudController {
 
     const sorted = [...state.critters].sort(
       (a, b) =>
-        b.score - a.score ||
         b.kills - a.kills ||
+        b.score - a.score ||
         b.damageDealt - a.damageDealt,
     );
 
@@ -2071,6 +2734,7 @@ export class HudController {
           state.mode === "2v2" && c.team
             ? `<span class="cs-st-team">T${escapeHtml(c.team)}</span>`
             : "";
+        const isMatchPoint = c.kills >= KO_WIN_TARGET - 1;
         return `
           <div class="cs-standings-row ${isActive ? "cs-st-active" : ""} ${isLocal ? "cs-st-local" : ""} ${c.alive ? "" : "cs-st-ko"}">
             <span class="cs-st-pip" style="background:${escapeHtml(c.color)}"></span>
@@ -2088,7 +2752,7 @@ export class HudController {
                 }
               </div>
             </div>
-            <span class="cs-st-kills" title="Kills">${c.kills}K</span>
+            <span class="cs-st-kills ${isMatchPoint ? "cs-st-matchpoint" : ""}" title="KOs (${KO_WIN_TARGET} KOs = Auto Win)">${c.kills}/${KO_WIN_TARGET}K</span>
             <strong class="cs-st-score" title="Match Points">${c.score}</strong>
           </div>
         `;
@@ -2549,6 +3213,13 @@ export class HudController {
                 ${botPillsHtml}
               </div>
             </div>
+            <div class="cs-setting-line">
+              <span class="cs-set-label">Tutorial</span>
+              <div class="cs-chip-group">
+                <button type="button" class="cs-chip-btn ${selection.tutorialEnabled !== false ? "cs-active" : ""}" data-tutorial-toggle="on" aria-pressed="${selection.tutorialEnabled !== false ? "true" : "false"}">On</button>
+                <button type="button" class="cs-chip-btn ${selection.tutorialEnabled === false ? "cs-active" : ""}" data-tutorial-toggle="off" aria-pressed="${selection.tutorialEnabled === false ? "true" : "false"}">Off</button>
+              </div>
+            </div>
           </div>
 
           <div class="cs-loadout-bar">
@@ -2747,6 +3418,15 @@ export class HudController {
         });
       });
 
+    this.lobbyLayer
+      .querySelectorAll<HTMLButtonElement>("[data-tutorial-toggle]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const next = btn.dataset.tutorialToggle === "on";
+          this.callbacks.onSetTutorialEnabled?.(next);
+        });
+      });
+
     const toggleLoadoutBtn = this.lobbyLayer.querySelector(
       '[data-action="toggle-loadout"]',
     );
@@ -2851,12 +3531,17 @@ export class HudController {
         this.showToast("Paste a CS1.* backup code first.", "error");
         return;
       }
+      this.exportedCodePreview = "";
       this.callbacks.onImportProfileCode?.(rawCode);
       if (this.callbacks.onExportProfileCode) {
         this.exportedCodePreview = this.callbacks.onExportProfileCode();
+        const outInput = this.lobbyLayer.querySelector<HTMLInputElement>(
+          '[data-ref="profile-export-code"]',
+        );
+        if (outInput) {
+          outInput.value = this.exportedCodePreview;
+        }
       }
-      this.lastLobbySig = "";
-      this.showLobby(profile, selection, onlineLobby);
     });
 
     const dailyBtn = this.lobbyLayer.querySelector('[data-action="play-daily-puzzle"]');
@@ -3029,6 +3714,12 @@ export class HudController {
           this.setArmoryOpen(true);
         });
       });
+
+    if (this.activeSpotlightTarget === "weapon_slots") {
+      const label = this.activeSpotlightLabel;
+      this.activeSpotlightTarget = "none";
+      this.applyTutorialSpotlight("weapon_slots", label);
+    }
   }
 
   private syncArmoryModal(
@@ -3309,7 +4000,7 @@ export class HudController {
     this.draftModal.classList.remove("cs-hidden");
 
     const cardsHtml = myDraft.cards
-      .map((card) => {
+      .map((card, idx) => {
         const def = MUTATION_CATALOG[card.mutationId];
         const chips = MUTATION_STAT_CHIPS[card.mutationId];
         const replacesDef = card.replacesMutationId
@@ -3319,7 +4010,10 @@ export class HudController {
           <button type="button" class="cs-draft-card" data-pick-mut="${card.mutationId}" data-pick-slot="${card.slot}">
             <div class="cs-draft-top">
               <span class="cs-draft-icon">${getMutationSvgIcon(card.mutationId, 26)}</span>
-              <span class="cs-draft-slot">${SLOT_LABELS[card.slot]}</span>
+              <span class="cs-draft-top-right">
+                <span class="cs-draft-slot">${SLOT_LABELS[card.slot]}</span>
+                <span class="cs-draft-key" aria-hidden="true">${idx + 1}</span>
+              </span>
             </div>
             <h3>${escapeHtml(def.name)}</h3>
             <div class="cs-stat-chips">
@@ -3340,7 +4034,7 @@ export class HudController {
     const footerParts: string[] = [];
     if (myDraft.rerollsRemaining > 0) {
       footerParts.push(
-        `<button type="button" class="cs-btn cs-btn-secondary" data-action="reroll-draft">↻ Reroll (${myDraft.rerollsRemaining})</button>`,
+        `<button type="button" class="cs-btn cs-btn-secondary" data-action="reroll-draft">↻ Reroll (${myDraft.rerollsRemaining}) <kbd>R</kbd></button>`,
       );
     }
     if (showArmoryBtn) {
@@ -3348,6 +4042,10 @@ export class HudController {
         `<button type="button" class="cs-btn cs-btn-secondary cs-draft-armory-btn" data-action="open-draft-armory">${getUiIcon("coin", 15)}<span>Spend Siege Coins in Armory (${localCoins})</span></button>`,
       );
     }
+    const draftHintHtml =
+      myDraft.cards.length > 0
+        ? `<div class="cs-draft-hint">Press <kbd>1</kbd>–<kbd>${myDraft.cards.length}</kbd> to pick${myDraft.rerollsRemaining > 0 ? " · <kbd>R</kbd> Reroll" : ""}</div>`
+        : "";
 
     this.draftModal.innerHTML = `
       <div class="cs-modal-card cs-glass">
@@ -3359,6 +4057,7 @@ export class HudController {
             ? `<div class="cs-draft-footer">${footerParts.join("")}</div>`
             : ""
         }
+        ${draftHintHtml}
       </div>
     `;
 
@@ -3401,7 +4100,7 @@ export class HudController {
     for (let i = 0; i < state.critters.length; i++) {
       const c = state.critters[i];
       if (!c) continue;
-      sig += `|${c.id}:${c.score}:${c.kills}:${Math.round(c.damageDealt)}:${c.podsCollected}`;
+      sig += `|${c.id}:${c.score}:${c.kills}:${Math.round(c.damageDealt)}:${c.podsCollected}:${c.alive ? 1 : 0}:${Math.ceil(c.hp)}`;
     }
     if (sig === this.lastMatchOverSig) {
       return;
@@ -3410,6 +4109,8 @@ export class HudController {
     this.matchOverModal.classList.remove("cs-hidden");
 
     const isFloodDraw = state.matchEndReason === "flood_draw";
+    const isFloodKo = state.matchEndReason === "flood_ko";
+    const isKoLimit = state.matchEndReason === "ko_limit";
     const localCritter = state.critters.find((c) => c.id === localPlayerId);
     const localWon =
       !isFloodDraw &&
@@ -3420,21 +4121,93 @@ export class HudController {
         (state.mode === "ffa" && state.winnerId === localCritter.id));
 
     const winnerCritter = state.critters.find((c) => c.id === state.winnerId);
-    const kicker = isFloodDraw ? "ROUND 5 CATACLYSM" : "SIEGE COMPLETE";
+    const kicker = isFloodDraw
+      ? "ROUND 5 CATACLYSM"
+      : isKoLimit
+        ? `${KO_WIN_TARGET}-KO KNOCKOUT VICTORY`
+        : isFloodKo
+          ? "ISLAND ENGULFED · MOST KOs WIN"
+          : "SIEGE COMPLETE";
     const headline = isFloodDraw
       ? "ISLAND ENGULFED — NO WINNER!"
       : localWon
-        ? "VICTORY!"
+        ? isKoLimit
+          ? "AUTO VICTORY!"
+          : "VICTORY!"
         : state.mode === "2v2" && state.winnerTeam
           ? `TEAM ${state.winnerTeam} WINS!`
           : winnerCritter
             ? `${winnerCritter.name} WINS!`
             : "MATCH COMPLETE";
 
+    const winnerTag = isKoLimit
+      ? `${KO_WIN_TARGET}-KO AUTOMATIC WIN`
+      : isFloodKo
+        ? "FLOOD CHAMPION · MOST KOs"
+        : "MATCH CHAMPION";
+    let winnerSpotlightHtml = "";
+    if (!isFloodDraw) {
+      if (state.mode === "2v2" && state.winnerTeam) {
+        const teamChamps = state.critters.filter(
+          (c) => c.team === state.winnerTeam,
+        );
+        const totalTeamKos = teamChamps.reduce((sum, c) => sum + c.kills, 0);
+        const portraitsHtml = teamChamps
+          .map(
+            (c) =>
+              `<img class="cs-ws-avatar" src="${getSpeciesPortraitUrl(c.species)}" alt="${escapeHtml(SPECIES_CATALOG[c.species].name)}" style="border-color:${escapeHtml(c.color)}" />`,
+          )
+          .join("");
+        winnerSpotlightHtml = `
+          <div class="cs-winner-spotlight">
+            <div class="cs-ws-portraits">${portraitsHtml}</div>
+            <div class="cs-ws-info">
+              <span class="cs-ws-tag">${escapeHtml(winnerTag)}</span>
+              <span class="cs-ws-name">Team ${escapeHtml(state.winnerTeam)} · ${escapeHtml(teamChamps.map((c) => c.name).join(" & "))}</span>
+            </div>
+            <span class="cs-ws-ko-stat">${totalTeamKos} ${totalTeamKos === 1 ? "KO" : "KOs"}</span>
+          </div>
+        `;
+      } else if (winnerCritter) {
+        winnerSpotlightHtml = `
+          <div class="cs-winner-spotlight">
+            <div class="cs-ws-portraits">
+              <img class="cs-ws-avatar" src="${getSpeciesPortraitUrl(winnerCritter.species)}" alt="${escapeHtml(SPECIES_CATALOG[winnerCritter.species].name)}" style="border-color:${escapeHtml(winnerCritter.color)}" />
+            </div>
+            <div class="cs-ws-info">
+              <span class="cs-ws-tag">${escapeHtml(winnerTag)}</span>
+              <span class="cs-ws-name" style="color:${escapeHtml(winnerCritter.color)}">${escapeHtml(winnerCritter.name)}</span>
+            </div>
+            <span class="cs-ws-ko-stat">${winnerCritter.kills} ${winnerCritter.kills === 1 ? "KO" : "KOs"}</span>
+          </div>
+        `;
+      }
+    }
+
+    const highlights = computeMatchHighlights(state.critters);
+    const mvpHtml =
+      highlights.length > 0
+        ? `
+        <div class="cs-mvp-strip" aria-label="Match Highlights">
+          ${highlights
+            .map(
+              (h) => `
+            <div class="cs-mvp-item">
+              <span class="cs-mvp-title">${escapeHtml(h.title)}</span>
+              <span class="cs-mvp-player" style="color:${escapeHtml(h.playerColor)}">${escapeHtml(h.playerName)}</span>
+              <span class="cs-mvp-val">${escapeHtml(h.valueText)}</span>
+            </div>
+          `,
+            )
+            .join("")}
+        </div>
+      `
+        : "";
+
     const sorted = [...state.critters].sort(
       (a, b) =>
-        b.score - a.score ||
         b.kills - a.kills ||
+        b.score - a.score ||
         b.damageDealt - a.damageDealt,
     );
     const rowsHtml = sorted
@@ -3448,10 +4221,10 @@ export class HudController {
             </div>
           </td>
           <td>${escapeHtml(SPECIES_BADGE_META[c.species].shortName)}</td>
-          <td>${c.kills}</td>
+          <td><strong>${c.kills}</strong></td>
           <td>${c.podsCollected}</td>
           <td>${Math.round(c.damageDealt)}</td>
-          <td><strong>${c.score}</strong></td>
+          <td>${c.score}</td>
         </tr>
       `,
       )
@@ -3472,6 +4245,8 @@ export class HudController {
       <div class="cs-modal-card cs-glass">
         <div class="cs-kicker">${escapeHtml(kicker)}</div>
         <h2 class="cs-winner-title">${escapeHtml(headline)}</h2>
+        ${winnerSpotlightHtml}
+        ${mvpHtml}
         <table class="cs-scoreboard">
           <thead>
             <tr>

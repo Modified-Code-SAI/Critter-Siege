@@ -1019,7 +1019,7 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
       world.seed,
       world.theme,
       world.mapScale,
-      world.getCarveLog(),
+      world.getCarveLogReadonly(),
     );
     this.clearAllChunks();
     for (const coord of world.getAllChunkCoords()) {

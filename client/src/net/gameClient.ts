@@ -231,6 +231,7 @@ export class GameClient {
     ReturnType<typeof setTimeout>
   >();
   private sandboxPaused = false;
+  private sandboxTurnClockFrozen = false;
 
   // Online WebSocket runtime
   private ws: WebSocket | null = null;
@@ -284,6 +285,30 @@ export class GameClient {
   /** Return true when local sandbox simulation is currently paused. */
   public isSandboxPaused(): boolean {
     return this.sandboxPaused;
+  }
+
+  /**
+   * Freeze or resume ONLY the solo sandbox active-turn countdown clock while a guided
+   * tutorial step is waiting for player input. Movement, camera modes, Drone clicks,
+   * weapon swaps, and firing remain 100% live. Clean no-op in online rooms.
+   */
+  public setSandboxTurnClockFrozen(frozen: boolean): void {
+    if (this.mode !== "sandbox" || !this.sandboxEngine) {
+      this.sandboxTurnClockFrozen = false;
+      return;
+    }
+    if (this.sandboxTurnClockFrozen === frozen) {
+      return;
+    }
+    this.sandboxTurnClockFrozen = frozen;
+    if (!frozen) {
+      this.sandboxLastTickMs = Date.now();
+    }
+  }
+
+  /** Return true when the solo sandbox active-turn clock is paused for a tutorial step. */
+  public isSandboxTurnClockFrozen(): boolean {
+    return this.mode === "sandbox" && this.sandboxTurnClockFrozen;
   }
 
   /**
@@ -957,6 +982,14 @@ export class GameClient {
     const dtSec = Math.min(0.15, Math.max(0.01, (now - this.sandboxLastTickMs) / 1000));
     this.sandboxLastTickMs = now;
 
+    if (
+      this.sandboxTurnClockFrozen &&
+      this.sandboxEngine.getPhase() === "ACTIVE" &&
+      this.sandboxEngine.getActivePlayerId() === this.playerId
+    ) {
+      return;
+    }
+
     const events = this.sandboxEngine.tick(dtSec);
     const shouldSyncSnap = events.length > 0 || now - this.sandboxLastSnapMs >= 120;
     if (shouldSyncSnap) {
@@ -1253,6 +1286,7 @@ export class GameClient {
     }
     this.clearSandboxBotTimers();
     this.sandboxPaused = false;
+    this.sandboxTurnClockFrozen = false;
     this.sandboxEngine = null;
 
     if (this.ws) {

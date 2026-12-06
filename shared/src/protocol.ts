@@ -142,10 +142,37 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+const MAX_PROTOCOL_MAGNITUDE = 1e6;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isBoundedFiniteNumber(
+  value: unknown,
+  maxAbs = MAX_PROTOCOL_MAGNITUDE,
+): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    Math.abs(value) <= maxAbs
+  );
+}
+
 function parseVec3(value: unknown): Vec3 | null {
   if (!isRecord(value)) return null;
   const { x, y, z } = value;
-  if (!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(z)) {
+  if (
+    !isBoundedFiniteNumber(x) ||
+    !isBoundedFiniteNumber(y) ||
+    !isBoundedFiniteNumber(z)
+  ) {
     return null;
   }
   return { x, y, z };
@@ -157,7 +184,11 @@ function parseNonEmptyString(
 ): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
-  if (trimmed.length === 0 || trimmed.length > maxLength) {
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > maxLength ||
+    hasControlChar(trimmed)
+  ) {
     return null;
   }
   return trimmed;
@@ -422,7 +453,7 @@ function parseLobbyConfig(raw: Record<string, unknown>): ClientMessage | null {
 function parseMoveState(raw: Record<string, unknown>): ClientMessage | null {
   const position = parseVec3(raw.position);
   const velocity = parseVec3(raw.velocity);
-  if (!position || !velocity || !isFiniteNumber(raw.yaw)) return null;
+  if (!position || !velocity || !isBoundedFiniteNumber(raw.yaw)) return null;
   const msg: Extract<ClientMessage, { type: "MOVE_STATE" }> = {
     type: "MOVE_STATE",
     position,
@@ -430,7 +461,7 @@ function parseMoveState(raw: Record<string, unknown>): ClientMessage | null {
     yaw: raw.yaw,
   };
   if (raw.pitch !== undefined) {
-    if (!isFiniteNumber(raw.pitch)) return null;
+    if (!isBoundedFiniteNumber(raw.pitch)) return null;
     msg.pitch = raw.pitch;
   }
   return msg;

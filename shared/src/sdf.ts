@@ -2996,6 +2996,11 @@ export class SdfWorld {
     );
   }
 
+  /** Return a zero-copy readonly view of applied carve operations for hot meshing and read-only consumers. */
+  public getCarveLogReadonly(): readonly CarveOp[] {
+    return this.carveLog;
+  }
+
   /** Return all chunk coordinates covering the SDF world (75 on Duel, 192 on Grand). */
   public getAllChunkCoords(): ChunkCoord[] {
     const coords: ChunkCoord[] = [];

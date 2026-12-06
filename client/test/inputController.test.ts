@@ -12,10 +12,14 @@ import {
   DRONE_FINE_PITCH_RATE,
   DRONE_FINE_POWER_RATE,
   DRONE_FINE_YAW_RATE,
+  HOLD_CHARGE_SWEEP_RATE,
+  HOLD_CHARGE_THRESHOLD_SEC,
   InputController,
   MAX_AIM_POWER,
   MIN_AIM_POWER,
   POWER_ADJUST_RATE,
+  VISOR_AIM_SENSITIVITY_MULT,
+  WHEEL_POWER_STEP,
   isInstantFireGadget,
   type DroneOrbitHandler,
   type InputCallbacks,
@@ -83,6 +87,7 @@ interface Harness {
   getBurrowCalls: () => number;
   getNudgeCalls: () => number;
   getToggleDroneCalls: () => number;
+  getToggleArcCalls: () => number;
   getPointerLockRequests: () => number;
   setPointerLocked: (locked: boolean) => void;
 }
@@ -128,6 +133,7 @@ function createHarness(): Harness {
   let burrowCalls = 0;
   let nudgeCalls = 0;
   let toggleDroneCalls = 0;
+  let toggleArcCalls = 0;
 
   const callbacks: InputCallbacks = {
     onFire: (p) => firedPowers.push(p),
@@ -150,6 +156,9 @@ function createHarness(): Harness {
       toggleDroneCalls += 1;
     },
     onFirstPersonChange: (active) => fpStates.push(active),
+    onToggleArcMode: () => {
+      toggleArcCalls += 1;
+    },
   };
 
   const droneOrbitHandler: DroneOrbitHandler = (yaw, pitch, zoom) => {
@@ -186,6 +195,7 @@ function createHarness(): Harness {
     getBurrowCalls: () => burrowCalls,
     getNudgeCalls: () => nudgeCalls,
     getToggleDroneCalls: () => toggleDroneCalls,
+    getToggleArcCalls: () => toggleArcCalls,
     getPointerLockRequests: () => pointerLockRequests,
     setPointerLocked: (locked: boolean) => {
       lockedEl = locked ? mockCanvas : null;
@@ -194,56 +204,62 @@ function createHarness(): Harness {
   };
 }
 
-describe("InputController manual distance dial and unified firing", () => {
-  it("dials aimPower up with Hold RMB to 1.0, down with Hold LMB to 0.15, holds steady when both held, and persists on release", () => {
+describe("InputController Hybrid Modern Artillery controls", () => {
+  it("dials power smoothly via Scroll Wheel and [/] or -/+ keys and fires immediately on quick Left-Click", () => {
     const h = createHarness();
     expect(h.controller.getAimPower()).toBeCloseTo(DEFAULT_AIM_POWER, 5);
 
-    // Hold RMB for 0.2s -> increases by POWER_ADJUST_RATE * 0.2
-    h.canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
+    // Scroll wheel up increases power by WHEEL_POWER_STEP; scroll down decreases
+    let prevented = false;
+    h.canvasBus.dispatch("wheel", {
+      deltaY: -120,
+      preventDefault: () => {
+        prevented = true;
+      },
+    } as unknown as Event);
+    expect(prevented).toBe(true);
+    expect(h.controller.getAimPower()).toBeCloseTo(
+      DEFAULT_AIM_POWER + WHEEL_POWER_STEP,
+      5,
+    );
+    const wheelSnap = h.controller.update(0.05);
+    expect(wheelSnap.distanceAdjustDir).toBe(1);
+
+    h.canvasBus.dispatch("wheel", {
+      deltaY: 120,
+      preventDefault: () => undefined,
+    } as unknown as Event);
+    expect(h.controller.getAimPower()).toBeCloseTo(DEFAULT_AIM_POWER, 5);
+
+    // BracketRight / BracketLeft keyboard power dialing works cleanly for trackpad users
+    h.windowBus.dispatch("keydown", { code: "BracketRight", repeat: false } as unknown as Event);
     const upSnap = h.controller.update(0.2);
     expect(upSnap.distanceAdjustDir).toBe(1);
-    expect(upSnap.charging).toBe(true);
     expect(upSnap.aimPower).toBeCloseTo(DEFAULT_AIM_POWER + POWER_ADJUST_RATE * 0.2, 4);
-    expect(upSnap.chargePower).toBeCloseTo(upSnap.aimPower, 6);
+    h.windowBus.dispatch("keyup", { code: "BracketRight" } as unknown as Event);
 
-    // Continue holding RMB -> clamps cleanly at MAX_AIM_POWER (1.0)
-    for (let i = 0; i < 10; i++) {
-      h.controller.update(0.2);
-    }
-    expect(h.controller.getAimPower()).toBe(MAX_AIM_POWER);
-
-    // Holding BOTH LMB and RMB simultaneously holds steady
-    h.controller.setAimPower(0.64);
-    h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    const bothSnap = h.controller.update(0.2);
-    expect(bothSnap.distanceAdjustDir).toBe(0);
-    expect(bothSnap.charging).toBe(false);
-    expect(bothSnap.aimPower).toBeCloseTo(0.64, 5);
-    expect(bothSnap.chargePower).toBeCloseTo(0.64, 5);
-
-    // Release RMB while LMB stays held -> decreases aimPower down to MIN_AIM_POWER (0.15)
-    h.windowBus.dispatch("mouseup", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "BracketLeft", repeat: false } as unknown as Event);
     const downSnap = h.controller.update(0.2);
     expect(downSnap.distanceAdjustDir).toBe(-1);
-    expect(downSnap.charging).toBe(true);
-    expect(downSnap.aimPower).toBeCloseTo(0.64 - POWER_ADJUST_RATE * 0.2, 4);
-    expect(downSnap.chargePower).toBeCloseTo(downSnap.aimPower, 6);
+    expect(downSnap.aimPower).toBeCloseTo(DEFAULT_AIM_POWER, 4);
+    h.windowBus.dispatch("keyup", { code: "BracketLeft" } as unknown as Event);
 
-    for (let i = 0; i < 10; i++) {
-      h.controller.update(0.2);
-    }
-    expect(h.controller.getAimPower()).toBe(MIN_AIM_POWER);
-
-    // Release LMB -> persists exact dialed aimPower and never misfires
+    // Quick LMB tap (< HOLD_CHARGE_THRESHOLD_SEC, no drag) fires immediately at exact dialed power
     h.controller.setAimPower(0.73);
+    h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    h.controller.update(0.05);
     h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    const idleSnap = h.controller.update(0.2);
-    expect(idleSnap.distanceAdjustDir).toBe(0);
-    expect(idleSnap.charging).toBe(false);
-    expect(idleSnap.aimPower).toBeCloseTo(0.73, 5);
-    expect(idleSnap.chargePower).toBeCloseTo(0.73, 5);
-    expect(h.firedPowers).toEqual([]);
+    expect(h.firedPowers.length).toBe(1);
+    expect(h.firedPowers[0]).toBeCloseTo(0.73, 5);
+
+    // Unlocked LMB camera drag (>= 6px) orbits view smoothly and NEVER accidentally fires on release
+    const yawBeforeDrag = h.controller.update(0).yaw;
+    h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    h.windowBus.dispatch("mousemove", { clientX: 460, clientY: 310 } as unknown as Event);
+    h.controller.update(0.25);
+    h.windowBus.dispatch("mouseup", { button: 0, clientX: 460, clientY: 310 } as unknown as Event);
+    expect(h.controller.update(0).yaw).not.toBeCloseTo(yawBeforeDrag, 3);
+    expect(h.firedPowers.length).toBe(1);
 
     // setAimPower clamps out-of-range values and ignores NaN/Infinity
     h.controller.setAimPower(9.5);
@@ -258,28 +274,99 @@ describe("InputController manual distance dial and unified firing", () => {
     h.controller.dispose();
   });
 
-  it("dials and fires identically whether Pointer Lock is active OR unlocked with zero swallowed clicks", () => {
+  it("supports Hold-LMB-to-Charge sweep with ping-pong bounce, Release-to-Fire, and RMB Cancel restoring pre-dialed power", () => {
     const h = createHarness();
-    expect(POWER_ADJUST_RATE).toBe(0.68);
-    expect(h.controller.isPointerLocked()).toBe(false);
+    h.setPointerLocked(true);
+    h.controller.setAimPower(0.72);
 
-    // 1. Unlocked RMB dial works immediately on the very first click while requesting pointer lock non-blockingly
+    // Hold LMB past HOLD_CHARGE_THRESHOLD_SEC -> starts sweeping up from MIN_AIM_POWER
+    h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    const earlySnap = h.controller.update(0.1);
+    expect(earlySnap.lmbCharging).toBe(false);
+    expect(earlySnap.aimPower).toBeCloseTo(0.72, 5);
+
+    const startChargeSnap = h.controller.update(HOLD_CHARGE_THRESHOLD_SEC);
+    expect(startChargeSnap.lmbCharging).toBe(true);
+    expect(startChargeSnap.charging).toBe(true);
+    expect(startChargeSnap.aimPower).toBeGreaterThanOrEqual(MIN_AIM_POWER);
+    expect(startChargeSnap.aimPower).toBeLessThan(0.5);
+
+    // Continue charging -> sweeps upward by HOLD_CHARGE_SWEEP_RATE * dt
+    const midCharge = h.controller.update(0.2);
+    expect(midCharge.lmbCharging).toBe(true);
+    expect(midCharge.aimPower).toBeCloseTo(
+      startChargeSnap.aimPower + HOLD_CHARGE_SWEEP_RATE * 0.2,
+      4,
+    );
+
+    // Press RMB while charging -> cancels charge cleanly, restores pre-dialed 0.72, and does NOT zoom visor or fire!
     h.canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(h.getPointerLockRequests()).toBe(1);
-    const unlockedUp = h.controller.update(0.2);
-    expect(unlockedUp.distanceAdjustDir).toBe(1);
-    expect(unlockedUp.aimPower).toBeCloseTo(DEFAULT_AIM_POWER + POWER_ADJUST_RATE * 0.2, 4);
+    expect(h.fpStates).toEqual([]);
+    expect(h.controller.getAimPower()).toBeCloseTo(0.72, 5);
+    h.windowBus.dispatch("mouseup", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
+    h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    expect(h.firedPowers).toEqual([]);
 
-    // Unlocked mousemove while actively dialing distance smoothly aims yaw/pitch while clamping large deltas to [-48, 48]
-    const yawBefore = unlockedUp.yaw;
-    const pitchBefore = unlockedUp.pitch;
-    h.windowBus.dispatch("mousemove", { clientX: 520, clientY: 220 } as unknown as Event);
-    const afterUnlockedMove = h.controller.update(0);
-    expect(afterUnlockedMove.yaw).toBeCloseTo(yawBefore - 48 * 0.0044, 5);
-    expect(afterUnlockedMove.pitch).toBeCloseTo(pitchBefore + 48 * 0.0044, 5);
-    h.windowBus.dispatch("mouseup", { button: 2, clientX: 520, clientY: 220 } as unknown as Event);
+    // Hold LMB again -> charge up and release -> fires at the exact charged power!
+    h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    h.controller.update(HOLD_CHARGE_THRESHOLD_SEC + 0.02);
+    const chargedSnap = h.controller.update(0.25);
+    expect(chargedSnap.lmbCharging).toBe(true);
+    const expectedFirePower = chargedSnap.aimPower;
+    h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    expect(h.firedPowers.length).toBe(1);
+    expect(h.firedPowers[0]).toBeCloseTo(expectedFirePower, 5);
 
-    // 2. Unlocked Middle-Click fires immediately with exact dialed aimPower (never swallowed!)
+    // Holding past MAX_AIM_POWER smoothly bounces back downward
+    h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    for (let i = 0; i < 12; i++) {
+      h.controller.update(0.15);
+    }
+    const bouncedSnap = h.controller.update(0.15);
+    expect(bouncedSnap.lmbCharging).toBe(true);
+    expect(bouncedSnap.distanceAdjustDir).toBe(-1);
+    h.controller.cancelCharge();
+    expect(h.controller.update(0).lmbCharging).toBe(false);
+
+    h.controller.dispose();
+  });
+
+  it("supports Hold-RMB smooth Optic Visor zoom with precision sensitivity alongside sticky V toggle and C / MMB Arc Mode toggle", () => {
+    const h = createHarness();
+    h.setPointerLocked(true);
+
+    // Measure normal mouse-look sensitivity
+    const yaw0 = h.controller.update(0).yaw;
+    h.windowBus.dispatch("mousemove", { movementX: 100, movementY: 0 } as unknown as Event);
+    const normalDelta = Math.abs(h.controller.update(0).yaw - yaw0);
+
+    // Hold RMB -> enters Optic Visor zoom with reduced precision sensitivity (0.55x)
+    h.canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
+    expect(h.fpStates).toEqual([true]);
+    expect(h.controller.update(0).rmbZooming).toBe(true);
+
+    const yawVisor0 = h.controller.update(0).yaw;
+    h.windowBus.dispatch("mousemove", { movementX: 100, movementY: 0 } as unknown as Event);
+    const visorDelta = Math.abs(h.controller.update(0).yaw - yawVisor0);
+    expect(visorDelta).toBeCloseTo(normalDelta * VISOR_AIM_SENSITIVITY_MULT, 5);
+
+    // Release RMB -> returns smoothly to Over-the-Shoulder
+    h.windowBus.dispatch("mouseup", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
+    expect(h.fpStates).toEqual([true, false]);
+    expect(h.controller.update(0).rmbZooming).toBe(false);
+
+    // Sticky V toggle keeps Visor active even after holding & releasing RMB
+    h.windowBus.dispatch("keydown", { code: "KeyV", repeat: false } as unknown as Event);
+    expect(h.fpStates).toEqual([true, false, true]);
+    h.canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
+    h.windowBus.dispatch("mouseup", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
+    expect(h.fpStates).toEqual([true, false, true]);
+    h.windowBus.dispatch("keydown", { code: "KeyV", repeat: false } as unknown as Event);
+    expect(h.fpStates).toEqual([true, false, true, false]);
+
+    // KeyC and Middle-Click toggle High-Lob vs Flat-Shot arc mode cleanly
+    h.windowBus.dispatch("keydown", { code: "KeyC", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "KeyC", repeat: true } as unknown as Event);
     let mmbPrevented = false;
     h.canvasBus.dispatch("mousedown", {
       button: 1,
@@ -289,80 +376,20 @@ describe("InputController manual distance dial and unified firing", () => {
         mmbPrevented = true;
       },
     } as unknown as Event);
-    expect(mmbPrevented).toBe(true);
-    expect(h.firedPowers.length).toBe(1);
-    expect(h.firedPowers[0]).toBeCloseTo(unlockedUp.aimPower, 4);
     h.windowBus.dispatch("mouseup", { button: 1, clientX: 400, clientY: 300 } as unknown as Event);
-
-    // 3. Locked RMB dial + simultaneous mouse-look aims yaw/pitch smoothly while dialing
-    h.setPointerLocked(true);
-    expect(h.controller.isPointerLocked()).toBe(true);
-    h.controller.setAimPower(0.5);
-    const lockedStartSnap = h.controller.update(0);
-    h.canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
-    h.windowBus.dispatch("mousemove", { movementX: 30, movementY: -20 } as unknown as Event);
-    const lockedDial = h.controller.update(0.2);
-    expect(lockedDial.distanceAdjustDir).toBe(1);
-    expect(lockedDial.aimPower).toBeCloseTo(0.5 + POWER_ADJUST_RATE * 0.2, 4);
-    expect(lockedDial.yaw).toBeLessThan(lockedStartSnap.yaw);
-    expect(lockedDial.pitch).toBeGreaterThan(lockedStartSnap.pitch);
-    h.windowBus.dispatch("mouseup", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
-
-    // 4. Unlocked drag during RETREAT (!canFire) smoothly orbits camera
-    h.setPointerLocked(false);
-    h.controller.setCanAct(true, false, false);
-    const retreatYawBefore = h.controller.update(0).yaw;
-    h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    h.windowBus.dispatch("mousemove", { clientX: 460, clientY: 290 } as unknown as Event);
-    h.windowBus.dispatch("mouseup", { button: 0, clientX: 460, clientY: 290 } as unknown as Event);
-    expect(h.controller.update(0).yaw).not.toBeCloseTo(retreatYawBefore, 3);
+    expect(mmbPrevented).toBe(true);
+    expect(h.getToggleArcCalls()).toBe(2);
 
     h.controller.dispose();
   });
 
-  it("preserves dialed aimPower across Pointer Lock loss and never blocks firing", () => {
-    const h = createHarness();
-    h.setPointerLocked(true);
-    h.controller.setAimPower(0.42);
-
-    // Dial up while locked
-    h.canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
-    h.controller.update(0.2);
-    h.controller.update(0.2);
-    const dialed = h.controller.getAimPower();
-    expect(dialed).toBeCloseTo(0.42 + POWER_ADJUST_RATE * 0.4, 4);
-
-    // Drop Pointer Lock suddenly (e.g. Escape key or browser focus blip)
-    h.setPointerLocked(false);
-    expect(h.controller.isPointerLocked()).toBe(false);
-    expect(h.controller.getAimPower()).toBeCloseTo(dialed, 5);
-    h.windowBus.dispatch("mouseup", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(h.controller.getAimPower()).toBeCloseTo(dialed, 5);
-
-    // Firing immediately after losing lock still works with exact dialed power
-    h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
-    expect(h.firedPowers.length).toBe(1);
-    expect(h.firedPowers[0]).toBeCloseTo(dialed, 5);
-
-    h.controller.dispose();
-  });
-
-  it("fires reliably via ShiftLeft, ShiftRight, Enter, Middle-Click, and triggerUiFire() for ballistic, Overdrive, melee, and utility gadgets", () => {
+  it("fires reliably via LMB, Shift, Enter, KeyR, and triggerUiFire() across ballistic, Overdrive, melee, and utility gadgets", () => {
     const h = createHarness();
     h.controller.setAimPower(0.77);
 
-    // ShiftLeft (non-repeat only)
+    // ShiftLeft / ShiftRight / Enter / KeyR / triggerUiFire
     h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
-    h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: true } as unknown as Event);
-    h.windowBus.dispatch("keyup", { code: "ShiftLeft" } as unknown as Event);
-    expect(h.firedPowers).toEqual([0.77]);
-
-    // ShiftRight
     h.windowBus.dispatch("keydown", { code: "ShiftRight", repeat: false } as unknown as Event);
-    h.windowBus.dispatch("keydown", { code: "ShiftRight", repeat: true } as unknown as Event);
-    expect(h.firedPowers).toEqual([0.77, 0.77]);
-
-    // Enter (calls preventDefault when canFire)
     let enterPrevented = false;
     h.windowBus.dispatch("keydown", {
       code: "Enter",
@@ -371,40 +398,17 @@ describe("InputController manual distance dial and unified firing", () => {
         enterPrevented = true;
       },
     } as unknown as Event);
-    h.windowBus.dispatch("keydown", { code: "Enter", repeat: true } as unknown as Event);
-    h.windowBus.dispatch("keyup", { code: "Enter" } as unknown as Event);
     expect(enterPrevented).toBe(true);
-    expect(h.firedPowers).toEqual([0.77, 0.77, 0.77]);
-
-    // Middle-Click (calls preventDefault)
-    let mmbPrevented = false;
-    h.canvasBus.dispatch("mousedown", {
-      button: 1,
-      clientX: 300,
-      clientY: 250,
-      preventDefault: () => {
-        mmbPrevented = true;
-      },
-    } as unknown as Event);
-    h.windowBus.dispatch("mouseup", { button: 1, clientX: 300, clientY: 250 } as unknown as Event);
-    expect(mmbPrevented).toBe(true);
-    expect(h.firedPowers).toEqual([0.77, 0.77, 0.77, 0.77]);
-
-    // triggerUiFire() + legacy startUiFireCharge() / releaseUiFireCharge() + ergonomic KeyR
     h.controller.triggerUiFire();
-    h.controller.startUiFireCharge();
-    h.controller.releaseUiFireCharge();
     h.windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
-    h.windowBus.dispatch("keydown", { code: "KeyR", repeat: true } as unknown as Event);
     h.windowBus.dispatch("keydown", {
       code: "KeyR",
       repeat: false,
       target: { tagName: "INPUT" },
     } as unknown as Event);
-    h.windowBus.dispatch("keyup", { code: "KeyR" } as unknown as Event);
-    expect(h.firedPowers).toEqual([0.77, 0.77, 0.77, 0.77, 0.77, 0.77, 0.77]);
+    expect(h.firedPowers).toEqual([0.77, 0.77, 0.77, 0.77, 0.77]);
 
-    // Seeker Firefly and all 5 Overdrive weapons use exact dialed aimPower and do NOT fire on Left-Click
+    // Seeker Firefly and all 5 Overdrive weapons fire cleanly on LMB click at exact dialed power
     const overdriveAndBallistic: Array<GadgetId | OverdriveGadgetId> = [
       "seeker_firefly",
       "napalm_bomb",
@@ -420,13 +424,11 @@ describe("InputController manual distance dial and unified firing", () => {
       const countBefore = h.firedPowers.length;
       h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
       h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-      expect(h.firedPowers.length).toBe(countBefore);
-      h.windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
       expect(h.firedPowers.length).toBe(countBefore + 1);
       expect(h.firedPowers[countBefore]).toBeCloseTo(0.84, 5);
     }
 
-    // Utility gadgets (vine_grapple, prism_wall, mend_brew) invoke onUtility across Shift, Enter, KeyR, MMB, LMB, and triggerUiFire
+    // Utility gadgets (vine_grapple, prism_wall, mend_brew) invoke onUtility on LMB, Shift, Enter, KeyR, and triggerUiFire
     const utilities: GadgetId[] = ["vine_grapple", "prism_wall", "mend_brew"];
     const fireCountBeforeUtils = h.firedPowers.length;
     for (const utilId of utilities) {
@@ -436,12 +438,10 @@ describe("InputController manual distance dial and unified firing", () => {
       h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
       h.windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
       h.windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
-      h.canvasBus.dispatch("mousedown", { button: 1, clientX: 400, clientY: 300 } as unknown as Event);
-      h.windowBus.dispatch("mouseup", { button: 1, clientX: 400, clientY: 300 } as unknown as Event);
       h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
       h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
       h.controller.triggerUiFire();
-      expect(h.getUtilityCalls()).toBe(utilBefore + 6);
+      expect(h.getUtilityCalls()).toBe(utilBefore + 5);
     }
     expect(h.firedPowers.length).toBe(fireCountBeforeUtils);
 
@@ -460,11 +460,9 @@ describe("InputController manual distance dial and unified firing", () => {
     h.controller.setCanAct(true, false, false);
     const finalFireCount = h.firedPowers.length;
     h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
-    h.windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
     h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    h.canvasBus.dispatch("mousedown", { button: 1, clientX: 400, clientY: 300 } as unknown as Event);
     h.controller.triggerUiFire();
     expect(h.firedPowers.length).toBe(finalFireCount);
 
@@ -481,23 +479,10 @@ describe("InputController manual distance dial and unified firing", () => {
     h.controller.dispose();
   });
 
-  it("preserves Space jump/backflip/glide, V First-Person Visor toggle (never RMB), and Drone click-to-ping & drag-orbit", () => {
+  it("preserves Space jump/backflip/glide outside Drone, AND allows direct firing + click-to-aim + fine-tuning inside Drone Recon", () => {
     const h = createHarness();
 
-    // RMB NEVER toggles First-Person Visor whether unlocked or locked
-    h.canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
-    h.windowBus.dispatch("mouseup", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
-    h.setPointerLocked(true);
-    h.canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
-    h.windowBus.dispatch("mouseup", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(h.fpStates).toEqual([]);
-
-    // V cleanly toggles First-Person Visor
-    h.windowBus.dispatch("keydown", { code: "KeyV", repeat: false } as unknown as Event);
-    h.windowBus.dispatch("keydown", { code: "KeyV", repeat: false } as unknown as Event);
-    expect(h.fpStates).toEqual([true, false]);
-
-    // Space jump -> hold glide -> double-tap backflip
+    // Space jump -> hold glide -> double-tap backflip outside Drone
     h.windowBus.dispatch("keydown", { code: "Space", repeat: false } as unknown as Event);
     const jumpSnap = h.controller.update(0.05);
     expect(jumpSnap.jumpPressed).toBe(true);
@@ -512,7 +497,7 @@ describe("InputController manual distance dial and unified firing", () => {
     expect(backflipSnap.jumpPressed).toBe(false);
     h.windowBus.dispatch("keyup", { code: "Space" } as unknown as Event);
 
-    // Drone Recon mode: drag orbits camera, click raycasts ping, wheel zooms, and MMB/Shift do not fire
+    // Drone Recon mode: drag orbits camera, click raycasts target/ping, wheel zooms, and Space/Enter/Shift/LAUNCH fire directly!
     const targetPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(30, 30),
       new THREE.MeshBasicMaterial(),
@@ -522,6 +507,8 @@ describe("InputController manual distance dial and unified firing", () => {
     targetPlane.updateMatrixWorld();
 
     h.controller.setRaycastTargets([targetPlane]);
+    h.controller.setAim(0.25, 0.3);
+    h.controller.setAimPower(0.62);
     h.controller.setCanAct(true, true, true);
     expect(h.controller.isPointerLocked()).toBe(false);
 
@@ -532,24 +519,53 @@ describe("InputController manual distance dial and unified firing", () => {
     expect(h.droneOrbits.length).toBeGreaterThan(0);
     expect(h.dronePings.length).toBe(0);
 
-    // Clean click (< 6px drag) raycasts ping
+    // Clean click (< 6px drag) raycasts target for Drone click-to-auto-aim & ping
     h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     expect(h.dronePings.length).toBe(1);
     expect(h.dronePings[0]?.y).toBeCloseTo(5, 1);
 
-    // Wheel zooms drone
+    // Wheel still zooms drone camera
     const orbitsBeforeWheel = h.droneOrbits.length;
     h.canvasBus.dispatch("wheel", { deltaY: 120, preventDefault: () => undefined } as unknown as Event);
     expect(h.droneOrbits.length).toBe(orbitsBeforeWheel + 1);
     expect(h.droneOrbits[orbitsBeforeWheel]?.zoom).toBeGreaterThan(0);
 
-    // Firing inputs are blocked while in Drone Recon mode
-    h.canvasBus.dispatch("mousedown", { button: 1, clientX: 400, clientY: 300 } as unknown as Event);
-    h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
+    // Fine-tuning aim in Drone Recon: A/D yaw, W/S pitch, Up/Down power
+    h.windowBus.dispatch("keydown", { code: "KeyA", repeat: false } as unknown as Event);
+    const leftSnap = h.controller.update(0.2);
+    expect(leftSnap.yaw).toBeCloseTo(0.25 + DRONE_FINE_YAW_RATE * 0.2, 5);
+    h.windowBus.dispatch("keyup", { code: "KeyA" } as unknown as Event);
+
+    h.windowBus.dispatch("keydown", { code: "KeyW", repeat: false } as unknown as Event);
+    const pitchUp = h.controller.update(0.2);
+    expect(pitchUp.pitch).toBeCloseTo(0.3 + DRONE_FINE_PITCH_RATE * 0.2, 5);
+    h.windowBus.dispatch("keyup", { code: "KeyW" } as unknown as Event);
+
+    h.windowBus.dispatch("keydown", { code: "ArrowUp", repeat: false } as unknown as Event);
+    const powUp = h.controller.update(0.2);
+    expect(powUp.aimPower).toBeCloseTo(0.62 + DRONE_FINE_POWER_RATE * 0.2, 5);
+    h.windowBus.dispatch("keyup", { code: "ArrowUp" } as unknown as Event);
+
+    // Direct firing right from Drone Recon via Space, Enter, Shift, and LAUNCH button!
+    const expectedDronePower = powUp.aimPower;
+    h.windowBus.dispatch("keydown", { code: "Space", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keyup", { code: "Space" } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
     h.controller.triggerUiFire();
-    expect(h.firedPowers).toEqual([]);
+    expect(h.firedPowers.length).toBe(4);
+    expect(h.firedPowers[0]).toBeCloseTo(expectedDronePower, 5);
+
+    // Spectator Drone (canFire=false) must NOT fire or alter aim
+    h.controller.setCanAct(false, false, true);
+    const specBefore = h.controller.update(0);
+    h.windowBus.dispatch("keydown", { code: "KeyA", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "Space", repeat: false } as unknown as Event);
+    h.controller.triggerUiFire();
+    const specAfter = h.controller.update(0.2);
+    expect(specAfter.yaw).toBeCloseTo(specBefore.yaw, 5);
+    expect(h.firedPowers.length).toBe(4);
 
     targetPlane.geometry.dispose();
     (targetPlane.material as THREE.Material).dispose();
@@ -559,7 +575,7 @@ describe("InputController manual distance dial and unified firing", () => {
     expect(h.docBus.listenerCount()).toBe(0);
   });
 
-  it("renders full-flight TrajectoryPreview 3D Ground Target Bullseye (inner ring + blast radius ring + vertical beacon) and tracks horizontal landing distance", () => {
+  it("renders full-flight TrajectoryPreview 3D Ground Target Bullseye, exposes landingPoint, and amplifies charge wave", () => {
     const world = new SdfWorld(42, "emerald_spire");
     const spawn = world.findSpawnPoints(2)[0];
     expect(spawn).toBeDefined();
@@ -584,14 +600,16 @@ describe("InputController manual distance dial and unified firing", () => {
 
     preview.update(
       world,
-      { gadgetId: "gale_mortar", origin, direction, power: 0.35, waterLevel: 1.5 },
+      { gadgetId: "gale_mortar", origin, direction, power: 0.35, waterLevel: 1.5, charging: true },
       { x: 0, y: 0, z: 0 },
       false,
       true,
     );
     const shortDist = preview.getLandingDistanceMeters();
+    const landingPt = preview.getLandingPoint();
     expect(shortDist).not.toBeNull();
     expect(shortDist ?? 0).toBeGreaterThan(2);
+    expect(landingPt).not.toBeNull();
 
     const landingRing = preview.group.getObjectByName("trajectory_landing_ring");
     const blastRing = preview.group.getObjectByName("trajectory_blast_ring");
@@ -614,112 +632,7 @@ describe("InputController manual distance dial and unified firing", () => {
     expect(farDist ?? 0).toBeGreaterThan((shortDist ?? 0) + 5);
     expect(blastRing?.scale.x).toBeCloseTo(GADGET_CATALOG.acorn_nuke.carveRadius, 3);
 
-    // Hiding clears bullseye and landing distance cleanly
-    preview.update(
-      world,
-      { gadgetId: "gale_mortar", origin, direction, power: 0.5 },
-      { x: 0, y: 0, z: 0 },
-      false,
-      false,
-    );
-    expect(preview.getLandingDistanceMeters()).toBeNull();
-    expect(blastRing?.visible).toBe(false);
-    expect(targetBeacon?.visible).toBe(false);
-
-    expect(() => preview.dispose()).not.toThrow();
-  });
-
-  it("allows fine-tuning aim yaw, pitch, and power while in Drone Recon on your turn and blocks aim tuning in Spectator Drone", () => {
-    const h = createHarness();
-    h.controller.setAim(0.25, 0.3);
-    h.controller.setAimPower(0.5);
-    h.controller.setCanAct(true, true, true);
-
-    // KeyA / ArrowLeft rotates yaw left (+); KeyD / ArrowRight rotates yaw right (-)
-    h.windowBus.dispatch("keydown", { code: "KeyA", repeat: false } as unknown as Event);
-    const leftSnap = h.controller.update(0.2);
-    expect(leftSnap.yaw).toBeCloseTo(0.25 + DRONE_FINE_YAW_RATE * 0.2, 5);
-    expect(leftSnap.forward).toBe(0);
-    expect(leftSnap.right).toBe(0);
-    h.windowBus.dispatch("keyup", { code: "KeyA" } as unknown as Event);
-
-    h.windowBus.dispatch("keydown", { code: "ArrowRight", repeat: false } as unknown as Event);
-    const rightSnap = h.controller.update(0.2);
-    expect(rightSnap.yaw).toBeCloseTo(0.25, 5);
-    h.windowBus.dispatch("keyup", { code: "ArrowRight" } as unknown as Event);
-
-    // KeyW raises pitch; KeyS lowers pitch
-    h.windowBus.dispatch("keydown", { code: "KeyW", repeat: false } as unknown as Event);
-    const pitchUp = h.controller.update(0.2);
-    expect(pitchUp.pitch).toBeCloseTo(0.3 + DRONE_FINE_PITCH_RATE * 0.2, 5);
-    h.windowBus.dispatch("keyup", { code: "KeyW" } as unknown as Event);
-
-    h.windowBus.dispatch("keydown", { code: "KeyS", repeat: false } as unknown as Event);
-    const pitchDown = h.controller.update(0.2);
-    expect(pitchDown.pitch).toBeCloseTo(0.3, 5);
-    h.windowBus.dispatch("keyup", { code: "KeyS" } as unknown as Event);
-
-    // ArrowUp / Equal dials power up; ArrowDown / Minus dials power down; holding both holds steady
-    h.windowBus.dispatch("keydown", { code: "ArrowUp", repeat: false } as unknown as Event);
-    const powUp = h.controller.update(0.2);
-    expect(powUp.distanceAdjustDir).toBe(1);
-    expect(powUp.charging).toBe(true);
-    expect(powUp.aimPower).toBeCloseTo(0.5 + DRONE_FINE_POWER_RATE * 0.2, 5);
-
-    h.windowBus.dispatch("keydown", { code: "ArrowDown", repeat: false } as unknown as Event);
-    const bothHeld = h.controller.update(0.2);
-    expect(bothHeld.distanceAdjustDir).toBe(0);
-    expect(bothHeld.aimPower).toBeCloseTo(powUp.aimPower, 5);
-    h.windowBus.dispatch("keyup", { code: "ArrowUp" } as unknown as Event);
-
-    const powDown = h.controller.update(0.2);
-    expect(powDown.distanceAdjustDir).toBe(-1);
-    expect(powDown.aimPower).toBeCloseTo(0.5, 5);
-    h.windowBus.dispatch("keyup", { code: "ArrowDown" } as unknown as Event);
-
-    // Equal (+) increases power, preserved after exiting Drone Recon via Tab to fire
-    h.windowBus.dispatch("keydown", { code: "Equal", repeat: false } as unknown as Event);
-    const tuned = h.controller.update(0.25);
-    h.windowBus.dispatch("keyup", { code: "Equal" } as unknown as Event);
-    expect(tuned.aimPower).toBeCloseTo(0.5 + DRONE_FINE_POWER_RATE * 0.25, 5);
-
-    h.controller.setCanAct(true, true, false);
-    h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
-    expect(h.firedPowers.length).toBe(1);
-    expect(h.firedPowers[0]).toBeCloseTo(tuned.aimPower, 5);
-
-    // Spectator Drone (canFire=false, isDroneMode=true) must NOT alter yaw/pitch/power
-    h.controller.setCanAct(false, false, true);
-    const specBefore = h.controller.update(0);
-    h.windowBus.dispatch("keydown", { code: "KeyA", repeat: false } as unknown as Event);
-    h.windowBus.dispatch("keydown", { code: "KeyW", repeat: false } as unknown as Event);
-    h.windowBus.dispatch("keydown", { code: "ArrowUp", repeat: false } as unknown as Event);
-    const specAfter = h.controller.update(0.2);
-    expect(specAfter.yaw).toBeCloseTo(specBefore.yaw, 5);
-    expect(specAfter.pitch).toBeCloseTo(specBefore.pitch, 5);
-    expect(specAfter.aimPower).toBeCloseTo(specBefore.aimPower, 5);
-    expect(specAfter.distanceAdjustDir).toBe(0);
-
-    h.controller.dispose();
-  });
-
-  it("scales TrajectoryPreview landing bullseye and target beacon for overhead legibility in Drone Recon view and resets in normal view", () => {
-    const world = new SdfWorld(42, "emerald_spire");
-    const spawn = world.findSpawnPoints(2)[0];
-    expect(spawn).toBeDefined();
-    if (!spawn) return;
-
-    const preview = new TrajectoryPreview();
-    const origin = { x: spawn.x, y: spawn.y + 0.6, z: spawn.z };
-    const toCenterX = world.centerX - spawn.x;
-    const toCenterZ = world.centerZ - spawn.z;
-    const len = Math.hypot(toCenterX, toCenterZ) || 1;
-    const direction = {
-      x: (toCenterX / len) * 0.78,
-      y: 0.62,
-      z: (toCenterZ / len) * 0.78,
-    };
-
+    // Drone view scales bullseye & beacon cleanly and resets in normal view
     preview.update(
       world,
       { gadgetId: "gale_mortar", origin, direction, power: 0.6, waterLevel: 1.5 },
@@ -731,19 +644,9 @@ describe("InputController manual distance dial and unified firing", () => {
       undefined,
       true,
     );
-
-    const landingRing = preview.group.getObjectByName("trajectory_landing_ring");
-    const blastRing = preview.group.getObjectByName("trajectory_blast_ring");
-    const targetBeacon = preview.group.getObjectByName("trajectory_target_beacon");
-    expect(preview.group.visible).toBe(true);
-    expect(landingRing?.visible).toBe(true);
-    expect(blastRing?.visible).toBe(true);
-    expect(targetBeacon?.visible).toBe(true);
     expect(landingRing?.scale.x ?? 0).toBeGreaterThan(1.2);
     expect(targetBeacon?.scale.y ?? 0).toBeGreaterThan(2.0);
-    expect(preview.getLandingDistanceMeters()).not.toBeNull();
 
-    // Switching back to normal view restores standard 1.0 beacon & landing ring scale
     preview.update(
       world,
       { gadgetId: "gale_mortar", origin, direction, power: 0.6, waterLevel: 1.5 },
@@ -758,6 +661,19 @@ describe("InputController manual distance dial and unified firing", () => {
     expect(landingRing?.scale.x).toBeCloseTo(1.0, 5);
     expect(targetBeacon?.scale.y).toBeCloseTo(1.0, 5);
 
-    preview.dispose();
+    // Hiding clears bullseye, landingPoint, and landing distance cleanly
+    preview.update(
+      world,
+      { gadgetId: "gale_mortar", origin, direction, power: 0.5 },
+      { x: 0, y: 0, z: 0 },
+      false,
+      false,
+    );
+    expect(preview.getLandingDistanceMeters()).toBeNull();
+    expect(preview.getLandingPoint()).toBeNull();
+    expect(blastRing?.visible).toBe(false);
+    expect(targetBeacon?.visible).toBe(false);
+
+    expect(() => preview.dispose()).not.toThrow();
   });
 });

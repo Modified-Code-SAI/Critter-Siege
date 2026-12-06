@@ -89,8 +89,9 @@ describe("Custom Multi-Tone Stylized SVG Icon Library (icons.ts)", () => {
   });
 
   it("renders unique, valid, multi-tone SVGs with zero emojis for every UI icon name", () => {
-    expect(UI_ICON_NAMES).toHaveLength(22);
+    expect(UI_ICON_NAMES).toHaveLength(23);
     expect(UI_ICON_NAMES).toContain("pause");
+    expect(UI_ICON_NAMES).toContain("tutorial");
     const seen = new Set<string>();
     for (const name of UI_ICON_NAMES) {
       const svg = getUiIcon(name);

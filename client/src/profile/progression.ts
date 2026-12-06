@@ -234,8 +234,9 @@ function parseStoredProfile(raw: string | null): PlayerProfile {
 
   const rawColor =
     typeof parsed.selectedColor === "string" ? parsed.selectedColor.trim() : "";
-  const selectedColor =
-    rawColor.length > 0 ? rawColor : defaults.selectedColor;
+  const selectedColor = /^#[0-9a-fA-F]{6}$/.test(rawColor)
+    ? rawColor
+    : defaults.selectedColor;
 
   return {
     displayName,
@@ -306,7 +307,7 @@ export class ProgressionStore {
   /** Update and persist the player's team/collar accent color. */
   public selectColor(color: string): PlayerProfile {
     const trimmed = color.trim();
-    if (trimmed.length > 0) {
+    if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
       this.profile.selectedColor = trimmed;
       this.saveProfile();
     }

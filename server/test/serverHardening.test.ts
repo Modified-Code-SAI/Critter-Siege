@@ -175,6 +175,9 @@ describe("server hardening, connectionEpoch reconnect safety & BotWorkerPool", (
       const missingAssetRes = await fetch(`http://127.0.0.1:${running.port}/missing.js`);
       expect(missingAssetRes.status).toBe(404);
 
+      const nullByteRes = await fetch(`http://127.0.0.1:${running.port}/%00index.html`);
+      expect(nullByteRes.status).toBe(404);
+
       const healthRes = await fetch(`http://127.0.0.1:${running.port}/health`);
       expect(healthRes.status).toBe(200);
 
@@ -184,5 +187,49 @@ describe("server hardening, connectionEpoch reconnect safety & BotWorkerPool", (
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("enforces maxActiveRooms cap with SERVER_BUSY error and enforces per-socket WS message rate limits", async () => {
+    const manager = new RoomManager({ maxActiveRooms: 1 });
+    const sentA: string[] = [];
+    const sentB: string[] = [];
+    const sockA: ClientSocketLike = {
+      readyState: 1,
+      send: (d) => sentA.push(d),
+      close: () => {},
+    };
+    const sockB: ClientSocketLike = {
+      readyState: 1,
+      send: (d) => sentB.push(d),
+      close: () => {},
+    };
+
+    manager.handleMessage(
+      sockA,
+      JSON.stringify({ type: "CREATE_ROOM", playerName: "HostA", species: "mole" }),
+    );
+    manager.handleMessage(
+      sockB,
+      JSON.stringify({ type: "CREATE_ROOM", playerName: "HostB", species: "badger" }),
+    );
+
+    const errB = JSON.parse(sentB[0] ?? "{}") as { type: string; code?: string };
+    expect(errB.type).toBe("ERROR");
+    expect(errB.code).toBe("SERVER_BUSY");
+    manager.dispose();
+
+    running = await startServer(0, { maxMessagesPerSecond: 6 });
+    const ws = new WebSocket(`ws://127.0.0.1:${running.port}/ws`);
+    await new Promise<void>((res) => ws.once("open", () => res()));
+
+    const closedCode = new Promise<number>((res) => {
+      ws.once("close", (code) => res(code));
+    });
+    for (let i = 0; i < 10; i++) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "PING" }));
+      }
+    }
+    expect(await closedCode).toBe(1008);
   });
 });

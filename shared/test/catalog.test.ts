@@ -439,8 +439,8 @@ describe("Critter Siege catalogs & stats", () => {
       refillCost: 40,
       turnEnding: true,
       windAffected: false,
-      baseDamage: 58,
-      carveRadius: 2.8,
+      baseDamage: 74,
+      carveRadius: 3.0,
       knockback: 11,
       requiresDronePing: true,
     });

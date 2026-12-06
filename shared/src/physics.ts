@@ -1,4 +1,9 @@
-import { GADGET_CATALOG, computeCritterStats } from "./catalog.js";
+import {
+  GADGET_CATALOG,
+  OPENING_GUARD_DAMAGE_MULT,
+  OPENING_GUARD_KNOCKBACK_MULT,
+  computeCritterStats,
+} from "./catalog.js";
 import type { SdfWorld } from "./sdf.js";
 import type {
   ApexId,
@@ -114,6 +119,24 @@ function clampPower(power: number): number {
   return Math.max(0.1, Math.min(1.0, power));
 }
 
+/** Return deterministic [minSpeed, maxSpeed] bounds in m/s for a gadget and mapScale. */
+export function getLaunchSpeedBounds(
+  gadgetId: GadgetId,
+  mapScale: MapScale = "duel",
+): { min: number; max: number } {
+  const isGrand = mapScale === "grand";
+  if (gadgetId === "burrow_bore") {
+    return isGrand ? { min: 20.0, max: 40.0 } : { min: 15.0, max: 29.0 };
+  }
+  if (gadgetId === "seeker_firefly") {
+    const spd = isGrand ? 32.0 : 22.0;
+    return { min: spd, max: spd };
+  }
+  return isGrand
+    ? { min: GRAND_MIN_LAUNCH_SPEED, max: GRAND_MAX_LAUNCH_SPEED }
+    : { min: DUEL_MIN_LAUNCH_SPEED, max: DUEL_MAX_LAUNCH_SPEED };
+}
+
 /** Compute deterministic projectile launch speed in m/s for a gadget, power [0.1..1.0], and mapScale. */
 export function computeLaunchSpeed(
   gadgetId: GadgetId,
@@ -121,16 +144,8 @@ export function computeLaunchSpeed(
   mapScale: MapScale = "duel",
 ): number {
   const p = clampPower(power);
-  const isGrand = mapScale === "grand";
-  if (gadgetId === "burrow_bore") {
-    return isGrand ? 20.0 + p * 20.0 : 15.0 + p * 14.0;
-  }
-  if (gadgetId === "seeker_firefly") {
-    return isGrand ? 32.0 : 22.0;
-  }
-  const minSpd = isGrand ? GRAND_MIN_LAUNCH_SPEED : DUEL_MIN_LAUNCH_SPEED;
-  const maxSpd = isGrand ? GRAND_MAX_LAUNCH_SPEED : DUEL_MAX_LAUNCH_SPEED;
-  return minSpd + p * (maxSpd - minSpd);
+  const { min, max } = getLaunchSpeedBounds(gadgetId, mapScale);
+  return min + p * (max - min);
 }
 
 function isOutOfBounds(world: SdfWorld, p: Vec3): boolean {
@@ -294,7 +309,7 @@ function steerSeekerFirefly(
     return;
   }
 
-  const blend = Math.min(1, 9.5 * dt);
+  const blend = Math.min(1, 11.2 * dt);
   const nextDir = safeNormalizeVec3({
     x: curDir.x + (desired.x - curDir.x) * blend,
     y: curDir.y + (desired.y - curDir.y) * blend,
@@ -373,7 +388,8 @@ function findPrismWallCollision(
   return bestHit;
 }
 
-function getGravityScale(gadgetId: GadgetId): number {
+/** Return gravity multiplier for a given gadget (e.g. 0.25 for Burrow Bore). */
+export function getGravityScale(gadgetId: GadgetId): number {
   switch (gadgetId) {
     case "burrow_bore":
       return 0.25;
@@ -823,7 +839,12 @@ export function simulateShot(
           : 1.0 - 0.35 * ((dist - 2.8) / (GALE_SCATTER_REACH - 2.8));
 
       const targetStats = computeCritterStats(target.species, target.equipped);
-      let damage = Math.round(gadget.baseDamage * damageMult * falloff);
+      const openingGuarded = target.actedThisRound === false;
+      const guardDmgMult = openingGuarded ? OPENING_GUARD_DAMAGE_MULT : 1.0;
+      const guardKbMult = openingGuarded ? OPENING_GUARD_KNOCKBACK_MULT : 1.0;
+      let damage = Math.round(
+        gadget.baseDamage * damageMult * falloff * guardDmgMult,
+      );
       let shieldAbsorbed = false;
       if (target.roundShieldRemaining > 0 && damage > 0) {
         shieldAbsorbed = true;
@@ -831,7 +852,10 @@ export function simulateShot(
       }
 
       const kbScale =
-        gadget.knockback * falloff * (1 - targetStats.knockbackResist);
+        gadget.knockback *
+        falloff *
+        (1 - targetStats.knockbackResist) *
+        guardKbMult;
       const kbDir = safeNormalizeVec3({
         x: normDir.x,
         y: Math.max(0.35, normDir.y + 0.45),
@@ -842,7 +866,6 @@ export function simulateShot(
         y: kbDir.y * kbScale,
         z: kbDir.z * kbScale,
       };
-
       const settled = settleCritterPosition(
         world,
         carveOps,
@@ -862,6 +885,7 @@ export function simulateShot(
         critterId: target.id,
         damage: combinedDamage,
         shieldAbsorbed,
+        ...(openingGuarded ? { openingGuarded: true } : {}),
         knockbackVelocity,
         newPosition: settled.position,
         newHp,
@@ -1374,6 +1398,10 @@ export function simulateShot(
   for (const critter of critters) {
     if (!critter.alive) continue;
     const targetStats = computeCritterStats(critter.species, critter.equipped);
+    const openingGuarded =
+      critter.actedThisRound === false && critter.id !== params.shooterId;
+    const guardDmgMult = openingGuarded ? OPENING_GUARD_DAMAGE_MULT : 1.0;
+    const guardKbMult = openingGuarded ? OPENING_GUARD_KNOCKBACK_MULT : 1.0;
     let remainingShield = critter.roundShieldRemaining;
     let totalDamage = 0;
     let shieldAbsorbed = false;
@@ -1391,7 +1419,7 @@ export function simulateShot(
 
       affected = true;
       const falloff = Math.max(0.25, 1 - (dist / imp.damageRadius) * 0.75);
-      let dmg = Math.round(imp.baseDamage * falloff * damageMult);
+      let dmg = Math.round(imp.baseDamage * falloff * damageMult * guardDmgMult);
 
       if (remainingShield > 0 && dmg > 0) {
         remainingShield -= 1;
@@ -1401,7 +1429,10 @@ export function simulateShot(
       totalDamage += dmg;
 
       const kbMag =
-        Math.abs(imp.knockback) * falloff * (1 - targetStats.knockbackResist);
+        Math.abs(imp.knockback) *
+        falloff *
+        (1 - targetStats.knockbackResist) *
+        guardKbMult;
       if (kbMag > 0.01) {
         const rawDir: Vec3 = imp.isPull
           ? { x: -dx, y: Math.max(0.35, -dy + 0.4), z: -dz }
@@ -1445,6 +1476,7 @@ export function simulateShot(
       critterId: critter.id,
       damage: totalDamage,
       shieldAbsorbed,
+      ...(openingGuarded && affected ? { openingGuarded: true } : {}),
       knockbackVelocity: kbVel,
       newPosition: settled.position,
       newHp,

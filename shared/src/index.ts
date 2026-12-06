@@ -9,6 +9,7 @@ export * from "./rng.js";
 export * from "./sdf.js";
 export * from "./mesher.js";
 export * from "./physics.js";
+export * from "./ballisticSolver.js";
 export {
   BARREL_DAMAGE,
   SPARK_MINE_DAMAGE,

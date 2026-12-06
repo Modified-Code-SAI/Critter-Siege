@@ -29,6 +29,7 @@ export const UI_ICON_NAMES = [
   "fire",
   "broadcast_mic",
   "pause",
+  "tutorial",
 ] as const;
 
 /** Valid stylized UI icon identifier. */
@@ -588,6 +589,14 @@ export function getUiIcon(name: UiIconName, size = 16): string {
       return wrapSvg(
         `<rect x="5.5" y="4.5" width="4.4" height="15" rx="1.6" fill="#38f5ff" stroke="#e0f2fe" stroke-width="1.3"/>
          <rect x="14.1" y="4.5" width="4.4" height="15" rx="1.6" fill="#fbbf24" stroke="#fef3c7" stroke-width="1.3"/>`,
+        s,
+      );
+
+    case "tutorial":
+      return wrapSvg(
+        `<path d="M4 6.2c2.8-1.4 5.4-1.4 8 0v12.2c-2.6-1.3-5.2-1.3-8 0z" fill="#0e7490" fill-opacity="0.55" stroke="#38f5ff" stroke-width="1.6" stroke-linejoin="round"/>
+         <path d="M20 6.2c-2.8-1.4-5.4-1.4-8 0v12.2c2.6-1.3 5.2-1.3 8 0z" fill="#1e293b" fill-opacity="0.7" stroke="#fbbf24" stroke-width="1.6" stroke-linejoin="round"/>
+         <path d="M6.6 9.6h2.8M6.6 12.6h2.8M14.6 9.6h2.8M14.6 12.6h2.8" stroke="#e0f2fe" stroke-width="1.3" stroke-linecap="round"/>`,
         s,
       );
   }

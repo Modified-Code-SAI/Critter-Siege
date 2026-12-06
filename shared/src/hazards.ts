@@ -67,7 +67,7 @@ export interface GroundHazardContext {
   onEnemyDamage?: (
     shooter: CritterState,
     damage: number,
-    source: "spark_mine" | "blast_barrel",
+    source: "spark_mine" | "blast_barrel" | "thorn_patch",
   ) => EngineEvent[];
   onEnemyKo?: (shooter: CritterState) => EngineEvent[];
   onWaterContact?: (
@@ -329,11 +329,14 @@ export function applyGroundHazardsForCritter(
       if (horizDist <= h.radius && vertDist <= 1.4) {
         thornTriggeredThisTurn.add(critter.id);
 
+        const prevHp = critter.hp;
+        const wasAlive = critter.alive;
         if (critter.roundShieldRemaining > 0) {
           critter.roundShieldRemaining -= 1;
         } else {
           critter.hp = Math.max(0, critter.hp - THORN_DAMAGE);
         }
+        const thornDamageDealt = Math.max(0, prevHp - critter.hp);
 
         const dx = critter.position.x - h.position.x;
         const dz = critter.position.z - h.position.z;
@@ -358,14 +361,32 @@ export function applyGroundHazardsForCritter(
         critter.position = { x: nudgeX, y: nudgeY, z: nudgeZ };
         critter.velocity = { x: dirX * 5.0, y: 4.5, z: dirZ * 5.0 };
 
-        const thornWaterEvents: EngineEvent[] = [];
+        const thornFollowUpEvents: EngineEvent[] = [];
+        const shooter = context?.shooter ?? null;
+        const isEnemyAttribution =
+          shooter !== null &&
+          shooter.id !== critter.id &&
+          !(context?.areTeammates?.(shooter, critter) ?? false);
+
+        if (thornDamageDealt > 0 && isEnemyAttribution && shooter) {
+          shooter.damageDealt += thornDamageDealt;
+          if (context?.onEnemyDamage) {
+            thornFollowUpEvents.push(
+              ...context.onEnemyDamage(shooter, thornDamageDealt, "thorn_patch"),
+            );
+          }
+        }
+
         if (critter.hp <= 0) {
           critter.alive = false;
           critter.hp = 0;
+          if (wasAlive && isEnemyAttribution && shooter && context?.onEnemyKo) {
+            thornFollowUpEvents.push(...context.onEnemyKo(shooter));
+          }
         } else if (critter.position.y <= waterLevel) {
           if (context?.onWaterContact) {
-            thornWaterEvents.push(
-              ...context.onWaterContact(critter, context.shooter ?? null),
+            thornFollowUpEvents.push(
+              ...context.onWaterContact(critter, shooter),
             );
           } else {
             critter.alive = false;
@@ -380,7 +401,7 @@ export function applyGroundHazardsForCritter(
           position: { ...h.position },
           affectedCritterIds: [critter.id],
         });
-        events.push(...thornWaterEvents);
+        events.push(...thornFollowUpEvents);
         break;
       }
     }

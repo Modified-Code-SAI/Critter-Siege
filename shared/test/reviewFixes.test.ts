@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { applyGroundHazardsForCritter } from "../src/hazards.js";
 import {
   MatchEngine,
+  SdfWorld,
   buildSafeBotFallbackFire,
   chooseBotMutationPick,
+  parseClientMessage,
   planBotTurn,
   settleCritterPosition,
 } from "../src/index.js";
@@ -211,6 +214,120 @@ describe("Review fixes — shared bot AI, physics, and MatchEngine accessors", (
     expect(engine.getActivePlayerId()).toBe("B2");
     engine.tick(20.1);
     expect(engine.getActivePlayerId()).toBe("A1");
+  });
+
+  it("rejects extreme finite float magnitudes and control characters in protocol payloads", () => {
+    expect(
+      parseClientMessage(
+        JSON.stringify({
+          type: "FIRE_SHOT",
+          gadgetId: "gale_mortar",
+          origin: { x: 10, y: 10, z: 10 },
+          direction: { x: 1e308, y: 0, z: 0 },
+          power: 0.7,
+        }),
+      ),
+    ).toBeNull();
+
+    expect(
+      parseClientMessage(
+        JSON.stringify({
+          type: "MOVE_STATE",
+          position: { x: 10, y: 10, z: 10 },
+          velocity: { x: 0, y: 0, z: 0 },
+          yaw: 1e308,
+        }),
+      ),
+    ).toBeNull();
+
+    expect(
+      parseClientMessage(
+        JSON.stringify({
+          type: "CREATE_ROOM",
+          playerName: "Bad\u0000Name",
+          species: "mole",
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("credits enemy damage and KO attribution when a shooter knocks a rival into a Bramble Thorn Patch", () => {
+    const world = new SdfWorld(77, "emerald_spire", "duel");
+    const surfaceY = world.getSurfaceY(world.centerX, world.centerZ) ?? 10;
+    const engine = new MatchEngine({
+      matchId: "vitest-thorn-credit",
+      seed: 77,
+      theme: "emerald_spire",
+      mode: "ffa",
+      players: [
+        { id: "p1", name: "Shooter", species: "mole", isBot: false },
+        { id: "p2", name: "Target", species: "badger", isBot: true },
+      ],
+    });
+    const snap = engine.getSnapshot();
+    const shooter = snap.critters[0];
+    const target = snap.critters[1];
+    expect(shooter).toBeDefined();
+    expect(target).toBeDefined();
+    if (!shooter || !target) return;
+    target.position = { x: world.centerX, y: surfaceY, z: world.centerZ };
+    target.hp = 12;
+    target.roundShieldRemaining = 0;
+
+    let creditedDamage = 0;
+    let creditedKo = 0;
+    const events = applyGroundHazardsForCritter(
+      world,
+      [
+        {
+          id: "thorn-1",
+          type: "thorn_patch",
+          position: { x: world.centerX, y: surfaceY, z: world.centerZ },
+          radius: 2.0,
+          active: true,
+        },
+      ],
+      target,
+      new Set<string>(),
+      1.0,
+      {
+        critters: [shooter, target],
+        shooter,
+        areTeammates: () => false,
+        onEnemyDamage: (_atk, dmg, src) => {
+          if (src === "thorn_patch") creditedDamage += dmg;
+          return [];
+        },
+        onEnemyKo: () => {
+          creditedKo += 1;
+          return [];
+        },
+      },
+    );
+
+    expect(events.some((e) => e.type === "HAZARD_TRIGGERED" && e.hazardType === "thorn_patch")).toBe(true);
+    expect(target.alive).toBe(false);
+    expect(shooter.damageDealt).toBe(12);
+    expect(creditedDamage).toBe(12);
+    expect(creditedKo).toBe(1);
+  });
+
+  it("reports isWarningTideActive() in O(1) during final-round warning countdown", () => {
+    const engine = new MatchEngine({
+      matchId: "vitest-warning-tide",
+      seed: 91,
+      theme: "emerald_spire",
+      mode: "ffa",
+      maxRounds: 1,
+      roundDurationSec: 90,
+      players: [
+        { id: "p1", name: "One", species: "mole", isBot: false },
+        { id: "p2", name: "Two", species: "badger", isBot: true },
+      ],
+    });
+    expect(engine.isWarningTideActive()).toBe(false);
+    engine.tick(35);
+    expect(engine.isWarningTideActive()).toBe(true);
   });
 });
 
