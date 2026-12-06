@@ -10,8 +10,9 @@ import {
 import {
   GALE_SCATTER_REACH,
   GRAVITY,
+  computeLaunchSpeed,
   getGravityScale,
-  getLaunchSpeedBounds,
+  powerFromLaunchSpeed,
   safeNormalizeVec3,
   simulateAimLandingPoint,
 } from "./physics.js";
@@ -385,6 +386,96 @@ function checkArcClearsObstacles(
   return true;
 }
 
+/** Deterministic yaw & power dispersion offsets applied to bot ranged ballistic shots. */
+export interface BotAimDispersion {
+  yawOffsetRad: number;
+  powerOffset: number;
+  maxYawRad: number;
+  maxPowerOffset: number;
+}
+
+function deterministicSignedUnit(seed: number): number {
+  let x = (Math.imul(seed | 0, 0x27d4eb2d) ^ 0x165667b1) >>> 0;
+  x = Math.imul(x ^ (x >>> 15), 0x85ebca6b) >>> 0;
+  x = (x ^ (x >>> 13)) >>> 0;
+  return (x / 0xffffffff) * 2 - 1;
+}
+
+/**
+ * Compute deterministic human-like yaw/power dispersion for AI bot ranged ballistic shots:
+ * - Distance-scaled angular yaw jitter (`±0.025..0.055 rad`) and power jitter (`±0.03..0.065`)
+ * - Cut in half when `hasOpticVisor` is equipped
+ * - Tightens smoothly by up to 40% across later turns in a round so bots bracket naturally
+ */
+export function computeBotAimDispersion(
+  turnNumber: number,
+  seatIndex: number,
+  round: number,
+  dist: number,
+  hasOpticVisor: boolean,
+  isGrand: boolean,
+): BotAimDispersion {
+  const safeDist = Number.isFinite(dist) ? Math.max(0, dist) : 0;
+  const safeTurn = Number.isFinite(turnNumber)
+    ? Math.max(1, Math.floor(turnNumber))
+    : 1;
+  const safeSeat = Number.isFinite(seatIndex) ? Math.floor(seatIndex) : 0;
+  const safeRound = Number.isFinite(round)
+    ? Math.max(1, Math.floor(round))
+    : 1;
+
+  const maxRefDist = isGrand ? 70.0 : 34.0;
+  const distNorm = clamp(
+    (safeDist - 6.0) / Math.max(1.0, maxRefDist - 6.0),
+    0,
+    1,
+  );
+  const baseYawAmp = 0.025 + distNorm * (0.055 - 0.025);
+  const basePowerAmp = 0.03 + distNorm * (0.065 - 0.03);
+
+  const turnTighten = 1 - Math.min(0.4, (safeTurn - 1) * 0.05);
+  const visorMult = hasOpticVisor ? 0.5 : 1.0;
+  const maxYawRad = baseYawAmp * turnTighten * visorMult;
+  const maxPowerOffset = basePowerAmp * turnTighten * visorMult;
+
+  const distBucket = Math.round(safeDist * 10);
+  const yawSeed =
+    safeTurn * 73856093 +
+    safeSeat * 19349663 +
+    safeRound * 83492791 +
+    distBucket * 2654435761;
+  const powerSeed = yawSeed ^ 0x5bd1e995;
+
+  return {
+    yawOffsetRad: deterministicSignedUnit(yawSeed) * maxYawRad,
+    powerOffset: deterministicSignedUnit(powerSeed) * maxPowerOffset,
+    maxYawRad,
+    maxPowerOffset,
+  };
+}
+
+function applyBotAimDispersion(
+  solved: { direction: Vec3; power: number },
+  dispersion: BotAimDispersion,
+): { direction: Vec3; power: number } {
+  const cosY = Math.cos(dispersion.yawOffsetRad);
+  const sinY = Math.sin(dispersion.yawOffsetRad);
+  const rotatedDir =
+    safeNormalizeVec3({
+      x: solved.direction.x * cosY + solved.direction.z * sinY,
+      y: solved.direction.y,
+      z: -solved.direction.x * sinY + solved.direction.z * cosY,
+    }) ?? solved.direction;
+  const power = Number(
+    clamp(
+      solved.power + dispersion.powerOffset,
+      MIN_BOT_POWER,
+      MAX_BOT_POWER,
+    ).toFixed(4),
+  );
+  return { direction: rotatedDir, power };
+}
+
 function solveBallisticAim(
   world: SdfWorld,
   origin: Vec3,
@@ -392,8 +483,7 @@ function solveBallisticAim(
   wind: Vec3,
   windAffected: boolean,
   gravityScale: number,
-  speedMin: number,
-  speedRange: number,
+  gadgetId: GadgetId,
   preferHighArc: boolean,
 ): { direction: Vec3; power: number } {
   const dx = target.x - origin.x;
@@ -438,9 +528,13 @@ function solveBallisticAim(
     const dir = safeNormalizeVec3({ x: vx, y: vy, z: vz });
     if (!dir) continue;
 
-    const rawPower = (speed - speedMin) / speedRange;
+    const rawPower = powerFromLaunchSpeed(gadgetId, speed, world.mapScale);
     const clampedPower = clamp(rawPower, MIN_BOT_POWER, MAX_BOT_POWER);
-    const actualSpeed = speedMin + clampedPower * speedRange;
+    const actualSpeed = computeLaunchSpeed(
+      gadgetId,
+      clampedPower,
+      world.mapScale,
+    );
     const speedError = Math.abs(rawPower - clampedPower);
     const clearsWalls = checkArcClearsObstacles(
       world,
@@ -1017,12 +1111,15 @@ export function planBotTurn(
   }
 
   const isGrand = world.mapScale === "grand";
-  const mortarBounds = getLaunchSpeedBounds("gale_mortar", world.mapScale);
-  const mortarSpeedMin = mortarBounds.min;
-  const mortarSpeedRange = mortarBounds.max - mortarBounds.min;
-  const boreBounds = getLaunchSpeedBounds("burrow_bore", world.mapScale);
-  const boreSpeedMin = boreBounds.min;
-  const boreSpeedRange = boreBounds.max - boreBounds.min;
+  const hasVisor = bot.equipped.crest === "optic_visor";
+  const aimDispersion = computeBotAimDispersion(
+    state.turnNumber,
+    bot.seatIndex,
+    state.round,
+    dist,
+    hasVisor,
+    isGrand,
+  );
 
   // 0. Prioritize active Final-Minute Overdrive super-weapon when charged & outside weapon-specific self-blast radius
   const overdriveId = bot.overdriveGadget;
@@ -1038,16 +1135,18 @@ export function planBotTurn(
     if (dist >= minOverdriveDist) {
       const overdriveDef = GADGET_CATALOG[overdriveId];
       const gravScale = getGravityScale(overdriveId);
-      let solved = solveBallisticAim(
-        world,
-        origin,
-        targetAimPos,
-        state.wind,
-        overdriveDef.windAffected,
-        gravScale,
-        mortarSpeedMin,
-        mortarSpeedRange,
-        obstructed,
+      let solved = applyBotAimDispersion(
+        solveBallisticAim(
+          world,
+          origin,
+          targetAimPos,
+          state.wind,
+          overdriveDef.windAffected,
+          gravScale,
+          overdriveId,
+          obstructed,
+        ),
+        aimDispersion,
       );
       let safeToFire = isShotSafeFromSelfBlast(
         world,
@@ -1061,16 +1160,18 @@ export function planBotTurn(
       );
       if (!safeToFire && !obstructed) {
         // Retry with high lob to clear immediate intervening obstacles/walls
-        const highSolved = solveBallisticAim(
-          world,
-          origin,
-          targetAimPos,
-          state.wind,
-          overdriveDef.windAffected,
-          gravScale,
-          mortarSpeedMin,
-          mortarSpeedRange,
-          true,
+        const highSolved = applyBotAimDispersion(
+          solveBallisticAim(
+            world,
+            origin,
+            targetAimPos,
+            state.wind,
+            overdriveDef.windAffected,
+            gravScale,
+            overdriveId,
+            true,
+          ),
+          aimDispersion,
         );
         if (
           isShotSafeFromSelfBlast(
@@ -1132,16 +1233,31 @@ export function planBotTurn(
       enemies,
     );
     if (barrelTarget) {
-      const solvedBarrel = solveBallisticAim(
-        world,
-        origin,
-        barrelTarget,
-        state.wind,
-        true,
-        1.0,
-        mortarSpeedMin,
-        mortarSpeedRange,
-        false,
+      const barrelDist = Math.hypot(
+        barrelTarget.x - origin.x,
+        barrelTarget.y - origin.y,
+        barrelTarget.z - origin.z,
+      );
+      const barrelDispersion = computeBotAimDispersion(
+        state.turnNumber,
+        bot.seatIndex,
+        state.round,
+        barrelDist,
+        hasVisor,
+        isGrand,
+      );
+      const solvedBarrel = applyBotAimDispersion(
+        solveBallisticAim(
+          world,
+          origin,
+          barrelTarget,
+          state.wind,
+          true,
+          1.0,
+          "gale_mortar",
+          false,
+        ),
+        barrelDispersion,
       );
       if (
         isShotSafeFromSelfBlast(
@@ -1169,16 +1285,18 @@ export function planBotTurn(
   // 2. Drill straight through blocking cliffs with Burrow Bore when rock thickness is within drill range
   const boreRange = isGrand ? 72.0 : 34.0;
   if (obstructed && hasCharge("burrow_bore") && dist <= boreRange) {
-    const solved = solveBallisticAim(
-      world,
-      origin,
-      targetAimPos,
-      state.wind,
-      false,
-      0.25,
-      boreSpeedMin,
-      boreSpeedRange,
-      false,
+    const solved = applyBotAimDispersion(
+      solveBallisticAim(
+        world,
+        origin,
+        targetAimPos,
+        state.wind,
+        false,
+        0.25,
+        "burrow_bore",
+        false,
+      ),
+      aimDispersion,
     );
     if (
       isShotSafeFromSelfBlast(
@@ -1256,16 +1374,18 @@ export function planBotTurn(
       !obstructed &&
       dist <= (isGrand ? 62 : 30)
     ) {
-      const solved = solveBallisticAim(
-        world,
-        origin,
-        targetAimPos,
-        state.wind,
-        false,
-        1.0,
-        mortarSpeedMin,
-        mortarSpeedRange,
-        false,
+      const solved = applyBotAimDispersion(
+        solveBallisticAim(
+          world,
+          origin,
+          targetAimPos,
+          state.wind,
+          false,
+          1.0,
+          "shock_magnet",
+          false,
+        ),
+        aimDispersion,
       );
       if (
         isShotSafeFromSelfBlast(
@@ -1294,16 +1414,18 @@ export function planBotTurn(
       dist >= 8 &&
       dist <= (isGrand ? 66 : 32)
     ) {
-      const solved = solveBallisticAim(
-        world,
-        origin,
-        targetAimPos,
-        state.wind,
-        true,
-        1.0,
-        mortarSpeedMin,
-        mortarSpeedRange,
-        obstructed,
+      const solved = applyBotAimDispersion(
+        solveBallisticAim(
+          world,
+          origin,
+          targetAimPos,
+          state.wind,
+          true,
+          1.0,
+          "gravity_mine",
+          obstructed,
+        ),
+        aimDispersion,
       );
       if (
         isShotSafeFromSelfBlast(
@@ -1333,7 +1455,6 @@ export function planBotTurn(
     dist >= 10.0 && hasCharge("spore_burst") ? "spore_burst" : "gale_mortar";
 
   // Match human wind-reading skill curve: bots without Optic Visor have modest deterministic wind-estimate variance
-  const hasVisor = bot.equipped.crest === "optic_visor";
   const hash = ((state.turnNumber * 37 + bot.seatIndex * 13 + state.round * 7) % 11) - 5;
   const windReadFactor = hasVisor ? 0.98 : 0.86 + hash * 0.025;
   const perceivedWind: Vec3 = {
@@ -1342,16 +1463,18 @@ export function planBotTurn(
     z: state.wind.z * windReadFactor,
   };
 
-  let solved = solveBallisticAim(
-    world,
-    origin,
-    targetAimPos,
-    perceivedWind,
-    true,
-    1.0,
-    mortarSpeedMin,
-    mortarSpeedRange,
-    obstructed,
+  let solved = applyBotAimDispersion(
+    solveBallisticAim(
+      world,
+      origin,
+      targetAimPos,
+      perceivedWind,
+      true,
+      1.0,
+      gadgetId,
+      obstructed,
+    ),
+    aimDispersion,
   );
 
   // Verify the planned mortar/cluster shell does not detonate right in front of the bot on a wall/prism barrier
@@ -1367,16 +1490,18 @@ export function planBotTurn(
       solved.power,
     )
   ) {
-    const highLob = solveBallisticAim(
-      world,
-      origin,
-      targetAimPos,
-      perceivedWind,
-      true,
-      1.0,
-      mortarSpeedMin,
-      mortarSpeedRange,
-      true,
+    const highLob = applyBotAimDispersion(
+      solveBallisticAim(
+        world,
+        origin,
+        targetAimPos,
+        perceivedWind,
+        true,
+        1.0,
+        gadgetId,
+        true,
+      ),
+      aimDispersion,
     );
     if (
       isShotSafeFromSelfBlast(

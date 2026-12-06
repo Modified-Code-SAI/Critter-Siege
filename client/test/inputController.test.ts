@@ -8,18 +8,20 @@ import {
   type Vec3,
 } from "@critter/shared";
 import {
+  CHARGE_SWEEP_RATE,
   DEFAULT_AIM_POWER,
   DRONE_FINE_PITCH_RATE,
   DRONE_FINE_POWER_RATE,
   DRONE_FINE_YAW_RATE,
-  HOLD_CHARGE_SWEEP_RATE,
-  HOLD_CHARGE_THRESHOLD_SEC,
   InputController,
   MAX_AIM_POWER,
   MIN_AIM_POWER,
+  PERFECT_LAUNCH_TOLERANCE,
   POWER_ADJUST_RATE,
+  UNLOCKED_CHARGE_HOLD_SEC,
   VISOR_AIM_SENSITIVITY_MULT,
   WHEEL_POWER_STEP,
+  isChargeFireGadget,
   isInstantFireGadget,
   type DroneOrbitHandler,
   type InputCallbacks,
@@ -73,12 +75,18 @@ function createEventBus(): EventBus {
   };
 }
 
+interface FiredEvent {
+  power: number;
+  perfectLaunch: boolean;
+}
+
 interface Harness {
   controller: InputController;
   canvasBus: EventBus;
   windowBus: EventBus;
   docBus: EventBus;
   firedPowers: number[];
+  firedEvents: FiredEvent[];
   selectedIndices: number[];
   fpStates: boolean[];
   dronePings: Vec3[];
@@ -125,6 +133,7 @@ function createHarness(): Harness {
   };
 
   const firedPowers: number[] = [];
+  const firedEvents: FiredEvent[] = [];
   const selectedIndices: number[] = [];
   const fpStates: boolean[] = [];
   const dronePings: Vec3[] = [];
@@ -136,7 +145,10 @@ function createHarness(): Harness {
   let toggleArcCalls = 0;
 
   const callbacks: InputCallbacks = {
-    onFire: (p) => firedPowers.push(p),
+    onFire: (p, perfectLaunch) => {
+      firedPowers.push(p);
+      firedEvents.push({ power: p, perfectLaunch: Boolean(perfectLaunch) });
+    },
     onUtility: () => {
       utilityCalls += 1;
     },
@@ -187,6 +199,7 @@ function createHarness(): Harness {
     windowBus,
     docBus,
     firedPowers,
+    firedEvents,
     selectedIndices,
     fpStates,
     dronePings,
@@ -204,12 +217,12 @@ function createHarness(): Harness {
   };
 }
 
-describe("InputController Hybrid Modern Artillery controls", () => {
-  it("dials power smoothly via Scroll Wheel and [/] or -/+ keys and fires immediately on quick Left-Click", () => {
+describe("InputController Unified Charge-to-Notch controls", () => {
+  it("dials Target Notch via Scroll Wheel and [/] or -/+ keys, protects unlocked clicks/drags, and charges on unlocked stationary hold", () => {
     const h = createHarness();
     expect(h.controller.getAimPower()).toBeCloseTo(DEFAULT_AIM_POWER, 5);
 
-    // Scroll wheel up increases power by WHEEL_POWER_STEP; scroll down decreases
+    // Scroll wheel up increases dialed Target Notch by WHEEL_POWER_STEP; scroll down decreases
     let prevented = false;
     h.canvasBus.dispatch("wheel", {
       deltaY: -120,
@@ -224,6 +237,8 @@ describe("InputController Hybrid Modern Artillery controls", () => {
     );
     const wheelSnap = h.controller.update(0.05);
     expect(wheelSnap.distanceAdjustDir).toBe(1);
+    expect(wheelSnap.chargePower).toBeCloseTo(wheelSnap.aimPower, 5);
+    expect(wheelSnap.inSweetSpot).toBe(false);
 
     h.canvasBus.dispatch("wheel", {
       deltaY: 120,
@@ -244,22 +259,39 @@ describe("InputController Hybrid Modern Artillery controls", () => {
     expect(downSnap.aimPower).toBeCloseTo(DEFAULT_AIM_POWER, 4);
     h.windowBus.dispatch("keyup", { code: "BracketLeft" } as unknown as Event);
 
-    // Quick LMB tap (< HOLD_CHARGE_THRESHOLD_SEC, no drag) fires immediately at exact dialed power
+    // Quick unlocked LMB tap (< UNLOCKED_CHARGE_HOLD_SEC) acquires pointer lock cleanly WITHOUT firing a dud!
     h.controller.setAimPower(0.73);
     h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    h.controller.update(0.05);
+    const quickTapSnap = h.controller.update(0.05);
+    expect(quickTapSnap.lmbCharging).toBe(false);
+    expect(quickTapSnap.aimPower).toBeCloseTo(0.73, 5);
     h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(h.firedPowers.length).toBe(1);
-    expect(h.firedPowers[0]).toBeCloseTo(0.73, 5);
+    expect(h.getPointerLockRequests()).toBe(1);
+    expect(h.firedPowers).toEqual([]);
+    expect(h.controller.getAimPower()).toBeCloseTo(0.73, 5);
 
-    // Unlocked LMB camera drag (>= 6px) orbits view smoothly and NEVER accidentally fires on release
+    // Unlocked LMB camera drag (>= 6px) orbits view smoothly and NEVER charges or fires
     const yawBeforeDrag = h.controller.update(0).yaw;
     h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     h.windowBus.dispatch("mousemove", { clientX: 460, clientY: 310 } as unknown as Event);
-    h.controller.update(0.25);
+    const dragSnap = h.controller.update(0.25);
+    expect(dragSnap.lmbCharging).toBe(false);
     h.windowBus.dispatch("mouseup", { button: 0, clientX: 460, clientY: 310 } as unknown as Event);
     expect(h.controller.update(0).yaw).not.toBeCloseTo(yawBeforeDrag, 3);
+    expect(h.firedPowers).toEqual([]);
+
+    // Unlocked stationary hold (>= UNLOCKED_CHARGE_HOLD_SEC) starts Charge-to-Notch and fires on release
+    h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    const holdStart = h.controller.update(UNLOCKED_CHARGE_HOLD_SEC + 0.1);
+    expect(holdStart.lmbCharging).toBe(true);
+    expect(holdStart.aimPower).toBeCloseTo(0.73, 5);
+    expect(holdStart.chargePower).toBeCloseTo(MIN_AIM_POWER + CHARGE_SWEEP_RATE * 0.1, 4);
+    h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     expect(h.firedPowers.length).toBe(1);
+    expect(h.firedPowers[0]).toBeCloseTo(holdStart.chargePower, 5);
+    expect(h.firedEvents[0]?.perfectLaunch).toBe(false);
+    // Dialed aimPower is NEVER overwritten by charge/fire!
+    expect(h.controller.getAimPower()).toBeCloseTo(0.73, 5);
 
     // setAimPower clamps out-of-range values and ignores NaN/Infinity
     h.controller.setAimPower(9.5);
@@ -274,59 +306,100 @@ describe("InputController Hybrid Modern Artillery controls", () => {
     h.controller.dispose();
   });
 
-  it("supports Hold-LMB-to-Charge sweep with ping-pong bounce, Release-to-Fire, and RMB Cancel restoring pre-dialed power", () => {
+  it("sweeps Charge-to-Notch at 0.52/s on locked LMB, detects Perfect Launch sweet spot (±0.03), bounces at 1.0, and cancels cleanly on RMB or Escape", () => {
     const h = createHarness();
     h.setPointerLocked(true);
-    h.controller.setAimPower(0.72);
+    h.controller.setAimPower(0.67);
 
-    // Hold LMB past HOLD_CHARGE_THRESHOLD_SEC -> starts sweeping up from MIN_AIM_POWER
+    // Locked LMB Down immediately begins Charge-to-Notch sweep from MIN_AIM_POWER without touching dialed aimPower
     h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    const earlySnap = h.controller.update(0.1);
-    expect(earlySnap.lmbCharging).toBe(false);
-    expect(earlySnap.aimPower).toBeCloseTo(0.72, 5);
+    const startSnap = h.controller.update(0);
+    expect(startSnap.lmbCharging).toBe(true);
+    expect(startSnap.charging).toBe(true);
+    expect(startSnap.aimPower).toBeCloseTo(0.67, 5);
+    expect(startSnap.chargePower).toBeCloseTo(MIN_AIM_POWER, 5);
+    expect(startSnap.inSweetSpot).toBe(false);
 
-    const startChargeSnap = h.controller.update(HOLD_CHARGE_THRESHOLD_SEC);
-    expect(startChargeSnap.lmbCharging).toBe(true);
-    expect(startChargeSnap.charging).toBe(true);
-    expect(startChargeSnap.aimPower).toBeGreaterThanOrEqual(MIN_AIM_POWER);
-    expect(startChargeSnap.aimPower).toBeLessThan(0.5);
+    // Sweeps upward by CHARGE_SWEEP_RATE (0.52/s)
+    const midSnap = h.controller.update(0.25);
+    expect(midSnap.lmbCharging).toBe(true);
+    expect(midSnap.aimPower).toBeCloseTo(0.67, 5);
+    expect(midSnap.chargePower).toBeCloseTo(MIN_AIM_POWER + CHARGE_SWEEP_RATE * 0.25, 4);
 
-    // Continue charging -> sweeps upward by HOLD_CHARGE_SWEEP_RATE * dt
-    const midCharge = h.controller.update(0.2);
-    expect(midCharge.lmbCharging).toBe(true);
-    expect(midCharge.aimPower).toBeCloseTo(
-      startChargeSnap.aimPower + HOLD_CHARGE_SWEEP_RATE * 0.2,
-      4,
-    );
-
-    // Press RMB while charging -> cancels charge cleanly, restores pre-dialed 0.72, and does NOT zoom visor or fire!
+    // Press RMB while charging -> cancels charge cleanly, keeps dialed aimPower 0.67, and does NOT zoom visor or fire!
     h.canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
     expect(h.fpStates).toEqual([]);
-    expect(h.controller.getAimPower()).toBeCloseTo(0.72, 5);
+    expect(h.controller.getAimPower()).toBeCloseTo(0.67, 5);
+    expect(h.controller.update(0).lmbCharging).toBe(false);
     h.windowBus.dispatch("mouseup", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
     h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(h.firedPowers).toEqual([]);
+    expect(h.firedEvents).toEqual([]);
 
-    // Hold LMB again -> charge up and release -> fires at the exact charged power!
+    // Escape cancels an active charge cleanly, calls preventDefault() (so Pause Modal won't open), keeps dialed aimPower intact,
+    // and does NOT call preventDefault() when idle
+    let idleEscPrevented = false;
+    h.windowBus.dispatch("keydown", {
+      code: "Escape",
+      repeat: false,
+      preventDefault: () => {
+        idleEscPrevented = true;
+      },
+    } as unknown as Event);
+    expect(idleEscPrevented).toBe(false);
+
     h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    h.controller.update(HOLD_CHARGE_THRESHOLD_SEC + 0.02);
-    const chargedSnap = h.controller.update(0.25);
-    expect(chargedSnap.lmbCharging).toBe(true);
-    const expectedFirePower = chargedSnap.aimPower;
+    h.controller.update(0.2);
+    let cancelEscPrevented = false;
+    h.windowBus.dispatch("keydown", {
+      code: "Escape",
+      repeat: false,
+      preventDefault: () => {
+        cancelEscPrevented = true;
+      },
+    } as unknown as Event);
+    expect(cancelEscPrevented).toBe(true);
+    expect(h.controller.update(0).lmbCharging).toBe(false);
+    expect(h.controller.getAimPower()).toBeCloseTo(0.67, 5);
     h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(h.firedPowers.length).toBe(1);
-    expect(h.firedPowers[0]).toBeCloseTo(expectedFirePower, 5);
+    expect(h.firedEvents).toEqual([]);
 
-    // Holding past MAX_AIM_POWER smoothly bounces back downward
+    // Sweet spot Perfect Launch: charge from 0.15 up to 0.67 (dt = (0.67 - 0.15) / 0.52 = 1.0s)
     h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    for (let i = 0; i < 12; i++) {
-      h.controller.update(0.15);
+    for (let i = 0; i < 4; i++) {
+      h.controller.update(0.25);
     }
-    const bouncedSnap = h.controller.update(0.15);
+    const sweetSnap = h.controller.update(0);
+    expect(sweetSnap.lmbCharging).toBe(true);
+    expect(Math.abs(sweetSnap.chargePower - 0.67)).toBeLessThanOrEqual(PERFECT_LAUNCH_TOLERANCE);
+    expect(sweetSnap.inSweetSpot).toBe(true);
+    h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    expect(h.firedEvents.length).toBe(1);
+    expect(h.firedEvents[0]?.power).toBeCloseTo(0.67, 4);
+    expect(h.firedEvents[0]?.perfectLaunch).toBe(true);
+    expect(h.controller.getAimPower()).toBeCloseTo(0.67, 5);
+
+    // Release outside ±0.03 tolerance -> fires at exact chargePower with perfectLaunch === false
+    h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    const earlyReleaseSnap = h.controller.update(0.2);
+    expect(earlyReleaseSnap.inSweetSpot).toBe(false);
+    h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    expect(h.firedEvents.length).toBe(2);
+    expect(h.firedEvents[1]?.power).toBeCloseTo(earlyReleaseSnap.chargePower, 5);
+    expect(h.firedEvents[1]?.perfectLaunch).toBe(false);
+
+    // Holding past MAX_AIM_POWER smoothly bounces back downward at CHARGE_SWEEP_RATE
+    h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    for (let i = 0; i < 10; i++) {
+      h.controller.update(0.2);
+    }
+    const bouncedSnap = h.controller.update(0.1);
     expect(bouncedSnap.lmbCharging).toBe(true);
     expect(bouncedSnap.distanceAdjustDir).toBe(-1);
+    expect(bouncedSnap.chargePower).toBeLessThan(MAX_AIM_POWER);
+    expect(bouncedSnap.aimPower).toBeCloseTo(0.67, 5);
     h.controller.cancelCharge();
     expect(h.controller.update(0).lmbCharging).toBe(false);
+    expect(h.controller.getAimPower()).toBeCloseTo(0.67, 5);
 
     h.controller.dispose();
   });
@@ -383,9 +456,9 @@ describe("InputController Hybrid Modern Artillery controls", () => {
     h.controller.dispose();
   });
 
-  it("fires reliably via LMB, Enter, KeyR, and triggerUiFire() without misfiring on Shift or Shift+?", () => {
+  it("supports Enter/KeyR & HUD hold-to-charge, GPS-locked Seeker Firefly instant click, instant utilities/Gale Scatter, and tutorial triggerUiFire without Shift misfires", () => {
     const h = createHarness();
-    h.controller.setAimPower(0.77);
+    h.controller.setAimPower(0.41);
 
     // Bare ShiftLeft / ShiftRight and Shift+? must NEVER fire the active weapon
     h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
@@ -396,9 +469,9 @@ describe("InputController Hybrid Modern Artillery controls", () => {
       shiftKey: true,
       repeat: false,
     } as unknown as Event);
-    expect(h.firedPowers).toEqual([]);
+    expect(h.firedEvents).toEqual([]);
 
-    // Enter / triggerUiFire / KeyR fire cleanly at dialed power
+    // Keyboard Enter hold-to-charge & release-to-fire hits Perfect Launch at dt = (0.41 - 0.15) / 0.52 = 0.5s
     let enterPrevented = false;
     h.windowBus.dispatch("keydown", {
       code: "Enter",
@@ -408,40 +481,91 @@ describe("InputController Hybrid Modern Artillery controls", () => {
       },
     } as unknown as Event);
     expect(enterPrevented).toBe(true);
-    h.controller.triggerUiFire();
-    h.windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
+    h.controller.update(0.25);
+    const enterSnap = h.controller.update(0.25);
+    expect(enterSnap.lmbCharging).toBe(true);
+    expect(enterSnap.inSweetSpot).toBe(true);
+    expect(h.firedEvents).toEqual([]);
+    h.windowBus.dispatch("keyup", { code: "Enter" } as unknown as Event);
+    expect(h.firedEvents.length).toBe(1);
+    expect(h.firedEvents[0]?.power).toBeCloseTo(0.41, 4);
+    expect(h.firedEvents[0]?.perfectLaunch).toBe(true);
+
+    // KeyR hold-to-charge & release-to-fire (and ignored inside INPUT elements)
     h.windowBus.dispatch("keydown", {
       code: "KeyR",
       repeat: false,
       target: { tagName: "INPUT" },
     } as unknown as Event);
-    expect(h.firedPowers).toEqual([0.77, 0.77, 0.77]);
+    expect(h.controller.update(0).lmbCharging).toBe(false);
 
-    // Seeker Firefly and all 5 Overdrive weapons fire cleanly on LMB click at exact dialed power
-    const overdriveAndBallistic: Array<GadgetId | OverdriveGadgetId> = [
-      "seeker_firefly",
+    h.windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
+    const rSnap = h.controller.update(0.2);
+    expect(rSnap.lmbCharging).toBe(true);
+    h.windowBus.dispatch("keyup", { code: "KeyR" } as unknown as Event);
+    expect(h.firedEvents.length).toBe(2);
+    expect(h.firedEvents[1]?.power).toBeCloseTo(rSnap.chargePower, 5);
+    expect(h.firedEvents[1]?.perfectLaunch).toBe(false);
+
+    // HUD startUiFireCharge() / releaseUiFireCharge() sweeps Charge-to-Notch and detects Perfect Launch
+    h.controller.startUiFireCharge();
+    h.controller.update(0.25);
+    const uiSnap = h.controller.update(0.25);
+    expect(uiSnap.lmbCharging).toBe(true);
+    expect(uiSnap.inSweetSpot).toBe(true);
+    h.controller.releaseUiFireCharge();
+    expect(h.firedEvents.length).toBe(3);
+    expect(h.firedEvents[2]?.power).toBeCloseTo(0.41, 4);
+    expect(h.firedEvents[2]?.perfectLaunch).toBe(true);
+
+    // Tutorial triggerUiFire() fires immediately at dialed aimPower with perfectLaunch === false
+    h.controller.triggerUiFire();
+    expect(h.firedEvents.length).toBe(4);
+    expect(h.firedEvents[3]?.power).toBeCloseTo(0.41, 5);
+    expect(h.firedEvents[3]?.perfectLaunch).toBe(false);
+
+    // Seeker Firefly: charges when unlocked, fires on single click when GPS-locked (setSeekerLocked(true))
+    expect(isChargeFireGadget("seeker_firefly", false)).toBe(true);
+    expect(isChargeFireGadget("seeker_firefly", true)).toBe(false);
+    h.controller.setSelectedGadget("seeker_firefly");
+    h.controller.setAimPower(0.84);
+    h.controller.setSeekerLocked(true);
+    h.setPointerLocked(true);
+    const beforeSeeker = h.firedEvents.length;
+    h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    expect(h.firedEvents.length).toBe(beforeSeeker + 1);
+    expect(h.firedEvents[beforeSeeker]?.power).toBeCloseTo(0.84, 5);
+    expect(h.firedEvents[beforeSeeker]?.perfectLaunch).toBe(false);
+
+    // All 5 Overdrive weapons use the Charge-to-Notch sweep meter
+    const overdriveWeapons: OverdriveGadgetId[] = [
       "napalm_bomb",
       "thunder_barrage",
       "meteor_swarm",
       "singularity_rift",
       "acorn_nuke",
     ];
-    for (const gadgetId of overdriveAndBallistic) {
+    for (const gadgetId of overdriveWeapons) {
       expect(isInstantFireGadget(gadgetId)).toBe(false);
+      expect(isChargeFireGadget(gadgetId, false)).toBe(true);
       h.controller.setSelectedGadget(gadgetId);
-      h.controller.setAimPower(0.84);
-      const countBefore = h.firedPowers.length;
+      const countBefore = h.firedEvents.length;
       h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+      const odSnap = h.controller.update(0.2);
+      expect(odSnap.lmbCharging).toBe(true);
       h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-      expect(h.firedPowers.length).toBe(countBefore + 1);
-      expect(h.firedPowers[countBefore]).toBeCloseTo(0.84, 5);
+      expect(h.firedEvents.length).toBe(countBefore + 1);
+      expect(h.firedEvents[countBefore]?.power).toBeCloseTo(odSnap.chargePower, 5);
     }
 
-    // Utility gadgets (vine_grapple, prism_wall, mend_brew) invoke onUtility on LMB, Enter, KeyR, and triggerUiFire (not bare Shift)
+    // Utility gadgets (vine_grapple, prism_wall, mend_brew) invoke onUtility immediately
+    h.setPointerLocked(false);
     const utilities: GadgetId[] = ["vine_grapple", "prism_wall", "mend_brew"];
-    const fireCountBeforeUtils = h.firedPowers.length;
+    const fireCountBeforeUtils = h.firedEvents.length;
     for (const utilId of utilities) {
       expect(isInstantFireGadget(utilId)).toBe(true);
+      expect(isChargeFireGadget(utilId, false)).toBe(false);
       h.controller.setSelectedGadget(utilId);
       const utilBefore = h.getUtilityCalls();
       h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
@@ -449,31 +573,34 @@ describe("InputController Hybrid Modern Artillery controls", () => {
       h.windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
       h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
       h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-      h.controller.triggerUiFire();
+      h.controller.startUiFireCharge();
+      h.controller.releaseUiFireCharge();
       expect(h.getUtilityCalls()).toBe(utilBefore + 4);
     }
-    expect(h.firedPowers.length).toBe(fireCountBeforeUtils);
+    expect(h.firedEvents.length).toBe(fireCountBeforeUtils);
 
-    // Quake Club (Gale Scatter) fires immediately at MAX_AIM_POWER (1.0) on both triggerUiFire and Left-Click
+    // Quake Club (Gale Scatter) fires immediately at MAX_AIM_POWER (1.0)
     h.controller.setSelectedGadget("quake_club");
     h.controller.setAimPower(0.32);
-    const beforeScatterCount = h.firedPowers.length;
-    h.controller.triggerUiFire();
+    const beforeScatterCount = h.firedEvents.length;
+    h.controller.startUiFireCharge();
+    h.controller.releaseUiFireCharge();
     h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(h.firedPowers.length).toBe(beforeScatterCount + 2);
-    expect(h.firedPowers[beforeScatterCount]).toBe(MAX_AIM_POWER);
-    expect(h.firedPowers[beforeScatterCount + 1]).toBe(MAX_AIM_POWER);
+    expect(h.firedEvents.length).toBe(beforeScatterCount + 2);
+    expect(h.firedEvents[beforeScatterCount]?.power).toBe(MAX_AIM_POWER);
+    expect(h.firedEvents[beforeScatterCount + 1]?.power).toBe(MAX_AIM_POWER);
 
     // Cannot fire when canFire is false
+    h.controller.setSelectedGadget("gale_mortar");
     h.controller.setCanAct(true, false, false);
-    const finalFireCount = h.firedPowers.length;
-    h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
+    const finalFireCount = h.firedEvents.length;
     h.windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keyup", { code: "Enter" } as unknown as Event);
     h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     h.controller.triggerUiFire();
-    expect(h.firedPowers.length).toBe(finalFireCount);
+    expect(h.firedEvents.length).toBe(finalFireCount);
 
     h.controller.dispose();
   });
@@ -488,7 +615,7 @@ describe("InputController Hybrid Modern Artillery controls", () => {
     h.controller.dispose();
   });
 
-  it("preserves Space jump/backflip/glide outside Drone, AND allows direct firing + click-to-aim + fine-tuning inside Drone Recon", () => {
+  it("preserves Space jump/backflip/glide outside Drone, and restricts Drone Recon direct firing strictly to Seeker Firefly", () => {
     const h = createHarness();
 
     // Space jump -> hold glide -> double-tap backflip outside Drone
@@ -506,7 +633,7 @@ describe("InputController Hybrid Modern Artillery controls", () => {
     expect(backflipSnap.jumpPressed).toBe(false);
     h.windowBus.dispatch("keyup", { code: "Space" } as unknown as Event);
 
-    // Drone Recon mode: drag orbits camera, click raycasts target/ping, wheel zooms, and Space/Enter/Shift/LAUNCH fire directly!
+    // Drone Recon mode: drag orbits camera, click raycasts target/ping, wheel zooms
     const targetPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(30, 30),
       new THREE.MeshBasicMaterial(),
@@ -528,7 +655,7 @@ describe("InputController Hybrid Modern Artillery controls", () => {
     expect(h.droneOrbits.length).toBeGreaterThan(0);
     expect(h.dronePings.length).toBe(0);
 
-    // Clean click (< 6px drag) raycasts target for Drone click-to-auto-aim & ping
+    // Clean click (< 6px drag) raycasts target for Drone waypoint ping
     h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     expect(h.dronePings.length).toBe(1);
@@ -556,17 +683,33 @@ describe("InputController Hybrid Modern Artillery controls", () => {
     expect(powUp.aimPower).toBeCloseTo(0.62 + DRONE_FINE_POWER_RATE * 0.2, 5);
     h.windowBus.dispatch("keyup", { code: "ArrowUp" } as unknown as Event);
 
-    // Direct firing right from Drone Recon via Space, Enter, and LAUNCH button (bare Shift does not fire)
+    // Standard ballistic weapons (gale_mortar) CANNOT direct-fire from Drone Recon via Space/Enter/KeyR/HUD hold
+    h.controller.setSelectedGadget("gale_mortar");
+    h.windowBus.dispatch("keydown", { code: "Space", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keyup", { code: "Space" } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keyup", { code: "Enter" } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keyup", { code: "KeyR" } as unknown as Event);
+    h.controller.startUiFireCharge();
+    h.controller.releaseUiFireCharge();
+    expect(h.firedPowers).toEqual([]);
+
+    // Seeker Firefly CAN fire directly from Drone Recon via Space, Enter, KeyR, and HUD hold button
+    h.controller.setSelectedGadget("seeker_firefly");
     const expectedDronePower = powUp.aimPower;
     h.windowBus.dispatch("keydown", { code: "Space", repeat: false } as unknown as Event);
     h.windowBus.dispatch("keyup", { code: "Space" } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
-    h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
-    h.controller.triggerUiFire();
-    expect(h.firedPowers.length).toBe(3);
+    h.windowBus.dispatch("keyup", { code: "Enter" } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keyup", { code: "KeyR" } as unknown as Event);
+    h.controller.startUiFireCharge();
+    h.controller.releaseUiFireCharge();
+    expect(h.firedPowers.length).toBe(4);
     expect(h.firedPowers[0]).toBeCloseTo(expectedDronePower, 5);
 
-    // Spectator Drone (canFire=false) must NOT fire or alter aim
+    // Spectator Drone (canFire=false) must NOT fire or alter aim even for seeker_firefly
     h.controller.setCanAct(false, false, true);
     const specBefore = h.controller.update(0);
     h.windowBus.dispatch("keydown", { code: "KeyA", repeat: false } as unknown as Event);
@@ -574,7 +717,7 @@ describe("InputController Hybrid Modern Artillery controls", () => {
     h.controller.triggerUiFire();
     const specAfter = h.controller.update(0.2);
     expect(specAfter.yaw).toBeCloseTo(specBefore.yaw, 5);
-    expect(h.firedPowers.length).toBe(3);
+    expect(h.firedPowers.length).toBe(4);
 
     targetPlane.geometry.dispose();
     (targetPlane.material as THREE.Material).dispose();

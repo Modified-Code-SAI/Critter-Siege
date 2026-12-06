@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_ROUND_DURATION_SEC,
+  DIRECT_HIT_RADIUS_M,
   GADGET_CATALOG,
   GALE_SCATTER_CONE_MIN_DOT,
   GALE_SCATTER_REACH,
@@ -8,10 +9,12 @@ import {
   MatchEngine,
   OPENING_GUARD_DAMAGE_MULT,
   OPENING_GUARD_KNOCKBACK_MULT,
+  PERFECT_LAUNCH_DAMAGE_MULT,
   SCATTER_BOMB_SPLIT_BASE_SEC,
   SCATTER_BOMB_SPLIT_STAGGER_SEC,
   SDF_DIMS,
   SdfWorld,
+  computeBotAimDispersion,
   computeFallDamage,
   planBotTurn,
   sampleAimArc,
@@ -3307,6 +3310,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     if (!p1Init) return;
 
     let rivalSpot: { x: number; y: number; z: number } | null = null;
+    let bestInlandDist = Infinity;
     for (let i = 0; i < 16; i++) {
       const ang = (i * Math.PI * 2) / 16;
       const sx = p1Init.position.x + Math.cos(ang) * 6.0;
@@ -3324,8 +3328,14 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
           0.7,
         )
       ) {
-        rivalSpot = { x: sx, y: sy, z: sz };
-        break;
+        const distToCenter = Math.hypot(
+          sx - engine.world.centerX,
+          sz - engine.world.centerZ,
+        );
+        if (distToCenter < bestInlandDist) {
+          bestInlandDist = distToCenter;
+          rivalSpot = { x: sx, y: sy, z: sz };
+        }
       }
     }
     expect(rivalSpot).not.toBeNull();
@@ -3424,7 +3434,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     const ownerShotEvents = engine.applyFire("p1", {
       gadgetId: "gale_mortar",
       direction: p1AimDir,
-      power: 0.35,
+      power: 0.23,
     });
     expect(
       ownerShotEvents.some((e) => e.type === "PRISM_WALL_SHATTERED"),
@@ -4746,13 +4756,13 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       carveOp: null,
       impactKind: "singularity",
       damageRadius: 11.5,
-      baseDamage: 26,
+      baseDamage: 22,
       knockback: -20,
     });
     expect(singularity.impacts[1]).toMatchObject({
       impactKind: "singularity",
       damageRadius: 10.5,
-      baseDamage: 98,
+      baseDamage: 84,
       knockback: 22,
     });
     expect(
@@ -4782,7 +4792,7 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
     expect(nuke.impacts[0]).toMatchObject({
       impactKind: "nuke",
       damageRadius: 14.5,
-      baseDamage: 165,
+      baseDamage: 140,
       knockback: 28,
     });
     expect(nuke.carveOps[0]?.radius).toBeCloseTo(9.0, 2); // 7.5 * 1.2 mole = 9.0 <= 9.5 cap
@@ -5257,16 +5267,25 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
     expect(snap2.critters.find((c) => c.id === "p2")?.actedThisRound).toBe(true);
   });
 
-  it("enforces minimum island breeze (>= 1.8 m/s) and rotates round-start turn order fairly across elimination rounds in FFA and 2v2", () => {
-    // 1. Guaranteed minimum island breeze across seeds and turn shifts
+  it("enforces rebalanced island breeze ([0.8, 3.0] roll, <= 3.4 cap, gentle <= 0.45 shift) and rotates round-start turn order fairly across elimination rounds in FFA and 2v2", () => {
+    // 1. Rebalanced island breeze across seeds and turn shifts
     for (const seed of [101, 202, 303, 404, 505, 606]) {
       const eng = new MatchEngine(makeBaseConfig({ seed }));
       const w0 = eng.getSnapshot().wind;
-      expect(Math.hypot(w0.x, w0.z)).toBeGreaterThanOrEqual(1.79);
+      const spd0 = Math.hypot(w0.x, w0.z);
+      expect(spd0).toBeGreaterThanOrEqual(0.79);
+      expect(spd0).toBeLessThanOrEqual(3.01);
+      let prevWind = w0;
       for (let t = 0; t < 4; t++) {
         eng.tick(29);
         const wt = eng.getSnapshot().wind;
-        expect(Math.hypot(wt.x, wt.z)).toBeGreaterThanOrEqual(1.79);
+        const spdt = Math.hypot(wt.x, wt.z);
+        expect(spdt).toBeGreaterThanOrEqual(0.79);
+        expect(spdt).toBeLessThanOrEqual(3.41);
+        // Per-turn shift is bounded (<= 0.45 on each axis, or small lift to MIN_WIND_SPEED)
+        const delta = Math.hypot(wt.x - prevWind.x, wt.z - prevWind.z);
+        expect(delta).toBeLessThanOrEqual(1.1);
+        prevWind = wt;
       }
     }
 
@@ -5385,5 +5404,364 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
     const duoR2 = duoEngine.getSnapshot();
     expect(duoR2.round).toBe(2);
     expect(duoR2.activePlayerId).toBe("B1");
+  });
+
+  it("applies center-weighted quadratic blast falloff, directHit & perfectLaunch (+10%) flags, and 12-dmg Twin Shoulder Pod mini-dart", () => {
+    const world = new SdfWorld(707, "emerald_spire", "duel");
+    const cx = world.centerX;
+    const cz = world.centerZ;
+    const cy = world.getSurfaceY(cx, cz) ?? 12;
+
+    const makeTargetAt = (id: string, dx: number): CritterState => {
+      const x = cx + dx;
+      const y = world.getSurfaceY(x, cz) ?? cy;
+      return {
+        id,
+        name: id,
+        species: "badger",
+        isBot: false,
+        team: null,
+        seatIndex: 1,
+        connected: true,
+        position: { x, y, z: cz },
+        velocity: { x: 0, y: 0, z: 0 },
+        yaw: 0,
+        pitch: 0,
+        hp: 170,
+        maxHp: 170,
+        moveStamina: 100,
+        maxMoveDistance: 14,
+        alive: true,
+        evoCharge: 0,
+        pendingEvoDraft: false,
+        equipped: {},
+        apex: null,
+        coins: 100,
+        loadout: ["gale_mortar"],
+        gadgetCharges: makeGadgetCharges(),
+        roundShieldRemaining: 0,
+        kills: 0,
+        damageDealt: 0,
+        podsCollected: 0,
+        score: 0,
+        droneNudgeUsedThisTurn: false,
+        retreatBurrowUsedThisTurn: false,
+        skyBomberDropUsedThisTurn: false,
+        grappleUsedThisTurn: false,
+        actedThisRound: true,
+        colorIndex: 1,
+        color: "#38bdf8",
+      };
+    };
+
+    // Impact straight down onto (cx, cy, cz):
+    // directVictim at 0.3m (<= DIRECT_HIT_RADIUS_M = 1.25m) -> 100% of 44 = 44 dmg + directHit: true
+    // midVictim at ~2.8m -> quadratic taper between 0.22 and 0.90, directHit undefined
+    // edgeVictim at ~4.2m (inside damageRadius ~4.64m) -> low chip damage (~22-35%), directHit undefined
+    const directVictim = makeTargetAt("direct", 0.3);
+    const midVictim = makeTargetAt("mid", 2.8);
+    const edgeVictim = makeTargetAt("edge", 4.2);
+
+    const normalSim = simulateShot(
+      world,
+      [directVictim, midVictim, edgeVictim],
+      {
+        shooterId: "shooter",
+        gadgetId: "gale_mortar",
+        origin: { x: cx, y: cy + 2.5, z: cz },
+        direction: { x: 0, y: -1, z: 0 },
+        power: 0.3,
+        species: "norway_rat",
+        equipped: {},
+        apex: null,
+      },
+      { x: 0, y: 0, z: 0 },
+      1.5,
+    );
+
+    const directHit = normalSim.hits.find((h) => h.critterId === "direct");
+    const midHit = normalSim.hits.find((h) => h.critterId === "mid");
+    const edgeHit = normalSim.hits.find((h) => h.critterId === "edge");
+    expect(directHit).toBeDefined();
+    expect(midHit).toBeDefined();
+    expect(edgeHit).toBeDefined();
+    expect(DIRECT_HIT_RADIUS_M).toBe(1.25);
+    expect(PERFECT_LAUNCH_DAMAGE_MULT).toBe(1.1);
+    expect(directHit?.directHit).toBe(true);
+    expect(directHit?.perfectLaunch).toBeUndefined();
+    expect(directHit?.damage).toBe(44);
+    expect(midHit?.directHit).toBeUndefined();
+    expect(edgeHit?.directHit).toBeUndefined();
+    expect(midHit?.damage ?? 0).toBeLessThan(directHit?.damage ?? 0);
+    expect(edgeHit?.damage ?? 0).toBeLessThan(midHit?.damage ?? 0);
+    expect(edgeHit?.damage ?? 0).toBeGreaterThanOrEqual(9);
+    expect(edgeHit?.damage ?? 0).toBeLessThanOrEqual(20);
+
+    // Perfect Launch (+10% precision bonus): 44 * 1.1 = 48.4 -> 48 dmg + perfectLaunch: true
+    const perfectSim = simulateShot(
+      world,
+      [directVictim, midVictim],
+      {
+        shooterId: "shooter",
+        gadgetId: "gale_mortar",
+        origin: { x: cx, y: cy + 2.5, z: cz },
+        direction: { x: 0, y: -1, z: 0 },
+        power: 0.3,
+        perfectLaunch: true,
+        species: "norway_rat",
+        equipped: {},
+        apex: null,
+      },
+      { x: 0, y: 0, z: 0 },
+      1.5,
+    );
+    const perfectDirect = perfectSim.hits.find((h) => h.critterId === "direct");
+    expect(perfectDirect?.directHit).toBe(true);
+    expect(perfectDirect?.perfectLaunch).toBe(true);
+    expect(perfectDirect?.damage).toBe(48);
+
+    // Twin Shoulder Pod mini-dart uses rebalanced baseDamage: 12
+    const twinPodSim = simulateShot(
+      world,
+      [directVictim],
+      {
+        shooterId: "shooter",
+        gadgetId: "gale_mortar",
+        origin: { x: cx, y: cy + 2.5, z: cz },
+        direction: { x: 0, y: -1, z: 0 },
+        power: 0.3,
+        species: "norway_rat",
+        equipped: { offense: "twin_pod" },
+        apex: null,
+      },
+      { x: 0, y: 0, z: 0 },
+      1.5,
+    );
+    expect(twinPodSim.impacts).toHaveLength(2);
+    expect(twinPodSim.impacts[1]?.baseDamage).toBe(12);
+
+    // Point-blank Gale Scatter (<= 2.0m) sets directHit: true
+    const scatterTarget = makeTargetAt("close", 1.5);
+    const scatterSim = simulateShot(
+      world,
+      [scatterTarget],
+      {
+        shooterId: "shooter",
+        gadgetId: "quake_club",
+        origin: { x: cx, y: cy + 0.5, z: cz },
+        direction: { x: 1, y: 0, z: 0 },
+        power: 0.85,
+        species: "norway_rat",
+        equipped: {},
+        apex: null,
+      },
+      { x: 0, y: 0, z: 0 },
+      1.5,
+    );
+    const closeHit = scatterSim.hits.find((h) => h.critterId === "close");
+    expect(closeHit?.directHit).toBe(true);
+    expect(closeHit?.damage).toBe(38);
+
+    // Plumbs perfectLaunch through MatchEngine.applyFire
+    const engine = new MatchEngine(
+      makeBaseConfig({
+        seed: 707,
+        roundDurationSec: 3600,
+      }),
+    );
+    const snap = engine.getSnapshot();
+    const p1 = snap.critters.find((c) => c.id === "p1");
+    expect(p1).toBeDefined();
+    if (p1) {
+      const fireEvents = engine.applyFire("p1", {
+        gadgetId: "gale_mortar",
+        direction: { x: 0, y: -1, z: 0 },
+        power: 0.25,
+        perfectLaunch: true,
+      });
+      const shotEv = fireEvents.find((e) => e.type === "SHOT_RESOLVED");
+      expect(shotEv?.type).toBe("SHOT_RESOLVED");
+      if (shotEv?.type === "SHOT_RESOLVED") {
+        const selfHit = shotEv.simulation.hits.find((h) => h.critterId === "p1");
+        expect(selfHit?.perfectLaunch).toBe(true);
+        expect(selfHit?.directHit).toBe(true);
+        expect(selfHit?.damage).toBe(48);
+      }
+    }
+  });
+
+  it("applies 0.65^k diminishing multi-bomblet overlap on spore_burst so clustered bomblets cannot 1-shot KO critters", () => {
+    const world = new SdfWorld(707, "emerald_spire", "duel");
+    const cx = world.centerX;
+    const cz = world.centerZ;
+    const cy = world.getSurfaceY(cx, cz) ?? 12;
+
+    const victim: CritterState = {
+      id: "victim",
+      name: "Victim",
+      species: "norway_rat",
+      isBot: false,
+      team: null,
+      seatIndex: 1,
+      connected: true,
+      position: { x: cx, y: cy, z: cz },
+      velocity: { x: 0, y: 0, z: 0 },
+      yaw: 0,
+      pitch: 0,
+      hp: 130,
+      maxHp: 130,
+      moveStamina: 100,
+      maxMoveDistance: 14,
+      alive: true,
+      evoCharge: 0,
+      pendingEvoDraft: false,
+      equipped: {},
+      apex: null,
+      coins: 100,
+      loadout: ["gale_mortar"],
+      gadgetCharges: makeGadgetCharges(),
+      roundShieldRemaining: 0,
+      kills: 0,
+      damageDealt: 0,
+      podsCollected: 0,
+      score: 0,
+      droneNudgeUsedThisTurn: false,
+      retreatBurrowUsedThisTurn: false,
+      skyBomberDropUsedThisTurn: false,
+      grappleUsedThisTurn: false,
+      actedThisRound: true,
+      colorIndex: 1,
+      color: "#38bdf8",
+    };
+
+    const edgeX = cx + 2.4;
+    const edgeY = world.getSurfaceY(edgeX, cz) ?? cy;
+    const bombletVictim: CritterState = {
+      ...victim,
+      id: "bomblet_victim",
+      name: "BombletVictim",
+      seatIndex: 2,
+      position: { x: edgeX, y: edgeY, z: cz },
+    };
+
+    const sim = simulateShot(
+      world,
+      [victim, bombletVictim],
+      {
+        shooterId: "shooter",
+        gadgetId: "spore_burst",
+        origin: { x: cx, y: cy + 3.0, z: cz },
+        direction: { x: 0, y: -1, z: 0 },
+        power: 0.2,
+        species: "mole",
+        equipped: {},
+        apex: null,
+      },
+      { x: 0, y: 0, z: 0 },
+      1.5,
+    );
+
+    expect(sim.impacts).toHaveLength(5);
+    const centerHit = sim.hits.find((h) => h.critterId === "victim");
+    const ringHit = sim.hits.find((h) => h.critterId === "bomblet_victim");
+    expect(centerHit).toBeDefined();
+    expect(ringHit).toBeDefined();
+    // 5 bomblets on a 2.4m ring with 0.65^k diminishing overlap deal fair damage without 1-shot KO'ing 130 HP Rat
+    expect(centerHit?.damage ?? 0).toBeGreaterThanOrEqual(12);
+    expect(centerHit?.damage ?? 0).toBeLessThan(40);
+    expect(centerHit?.knockedOut).toBe(false);
+    // Even standing directly on a bomblet with adjacent overlap, damage stays well under 70 (no 1-shot nuke!)
+    expect(ringHit?.directHit).toBe(true);
+    expect(ringHit?.damage ?? 0).toBeGreaterThanOrEqual(22);
+    expect(ringHit?.damage ?? 0).toBeLessThan(70);
+    expect(ringHit?.knockedOut).toBe(false);
+  });
+
+  it("applies deterministic distance-scaled, visor-halved, turn-tightening bot dispersion while preserving self-blast safety", () => {
+    // 1. Pure dispersion properties: deterministic, distance-scaled, visor-halved, up to 40% tighter late in round
+    const dNear = computeBotAimDispersion(1, 0, 1, 8, false, false);
+    const dNearRepeat = computeBotAimDispersion(1, 0, 1, 8, false, false);
+    expect(dNear).toEqual(dNearRepeat);
+
+    const dFar = computeBotAimDispersion(1, 0, 1, 34, false, false);
+    expect(dFar.maxYawRad).toBeGreaterThan(dNear.maxYawRad);
+    expect(dFar.maxPowerOffset).toBeGreaterThan(dNear.maxPowerOffset);
+    expect(dFar.maxYawRad).toBeCloseTo(0.055, 5);
+    expect(dFar.maxPowerOffset).toBeCloseTo(0.065, 5);
+    expect(Math.abs(dFar.yawOffsetRad)).toBeLessThanOrEqual(dFar.maxYawRad + 1e-9);
+    expect(Math.abs(dFar.powerOffset)).toBeLessThanOrEqual(
+      dFar.maxPowerOffset + 1e-9,
+    );
+
+    // Minimum distance amplitude matches 0.025 rad yaw / 0.03 power
+    const dMin = computeBotAimDispersion(1, 0, 1, 6, false, false);
+    expect(dMin.maxYawRad).toBeCloseTo(0.025, 5);
+    expect(dMin.maxPowerOffset).toBeCloseTo(0.03, 5);
+
+    // Optic Visor cuts dispersion cleanly in half
+    const dFarVisor = computeBotAimDispersion(1, 0, 1, 34, true, false);
+    expect(dFarVisor.maxYawRad).toBeCloseTo(dFar.maxYawRad * 0.5, 6);
+    expect(dFarVisor.maxPowerOffset).toBeCloseTo(dFar.maxPowerOffset * 0.5, 6);
+    expect(dFarVisor.yawOffsetRad).toBeCloseTo(dFar.yawOffsetRad * 0.5, 6);
+    expect(dFarVisor.powerOffset).toBeCloseTo(dFar.powerOffset * 0.5, 6);
+
+    // Later turns in a round tighten smoothly by up to 40% (turn 9+ = 0.6x turn 1)
+    const dTurn5 = computeBotAimDispersion(5, 0, 1, 34, false, false);
+    const dTurn9 = computeBotAimDispersion(9, 0, 1, 34, false, false);
+    const dTurn15 = computeBotAimDispersion(15, 0, 1, 34, false, false);
+    expect(dTurn5.maxYawRad).toBeCloseTo(dFar.maxYawRad * 0.8, 6);
+    expect(dTurn9.maxYawRad).toBeCloseTo(dFar.maxYawRad * 0.6, 6);
+    expect(dTurn15.maxYawRad).toBeCloseTo(dFar.maxYawRad * 0.6, 6);
+
+    // 2. End-to-end planBotTurn self-blast safety across multiple seeds & turns after dispersion
+    for (const seed of [101, 202, 303]) {
+      const eng = new MatchEngine(
+        makeBaseConfig({
+          seed,
+          roundDurationSec: 3600,
+          players: [
+            {
+              id: "bot-1",
+              name: "BotMole",
+              species: "mole",
+              isBot: true,
+              color: "#f97316",
+              startingLoadout: ["gale_mortar", "spore_burst", "burrow_bore"],
+            },
+            {
+              id: "p2",
+              name: "Rival",
+              species: "badger",
+              isBot: false,
+              color: "#38bdf8",
+              startingLoadout: ["gale_mortar"],
+            },
+          ],
+        }),
+      );
+      const snap = eng.getSnapshot();
+      const plan = planBotTurn(snap, eng.world, "bot-1");
+      expect(plan.power).toBeGreaterThanOrEqual(0.25);
+      expect(plan.power).toBeLessThanOrEqual(1.0);
+      const botBefore = snap.critters.find((c) => c.id === "bot-1");
+      expect(botBefore).toBeDefined();
+      if (botBefore) {
+        eng.applyMove("bot-1", plan.moveTarget, 0, 0);
+        const events = eng.applyFire("bot-1", {
+          gadgetId: plan.gadgetId,
+          direction: plan.direction,
+          power: plan.power,
+          ...(plan.droneTarget ? { droneTarget: plan.droneTarget } : {}),
+        });
+        const shot = events.find((e) => e.type === "SHOT_RESOLVED");
+        expect(shot).toBeDefined();
+        if (shot?.type === "SHOT_RESOLVED") {
+          const selfHit = shot.simulation.hits.find(
+            (h) => h.critterId === "bot-1",
+          );
+          expect(selfHit).toBeUndefined();
+        }
+      }
+    }
   });
 });

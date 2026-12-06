@@ -347,6 +347,14 @@ class MockElement {
     this.listeners.get(type)?.delete(listener);
   }
 
+  public dispatch(type: string, event: Event): void {
+    const set = this.listeners.get(type);
+    if (!set) return;
+    for (const listener of set) {
+      listener(event);
+    }
+  }
+
   public getBoundingClientRect(): {
     left: number;
     right: number;
@@ -662,7 +670,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
     const expectedGrand = computePreviewBlastRadius("gale_mortar", "grand", 1.0);
     expect(blastRing.scale.x).toBeCloseTo(expectedGrand.visualRadius, 3);
 
-    // 3. Weapon-specific damageRadius (singularity_rift = 11.5m) drives isTargetLocked accurately
+    // 3. Overdrive ballistic weapons (e.g. singularity_rift) never expose oracle isTargetLocked even with an enemy nearby
     preview.update(
       duelWorld,
       { gadgetId: "singularity_rift", origin: duelOrigin, direction: duelDir, power: 0.5, elapsedSec: 0 },
@@ -673,7 +681,6 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
     const landing = preview.getLandingPoint();
     expect(landing).not.toBeNull();
     if (landing) {
-      // Place rival 9.5m away — inside singularity_rift's 11.5m damageRadius, outside a generic 4.8m visual radius
       preview.update(
         duelWorld,
         {
@@ -682,13 +689,13 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
           direction: duelDir,
           power: 0.5,
           elapsedSec: 0,
-          enemyTargets: [{ x: landing.x + 9.5, y: landing.y, z: landing.z }],
+          enemyTargets: [{ x: landing.x + 2.0, y: landing.y, z: landing.z }],
         },
         { x: 0, y: 0, z: 0 },
         false,
         true,
       );
-      expect(preview.isTargetLocked()).toBe(true);
+      expect(preview.isTargetLocked()).toBe(false);
     }
 
     // 4. Ghost arc caching skips rewriting ghostDots matrices on identical params/droneView/minDotDistanceM
@@ -853,9 +860,23 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
     // 2. HudController DOM checks via minimal Node mock
     const dom = installMockDocument();
     try {
+      let startChargeCalls = 0;
+      let releaseChargeCalls = 0;
+      let cancelChargeCalls = 0;
       const hud = new HudController(
         dom.root as unknown as HTMLElement,
-        makeHudCallbacks(),
+        {
+          ...makeHudCallbacks(),
+          onStartFireCharge: () => {
+            startChargeCalls += 1;
+          },
+          onReleaseFireCharge: () => {
+            releaseChargeCalls += 1;
+          },
+          onUiFireCancel: () => {
+            cancelChargeCalls += 1;
+          },
+        },
       );
 
       // Modals have role="dialog" and aria-modal="true"
@@ -878,14 +899,16 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       const pauseTutBtn = pauseModal?.querySelector('[data-pause-action="toggle-tutorial"]');
       expect(pauseTutBtn?.textContent).toBe("Tutorial Coach: OFF (Turn On)");
 
-      // Quick Controls card reflects Click / Enter / R fire keys
+      // Quick Controls card reflects Charge-to-Notch & Gold Notch firing copy
       const gameLayer = dom.root.children.find((c) =>
         c.classList.contains("cs-game-layer"),
       );
       const helpCard = gameLayer?.children.find((c) =>
         c.classList.contains("cs-help-card"),
       );
-      expect(helpCard?.innerHTML).toContain("<kbd>Click</kbd> / <kbd>Enter</kbd> / <kbd>R</kbd> Fire");
+      expect(helpCard?.innerHTML).toContain(
+        "Hold <kbd>LMB</kbd> / <kbd>Enter</kbd> / <kbd>R</kbd> Charge &amp; Release on Gold Notch",
+      );
 
       // Server-provided malicious color is sanitized in standings & match-over HTML
       const evilColor = "#ff0000;background-image:url(evil)";
@@ -973,6 +996,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       const freshState: MatchState = {
         ...state,
         phase: "ACTIVE",
+        wind: { x: 2.1, y: 0, z: 0 },
         critters: [makeCritter({ id: "p1", hp: 200, maxHp: 200 }), c2],
       };
       hud.updateGameHud({
@@ -980,8 +1004,23 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
         localPlayerId: "p1",
         cameraMode: "over_shoulder",
         selectedGadget: "gale_mortar",
-        charging: false,
-        chargePower: 0.58,
+        charging: true,
+        lmbCharging: true,
+        inSweetSpot: true,
+        aimPower: 0.72,
+        chargePower: 0.71,
+        aimDistanceMeters: 24,
+        aimTargetLocked: true, // Even if true, gale_mortar MUST NOT show "· LOCK"
+        lastShotPower: 0.64,
+        lastShotBracketHint: "3m SHORT",
+        windDriftZone: {
+          driftVec: { x: 3.0, y: 0, z: 0 },
+          driftMeters: 3.0,
+          uncertaintyRadius: 1.74,
+          lateralMeters: 3.0,
+          rangeMeters: 0,
+          relativeWindAngleRad: Math.PI / 2,
+        },
         muted: false,
         musicMuted: false,
         dronePingActive: false,
@@ -989,6 +1028,113 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       });
       const hpGhost = gameLayer?.querySelector('[data-ref="bl-hp-ghost"]');
       expect(hpGhost?.classList.contains("cs-hp-ghost-snap")).toBe(true);
+
+      const powerWrap = gameLayer?.querySelector('[data-ref="power-bar-wrap"]');
+      const targetNotch = gameLayer?.querySelector('[data-ref="power-target-notch"]');
+      const sweetBand = gameLayer?.querySelector('[data-ref="power-sweet-band"]');
+      const lastTick = gameLayer?.querySelector('[data-ref="power-last-tick"]');
+      const bracketChip = gameLayer?.querySelector('[data-ref="power-bracket-chip"]');
+      const windArrow = gameLayer?.querySelector('[data-ref="power-wind-arrow"]');
+      const windText = gameLayer?.querySelector('[data-ref="power-wind-text"]');
+      const powerPctEl = gameLayer?.querySelector('[data-ref="power-bar-pct"]');
+      const powerLabelEl = gameLayer?.querySelector('[data-ref="power-bar-label"]');
+
+      expect(powerWrap?.classList.contains("cs-power-sweet-spot")).toBe(true);
+      expect(targetNotch?.style.left).toBe("72.0%");
+      expect(sweetBand?.style.left).toBe("72.0%");
+      expect(lastTick?.classList.contains("cs-hidden")).toBe(false);
+      expect(lastTick?.style.left).toBe("64.0%");
+      expect(bracketChip?.classList.contains("cs-hidden")).toBe(false);
+      expect(bracketChip?.textContent).toBe("LAST 64% · 3m SHORT");
+      expect(windArrow?.style.transform).toBe("rotate(90deg)");
+      expect(windText?.textContent).toBe("2.1 m/s · RIGHT");
+      expect(powerLabelEl?.textContent).toContain("SWEET SPOT");
+      expect(powerPctEl?.textContent).not.toContain("LOCK");
+
+      // GPS-locked Seeker Firefly shows "· HOMING LOCK" and "NO WIND" pill
+      hud.updateGameHud({
+        matchState: freshState,
+        localPlayerId: "p1",
+        cameraMode: "over_shoulder",
+        selectedGadget: "seeker_firefly",
+        charging: false,
+        lmbCharging: false,
+        inSweetSpot: false,
+        aimPower: 0.58,
+        chargePower: 0.58,
+        aimDistanceMeters: 30,
+        aimTargetLocked: true,
+        seekerHomingLocked: true,
+        lastShotPower: null,
+        lastShotBracketHint: null,
+        windDriftZone: {
+          driftVec: { x: 0, y: 0, z: 0 },
+          driftMeters: 0,
+          uncertaintyRadius: 0,
+          lateralMeters: 0,
+          rangeMeters: 0,
+          relativeWindAngleRad: Math.PI / 2,
+        },
+        muted: false,
+        musicMuted: false,
+        dronePingActive: true,
+        essenceBreakdown: null,
+      });
+      expect(powerWrap?.classList.contains("cs-power-sweet-spot")).toBe(false);
+      expect(powerWrap?.classList.contains("cs-power-locked")).toBe(true);
+      expect(powerPctEl?.textContent).toContain("· HOMING LOCK");
+      expect(windText?.textContent).toBe("NO WIND");
+      expect(lastTick?.classList.contains("cs-hidden")).toBe(true);
+      expect(bracketChip?.classList.contains("cs-hidden")).toBe(true);
+
+      // holdFireBtnEl is hidden in drone_recon for non-Seeker weapons, visible for seeker_firefly
+      const holdFireBtn = gameLayer?.querySelector('[data-ref="hold-fire"]');
+      hud.updateGameHud({
+        matchState: freshState,
+        localPlayerId: "p1",
+        cameraMode: "drone_recon",
+        selectedGadget: "gale_mortar",
+        charging: false,
+        chargePower: 0.58,
+        canFire: true,
+        muted: false,
+        musicMuted: false,
+        dronePingActive: false,
+        essenceBreakdown: null,
+      });
+      expect(holdFireBtn?.classList.contains("cs-hidden")).toBe(true);
+
+      hud.updateGameHud({
+        matchState: freshState,
+        localPlayerId: "p1",
+        cameraMode: "drone_recon",
+        selectedGadget: "seeker_firefly",
+        charging: false,
+        chargePower: 0.58,
+        canFire: true,
+        muted: false,
+        musicMuted: false,
+        dronePingActive: true,
+        seekerHomingLocked: true,
+        essenceBreakdown: null,
+      });
+      expect(holdFireBtn?.classList.contains("cs-hidden")).toBe(false);
+
+      // pointercancel on holdFireBtnEl cancels charge cleanly via onUiFireCancel and NEVER fires via onReleaseFireCharge
+      holdFireBtn?.dispatch("pointerdown", {
+        button: 0,
+        pointerId: 1,
+        stopPropagation: () => undefined,
+        preventDefault: () => undefined,
+      } as unknown as Event);
+      expect(startChargeCalls).toBe(1);
+      holdFireBtn?.dispatch("pointercancel", {
+        button: 0,
+        pointerId: 1,
+        stopPropagation: () => undefined,
+      } as unknown as Event);
+      expect(cancelChargeCalls).toBe(1);
+      expect(releaseChargeCalls).toBe(0);
 
       hud.dispose();
     } finally {

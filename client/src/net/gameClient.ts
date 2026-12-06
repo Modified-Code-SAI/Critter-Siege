@@ -741,6 +741,7 @@ export class GameClient {
     dir: Vec3,
     power: number,
     droneTarget?: Vec3,
+    perfectLaunch?: boolean,
   ): void {
     const safePower = Math.max(0.1, Math.min(1.0, Number.isFinite(power) ? power : 0.5));
     if (this.mode === "sandbox" && this.sandboxEngine && this.playerId) {
@@ -749,6 +750,7 @@ export class GameClient {
         direction: dir,
         power: safePower,
         ...(droneTarget ? { droneTarget } : {}),
+        ...(perfectLaunch === true ? { perfectLaunch: true } : {}),
       });
       this.publishSandboxResult(events, true);
       return;
@@ -770,6 +772,7 @@ export class GameClient {
               },
             }
           : {}),
+        ...(perfectLaunch === true ? { perfectLaunch: true } : {}),
       });
     }
   }

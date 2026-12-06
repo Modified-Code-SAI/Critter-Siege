@@ -1183,5 +1183,54 @@ describe("MusicEngine & SynthAudio atmospheric adaptive soundtrack and SFX", () 
     audio.dispose();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("synthesizes Sweet-Spot cue, Perfect Launch chime, and Direct Hit confirmation cleanly across headless, active, muted, and disposed states", () => {
+    const headless = new SynthAudio();
+    expect(() => {
+      headless.playSweetSpotCue();
+      headless.playPerfectLaunch();
+      headless.playDirectHit();
+      headless.dispose();
+      headless.playSweetSpotCue();
+      headless.playPerfectLaunch();
+      headless.playDirectHit();
+    }).not.toThrow();
+
+    vi.useFakeTimers();
+    const harness = createMockAudioContext({ minimal: false });
+    stubGlobalAudioContext(harness.ctx);
+    const audio = new SynthAudio();
+    audio.unlockAndStartMusic();
+
+    const osc0 = harness.oscillators.length;
+    audio.playSweetSpotCue();
+    expect(harness.oscillators.length - osc0).toBe(2);
+
+    const osc1 = harness.oscillators.length;
+    audio.playPerfectLaunch();
+    expect(harness.oscillators.length - osc1).toBe(3);
+
+    const osc2 = harness.oscillators.length;
+    const buf2 = harness.bufferSources.length;
+    audio.playDirectHit();
+    expect(harness.oscillators.length - osc2).toBe(2);
+    expect(harness.bufferSources.length - buf2).toBe(1);
+
+    audio.setMuted(true);
+    const oscMuted = harness.oscillators.length;
+    const bufMuted = harness.bufferSources.length;
+    audio.playSweetSpotCue();
+    audio.playPerfectLaunch();
+    audio.playDirectHit();
+    expect(harness.oscillators.length).toBe(oscMuted);
+    expect(harness.bufferSources.length).toBe(bufMuted);
+
+    for (const num of harness.recordedParamNumbers) {
+      expect(Number.isFinite(num)).toBe(true);
+    }
+
+    audio.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 

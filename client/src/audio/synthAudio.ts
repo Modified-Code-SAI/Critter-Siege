@@ -898,6 +898,41 @@ export class SynthAudio {
     this.playTone(ctx, master, "triangle", 1480, 980, 0.055, 0.17, now);
   }
 
+  /** Subtle crisp glass/metallic ping when the Charge-to-Notch needle enters the Gold Sweet Spot. */
+  public playSweetSpotCue(): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const now = ctx.currentTime;
+
+    this.playTone(ctx, master, "sine", 1046.5, 1174.66, 0.075, 0.14, now);
+    this.playTone(ctx, master, "triangle", 2093, 2093, 0.055, 0.07, now + 0.008);
+  }
+
+  /** Bright harmonic fifth/octave shimmer chime when releasing inside the Perfect Launch sweet spot. */
+  public playPerfectLaunch(): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const now = ctx.currentTime;
+
+    this.playTone(ctx, master, "triangle", 880, 880, 0.16, 0.19, now);
+    this.playTone(ctx, master, "sine", 1320, 1340, 0.2, 0.21, now + 0.024);
+    this.playTone(ctx, master, "sine", 1760, 1790, 0.24, 0.15, now + 0.055);
+  }
+
+  /** Punchy crisp confirmation chime layered over blasts when the local player scores a direct hit. */
+  public playDirectHit(): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const now = ctx.currentTime;
+
+    this.playFilteredNoise(ctx, master, "bandpass", 3800, 2100, 0.04, 0.18, 2.5, now);
+    this.playTone(ctx, master, "triangle", 1174.66, 1174.66, 0.11, 0.2, now);
+    this.playTone(ctx, master, "sine", 1567.98, 1600, 0.18, 0.22, now + 0.032);
+  }
+
   /**
    * Comedic 4-note descending brassy "wah-wah-wah-waaaah" sad trombone sting
    * for total whiffs, self-hits, and turn timeouts.

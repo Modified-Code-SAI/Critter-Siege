@@ -76,6 +76,7 @@ export type ClientMessage =
       direction: Vec3;
       power: number;
       targetPing?: Vec3;
+      perfectLaunch?: boolean;
     }
   | {
       type: "BUY_ABILITY";
@@ -540,6 +541,10 @@ function parseFireAction(raw: Record<string, unknown>): ClientMessage | null {
     const targetPing = parseVec3(raw.targetPing);
     if (!targetPing) return null;
     msg.targetPing = targetPing;
+  }
+  if (raw.perfectLaunch !== undefined) {
+    if (typeof raw.perfectLaunch !== "boolean") return null;
+    msg.perfectLaunch = raw.perfectLaunch;
   }
   return msg;
 }

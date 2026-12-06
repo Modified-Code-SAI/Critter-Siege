@@ -323,7 +323,7 @@ describe("Critter Siege catalogs & stats", () => {
     expect(GADGET_CATALOG.napalm_bomb).toMatchObject({
       name: "Napalm Firebomb",
       windAffected: true,
-      baseDamage: 44,
+      baseDamage: 38,
       carveRadius: 2.5,
       knockback: 10,
       subSporeCount: 6,
@@ -331,28 +331,28 @@ describe("Critter Siege catalogs & stats", () => {
     expect(GADGET_CATALOG.thunder_barrage).toMatchObject({
       name: "Thunderhead Strike",
       windAffected: false,
-      baseDamage: 54,
+      baseDamage: 46,
       carveRadius: 2.7,
       knockback: 14,
     });
     expect(GADGET_CATALOG.meteor_swarm).toMatchObject({
       name: "Meteor Swarm",
       windAffected: false,
-      baseDamage: 58,
+      baseDamage: 50,
       carveRadius: 3.1,
       knockback: 16,
     });
     expect(GADGET_CATALOG.singularity_rift).toMatchObject({
       name: "Singularity Rift",
       windAffected: true,
-      baseDamage: 98,
+      baseDamage: 84,
       carveRadius: 4.8,
       knockback: 22,
     });
     expect(GADGET_CATALOG.acorn_nuke).toMatchObject({
       name: "Acorn Nuke",
       windAffected: true,
-      baseDamage: 165,
+      baseDamage: 140,
       carveRadius: 7.5,
       knockback: 28,
     });
@@ -367,7 +367,7 @@ describe("Critter Siege catalogs & stats", () => {
       freeStarter: true,
       turnEnding: true,
       windAffected: true,
-      baseDamage: 62,
+      baseDamage: 44,
       carveRadius: 3.2,
       knockback: 11,
       bonusLobbyOnly: false,
@@ -384,7 +384,7 @@ describe("Critter Siege catalogs & stats", () => {
       refillCost: 0,
       turnEnding: true,
       windAffected: false,
-      baseDamage: 48,
+      baseDamage: 38,
       carveRadius: 0.9,
       knockback: 19,
     });
@@ -412,7 +412,7 @@ describe("Critter Siege catalogs & stats", () => {
       refillCost: 30,
       turnEnding: true,
       windAffected: true,
-      baseDamage: 32,
+      baseDamage: 22,
       carveRadius: 2.6,
       knockback: 12,
       subSporeCount: 5,
@@ -426,7 +426,7 @@ describe("Critter Siege catalogs & stats", () => {
       refillCost: 30,
       turnEnding: true,
       windAffected: false,
-      baseDamage: 70,
+      baseDamage: 52,
       carveRadius: 3.1,
       knockback: 10,
       tunnelDurationSec: 0.6,
@@ -439,7 +439,7 @@ describe("Critter Siege catalogs & stats", () => {
       refillCost: 40,
       turnEnding: true,
       windAffected: false,
-      baseDamage: 74,
+      baseDamage: 54,
       carveRadius: 3.0,
       knockback: 11,
       requiresDronePing: true,
@@ -501,15 +501,25 @@ describe("Critter Siege catalogs & stats", () => {
       knockback: 0,
     });
 
-    // Combat lethality invariant: 2 direct Burrow Bores KO a Mole, 3 direct Mortars KO a Badger, and Acorn Nuke one-shots standard species
-    expect(GADGET_CATALOG.burrow_bore.baseDamage * 2).toBeGreaterThanOrEqual(
+    // Tactical 4-6 turn duel pacing invariants:
+    // 3 direct Burrow Bores KO a Mole (2 do not), 4 direct Mortars KO a Badger (3 do not), and Acorn Nuke deletes Mole/Rat/Squirrel
+    expect(GADGET_CATALOG.burrow_bore.baseDamage * 2).toBeLessThan(
       SPECIES_CATALOG.mole.baseHp,
     );
-    expect(GADGET_CATALOG.gale_mortar.baseDamage * 3).toBeGreaterThanOrEqual(
+    expect(GADGET_CATALOG.burrow_bore.baseDamage * 3).toBeGreaterThanOrEqual(
+      SPECIES_CATALOG.mole.baseHp,
+    );
+    expect(GADGET_CATALOG.gale_mortar.baseDamage * 3).toBeLessThan(
+      SPECIES_CATALOG.badger.baseHp,
+    );
+    expect(GADGET_CATALOG.gale_mortar.baseDamage * 4).toBeGreaterThanOrEqual(
       SPECIES_CATALOG.badger.baseHp,
     );
     expect(GADGET_CATALOG.acorn_nuke.baseDamage).toBeGreaterThanOrEqual(
-      SPECIES_CATALOG.armadillo.baseHp,
+      SPECIES_CATALOG.mole.baseHp,
+    );
+    expect(MUTATION_CATALOG.optic_visor.description).toBe(
+      "Targeting monocle boosting crater carve +25%, tightening the wind-drift zone by 50%, and unlocking live Visor drift telemetry.",
     );
   });
 
@@ -763,6 +773,42 @@ describe("WebSocket client message parser", () => {
 
     expect(
       parseClientMessage({
+        type: "FIRE_ACTION",
+        gadgetId: "gale_mortar",
+        origin: { x: 10, y: 8, z: 12 },
+        direction: { x: 0.7, y: 0.5, z: 0.5 },
+        power: 0.65,
+        perfectLaunch: true,
+      }),
+    ).toEqual({
+      type: "FIRE_ACTION",
+      gadgetId: "gale_mortar",
+      origin: { x: 10, y: 8, z: 12 },
+      direction: { x: 0.7, y: 0.5, z: 0.5 },
+      power: 0.65,
+      perfectLaunch: true,
+    });
+
+    expect(
+      parseClientMessage({
+        type: "FIRE_ACTION",
+        gadgetId: "gale_mortar",
+        origin: { x: 10, y: 8, z: 12 },
+        direction: { x: 0.7, y: 0.5, z: 0.5 },
+        power: 0.65,
+        perfectLaunch: false,
+      }),
+    ).toEqual({
+      type: "FIRE_ACTION",
+      gadgetId: "gale_mortar",
+      origin: { x: 10, y: 8, z: 12 },
+      direction: { x: 0.7, y: 0.5, z: 0.5 },
+      power: 0.65,
+      perfectLaunch: false,
+    });
+
+    expect(
+      parseClientMessage({
         type: "BUY_ABILITY",
         gadgetId: "mend_brew",
       }),
@@ -967,6 +1013,30 @@ describe("WebSocket client message parser", () => {
         origin: { x: 0, y: 0, z: 0 },
         direction: { x: 1, y: 0, z: 0 },
         power: 1.5,
+      },
+      {
+        type: "FIRE_ACTION",
+        gadgetId: "gale_mortar",
+        origin: { x: 0, y: 0, z: 0 },
+        direction: { x: 1, y: 0, z: 0 },
+        power: 0.5,
+        perfectLaunch: "yes",
+      },
+      {
+        type: "FIRE_ACTION",
+        gadgetId: "gale_mortar",
+        origin: { x: 0, y: 0, z: 0 },
+        direction: { x: 1, y: 0, z: 0 },
+        power: 0.5,
+        perfectLaunch: 1,
+      },
+      {
+        type: "FIRE_ACTION",
+        gadgetId: "gale_mortar",
+        origin: { x: 0, y: 0, z: 0 },
+        direction: { x: 1, y: 0, z: 0 },
+        power: 0.5,
+        perfectLaunch: null,
       },
       {
         type: "PICK_MUTATION",

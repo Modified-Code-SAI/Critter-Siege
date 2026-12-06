@@ -52,6 +52,11 @@ export const FALL_DAMAGE_PER_METER = 3.5;
 /** Maximum fall damage dealt from a single drop onto solid rock. */
 export const FALL_DAMAGE_MAX = 25;
 
+/** Core impact radius in meters that awards full 100% direct-hit blast damage. */
+export const DIRECT_HIT_RADIUS_M = 1.25;
+/** Precision damage multiplier granted when a shot is released inside the Perfect Launch sweet spot. */
+export const PERFECT_LAUNCH_DAMAGE_MULT = 1.1;
+
 const DUEL_MIN_LAUNCH_SPEED = 9.0;
 const DUEL_MAX_LAUNCH_SPEED = 27.5;
 const GRAND_MIN_LAUNCH_SPEED = 11.0;
@@ -73,6 +78,7 @@ export interface ShotParams {
   direction: Vec3;
   power: number;
   droneTarget?: Vec3;
+  perfectLaunch?: boolean;
   species: SpeciesId;
   equipped: Partial<Record<HardpointSlot, MutationId>>;
   apex: ApexId | null;
@@ -136,7 +142,11 @@ export function getLaunchSpeedBounds(
     : { min: DUEL_MIN_LAUNCH_SPEED, max: DUEL_MAX_LAUNCH_SPEED };
 }
 
-/** Compute deterministic projectile launch speed in m/s for a gadget, power [0.1..1.0], and mapScale. */
+/**
+ * Compute deterministic projectile launch speed in m/s for a gadget, power [0.1..1.0], and mapScale.
+ * Uses kinetic-energy / linear-range interpolation (`sqrt(min^2 + p * (max^2 - min^2))`) so every
+ * power % step yields uniform horizontal range progression across the bar.
+ */
 export function computeLaunchSpeed(
   gadgetId: GadgetId,
   power: number,
@@ -144,7 +154,31 @@ export function computeLaunchSpeed(
 ): number {
   const p = clampPower(power);
   const { min, max } = getLaunchSpeedBounds(gadgetId, mapScale);
-  return min + p * (max - min);
+  if (max <= min) {
+    return min;
+  }
+  const minSq = min * min;
+  const maxSq = max * max;
+  return Math.sqrt(minSq + p * (maxSq - minSq));
+}
+
+/**
+ * Exact algebraic inverse of `computeLaunchSpeed`: maps a desired launch speed (m/s)
+ * back to raw unclamped power on the linear-range kinetic-energy curve.
+ * Returns `0.5` for fixed-speed gadgets (e.g. `seeker_firefly`) or non-finite inputs.
+ */
+export function powerFromLaunchSpeed(
+  gadgetId: GadgetId,
+  speed: number,
+  mapScale: MapScale = "duel",
+): number {
+  const { min, max } = getLaunchSpeedBounds(gadgetId, mapScale);
+  if (!Number.isFinite(speed) || max <= min + 1e-4) {
+    return 0.5;
+  }
+  const minSq = min * min;
+  const maxSq = max * max;
+  return (speed * speed - minSq) / Math.max(1e-4, maxSq - minSq);
 }
 
 function isOutOfBounds(world: SdfWorld, p: Vec3): boolean {
@@ -559,13 +593,15 @@ function resampleAimPolyline(
   return sampled;
 }
 
-/**
- * Sample deterministic full-flight arc points all the way to ground, water, or wall impact
- * for live 3D trajectory & ground-target bullseye preview.
- * Returns up to 44 evenly-spaced points normally, or 56 points when Optic Visor (`extended`) is equipped,
- * always preserving the exact muzzle start `[0]` and exact impact point `[last]`.
- */
-export function sampleAimArc(
+/** Result of calm-air (zero-wind) trajectory sampling including simulated flight time. */
+export interface CalmAimArcResult {
+  points: Vec3[];
+  flightTimeSec: number;
+}
+
+const ZERO_WIND: Vec3 = { x: 0, y: 0, z: 0 };
+
+function sampleAimArcInternal(
   world: SdfWorld,
   params: Pick<
     ShotParams,
@@ -576,13 +612,13 @@ export function sampleAimArc(
   prismWalls?: readonly PrismWallState[],
   shooterId?: string,
   waterLevel?: number,
-): Vec3[] {
+): CalmAimArcResult {
   if (!isFiniteVec3(params.origin)) {
-    return [{ x: 0, y: 0, z: 0 }];
+    return { points: [{ x: 0, y: 0, z: 0 }], flightTimeSec: 0 };
   }
   const dir = safeNormalizeVec3(params.direction);
   if (!dir) {
-    return [{ ...params.origin }];
+    return { points: [{ ...params.origin }], flightTimeSec: 0 };
   }
 
   const maxPoints = extended ? 56 : 44;
@@ -598,7 +634,7 @@ export function sampleAimArc(
         z: params.origin.z + dir.z * dist,
       });
     }
-    return points;
+    return { points, flightTimeSec: 0 };
   }
 
   const effectiveWaterLevel =
@@ -609,7 +645,7 @@ export function sampleAimArc(
         : 1.5;
 
   const gadget = GADGET_CATALOG[params.gadgetId];
-  const safeWind = isFiniteVec3(wind) ? wind : { x: 0, y: 0, z: 0 };
+  const safeWind = isFiniteVec3(wind) ? wind : ZERO_WIND;
   const speed = computeLaunchSpeed(
     params.gadgetId,
     params.power,
@@ -626,7 +662,10 @@ export function sampleAimArc(
       ? resolveSeekerTarget(world, params.origin, dir, params.droneTarget)
       : null;
 
+  let flightTimeSec = 0;
+
   for (let step = 0; step < maxSimSteps; step++) {
+    flightTimeSec = Number(((step + 1) * dt).toFixed(4));
     const prevPos: Vec3 = { ...pos };
     if (params.gadgetId === "seeker_firefly" && seekerTarget) {
       steerSeekerFirefly(world, pos, vel, dir, seekerTarget, speed, dt);
@@ -693,7 +732,65 @@ export function sampleAimArc(
   }
 
   const stepSpacing = extended ? 0.48 : 0.65;
-  return resampleAimPolyline(rawPoints, maxPoints, stepSpacing);
+  return {
+    points: resampleAimPolyline(rawPoints, maxPoints, stepSpacing),
+    flightTimeSec,
+  };
+}
+
+/**
+ * Sample deterministic full-flight arc points all the way to ground, water, or wall impact
+ * for live 3D trajectory & ground-target bullseye preview.
+ * Returns up to 44 evenly-spaced points normally, or 56 points when Optic Visor (`extended`) is equipped,
+ * always preserving the exact muzzle start `[0]` and exact impact point `[last]`.
+ */
+export function sampleAimArc(
+  world: SdfWorld,
+  params: Pick<
+    ShotParams,
+    "gadgetId" | "origin" | "direction" | "power" | "droneTarget"
+  > & { waterLevel?: number },
+  wind: Vec3,
+  extended: boolean,
+  prismWalls?: readonly PrismWallState[],
+  shooterId?: string,
+  waterLevel?: number,
+): Vec3[] {
+  return sampleAimArcInternal(
+    world,
+    params,
+    wind,
+    extended,
+    prismWalls,
+    shooterId,
+    waterLevel,
+  ).points;
+}
+
+/**
+ * Sample deterministic calm-air (zero-wind) trajectory points plus exact simulated flight duration
+ * (`flightTimeSec`) before terrain, water, wall, or OOB termination.
+ */
+export function sampleCalmAimArc(
+  world: SdfWorld,
+  params: Pick<
+    ShotParams,
+    "gadgetId" | "origin" | "direction" | "power" | "droneTarget"
+  > & { waterLevel?: number },
+  extended: boolean,
+  prismWalls?: readonly PrismWallState[],
+  shooterId?: string,
+  waterLevel?: number,
+): CalmAimArcResult {
+  return sampleAimArcInternal(
+    world,
+    params,
+    ZERO_WIND,
+    extended,
+    prismWalls,
+    shooterId,
+    waterLevel,
+  );
 }
 
 /**
@@ -1140,6 +1237,7 @@ export function simulateShot(
         damage: combinedDamage,
         shieldAbsorbed,
         ...(openingGuarded ? { openingGuarded: true } : {}),
+        ...(dist <= 2.0 ? { directHit: true } : {}),
         knockbackVelocity,
         newPosition: settled.position,
         newHp,
@@ -1740,7 +1838,7 @@ export function simulateShot(
           position: { ...firstImpact.position },
           carveOp: miniCarve,
           damageRadius: 2.0,
-          baseDamage: 18,
+          baseDamage: 12,
           knockback: 3,
         });
       }
@@ -1774,10 +1872,13 @@ export function simulateShot(
       critter.actedThisRound === false && critter.id !== params.shooterId;
     const guardDmgMult = openingGuarded ? OPENING_GUARD_DAMAGE_MULT : 1.0;
     const guardKbMult = openingGuarded ? OPENING_GUARD_KNOCKBACK_MULT : 1.0;
+    const perfectMult = params.perfectLaunch ? PERFECT_LAUNCH_DAMAGE_MULT : 1.0;
     let remainingShield = critter.roundShieldRemaining;
     let totalDamage = 0;
     let shieldAbsorbed = false;
     let affected = false;
+    let critterDirectHit = false;
+    let subHitCount = 0;
 
     const evalImpactsAt = (
       evalPos: Vec3,
@@ -1795,7 +1896,26 @@ export function simulateShot(
 
         stageAffected = true;
         affected = true;
-        const falloff = Math.max(0.25, 1 - (dist / imp.damageRadius) * 0.75);
+        let falloff: number;
+        if (dist <= DIRECT_HIT_RADIUS_M) {
+          falloff = 1.0;
+          critterDirectHit = true;
+        } else {
+          const span = Math.max(0.01, imp.damageRadius - DIRECT_HIT_RADIUS_M);
+          const t = Math.max(
+            0,
+            Math.min(1, (dist - DIRECT_HIT_RADIUS_M) / span),
+          );
+          falloff = 0.22 + 0.68 * (1 - t) * (1 - t);
+        }
+        const isMultiHitSub =
+          imp.isSubSpore === true ||
+          imp.impactKind === "lightning" ||
+          imp.impactKind === "meteor";
+        const overlapMult = isMultiHitSub ? Math.pow(0.65, subHitCount) : 1.0;
+        if (isMultiHitSub) {
+          subHitCount += 1;
+        }
         const shotDist = Math.hypot(
           imp.position.x - params.origin.x,
           imp.position.y - params.origin.y,
@@ -1809,8 +1929,10 @@ export function simulateShot(
         let dmg = Math.round(
           imp.baseDamage *
             falloff *
+            overlapMult *
             damageMult *
             sniperMult *
+            perfectMult *
             guardDmgMult *
             bastionMult,
         );
@@ -1875,6 +1997,8 @@ export function simulateShot(
           damage: totalDamage,
           shieldAbsorbed,
           ...(openingGuarded && affected ? { openingGuarded: true } : {}),
+          ...(critterDirectHit ? { directHit: true } : {}),
+          ...(params.perfectLaunch && affected ? { perfectLaunch: true } : {}),
           knockbackVelocity: pullVel,
           newPosition: workingPos,
           newHp: 0,
@@ -1916,6 +2040,8 @@ export function simulateShot(
         damage: totalDamage,
         shieldAbsorbed,
         ...(openingGuarded && affected ? { openingGuarded: true } : {}),
+        ...(critterDirectHit ? { directHit: true } : {}),
+        ...(params.perfectLaunch && affected ? { perfectLaunch: true } : {}),
         knockbackVelocity: blasted ? blastVel : pullVel,
         newPosition: settled.position,
         newHp,
@@ -1960,6 +2086,8 @@ export function simulateShot(
       damage: totalDamage,
       shieldAbsorbed,
       ...(openingGuarded && affected ? { openingGuarded: true } : {}),
+      ...(critterDirectHit ? { directHit: true } : {}),
+      ...(params.perfectLaunch && affected ? { perfectLaunch: true } : {}),
       knockbackVelocity: kbVel,
       newPosition: settled.position,
       newHp,
