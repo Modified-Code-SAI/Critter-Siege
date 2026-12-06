@@ -532,14 +532,17 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     const toCenterX = WORLD_CENTER_X - p1.position.x;
     const toCenterZ = WORLD_CENTER_Z - p1.position.z;
     const hLen = Math.hypot(toCenterX, toCenterZ) || 1;
-    const grappleTarget = {
-      x: p1.position.x + (toCenterX / hLen) * 16.0,
-      y: p1.position.y + 1.0,
-      z: p1.position.z + (toCenterZ / hLen) * 16.0,
-    };
+    const gx = p1.position.x + (toCenterX / hLen) * 16.0;
+    const gz = p1.position.z + (toCenterZ / hLen) * 16.0;
+    const gy = engine.world.getSurfaceY(gx, gz) ?? p1.position.y + 1.0;
+    const grappleTarget = { x: gx, y: gy, z: gz };
     engine.applyUtility("p1", {
       gadgetId: "vine_grapple",
-      direction: { x: toCenterX / hLen, y: 0.1, z: toCenterZ / hLen },
+      direction: {
+        x: gx - p1.position.x,
+        y: gy - p1.position.y,
+        z: gz - p1.position.z,
+      },
       target: grappleTarget,
     });
     const afterGrapple = engine.getSnapshot();
@@ -1437,9 +1440,9 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     );
 
     const shooterPos = {
-      x: barrel.position.x + 2.0,
+      x: barrel.position.x,
       y: barrel.position.y + 0.2,
-      z: barrel.position.z,
+      z: barrel.position.z + 2.4,
     };
     advanceAndWalkTo(engine, "p1", shooterPos);
     const hpBeforeBarrel =
@@ -1447,7 +1450,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
 
     const fireEvents = engine.applyFire("p1", {
       gadgetId: "gale_mortar",
-      direction: { x: -1, y: -0.25, z: 0 },
+      direction: { x: 0, y: -1, z: 0 },
       power: 0.2,
     });
 
@@ -1500,14 +1503,17 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       const toCenterX = grandEngine.world.centerX - p1.position.x;
       const toCenterZ = grandEngine.world.centerZ - p1.position.z;
       const len = Math.hypot(toCenterX, toCenterZ) || 1;
+      const tx = p1.position.x + (toCenterX / len) * 24.5;
+      const tz = p1.position.z + (toCenterZ / len) * 24.5;
+      const ty = grandEngine.world.getSurfaceY(tx, tz) ?? p1.position.y + 1.0;
       grandEngine.applyUtility("p1", {
         gadgetId: "vine_grapple",
-        direction: { x: toCenterX / len, y: 0.1, z: toCenterZ / len },
-        target: {
-          x: p1.position.x + (toCenterX / len) * 24.5,
-          y: p1.position.y + 1.0,
-          z: p1.position.z + (toCenterZ / len) * 24.5,
+        direction: {
+          x: tx - p1.position.x,
+          y: ty - p1.position.y,
+          z: tz - p1.position.z,
         },
+        target: { x: tx, y: ty, z: tz },
       });
       const moved = grandEngine.getSnapshot().critters.find((c) => c.id === "p1");
       expect(moved?.gadgetCharges.vine_grapple).toBe(5);
@@ -1583,7 +1589,11 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       z: mine.position.z,
     };
     const hpBefore = p1Before.hp;
-    const events = advanceAndWalkTo(engine, "p1", stepPos);
+    const events = advanceAndWalkTo(engine, "p1", stepPos, 30, (evs) =>
+      evs.some(
+        (e) => e.type === "HAZARD_TRIGGERED" && e.hazardType === "spark_mine",
+      ),
+    );
 
     const triggerEv = events.find(
       (e) => e.type === "HAZARD_TRIGGERED" && e.hazardType === "spark_mine",
@@ -1607,14 +1617,16 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     const p1After = after.critters.find((c) => c.id === "p1");
     expect(p1After).toBeDefined();
     if (p1After) {
-      // Deals 24 base damage (or more if knocked off cliff into fall/water)
+      // Deals 42 base damage (or more if knocked off cliff into fall/water)
       expect(p1After.hp).toBeLessThanOrEqual(hpBefore - 24);
-      const knockSpeed = Math.hypot(
-        p1After.velocity.x,
-        p1After.velocity.y,
-        p1After.velocity.z,
+      // Settled velocity resets cleanly to 0 while critter was physically displaced by knockback
+      expect(p1After.velocity).toEqual({ x: 0, y: 0, z: 0 });
+      const displaced = Math.hypot(
+        p1After.position.x - stepPos.x,
+        p1After.position.y - stepPos.y,
+        p1After.position.z - stepPos.z,
       );
-      expect(knockSpeed).toBeGreaterThan(6.0);
+      expect(displaced).toBeGreaterThan(0.5);
     }
   });
 

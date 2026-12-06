@@ -98,7 +98,7 @@ export function applyGroundHazardsForCritter(
   const maxZ = world.worldDepth;
   const carveScale = world.mapScale === "grand" ? GRAND_CARVE_MULTIPLIER : 1.0;
 
-  // 1. Spark Mine proximity blast (within 2.4m arms & detonates 2.2m crater, 24 dmg, 13 knockback + chains barrels)
+  // 1. Spark Mine proximity blast (within 2.4m arms & detonates 2.2m crater, 42 dmg, 13 knockback + chains barrels)
   for (const h of hazards) {
     if (!h.active || h.type !== "spark_mine") continue;
     const dist = Math.hypot(
@@ -120,7 +120,9 @@ export function applyGroundHazardsForCritter(
         radius: mineCarveRadius,
       };
       const dirtyChunks = world.applyCarve(op);
-      events.push({ type: "TERRAIN_CARVED", op, dirtyChunks });
+      if (dirtyChunks.length > 0) {
+        events.push({ type: "TERRAIN_CARVED", op, dirtyChunks });
+      }
 
       const allCritters = context?.critters ?? [critter];
       const shooter = context?.shooter ?? null;
@@ -141,9 +143,11 @@ export function applyGroundHazardsForCritter(
 
         affectedCritterIds.push(target.id);
         const targetStats = computeCritterStats(target.species, target.equipped);
+        const targetApex = target.apex ?? targetStats.apex;
+        const bastionMult = targetApex === "bastion_tank" ? 0.9 : 1.0;
 
-        let damage =
-          blastDist <= 2.6
+        let damage = Math.round(
+          (blastDist <= 2.6
             ? SPARK_MINE_DAMAGE
             : Math.max(
                 10,
@@ -153,7 +157,8 @@ export function applyGroundHazardsForCritter(
                       (blastDist - 2.6) /
                         (SPARK_MINE_DAMAGE_RADIUS - 2.6 + 0.8)),
                 ),
-              );
+              )) * bastionMult,
+        );
 
         if (target.roundShieldRemaining > 0 && damage > 0) {
           target.roundShieldRemaining -= 1;
@@ -191,7 +196,7 @@ export function applyGroundHazardsForCritter(
         );
         const totalDamage = damage + fallDmg;
         target.position = settled.position;
-        target.velocity = kbVel;
+        target.velocity = { x: 0, y: 0, z: 0 };
         target.hp = Math.max(0, target.hp - totalDamage);
 
         const isSelf = shooter !== null && target.id === shooter.id;
@@ -317,7 +322,7 @@ export function applyGroundHazardsForCritter(
     }
   }
 
-  // 3. Bramble Thorn Patch (12 chip damage + knockback nudge, max 1 trigger per turn per critter)
+  // 3. Bramble Thorn Patch (18 chip damage + knockback nudge, max 1 trigger per turn per critter)
   if (!thornTriggeredThisTurn.has(critter.id)) {
     for (const h of hazards) {
       if (!h.active || h.type !== "thorn_patch") continue;
@@ -329,14 +334,21 @@ export function applyGroundHazardsForCritter(
       if (horizDist <= h.radius && vertDist <= 1.4) {
         thornTriggeredThisTurn.add(critter.id);
 
+        const critterStats = computeCritterStats(
+          critter.species,
+          critter.equipped,
+        );
+        const critterApex = critter.apex ?? critterStats.apex;
+        const bastionMult = critterApex === "bastion_tank" ? 0.9 : 1.0;
+        const thornDmg = Math.round(THORN_DAMAGE * bastionMult);
+
         const prevHp = critter.hp;
         const wasAlive = critter.alive;
         if (critter.roundShieldRemaining > 0) {
           critter.roundShieldRemaining -= 1;
         } else {
-          critter.hp = Math.max(0, critter.hp - THORN_DAMAGE);
+          critter.hp = Math.max(0, critter.hp - thornDmg);
         }
-        const thornDamageDealt = Math.max(0, prevHp - critter.hp);
 
         const dx = critter.position.x - h.position.x;
         const dz = critter.position.z - h.position.z;
@@ -353,13 +365,35 @@ export function applyGroundHazardsForCritter(
           Math.min(maxZ - 2.0, critter.position.z + dirZ * 1.35),
         );
         const surfY = world.getSurfaceY(nudgeX, nudgeZ);
-        const nudgeY =
-          surfY !== null && Math.abs(surfY - critter.position.y) <= 2.4
-            ? surfY
-            : critter.position.y + 0.35;
+        let nudgeDrowned = false;
 
-        critter.position = { x: nudgeX, y: nudgeY, z: nudgeZ };
-        critter.velocity = { x: dirX * 5.0, y: 4.5, z: dirZ * 5.0 };
+        if (
+          surfY !== null &&
+          Math.abs(surfY - critter.position.y) <= 2.4 &&
+          !world.isSolid(nudgeX, surfY + 0.35, nudgeZ)
+        ) {
+          critter.position = { x: nudgeX, y: surfY, z: nudgeZ };
+          critter.velocity = { x: 0, y: 0, z: 0 };
+        } else {
+          const settled = settleCritterPosition(
+            world,
+            EMPTY_CARVE_OPS,
+            critter.position,
+            { x: dirX * 5.0, y: 4.5, z: dirZ * 5.0 },
+            waterLevel,
+          );
+          critter.position = settled.position;
+          critter.velocity = { x: 0, y: 0, z: 0 };
+          nudgeDrowned = settled.drowned;
+          const fallDmg = computeFallDamage(
+            settled.fallDrop,
+            critterStats.fallDamageResist,
+          );
+          if (fallDmg > 0) {
+            critter.hp = Math.max(0, critter.hp - fallDmg);
+          }
+        }
+        const thornDamageDealt = Math.max(0, prevHp - critter.hp);
 
         const thornFollowUpEvents: EngineEvent[] = [];
         const shooter = context?.shooter ?? null;
@@ -383,7 +417,7 @@ export function applyGroundHazardsForCritter(
           if (wasAlive && isEnemyAttribution && shooter && context?.onEnemyKo) {
             thornFollowUpEvents.push(...context.onEnemyKo(shooter));
           }
-        } else if (critter.position.y <= waterLevel) {
+        } else if (nudgeDrowned || critter.position.y <= waterLevel) {
           if (context?.onWaterContact) {
             thornFollowUpEvents.push(
               ...context.onWaterContact(critter, shooter),
@@ -430,7 +464,7 @@ export interface BarrelChainParams {
 
 /**
  * Trigger BFS chain-detonations of Blast Barrels hit within `impactRadius + 1.8m`,
- * carving sphere craters (2.8m duel / 3.78m grand), dealing 28 damage + 14 knockback,
+ * carving sphere craters (2.8m duel / 3.78m grand), dealing 48 damage + 14 knockback,
  * and capping chain depth.
  */
 export function resolveBarrelChainDetonations(
@@ -496,7 +530,9 @@ export function resolveBarrelChainDetonations(
       radius: barrelCarveRadius,
     };
     const dirtyChunks = world.applyCarve(op);
-    events.push({ type: "TERRAIN_CARVED", op, dirtyChunks });
+    if (dirtyChunks.length > 0) {
+      events.push({ type: "TERRAIN_CARVED", op, dirtyChunks });
+    }
 
     const affectedCritterIds: string[] = [];
     const postBarrelEvents: EngineEvent[] = [];
@@ -532,9 +568,11 @@ export function resolveBarrelChainDetonations(
 
       affectedCritterIds.push(target.id);
       const targetStats = computeCritterStats(target.species, target.equipped);
+      const targetApex = target.apex ?? targetStats.apex;
+      const bastionMult = targetApex === "bastion_tank" ? 0.9 : 1.0;
 
-      let damage =
-        dist <= 3.2
+      let damage = Math.round(
+        (dist <= 3.2
           ? BARREL_DAMAGE
           : Math.max(
               10,
@@ -542,7 +580,8 @@ export function resolveBarrelChainDetonations(
                 BARREL_DAMAGE *
                   (1 - (dist - 3.2) / (BARREL_DAMAGE_RADIUS - 3.2 + 0.8)),
               ),
-            );
+            )) * bastionMult,
+      );
 
       if (target.roundShieldRemaining > 0 && damage > 0) {
         target.roundShieldRemaining -= 1;
@@ -577,6 +616,7 @@ export function resolveBarrelChainDetonations(
       );
       const totalDamage = damage + fallDmg;
       target.position = settled.position;
+      target.velocity = { x: 0, y: 0, z: 0 };
       target.hp = Math.max(0, target.hp - totalDamage);
 
       const isSelf = target.id === shooter.id;

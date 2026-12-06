@@ -1,10 +1,11 @@
 import { GADGET_CATALOG } from "./catalog.js";
 import { clamp } from "./math.js";
 import {
+  GALE_SCATTER_REACH,
   GRAVITY,
   getGravityScale,
   getLaunchSpeedBounds,
-  sampleAimArc,
+  simulateAimLandingPoint,
 } from "./physics.js";
 import type { SdfWorld } from "./sdf.js";
 import type { GadgetId, PrismWallState, Vec3 } from "./types.js";
@@ -86,7 +87,13 @@ function solveAnalyticalForTime(
   gravity: number,
   minSpd: number,
   maxSpd: number,
-): { yaw: number; pitch: number; power: number; rawPower: number } | null {
+): {
+  yaw: number;
+  pitch: number;
+  rawPitch: number;
+  power: number;
+  rawPower: number;
+} | null {
   if (!Number.isFinite(t) || t <= 0.05) {
     return null;
   }
@@ -103,10 +110,11 @@ function solveAnalyticalForTime(
   const rawPower = (speed - minSpd) / span;
   const horizSpeed = Math.hypot(vx, vz);
   const yaw = Math.atan2(vx, vz);
-  const pitch = Math.atan2(vy, Math.max(1e-5, horizSpeed));
+  const rawPitch = Math.atan2(vy, Math.max(1e-5, horizSpeed));
   return {
     yaw,
-    pitch: clamp(pitch, SOLVER_MIN_PITCH, SOLVER_MAX_PITCH),
+    pitch: clamp(rawPitch, SOLVER_MIN_PITCH, SOLVER_MAX_PITCH),
+    rawPitch,
     power: clamp(rawPower, SOLVER_MIN_POWER, SOLVER_MAX_POWER),
     rawPower,
   };
@@ -120,7 +128,7 @@ function evaluateCandidateOnWorld(
   power: number,
 ): { landingPoint: Vec3; errorMeters: number } {
   const dir = directionFromYawPitch(yaw, pitch);
-  const arc = sampleAimArc(
+  const landingPoint = simulateAimLandingPoint(
     world,
     {
       gadgetId: opts.gadgetId,
@@ -131,12 +139,10 @@ function evaluateCandidateOnWorld(
       ...(opts.waterLevel !== undefined ? { waterLevel: opts.waterLevel } : {}),
     },
     opts.wind,
-    false,
     opts.prismWalls,
     opts.shooterId,
     opts.waterLevel,
   );
-  const landingPoint = arc[arc.length - 1] ?? { ...opts.origin };
   const errorMeters = Math.hypot(
     landingPoint.x - opts.target.x,
     landingPoint.y - opts.target.y,
@@ -155,6 +161,38 @@ function solveSingleArcMode(
   const dy = target.y - origin.y;
   const dz = target.z - origin.z;
   const horizDist = Math.hypot(dx, dz);
+
+  // Special case: Gale Scatter (quake_club) fires an instant cone blast directly along aim ray
+  if (gadgetId === "quake_club") {
+    const yaw = Math.atan2(dx, dz);
+    const rawPitch = Math.atan2(dy, Math.max(1e-5, horizDist));
+    const pitch = clamp(rawPitch, SOLVER_MIN_PITCH, SOLVER_MAX_PITCH);
+    const power = 0.85;
+    const totalDist = Math.hypot(dx, dy, dz);
+    const dir = directionFromYawPitch(yaw, pitch);
+    const reachDist = Math.min(totalDist, GALE_SCATTER_REACH);
+    const landingPoint: Vec3 = {
+      x: origin.x + dir.x * reachDist,
+      y: origin.y + dir.y * reachDist,
+      z: origin.z + dir.z * reachDist,
+    };
+    const errorMeters = Math.hypot(
+      landingPoint.x - target.x,
+      landingPoint.y - target.y,
+      landingPoint.z - target.z,
+    );
+    return {
+      yaw,
+      pitch,
+      power,
+      arcModeUsed: "direct",
+      landingPoint,
+      errorMeters,
+      solved:
+        totalDist <= GALE_SCATTER_REACH &&
+        errorMeters <= SOLVED_ERROR_THRESHOLD_M,
+    };
+  }
 
   // Special case: Seeker Firefly homes onto droneTarget automatically
   if (gadgetId === "seeker_firefly") {
@@ -219,7 +257,10 @@ function solveSingleArcMode(
     ) {
       continue;
     }
-    if (sol.pitch < SOLVER_MIN_PITCH || sol.pitch > SOLVER_MAX_PITCH) {
+    if (
+      sol.rawPitch < SOLVER_MIN_PITCH - 0.06 ||
+      sol.rawPitch > SOLVER_MAX_PITCH + 0.06
+    ) {
       continue;
     }
 

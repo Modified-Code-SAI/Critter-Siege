@@ -5,10 +5,11 @@ import {
   type MapScale,
   type ThemeId,
 } from "@critter/shared";
-import type {
-  SerializedChunkMesh,
-  TerrainWorkerRequest,
-  TerrainWorkerResponse,
+import {
+  parseChunkKey,
+  type SerializedChunkMesh,
+  type TerrainWorkerRequest,
+  type TerrainWorkerResponse,
 } from "./terrainMeshWorker.js";
 
 interface PendingWorkerEntry {
@@ -211,22 +212,16 @@ export class TerrainMeshWorkerClient {
     const uniqueKeys = new Set<string>(keys);
     const out: SerializedChunkMesh[] = [];
     for (const key of uniqueKeys) {
-      const parts = key.split(",");
-      if (parts.length !== 3) {
-        continue;
-      }
-      const cx = Number(parts[0]);
-      const cy = Number(parts[1]);
-      const cz = Number(parts[2]);
-      if (!Number.isInteger(cx) || !Number.isInteger(cy) || !Number.isInteger(cz)) {
+      const coord = parseChunkKey(key);
+      if (!coord) {
         continue;
       }
       out.push({
-        key,
-        cx,
-        cy,
-        cz,
-        mesh: meshChunkSurfaceNets(world, cx, cy, cz),
+        key: coord.key,
+        cx: coord.cx,
+        cy: coord.cy,
+        cz: coord.cz,
+        mesh: meshChunkSurfaceNets(world, coord.cx, coord.cy, coord.cz),
       });
     }
     return out;

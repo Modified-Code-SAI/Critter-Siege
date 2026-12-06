@@ -49,12 +49,40 @@ export function serializeSignedProfile(profile: PlayerProfile): string {
   return JSON.stringify(envelope);
 }
 
+/** Options controlling signature enforcement when unwrapping stored profile records. */
+export interface UnwrapProfileOptions {
+  requireSigned?: boolean;
+}
+
+function isSignedProfileCandidate(value: unknown): value is PlayerProfile {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.displayName === "string" &&
+    typeof candidate.essence === "number" &&
+    Number.isFinite(candidate.essence) &&
+    Array.isArray(candidate.unlockedSpecies) &&
+    Array.isArray(candidate.unlockedBonusGadgets) &&
+    Array.isArray(candidate.unlockedCosmetics) &&
+    typeof candidate.selectedSpecies === "string" &&
+    typeof candidate.selectedColor === "string" &&
+    typeof candidate.matchesPlayed === "number" &&
+    Number.isFinite(candidate.matchesPlayed) &&
+    typeof candidate.wins === "number" &&
+    Number.isFinite(candidate.wins)
+  );
+}
+
 /**
  * Unwraps a signed envelope or legacy unsigned PlayerProfile object.
- * Returns null if JSON is invalid OR if a signed envelope's signature fails verification.
+ * Returns null if JSON is invalid, if `requireSigned` is true and the record is unsigned,
+ * or if an envelope's signature fails verification.
  */
 export function unwrapStoredProfileRecord(
   rawJson: string,
+  options?: UnwrapProfileOptions,
 ): Record<string, unknown> | null {
   let parsed: unknown;
   try {
@@ -66,27 +94,25 @@ export function unwrapStoredProfileRecord(
     return null;
   }
   const rec = parsed as Record<string, unknown>;
-  if (
-    rec.v === 1 &&
-    typeof rec.sig === "string" &&
-    typeof rec.profile === "object" &&
-    rec.profile !== null &&
-    !Array.isArray(rec.profile)
-  ) {
-    const candidate = rec.profile as PlayerProfile;
+  const requireSigned = options?.requireSigned === true;
+  const looksLikeEnvelope =
+    "v" in rec || "sig" in rec || "profile" in rec;
+
+  if (requireSigned || looksLikeEnvelope) {
     if (
-      !Array.isArray(candidate.unlockedSpecies) ||
-      !Array.isArray(candidate.unlockedBonusGadgets) ||
-      !Array.isArray(candidate.unlockedCosmetics) ||
-      typeof candidate.essence !== "number"
+      rec.v !== 1 ||
+      typeof rec.sig !== "string" ||
+      rec.sig.length !== 16 ||
+      !isSignedProfileCandidate(rec.profile)
     ) {
       return null;
     }
-    if (computeProfileDigest(candidate) !== rec.sig) {
+    if (computeProfileDigest(rec.profile) !== rec.sig) {
       return null;
     }
-    return rec.profile as Record<string, unknown>;
+    return rec.profile as unknown as Record<string, unknown>;
   }
+
   return rec;
 }
 
@@ -96,7 +122,7 @@ export function exportProfileTransferCode(profile: PlayerProfile): string {
   return `CS1.${btoa(encodeURIComponent(signed))}`;
 }
 
-/** Decode and strictly verify a `CS1.*` transfer token. */
+/** Decode and strictly verify a signed `CS1.*` transfer token in a single JSON parse. */
 export function decodeProfileTransferCode(
   code: string,
 ): Record<string, unknown> | null {
@@ -106,20 +132,7 @@ export function decodeProfileTransferCode(
   }
   try {
     const json = decodeURIComponent(atob(trimmed.slice(4)));
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(json);
-    } catch {
-      return null;
-    }
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      (parsed as Record<string, unknown>).v !== 1
-    ) {
-      return null;
-    }
-    return unwrapStoredProfileRecord(json);
+    return unwrapStoredProfileRecord(json, { requireSigned: true });
   } catch {
     return null;
   }

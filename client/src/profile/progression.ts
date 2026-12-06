@@ -169,6 +169,25 @@ function isValidCosmeticId(value: unknown): value is string {
   return typeof value === "string" && COSMETIC_ACCENT_MAP.has(value);
 }
 
+function stripControlChars(input: string): string {
+  let out = "";
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      out += input[i] ?? "";
+    }
+  }
+  return out;
+}
+
+function sanitizeDisplayName(value: unknown, fallback: string): string {
+  if (typeof value !== "string") {
+    return fallback;
+  }
+  const cleaned = stripControlChars(value).trim().slice(0, 20);
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
 function sanitizeNonNegativeInt(value: unknown, fallback = 0): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     return fallback;
@@ -176,25 +195,23 @@ function sanitizeNonNegativeInt(value: unknown, fallback = 0): number {
   return Math.max(0, Math.floor(value));
 }
 
-function parseStoredProfile(raw: string | null): PlayerProfile {
-  if (!raw) {
-    return createDefaultProfile();
-  }
-  const parsed = unwrapStoredProfileRecord(raw);
-  if (!parsed) {
-    return createDefaultProfile();
-  }
-
+/** Sanitize an already-parsed profile record into a valid, bounded PlayerProfile. */
+export function sanitizeProfileRecord(
+  parsed: Record<string, unknown>,
+): PlayerProfile {
   const defaults = createDefaultProfile();
 
-  const rawName =
-    typeof parsed.displayName === "string" ? parsed.displayName.trim() : "";
-  const displayName =
-    rawName.length > 0 ? rawName.slice(0, 20) : defaults.displayName;
+  const displayName = sanitizeDisplayName(
+    parsed.displayName,
+    defaults.displayName,
+  );
 
   const essence = sanitizeNonNegativeInt(parsed.essence, 0);
   const matchesPlayed = sanitizeNonNegativeInt(parsed.matchesPlayed, 0);
-  const wins = sanitizeNonNegativeInt(parsed.wins, 0);
+  const wins = Math.min(
+    matchesPlayed,
+    sanitizeNonNegativeInt(parsed.wins, 0),
+  );
 
   const unlockedSpeciesSet = new Set<SpeciesId>(STARTER_SPECIES);
   if (Array.isArray(parsed.unlockedSpecies)) {
@@ -251,6 +268,17 @@ function parseStoredProfile(raw: string | null): PlayerProfile {
   };
 }
 
+function parseStoredProfile(raw: string | null): PlayerProfile {
+  if (!raw) {
+    return createDefaultProfile();
+  }
+  const parsed = unwrapStoredProfileRecord(raw);
+  if (!parsed) {
+    return createDefaultProfile();
+  }
+  return sanitizeProfileRecord(parsed);
+}
+
 /**
  * Compute Siege Essence earned from a match:
  * +20 finished, +15 per KO, +10 per Evo Pod collected, +30 match win.
@@ -282,11 +310,12 @@ export class ProgressionStore {
     return cloneProfile(this.profile);
   }
 
-  /** Update and persist the player's display name (1..20 chars). */
+  /** Update and persist the player's display name (1..20 chars, control chars stripped). */
   public setDisplayName(name: string): PlayerProfile {
-    const trimmed = name.trim().slice(0, 20);
-    if (trimmed.length > 0) {
-      this.profile.displayName = trimmed;
+    this.profile = this.loadProfile();
+    const cleaned = stripControlChars(name).trim().slice(0, 20);
+    if (cleaned.length > 0) {
+      this.profile.displayName = cleaned;
       this.saveProfile();
     }
     return cloneProfile(this.profile);
@@ -294,6 +323,7 @@ export class ProgressionStore {
 
   /** Select an unlocked species as the player's active critter. */
   public selectSpecies(species: SpeciesId): PlayerProfile {
+    this.profile = this.loadProfile();
     if (
       isValidSpeciesId(species) &&
       this.profile.unlockedSpecies.includes(species)
@@ -306,6 +336,7 @@ export class ProgressionStore {
 
   /** Update and persist the player's team/collar accent color. */
   public selectColor(color: string): PlayerProfile {
+    this.profile = this.loadProfile();
     const trimmed = color.trim();
     if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
       this.profile.selectedColor = trimmed;
@@ -319,11 +350,15 @@ export class ProgressionStore {
     earned: number;
     profile: PlayerProfile;
   } {
+    this.profile = this.loadProfile();
     const earned = calculateEssenceReward(input);
     this.profile.essence += earned;
     this.profile.matchesPlayed += 1;
     if (input.won) {
-      this.profile.wins += 1;
+      this.profile.wins = Math.min(
+        this.profile.matchesPlayed,
+        this.profile.wins + 1,
+      );
     }
     this.saveProfile();
     return {
@@ -338,6 +373,7 @@ export class ProgressionStore {
     reason?: string;
     profile: PlayerProfile;
   } {
+    this.profile = this.loadProfile();
     if (!isValidSpeciesId(species)) {
       return {
         ok: false,
@@ -378,6 +414,7 @@ export class ProgressionStore {
     reason?: string;
     profile: PlayerProfile;
   } {
+    this.profile = this.loadProfile();
     if (!isValidBonusGadgetId(gadget)) {
       return {
         ok: false,
@@ -418,6 +455,7 @@ export class ProgressionStore {
     reason?: string;
     profile: PlayerProfile;
   } {
+    this.profile = this.loadProfile();
     const def = COSMETIC_ACCENT_MAP.get(cosmeticId);
     if (!def) {
       return {
@@ -462,6 +500,7 @@ export class ProgressionStore {
 
   /** Export a tamper-signed CS1.* backup code for transferring progress across devices. */
   public exportTransferCode(): string {
+    this.profile = this.loadProfile();
     return exportProfileTransferCode(this.profile);
   }
 
@@ -471,6 +510,7 @@ export class ProgressionStore {
     reason?: string;
     profile: PlayerProfile;
   } {
+    this.profile = this.loadProfile();
     const record = decodeProfileTransferCode(code);
     if (!record) {
       return {
@@ -479,7 +519,7 @@ export class ProgressionStore {
         profile: cloneProfile(this.profile),
       };
     }
-    this.profile = parseStoredProfile(JSON.stringify(record));
+    this.profile = sanitizeProfileRecord(record);
     this.saveProfile();
     return {
       ok: true,

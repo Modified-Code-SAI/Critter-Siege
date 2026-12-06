@@ -1,9 +1,12 @@
-import { clamp01, smoothstep } from "./math.js";
+import { clamp01, distToSegment3DScalars, smoothstep } from "./math.js";
 import type { SdfWorld } from "./sdf.js";
-import type { CarveOp } from "./types.js";
+import type { CarveOp, Vec3 } from "./types.js";
 
 const REUSABLE_CHUNK_SLAB = new Float32Array(24 * 24 * 24);
 const REUSABLE_CELL_TO_VERT = new Int32Array(20 * 20 * 20);
+const REUSABLE_CORNERS = new Float64Array(8);
+const REUSABLE_RGB = new Float64Array(3);
+const REUSABLE_NORMAL: Vec3 = { x: 0, y: 1, z: 0 };
 
 /** Indexed smooth triangle mesh buffers produced for a single terrain chunk. */
 export interface ChunkMeshData {
@@ -164,26 +167,24 @@ function signedDistanceToCarveSurface(
   op: CarveOp,
 ): number {
   if (op.shape === "capsule" && op.end) {
-    const ax = op.center.x;
-    const ay = op.center.y;
-    const az = op.center.z;
-    const abx = op.end.x - ax;
-    const aby = op.end.y - ay;
-    const abz = op.end.z - az;
-    const abLenSq = abx * abx + aby * aby + abz * abz;
-    if (abLenSq > 1e-8) {
-      const t = clamp01(
-        ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / abLenSq,
-      );
-      const cx = ax + abx * t;
-      const cy = ay + aby * t;
-      const cz = az + abz * t;
-      return Math.hypot(px - cx, py - cy, pz - cz) - op.radius;
-    }
+    return (
+      distToSegment3DScalars(
+        px,
+        py,
+        pz,
+        op.center.x,
+        op.center.y,
+        op.center.z,
+        op.end.x,
+        op.end.y,
+        op.end.z,
+      ) - op.radius
+    );
   }
-  return (
-    Math.hypot(px - op.center.x, py - op.center.y, pz - op.center.z) - op.radius
-  );
+  const dx = px - op.center.x;
+  const dy = py - op.center.y;
+  const dz = pz - op.center.z;
+  return Math.sqrt(dx * dx + dy * dy + dz * dz) - op.radius;
 }
 
 function filterChunkCarves(
@@ -229,14 +230,15 @@ function filterChunkCarves(
   return result;
 }
 
-function pickTerrainColor(
+function pickTerrainColorInto(
   worldX: number,
   worldY: number,
   worldZ: number,
   normalY: number,
   theme: SdfWorld["theme"],
   worldHeight: number,
-): readonly [number, number, number] {
+  outRgb: Float64Array,
+): void {
   // Deterministic world-space organic color variation for sculpted natural biomes
   const patch =
     Math.sin(worldX * 0.17 + Math.cos(worldZ * 0.15) * 1.4) *
@@ -246,31 +248,28 @@ function pickTerrainColor(
   // Deep cool slate rock strictly on true overhangs, arch undersides, and cave roofs
   if (normalY < -0.10) {
     const shade = patch * 0.035 + micro * 0.02;
-    return [
-      clamp01(0.35 + shade),
-      clamp01(0.39 + shade),
-      clamp01(0.45 + shade * 1.15),
-    ];
+    outRgb[0] = clamp01(0.35 + shade);
+    outRgb[1] = clamp01(0.39 + shade);
+    outRgb[2] = clamp01(0.45 + shade * 1.15);
+    return;
   }
 
   // Sunlit alpine snow-dusted summit caps on Mountain Spine high peaks
   if (theme === "mountain_spine" && worldY > worldHeight * 0.56 && normalY > 0.52) {
     const glint = patch * 0.025 + micro * 0.015;
-    return [
-      clamp01(0.89 + glint),
-      clamp01(0.93 + glint),
-      clamp01(0.97 + glint),
-    ];
+    outRgb[0] = clamp01(0.89 + glint);
+    outRgb[1] = clamp01(0.93 + glint);
+    outRgb[2] = clamp01(0.97 + glint);
+    return;
   }
 
   // Warm golden sandy cove shoreline near the waterline
   if (worldY <= 3.0 && normalY > 0.45) {
     const ripple = patch * 0.035 + micro * 0.02;
-    return [
-      clamp01(0.89 + ripple),
-      clamp01(0.79 + ripple * 0.9),
-      clamp01(0.54 + ripple * 0.65),
-    ];
+    outRgb[0] = clamp01(0.89 + ripple);
+    outRgb[1] = clamp01(0.79 + ripple * 0.9);
+    outRgb[2] = clamp01(0.54 + ripple * 0.65);
+    return;
   }
 
   // Sunlit lush emerald meadow grass on flat tops with subtle warm/cool patches
@@ -279,27 +278,24 @@ function pickTerrainColor(
     const warmCool = patch * 0.055 + micro * 0.022;
     if (theme === "mountain_spine") {
       // Crisp pine-alpine emerald meadow on Mountain Spine terraces
-      return [
-        clamp01(0.24 + warmCool * 0.9 + altGlow * 0.5),
-        clamp01(0.66 + warmCool * 0.45 + altGlow),
-        clamp01(0.30 - warmCool * 0.4 + altGlow * 0.4),
-      ];
+      outRgb[0] = clamp01(0.24 + warmCool * 0.9 + altGlow * 0.5);
+      outRgb[1] = clamp01(0.66 + warmCool * 0.45 + altGlow);
+      outRgb[2] = clamp01(0.30 - warmCool * 0.4 + altGlow * 0.4);
+      return;
     }
-    return [
-      clamp01(0.28 + warmCool * 1.1 + altGlow * 0.6),
-      clamp01(0.72 + warmCool * 0.45 + altGlow),
-      clamp01(0.22 - warmCool * 0.55 + altGlow * 0.3),
-    ];
+    outRgb[0] = clamp01(0.28 + warmCool * 1.1 + altGlow * 0.6);
+    outRgb[1] = clamp01(0.72 + warmCool * 0.45 + altGlow);
+    outRgb[2] = clamp01(0.22 - warmCool * 0.55 + altGlow * 0.3);
+    return;
   }
 
   // Crisp mossy transition rim between meadow tops and steep cliffs
   if (normalY > 0.48 && normalY <= 0.66) {
     const mossMix = patch * 0.04 + micro * 0.02;
-    return [
-      clamp01(0.42 + mossMix),
-      clamp01(0.62 + mossMix * 0.5),
-      clamp01(0.26 - mossMix * 0.3),
-    ];
+    outRgb[0] = clamp01(0.42 + mossMix);
+    outRgb[1] = clamp01(0.62 + mossMix * 0.5);
+    outRgb[2] = clamp01(0.26 - mossMix * 0.3);
+    return;
   }
 
   // Stratified cliff bands (cool granite/slate on Mountain Spine, warm sandstone elsewhere)
@@ -308,17 +304,14 @@ function pickTerrainColor(
     Math.sin(worldY * 3.1 + micro * 0.25) * 0.025;
   const cliffTone = patch * 0.035;
   if (theme === "mountain_spine") {
-    return [
-      clamp01(0.52 + strata * 0.8 + cliffTone),
-      clamp01(0.56 + strata * 0.78 + cliffTone),
-      clamp01(0.62 + strata * 0.72 + cliffTone),
-    ];
+    outRgb[0] = clamp01(0.52 + strata * 0.8 + cliffTone);
+    outRgb[1] = clamp01(0.56 + strata * 0.78 + cliffTone);
+    outRgb[2] = clamp01(0.62 + strata * 0.72 + cliffTone);
+    return;
   }
-  return [
-    clamp01(0.77 + strata + cliffTone),
-    clamp01(0.48 + strata * 0.78 + cliffTone * 0.6),
-    clamp01(0.29 + strata * 0.52 + cliffTone * 0.35),
-  ];
+  outRgb[0] = clamp01(0.77 + strata + cliffTone);
+  outRgb[1] = clamp01(0.48 + strata * 0.78 + cliffTone * 0.6);
+  outRgb[2] = clamp01(0.29 + strata * 0.52 + cliffTone * 0.35);
 }
 
 function emitQuad(
@@ -421,23 +414,15 @@ export function meshChunkSurfaceNets(
       : new Float32Array(neededSlab);
 
   // Single-pass contiguous chunk slab fetch + simultaneous empty-chunk early-out
-  const firstSolid = world.getValue(startX, startY, startZ) < 0;
-  let hasSignChange = false;
-  for (let sz = 0; sz < slabD; sz++) {
-    const gz = startZ + sz;
-    const zBase = sz * slabWH;
-    for (let sy = 0; sy < slabH; sy++) {
-      const gy = startY + sy;
-      let slabIdx = zBase + sy * slabW;
-      for (let sx = 0; sx < slabW; sx++) {
-        const val = world.getValue(startX + sx, gy, gz);
-        slab[slabIdx++] = val;
-        if ((val < 0) !== firstSolid) {
-          hasSignChange = true;
-        }
-      }
-    }
-  }
+  const hasSignChange = world.copyChunkSlab(
+    startX,
+    startY,
+    startZ,
+    slabW,
+    slabH,
+    slabD,
+    slab,
+  );
 
   if (!hasSignChange) {
     return {
@@ -460,7 +445,7 @@ export function meshChunkSurfaceNets(
   const colors: number[] = [];
   const indices: number[] = [];
 
-  const corners = new Float64Array(8);
+  const corners = REUSABLE_CORNERS;
   const minIx = vs * 2.0;
   const maxIx = (nx - 3.0) * vs;
   const minIy = vs * 2.0;
@@ -572,18 +557,20 @@ export function meshChunkSurfaceNets(
           continue;
         }
 
-        const normal = world.sampleNormal(wx, wy, wz);
-        const rgb = pickTerrainColor(
+        world.sampleNormalInto(wx, wy, wz, REUSABLE_NORMAL);
+        const normal = REUSABLE_NORMAL;
+        pickTerrainColorInto(
           wx,
           wy,
           wz,
           normal.y,
           world.theme,
           world.worldHeight,
+          REUSABLE_RGB,
         );
-        let r = rgb[0];
-        let g = rgb[1];
-        let b = rgb[2];
+        let r = REUSABLE_RGB[0] ?? 0.5;
+        let g = REUSABLE_RGB[1] ?? 0.5;
+        let b = REUSABLE_RGB[2] ?? 0.5;
 
         if (hasNearbyCarves) {
           let bestAbsDist = Number.POSITIVE_INFINITY;

@@ -639,33 +639,40 @@ describe("CritterRig & TerrainRenderer", () => {
       expect(m.geometry.type).not.toBe("BoxGeometry");
     }
 
-    // Shatter burst spawns 16 crystal shards + shockwave sharing prismShardMaterial
+    // Shatter burst & explosion emit shards through pooled InstancedMeshes (zero per-shard Mesh allocations in vfx_particles)
     vfx.spawnPrismShatter({ x: 14, y: 9, z: 18 });
     vfx.spawnExplosion({ x: 20, y: 10, z: 20 }, 2.0, false);
 
     const particleGroup = vfx.group.getObjectByName("vfx_particles");
-    const shardMeshes = particleGroup
+    const individualShardMeshes = particleGroup
       ? collectMeshes(particleGroup).filter(
           (m) =>
             m.geometry.type === "TetrahedronGeometry" ||
             m.geometry.type === "DodecahedronGeometry",
         )
       : [];
-    expect(shardMeshes.length).toBeGreaterThanOrEqual(30);
-    const sharedShardMats = new Set<THREE.Material>();
-    for (const sm of shardMeshes) {
-      if (!Array.isArray(sm.material)) {
-        sharedShardMats.add(sm.material);
+    expect(individualShardMeshes.length).toBe(0);
+
+    const poolGroup = vfx.group.getObjectByName("vfx_particle_pools");
+    const dodecaPool = poolGroup?.getObjectByName("vfx_pool_dodeca_shards");
+    const tetraPool = poolGroup?.getObjectByName("vfx_pool_tetra_shards");
+    expect(dodecaPool).toBeInstanceOf(THREE.InstancedMesh);
+    expect(tetraPool).toBeInstanceOf(THREE.InstancedMesh);
+
+    const pooledShardMats = new Set<THREE.Material>();
+    for (const poolObj of [dodecaPool, tetraPool]) {
+      if (poolObj instanceof THREE.InstancedMesh && !Array.isArray(poolObj.material)) {
+        pooledShardMats.add(poolObj.material);
       }
     }
-    // 5 rock palette materials + 1 prism shard material = <= 6 shared instances total
-    expect(sharedShardMats.size).toBeLessThanOrEqual(6);
+    // Dodeca & tetra shard pools share 1 single pooled material
+    expect(pooledShardMats.size).toBe(1);
 
-    const sharedMatSpies = Array.from(sharedShardMats).map((mat) =>
+    const sharedMatSpies = Array.from(pooledShardMats).map((mat) =>
       vi.spyOn(mat, "dispose"),
     );
 
-    // Expire all particles -> shared shard materials must NOT be disposed prematurely!
+    // Expire all particles -> pooled shard material must NOT be disposed prematurely!
     for (let step = 0; step < 40; step++) {
       vfx.update(0.05, step * 0.05);
     }
@@ -674,7 +681,7 @@ describe("CritterRig & TerrainRenderer", () => {
       expect(spy).not.toHaveBeenCalled();
     }
 
-    // Remove expired wall and dispose VfxSystem -> shared materials disposed cleanly once
+    // Remove expired wall and dispose VfxSystem -> shared pooled material disposed cleanly once
     vfx.syncPrismWalls([], 1.5);
     expect(wallGroup?.children.length).toBe(0);
 

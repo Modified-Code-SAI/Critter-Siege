@@ -1,14 +1,18 @@
+import { clamp } from "@critter/shared";
 import {
-  clamp,
-  createSeededRng,
-} from "@critter/shared";
+  generatePinkNoiseChannel,
+  getSafeCurrentTime,
+  getSafeSampleRate,
+  safeClamp,
+  setParamImmediate,
+  setParamSmooth,
+} from "./audioUtils.js";
 import type { StudioAudioBus } from "./musicEffects.js";
 import type { MusicGameplayContext } from "./musicTypes.js";
 
 const NOISE_DURATION_SEC = 3;
 const PINK_NOISE_LEFT_SEED = 0x53757266; // deterministic sky-island surf/wind seed (L)
 const PINK_NOISE_RIGHT_SEED = 0x57696e64; // deterministic sky-island surf/wind seed (R)
-const DEFAULT_SAMPLE_RATE = 44100;
 const LOOP_CROSSFADE_SEC = 0.18;
 
 interface PinkStereoPcm {
@@ -22,80 +26,6 @@ const PINK_PCM_CACHE = new Map<number, PinkStereoPcm>();
 
 // Per-AudioContext AudioBuffer cache keyed by sampleRate so buffers reuse cleanly & auto-GC
 const AUDIO_BUFFER_CACHE = new WeakMap<AudioContext, Map<number, AudioBuffer>>();
-
-
-function safeClamp(
-  value: number,
-  min: number,
-  max: number,
-  fallback: number,
-): number {
-  if (!Number.isFinite(value)) {
-    return fallback;
-  }
-  return clamp(value, min, max);
-}
-
-function getSafeCurrentTime(ctx: AudioContext): number {
-  const t = ctx.currentTime;
-  return Number.isFinite(t) && t >= 0 ? t : 0;
-}
-
-function getSafeSampleRate(ctx: AudioContext): number {
-  const raw = ctx.sampleRate;
-  return Number.isFinite(raw) && raw >= 8000 && raw <= 192000
-    ? Math.round(raw)
-    : DEFAULT_SAMPLE_RATE;
-}
-
-function setParamImmediate(
-  param: AudioParam,
-  value: number,
-  now: number,
-): void {
-  const safeVal = Number.isFinite(value) ? value : 0;
-  const safeNow = Number.isFinite(now) && now >= 0 ? now : 0;
-  try {
-    if (typeof param.setValueAtTime === "function") {
-      param.setValueAtTime(safeVal, safeNow);
-      return;
-    }
-  } catch {
-    // Fallback to direct property assignment below
-  }
-  try {
-    param.value = safeVal;
-  } catch {
-    // Ignore constrained mock AudioParam errors
-  }
-}
-
-function setParamSmooth(
-  param: AudioParam,
-  target: number,
-  now: number,
-  timeConstantSec: number,
-): void {
-  const safeTarget = Number.isFinite(target) ? target : 0;
-  const safeNow = Number.isFinite(now) && now >= 0 ? now : 0;
-  const safeTc =
-    Number.isFinite(timeConstantSec) && timeConstantSec > 0
-      ? clamp(timeConstantSec, 0.005, 5.0)
-      : 0.25;
-  try {
-    if (typeof param.setTargetAtTime === "function") {
-      param.setTargetAtTime(safeTarget, safeNow, safeTc);
-      return;
-    }
-  } catch {
-    // Fallback to direct property assignment below
-  }
-  try {
-    param.value = safeTarget;
-  } catch {
-    // Ignore constrained mock AudioParam errors
-  }
-}
 
 function safeStartBufferSource(
   source: AudioBufferSourceNode,
@@ -117,53 +47,6 @@ function safeStartBufferSource(
   }
 }
 
-function generatePinkChannel(
-  totalSamples: number,
-  seed: number,
-): Float32Array {
-  const rng = createSeededRng(seed);
-  const out = new Float32Array(totalSamples);
-
-  // Paul Kellet 7-stage pink noise state (natural -3 dB/octave warm spectrum)
-  let b0 = 0;
-  let b1 = 0;
-  let b2 = 0;
-  let b3 = 0;
-  let b4 = 0;
-  let b5 = 0;
-  let b6 = 0;
-
-  // Gentle air smoothing + DC blocker for silky, fatigue-free ambience
-  let lp = 0;
-  let hpPrev = 0;
-  let hpOut = 0;
-
-  for (let i = 0; i < totalSamples; i++) {
-    // Triangular-ish PDF white source (smoother crest factor than uniform white)
-    const white = rng() + rng() - 1;
-
-    b0 = 0.99886 * b0 + white * 0.0555179;
-    b1 = 0.99332 * b1 + white * 0.0750759;
-    b2 = 0.969 * b2 + white * 0.153852;
-    b3 = 0.8665 * b3 + white * 0.3104856;
-    b4 = 0.55 * b4 + white * 0.5329522;
-    b5 = -0.7616 * b5 - white * 0.016898;
-    const pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
-    b6 = white * 0.115926;
-
-    // Gentle high-frequency air rolloff so it never sounds like harsh static hiss
-    lp += 0.38 * (pink - lp);
-
-    // Subtle sub-20 Hz DC blocker
-    hpOut = 0.996 * (hpOut + lp - hpPrev);
-    hpPrev = lp;
-
-    out[i] = hpOut;
-  }
-
-  return out;
-}
-
 function getOrCreatePinkStereoPcm(sampleRate: number): PinkStereoPcm {
   const cached = PINK_PCM_CACHE.get(sampleRate);
   if (cached) {
@@ -179,8 +62,8 @@ function getOrCreatePinkStereoPcm(sampleRate: number): PinkStereoPcm {
   const warmupLen = Math.min(2048, Math.max(256, Math.round(sampleRate * 0.05)));
   const totalLen = warmupLen + length + crossfadeLen;
 
-  const rawL = generatePinkChannel(totalLen, PINK_NOISE_LEFT_SEED);
-  const rawR = generatePinkChannel(totalLen, PINK_NOISE_RIGHT_SEED);
+  const rawL = generatePinkNoiseChannel(totalLen, PINK_NOISE_LEFT_SEED);
+  const rawR = generatePinkNoiseChannel(totalLen, PINK_NOISE_RIGHT_SEED);
 
   const left = new Float32Array(length);
   const right = new Float32Array(length);

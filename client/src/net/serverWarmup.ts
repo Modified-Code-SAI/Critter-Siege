@@ -42,6 +42,7 @@ export class ServerWarmupController {
   };
   private abortController: AbortController | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private runId = 0;
   private readonly listeners = new Set<(snap: ServerWarmupSnapshot) => void>();
 
   public getSnapshot(): ServerWarmupSnapshot {
@@ -66,16 +67,18 @@ export class ServerWarmupController {
     ) {
       return;
     }
+    const runId = ++this.runId;
     this.update({
       status: "waking",
       healthUrl,
       rttMs: null,
       attempts: 0,
     });
-    void this.probeOnce(healthUrl, 1, maxAttempts);
+    void this.probeOnce(healthUrl, 1, maxAttempts, runId);
   }
 
   public stop(): void {
+    this.runId += 1;
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
@@ -90,7 +93,11 @@ export class ServerWarmupController {
     healthUrl: string,
     attempt: number,
     maxAttempts: number,
+    runId: number,
   ): Promise<void> {
+    if (this.runId !== runId) {
+      return;
+    }
     const controller = new AbortController();
     this.abortController = controller;
     const timeout = setTimeout(() => {
@@ -106,6 +113,12 @@ export class ServerWarmupController {
         signal: controller.signal,
       });
       clearTimeout(timeout);
+      if (this.abortController === controller) {
+        this.abortController = null;
+      }
+      if (this.runId !== runId) {
+        return;
+      }
       if (res.ok) {
         const rttMs = Math.max(1, Math.round(performance.now() - t0));
         this.update({
@@ -118,9 +131,16 @@ export class ServerWarmupController {
       }
     } catch {
       clearTimeout(timeout);
-      if (controller.signal.aborted && this.abortController !== controller) {
+      if (this.abortController === controller) {
+        this.abortController = null;
+      }
+      if (this.runId !== runId) {
         return;
       }
+    }
+
+    if (this.runId !== runId) {
+      return;
     }
 
     if (attempt >= maxAttempts) {
@@ -141,7 +161,11 @@ export class ServerWarmupController {
     });
     const delayMs = Math.min(10_000, 1_500 * Math.pow(1.6, attempt - 1));
     this.retryTimer = setTimeout(() => {
-      void this.probeOnce(healthUrl, attempt + 1, maxAttempts);
+      this.retryTimer = null;
+      if (this.runId !== runId) {
+        return;
+      }
+      void this.probeOnce(healthUrl, attempt + 1, maxAttempts, runId);
     }, delayMs);
   }
 

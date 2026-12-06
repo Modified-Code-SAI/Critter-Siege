@@ -112,7 +112,11 @@ export function computeRetreatMoveDistance(
   const speciesMult = species === "norway_rat" ? 1.18 : 1.0;
   const mutMult = equipped.legs === "spring_paws" ? 1.2 : 1.0;
   const rollMult = SPECIES_CATALOG[species].retreatRollBoost;
-  return Number((base * speciesMult * mutMult * rollMult).toFixed(4));
+  const apexMult =
+    computeApexSynergy(equipped) === "tunnel_sapper" ? 1.2 : 1.0;
+  return Number(
+    (base * speciesMult * mutMult * rollMult * apexMult).toFixed(4),
+  );
 }
 
 /** Complete catalog of starter and Siege-Essence-unlockable species. */
@@ -320,19 +324,19 @@ export const APEX_CATALOG: Readonly<Record<ApexId, ApexDefinition>> = {
     id: "bastion_tank",
     name: "Bastion Tank",
     description:
-      "Bramble Shell + Anchor Talons: immovable armored fortress on cliff ledges.",
+      "Bramble Shell + Anchor Talons: immovable armored fortress with -10% incoming damage reduction.",
   },
   tunnel_sapper: {
     id: "tunnel_sapper",
     name: "Tunnel Sapper",
     description:
-      "Burrow Claws + Spring Paws or Aegis Crest: rapid subterranean flanker.",
+      "Burrow Claws + Spring Paws or Aegis Crest: rapid subterranean flanker with +20% retreat move distance.",
   },
   siege_sniper: {
     id: "siege_sniper",
     name: "Siege Sniper",
     description:
-      "Twin Shoulder Pod + Optic Visor: pinpoint long-range island demolition.",
+      "Twin Shoulder Pod + Optic Visor: pinpoint long-range demolition with +10% damage at 22m+.",
   },
   apex_hybrid: {
     id: "apex_hybrid",

@@ -2,6 +2,14 @@ import {
   clamp,
   createSeededRng,
 } from "@critter/shared";
+import {
+  anchorAndCancelParam,
+  getSafeCurrentTime,
+  getSafeSampleRate,
+  safeClamp,
+  setParamSmooth,
+  setParamValue,
+} from "./audioUtils.js";
 
 export interface StudioAudioBus {
   readonly ctx: AudioContext;
@@ -35,53 +43,6 @@ const VALLEY_IR_SEED = 0x43726974; // deterministic valley reflection seed
 // Cached stereo valley impulse responses keyed per AudioContext so they auto-GC cleanly
 const VALLEY_IR_CACHE = new WeakMap<AudioContext, AudioBuffer>();
 
-
-function safeClamp(
-  value: number,
-  min: number,
-  max: number,
-  fallback: number,
-): number {
-  if (!Number.isFinite(value)) {
-    return fallback;
-  }
-  return clamp(value, min, max);
-}
-
-function setParamSmooth(
-  param: AudioParam,
-  target: number,
-  now: number,
-  timeConstantSec: number,
-): void {
-  try {
-    if (typeof param.setTargetAtTime === "function") {
-      param.setTargetAtTime(target, now, timeConstantSec);
-      return;
-    }
-  } catch {
-    // Fallback to direct value assignment below
-  }
-  try {
-    param.value = target;
-  } catch {
-    // Ignore constrained mock AudioParam errors
-  }
-}
-
-function setParamValue(param: AudioParam, value: number): void {
-  try {
-    param.value = value;
-  } catch {
-    // Ignore constrained mock AudioParam errors
-  }
-}
-
-function getSafeCurrentTime(ctx: AudioContext): number {
-  const t = ctx.currentTime;
-  return Number.isFinite(t) && t >= 0 ? t : 0;
-}
-
 /**
  * Generates (and caches per AudioContext) a deterministic 2.1s stereo room/valley
  * impulse response with warm early reflections, smooth dual-slope exponential decay,
@@ -100,9 +61,7 @@ function getOrCreateValleyImpulseResponse(
     return null;
   }
 
-  const rawRate = ctx.sampleRate;
-  const sampleRate =
-    Number.isFinite(rawRate) && rawRate >= 8000 ? Math.round(rawRate) : 44100;
+  const sampleRate = getSafeSampleRate(ctx);
   const length = Math.max(256, Math.round(sampleRate * VALLEY_IR_DURATION_SEC));
 
   let buffer: AudioBuffer;
@@ -503,13 +462,7 @@ export function createStudioAudioBus(
       const now = getSafeCurrentTime(ctx);
       const duckedLevel = clamp(1 - safeDepth, 0.12, 0.95);
 
-      try {
-        if (typeof duckGain.gain.cancelScheduledValues === "function") {
-          duckGain.gain.cancelScheduledValues(now);
-        }
-      } catch {
-        // Ignore mock cancelScheduledValues edge errors
-      }
+      anchorAndCancelParam(duckGain.gain, now, 1.0);
       setParamSmooth(duckGain.gain, duckedLevel, now, 0.018);
       setParamSmooth(duckGain.gain, 1.0, now + 0.05, safeDuration * 0.42);
     },

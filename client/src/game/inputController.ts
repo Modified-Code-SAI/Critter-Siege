@@ -128,7 +128,8 @@ const DIGIT_TO_INDEX: Readonly<Record<string, number>> = {
   Digit7: 6,
 };
 
-function isEditableTarget(target: EventTarget | null): boolean {
+/** Return true when the DOM event target is an editable form control or contentEditable region. */
+export function isEditableTarget(target: EventTarget | null): boolean {
   if (!target || typeof target !== "object") {
     return false;
   }
@@ -168,7 +169,7 @@ export function isInstantFireGadget(gadgetId: GadgetId): boolean {
  * - Mouse Wheel (and `[`/`]` or `-`/`+` keys) dials power smoothly without conflicting with fire.
  * - Hold Right-Click smoothly zooms into First-Person Optic Visor (`0.55x` precision aim); `V` toggles sticky Visor.
  * - Press `C` or Middle-Click to toggle High-Lob vs Flat-Shot arc trajectories.
- * - Drone Recon (`Tab`) supports clicking terrain/rivals to auto-aim AND direct firing (`Space`/`Enter`/`Shift`/`LAUNCH`).
+ * - Drone Recon (`Tab`) supports clicking terrain/rivals to auto-aim AND direct firing (`Space`/`Enter`/`LAUNCH`).
  */
 export class InputController {
   private readonly canvas: InputCanvasTarget;
@@ -183,6 +184,7 @@ export class InputController {
   private readonly ndc = new THREE.Vector2();
   private raycastTargets: readonly THREE.Object3D[] = [];
 
+  private gameplayActive = true;
   private canMove = false;
   private canFire = false;
   private isDroneMode = false;
@@ -200,6 +202,7 @@ export class InputController {
 
   // Hybrid LMB click-to-fire / hold-to-charge state
   private lmbHeld = false;
+  private lmbStartedLocked = false;
   private lmbHoldSec = 0;
   private lmbCharging = false;
   private lmbChargeDir: 1 | -1 = 1;
@@ -366,6 +369,7 @@ export class InputController {
       this.aimPower = this.lmbPreChargePower;
     }
     this.lmbHeld = false;
+    this.lmbStartedLocked = false;
     this.lmbHoldSec = 0;
     this.lmbCharging = false;
     this.lmbChargeCancelled = false;
@@ -375,6 +379,19 @@ export class InputController {
     if (this.rmbZoomActive) {
       this.rmbZoomActive = false;
       this.syncEffectiveFirstPerson(true);
+    }
+  }
+
+  /** Enable or suspend gameplay keyboard/hotkey handling (e.g. false in Lobby, Pause, Armory, Draft, MatchOver). */
+  public setGameplayActive(active: boolean): void {
+    const next = Boolean(active);
+    if (this.gameplayActive === next) {
+      return;
+    }
+    this.gameplayActive = next;
+    if (!next) {
+      this.keysHeld.clear();
+      this.cancelCharge();
     }
   }
 
@@ -470,7 +487,7 @@ export class InputController {
     if (turnDir !== 0 && safeDt > 0) {
       if (this.isDroneMode) {
         this.droneOrbitHandler?.(turnDir * KEY_TURN_SPEED_RAD * safeDt, 0, 0);
-      } else {
+      } else if (this.canMove || this.canFire) {
         const sensMult = this.isFirstPersonActive()
           ? VISOR_AIM_SENSITIVITY_MULT
           : 1.0;
@@ -539,7 +556,7 @@ export class InputController {
         !this.lmbActionConsumed
       ) {
         const isUnlockedDrag =
-          !this.isPointerLocked() &&
+          !this.lmbStartedLocked &&
           !this.lmbCharging &&
           this.pointerDragDist >= DRAG_THRESHOLD_PX;
         if (!isUnlockedDrag && safeDt > 0) {
@@ -702,6 +719,7 @@ export class InputController {
     this.keysHeld.clear();
     this.raycastTargets = [];
     this.lmbHeld = false;
+    this.lmbStartedLocked = false;
     this.lmbHoldSec = 0;
     this.lmbCharging = false;
     this.lmbChargeCancelled = false;
@@ -799,6 +817,7 @@ export class InputController {
     this.pointerDownY = cy;
     this.pointerDragDist = 0;
     this.unlockedOrbitActive = false;
+    const startedLocked = this.isPointerLocked();
 
     if (
       button === 1 &&
@@ -811,7 +830,7 @@ export class InputController {
     // Non-blocking Pointer Lock request on canvas click — never swallows fire or visor zoom!
     if (
       (button === 0 || button === 1 || button === 2) &&
-      !this.isPointerLocked() &&
+      !startedLocked &&
       (this.canMove || this.canFire) &&
       !this.isDroneMode
     ) {
@@ -858,6 +877,7 @@ export class InputController {
     }
 
     this.lmbHeld = true;
+    this.lmbStartedLocked = startedLocked;
     this.lmbHoldSec = 0;
     this.lmbCharging = false;
     this.lmbChargeDir = 1;
@@ -870,7 +890,7 @@ export class InputController {
       this.canFire &&
       !this.isDroneMode &&
       isInstantFireGadget(this.selectedGadget) &&
-      this.isPointerLocked()
+      startedLocked
     ) {
       this.lmbActionConsumed = true;
       this.fireCurrentGadget();
@@ -981,7 +1001,9 @@ export class InputController {
     const wasCharging = this.lmbCharging;
     const wasCancelled = this.lmbChargeCancelled;
     const wasConsumed = this.lmbActionConsumed;
+    const startedLocked = this.lmbStartedLocked;
     this.lmbHeld = false;
+    this.lmbStartedLocked = false;
     this.lmbHoldSec = 0;
     this.lmbCharging = false;
     this.lmbChargeCancelled = false;
@@ -1017,7 +1039,7 @@ export class InputController {
     }
 
     // Quick click fires at pre-dialed power (ignore unlocked drags that were camera-look gestures)
-    if (this.isPointerLocked() || totalMove < DRAG_THRESHOLD_PX) {
+    if (startedLocked || totalMove < DRAG_THRESHOLD_PX) {
       this.fireCurrentGadget();
     }
   }
@@ -1064,6 +1086,12 @@ export class InputController {
       return;
     }
     const key = event as KeyboardEvent;
+    if (key.ctrlKey || key.metaKey || key.altKey) {
+      return;
+    }
+    if (!this.gameplayActive) {
+      return;
+    }
     const code = typeof key.code === "string" ? key.code : "";
     if (!code) {
       return;
@@ -1125,12 +1153,7 @@ export class InputController {
       return;
     }
 
-    if (
-      code === "ShiftLeft" ||
-      code === "ShiftRight" ||
-      code === "Enter" ||
-      code === "KeyR"
-    ) {
+    if (code === "Enter" || code === "KeyR") {
       this.fireCurrentGadget();
       return;
     }
@@ -1174,7 +1197,9 @@ export class InputController {
     }
 
     if (code === "KeyG") {
-      this.callbacks.onUtility();
+      if (this.canFire) {
+        this.callbacks.onUtility();
+      }
     }
   }
 
@@ -1197,6 +1222,7 @@ export class InputController {
     }
     this.keysHeld.clear();
     this.lmbHeld = false;
+    this.lmbStartedLocked = false;
     this.lmbHoldSec = 0;
     this.lmbCharging = false;
     this.lmbChargeCancelled = false;

@@ -7,58 +7,14 @@ import {
   type ChunkMeshData,
   type SdfWorld,
 } from "@critter/shared";
+import { parseChunkKey } from "./terrainMeshWorker.js";
 import { TerrainMeshWorkerClient } from "./terrainMeshWorkerClient.js";
+import { drawTiledCanvas as drawTiled } from "./vfxShared.js";
 
 const UV_SCALE = 0.24;
 const PAINT_TEX_SIZE = 512;
 const HEADLESS_TEX_SIZE = 64;
 const STRATA_BAND_COUNT = 8;
-
-function parseChunkKey(
-  key: string,
-): { cx: number; cy: number; cz: number } | null {
-  const parts = key.split(",");
-  if (parts.length !== 3) {
-    return null;
-  }
-  const cx = Number(parts[0]);
-  const cy = Number(parts[1]);
-  const cz = Number(parts[2]);
-  if (!Number.isInteger(cx) || !Number.isInteger(cy) || !Number.isInteger(cz)) {
-    return null;
-  }
-  return { cx, cy, cz };
-}
-
-
-/** Draw a canvas shape with automatic 3x3 periodic wrapping so 512x512 tiles stay 100% seamless. */
-function drawTiled(
-  size: number,
-  x: number,
-  y: number,
-  margin: number,
-  drawFn: (dx: number, dy: number) => void,
-): void {
-  const oxList: number[] = [0];
-  if (x < margin) {
-    oxList.push(size);
-  } else if (x > size - margin) {
-    oxList.push(-size);
-  }
-
-  const oyList: number[] = [0];
-  if (y < margin) {
-    oyList.push(size);
-  } else if (y > size - margin) {
-    oyList.push(-size);
-  }
-
-  for (const ox of oxList) {
-    for (const oy of oyList) {
-      drawFn(x + ox, y + oy);
-    }
-  }
-}
 
 /** Deterministic seamless 2D periodic micro-noise in [0, 1] for crisp tileable terrain textures. */
 function samplePeriodicDetail(u: number, v: number, seedOffset: number): number {
@@ -847,7 +803,6 @@ float lipWave =
   sin( ( vTerrainWorldPos.x + vTerrainWorldPos.z ) * 1.65 ) * 0.045;
 float scallopedNy = triN.y + lipWave * aboveShore;
 float grassMask = smoothstep( 0.44, 0.66, scallopedNy ) * aboveShore;
-float cliffMask = clamp( 1.0 - grassMask, 0.0, 1.0 );
 float mossLipMask =
   smoothstep( 0.36, 0.49, scallopedNy ) *
   ( 1.0 - smoothstep( 0.52, 0.68, scallopedNy ) ) *

@@ -123,6 +123,8 @@ export interface CritterHitResult {
   shieldAbsorbed: boolean;
   /** True when Turn-1 Opening Guard mitigated incoming damage and knockback on an unacted critter. */
   openingGuarded?: boolean;
+  /** Defender critter ID responsible when this hit represents reflected melee thorns damage. */
+  thornsSourceId?: string;
   knockbackVelocity: Vec3;
   newPosition: Vec3;
   newHp: number;

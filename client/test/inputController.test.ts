@@ -383,13 +383,22 @@ describe("InputController Hybrid Modern Artillery controls", () => {
     h.controller.dispose();
   });
 
-  it("fires reliably via LMB, Shift, Enter, KeyR, and triggerUiFire() across ballistic, Overdrive, melee, and utility gadgets", () => {
+  it("fires reliably via LMB, Enter, KeyR, and triggerUiFire() without misfiring on Shift or Shift+?", () => {
     const h = createHarness();
     h.controller.setAimPower(0.77);
 
-    // ShiftLeft / ShiftRight / Enter / KeyR / triggerUiFire
+    // Bare ShiftLeft / ShiftRight and Shift+? must NEVER fire the active weapon
     h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "ShiftRight", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", {
+      code: "Slash",
+      key: "?",
+      shiftKey: true,
+      repeat: false,
+    } as unknown as Event);
+    expect(h.firedPowers).toEqual([]);
+
+    // Enter / triggerUiFire / KeyR fire cleanly at dialed power
     let enterPrevented = false;
     h.windowBus.dispatch("keydown", {
       code: "Enter",
@@ -406,7 +415,7 @@ describe("InputController Hybrid Modern Artillery controls", () => {
       repeat: false,
       target: { tagName: "INPUT" },
     } as unknown as Event);
-    expect(h.firedPowers).toEqual([0.77, 0.77, 0.77, 0.77, 0.77]);
+    expect(h.firedPowers).toEqual([0.77, 0.77, 0.77]);
 
     // Seeker Firefly and all 5 Overdrive weapons fire cleanly on LMB click at exact dialed power
     const overdriveAndBallistic: Array<GadgetId | OverdriveGadgetId> = [
@@ -428,7 +437,7 @@ describe("InputController Hybrid Modern Artillery controls", () => {
       expect(h.firedPowers[countBefore]).toBeCloseTo(0.84, 5);
     }
 
-    // Utility gadgets (vine_grapple, prism_wall, mend_brew) invoke onUtility on LMB, Shift, Enter, KeyR, and triggerUiFire
+    // Utility gadgets (vine_grapple, prism_wall, mend_brew) invoke onUtility on LMB, Enter, KeyR, and triggerUiFire (not bare Shift)
     const utilities: GadgetId[] = ["vine_grapple", "prism_wall", "mend_brew"];
     const fireCountBeforeUtils = h.firedPowers.length;
     for (const utilId of utilities) {
@@ -441,7 +450,7 @@ describe("InputController Hybrid Modern Artillery controls", () => {
       h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
       h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
       h.controller.triggerUiFire();
-      expect(h.getUtilityCalls()).toBe(utilBefore + 5);
+      expect(h.getUtilityCalls()).toBe(utilBefore + 4);
     }
     expect(h.firedPowers.length).toBe(fireCountBeforeUtils);
 
@@ -547,14 +556,14 @@ describe("InputController Hybrid Modern Artillery controls", () => {
     expect(powUp.aimPower).toBeCloseTo(0.62 + DRONE_FINE_POWER_RATE * 0.2, 5);
     h.windowBus.dispatch("keyup", { code: "ArrowUp" } as unknown as Event);
 
-    // Direct firing right from Drone Recon via Space, Enter, Shift, and LAUNCH button!
+    // Direct firing right from Drone Recon via Space, Enter, and LAUNCH button (bare Shift does not fire)
     const expectedDronePower = powUp.aimPower;
     h.windowBus.dispatch("keydown", { code: "Space", repeat: false } as unknown as Event);
     h.windowBus.dispatch("keyup", { code: "Space" } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
     h.controller.triggerUiFire();
-    expect(h.firedPowers.length).toBe(4);
+    expect(h.firedPowers.length).toBe(3);
     expect(h.firedPowers[0]).toBeCloseTo(expectedDronePower, 5);
 
     // Spectator Drone (canFire=false) must NOT fire or alter aim
@@ -565,7 +574,7 @@ describe("InputController Hybrid Modern Artillery controls", () => {
     h.controller.triggerUiFire();
     const specAfter = h.controller.update(0.2);
     expect(specAfter.yaw).toBeCloseTo(specBefore.yaw, 5);
-    expect(h.firedPowers.length).toBe(4);
+    expect(h.firedPowers.length).toBe(3);
 
     targetPlane.geometry.dispose();
     (targetPlane.material as THREE.Material).dispose();

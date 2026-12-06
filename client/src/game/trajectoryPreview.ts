@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import {
+  computePreviewBlastRadius,
   computeWindDriftReadout,
   GADGET_CATALOG,
   GALE_SCATTER_CONE_MIN_DOT,
@@ -119,6 +120,7 @@ export class TrajectoryPreview {
   private activeArcCache: { key: string; points: Vec3[] } | null = null;
   private ghostArcCache: { key: string; points: Vec3[] } | null = null;
   private calmArcCache: { key: string; points: Vec3[] } | null = null;
+  private lastGhostRenderKey = "";
   private disposed = false;
 
   public constructor() {
@@ -406,6 +408,7 @@ export class TrajectoryPreview {
     prismWalls?: readonly PrismWallState[],
     shooterId?: string,
     droneView = false,
+    carveMultiplier = 1.0,
   ): void {
     if (this.disposed || !visible) {
       this.hideAll();
@@ -541,6 +544,7 @@ export class TrajectoryPreview {
       prismWalls,
       shooterId,
       droneView,
+      carveMultiplier,
     );
 
     const ghostCount = ghostParams
@@ -555,12 +559,14 @@ export class TrajectoryPreview {
           prismWalls,
           shooterId,
           droneView,
+          carveMultiplier,
         )
       : 0;
 
     if (!ghostParams || ghostCount === 0) {
       this.ghostDots.count = 0;
       this.ghostLandingRing.visible = false;
+      this.lastGhostRenderKey = "";
     }
 
     // Compute live wind-drift readout for First-Person Optic Visor and optional 3D calm-air reference ring
@@ -684,6 +690,7 @@ export class TrajectoryPreview {
     this.lastWindDrift = null;
     this.ghostDots.count = 0;
     this.ghostLandingRing.visible = false;
+    this.lastGhostRenderKey = "";
     this.calmAirRing.visible = false;
   }
 
@@ -757,6 +764,7 @@ export class TrajectoryPreview {
     prismWalls?: readonly PrismWallState[],
     shooterId?: string,
     droneView = false,
+    carveMultiplier = 1.0,
   ): number {
     const points = this.getCachedAimArc(
       isActiveArc ? "active" : "ghost",
@@ -779,8 +787,19 @@ export class TrajectoryPreview {
         this.lastLandingPoint = null;
         this.lastTargetLocked = false;
         this.lastLandingInWater = false;
+      } else {
+        this.lastGhostRenderKey = "";
       }
       return 0;
+    }
+
+    const minDotDist = Math.max(0, params.minDotDistanceM ?? 0);
+    if (!isActiveArc) {
+      const ghostRenderKey = `${this.ghostArcCache?.key ?? ""}|${droneView ? 1 : 0}|${Math.round(minDotDist * 100)}`;
+      if (ghostRenderKey === this.lastGhostRenderKey) {
+        return dotCount;
+      }
+      this.lastGhostRenderKey = ghostRenderKey;
     }
 
     const denom = Math.max(1, dotCount - 1);
@@ -793,7 +812,6 @@ export class TrajectoryPreview {
       this.dotMaterial.opacity = isChargingArc ? 0.98 : droneView ? 0.96 : 0.9;
     }
 
-    const minDotDist = Math.max(0, params.minDotDistanceM ?? 0);
     const minDotDistSq = minDotDist * minDotDist;
     let written = 0;
     for (let i = 0; i < dotCount; i++) {
@@ -856,11 +874,13 @@ export class TrajectoryPreview {
       if (isActiveArc) {
         const gadgetDef = GADGET_CATALOG[params.gadgetId];
         const isOverdrive = Boolean(gadgetDef?.isOverdrive);
-        const visualBlastRadius = Math.max(1.1, gadgetDef?.carveRadius ?? 2.0);
-        const blastRadius = Math.max(
-          1.4,
-          visualBlastRadius * (isOverdrive ? 2.2 : 1.5),
+        const previewRadii = computePreviewBlastRadius(
+          params.gadgetId,
+          world.mapScale,
+          carveMultiplier,
         );
+        const visualBlastRadius = Math.max(1.1, previewRadii.visualRadius);
+        const blastRadius = Math.max(1.4, previewRadii.damageRadius);
         const safeWater = params.waterLevel ?? DEFAULT_WATER_LEVEL;
         const outOfIslandBounds =
           landing.x <= 0.6 ||

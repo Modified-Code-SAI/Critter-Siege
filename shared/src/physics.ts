@@ -4,6 +4,7 @@ import {
   OPENING_GUARD_KNOCKBACK_MULT,
   computeCritterStats,
 } from "./catalog.js";
+import { distToSegment3D, isFiniteVec3 } from "./math.js";
 import type { SdfWorld } from "./sdf.js";
 import type {
   ApexId,
@@ -61,6 +62,8 @@ const WORLD_MIN_XZ = -6.0;
 const WORLD_MIN_Y = -6.0;
 const CRITTER_RADIUS = 0.55;
 const CRITTER_HEIGHT_CENTER = 0.5;
+const MAX_KB_SPEED = 34.0;
+const SIEGE_SNIPER_MIN_RANGE_M = 22.0;
 
 /** Complete input parameters for simulating a fired artillery or melee action. */
 export interface ShotParams {
@@ -73,10 +76,6 @@ export interface ShotParams {
   species: SpeciesId;
   equipped: Partial<Record<HardpointSlot, MutationId>>;
   apex: ApexId | null;
-}
-
-function isFiniteVec3(v: Vec3): boolean {
-  return Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
 }
 
 /** Normalize a 3D vector, returning null if zero-length or non-finite. */
@@ -158,27 +157,6 @@ function isOutOfBounds(world: SdfWorld, p: Vec3): boolean {
   );
 }
 
-function distToSegment(p: Vec3, a: Vec3, b: Vec3): number {
-  const abx = b.x - a.x;
-  const aby = b.y - a.y;
-  const abz = b.z - a.z;
-  const lenSq = abx * abx + aby * aby + abz * abz;
-  if (lenSq < 1e-8) {
-    return Math.hypot(p.x - a.x, p.y - a.y, p.z - a.z);
-  }
-  const t = Math.max(
-    0,
-    Math.min(
-      1,
-      ((p.x - a.x) * abx + (p.y - a.y) * aby + (p.z - a.z) * abz) / lenSq,
-    ),
-  );
-  const cx = a.x + abx * t;
-  const cy = a.y + aby * t;
-  const cz = a.z + abz * t;
-  return Math.hypot(p.x - cx, p.y - cy, p.z - cz);
-}
-
 /** Evaluate whether a point remains solid after applying pending CarveOps without mutating SdfWorld. */
 function isSolidAfterCarves(
   world: SdfWorld,
@@ -196,7 +174,7 @@ function isSolidAfterCarves(
   const pt: Vec3 = { x, y, z };
   for (const op of carveOps) {
     if (op.shape === "capsule" && op.end) {
-      if (distToSegment(pt, op.center, op.end) < op.radius) {
+      if (distToSegment3D(pt, op.center, op.end) < op.radius) {
         return false;
       }
     } else {
@@ -207,6 +185,122 @@ function isSolidAfterCarves(
     }
   }
   return true;
+}
+
+function bisectSolidImpact(world: SdfWorld, prevPos: Vec3, pos: Vec3): Vec3 {
+  if (world.isSolid(prevPos.x, prevPos.y, prevPos.z)) {
+    return { ...pos };
+  }
+  let ax = prevPos.x;
+  let ay = prevPos.y;
+  let az = prevPos.z;
+  let bx = pos.x;
+  let by = pos.y;
+  let bz = pos.z;
+  for (let iter = 0; iter < 5; iter++) {
+    const mx = (ax + bx) * 0.5;
+    const my = (ay + by) * 0.5;
+    const mz = (az + bz) * 0.5;
+    if (world.isSolid(mx, my, mz)) {
+      bx = mx;
+      by = my;
+      bz = mz;
+    } else {
+      ax = mx;
+      ay = my;
+      az = mz;
+    }
+  }
+  return { x: bx, y: by, z: bz };
+}
+
+/**
+ * Compute accurate visual crater/ring radius and splash damage radius for a weapon
+ * given `mapScale` (1.35x on Grand) and optional shooter `carveMultiplier`.
+ */
+export function computePreviewBlastRadius(
+  gadgetId: GadgetId,
+  mapScale: MapScale,
+  carveMultiplier = 1.0,
+): { visualRadius: number; damageRadius: number } {
+  const gadget = GADGET_CATALOG[gadgetId];
+  if (!gadget || !gadget.turnEnding) {
+    return { visualRadius: 0, damageRadius: 0 };
+  }
+  const mapCarveScale = mapScale === "grand" ? GRAND_CARVE_MULTIPLIER : 1.0;
+  const safeCarveMult =
+    Number.isFinite(carveMultiplier) && carveMultiplier > 0
+      ? carveMultiplier
+      : 1.0;
+  const carveMult = safeCarveMult * mapCarveScale;
+
+  if (gadgetId === "quake_club") {
+    return {
+      visualRadius: GALE_SCATTER_REACH,
+      damageRadius: GALE_SCATTER_REACH,
+    };
+  }
+  if (gadgetId === "burrow_bore") {
+    const r = Number((gadget.carveRadius * carveMult).toFixed(4));
+    return {
+      visualRadius: r,
+      damageRadius: Number((r * 1.5).toFixed(4)),
+    };
+  }
+  if (gadgetId === "spore_burst") {
+    const spread = 2.4 * mapCarveScale;
+    const subCarve = gadget.carveRadius * 0.65 * carveMult;
+    const subDmg = 2.9 * mapCarveScale;
+    return {
+      visualRadius: Number((spread + subCarve).toFixed(4)),
+      damageRadius: Number((spread + subDmg).toFixed(4)),
+    };
+  }
+  if (gadgetId === "napalm_bomb") {
+    const primaryR = gadget.carveRadius * carveMult;
+    const primaryDmg = Math.max(4.6, primaryR * 1.6);
+    return {
+      visualRadius: Number(primaryR.toFixed(4)),
+      damageRadius: Number(Math.max(primaryDmg, 5.2 * mapCarveScale).toFixed(4)),
+    };
+  }
+  if (gadgetId === "thunder_barrage") {
+    const boltR = 2.7 * carveMult;
+    return {
+      visualRadius: Number((6.0 * mapCarveScale + boltR).toFixed(4)),
+      damageRadius: Number((6.0 * mapCarveScale + 5.2).toFixed(4)),
+    };
+  }
+  if (gadgetId === "meteor_swarm") {
+    const spread = mapScale === "grand" ? 10.5 : 7.5;
+    return {
+      visualRadius: Number((spread + 3.1 * carveMult).toFixed(4)),
+      damageRadius: Number((spread + 5.8).toFixed(4)),
+    };
+  }
+  if (gadgetId === "singularity_rift") {
+    return {
+      visualRadius: Number((4.8 * carveMult).toFixed(4)),
+      damageRadius: 11.5,
+    };
+  }
+  if (gadgetId === "acorn_nuke") {
+    return {
+      visualRadius: Number(Math.min(9.5, 7.5 * carveMult).toFixed(4)),
+      damageRadius: mapScale === "grand" ? 18.5 : 14.5,
+    };
+  }
+  const carveRadius = Number((gadget.carveRadius * carveMult).toFixed(4));
+  const damageRadius =
+    gadgetId === "gravity_mine"
+      ? Math.max(4.5, carveRadius * 2.2)
+      : gadgetId === "shock_magnet"
+        ? Math.max(3.8, carveRadius * 2.2)
+        : Math.max(3.5, carveRadius * 1.45);
+  return {
+    visualRadius: carveRadius,
+    damageRadius: Number(damageRadius.toFixed(4)),
+  };
 }
 
 function findCritterCollision(
@@ -557,31 +651,7 @@ export function sampleAimArc(
     }
 
     if (world.isSolid(pos.x, pos.y, pos.z)) {
-      if (!world.isSolid(prevPos.x, prevPos.y, prevPos.z)) {
-        let ax = prevPos.x;
-        let ay = prevPos.y;
-        let az = prevPos.z;
-        let bx = pos.x;
-        let by = pos.y;
-        let bz = pos.z;
-        for (let iter = 0; iter < 5; iter++) {
-          const mx = (ax + bx) * 0.5;
-          const my = (ay + by) * 0.5;
-          const mz = (az + bz) * 0.5;
-          if (world.isSolid(mx, my, mz)) {
-            bx = mx;
-            by = my;
-            bz = mz;
-          } else {
-            ax = mx;
-            ay = my;
-            az = mz;
-          }
-        }
-        rawPoints.push({ x: bx, y: by, z: bz });
-      } else {
-        rawPoints.push({ ...pos });
-      }
+      rawPoints.push(bisectSolidImpact(world, prevPos, pos));
       break;
     }
 
@@ -624,6 +694,128 @@ export function sampleAimArc(
 
   const stepSpacing = extended ? 0.48 : 0.65;
   return resampleAimPolyline(rawPoints, maxPoints, stepSpacing);
+}
+
+/**
+ * Zero-array-allocation fast flight landing point simulator with exact SIM_DT parity to sampleAimArc.
+ * Used by ballisticSolver and bot AI safety checks to avoid allocating polyline arrays per candidate.
+ */
+export function simulateAimLandingPoint(
+  world: SdfWorld,
+  params: Pick<
+    ShotParams,
+    "gadgetId" | "origin" | "direction" | "power" | "droneTarget"
+  > & { waterLevel?: number },
+  wind: Vec3,
+  prismWalls?: readonly PrismWallState[],
+  shooterId?: string,
+  waterLevel?: number,
+): Vec3 {
+  if (!isFiniteVec3(params.origin)) {
+    return { x: 0, y: 0, z: 0 };
+  }
+  const dir = safeNormalizeVec3(params.direction);
+  if (!dir) {
+    return { ...params.origin };
+  }
+
+  if (params.gadgetId === "quake_club") {
+    return {
+      x: params.origin.x + dir.x * GALE_SCATTER_REACH,
+      y: params.origin.y + dir.y * GALE_SCATTER_REACH,
+      z: params.origin.z + dir.z * GALE_SCATTER_REACH,
+    };
+  }
+
+  const effectiveWaterLevel =
+    waterLevel !== undefined && Number.isFinite(waterLevel)
+      ? waterLevel
+      : params.waterLevel !== undefined && Number.isFinite(params.waterLevel)
+        ? params.waterLevel
+        : 1.5;
+
+  const gadget = GADGET_CATALOG[params.gadgetId];
+  const safeWind = isFiniteVec3(wind) ? wind : { x: 0, y: 0, z: 0 };
+  const speed = computeLaunchSpeed(
+    params.gadgetId,
+    params.power,
+    world.mapScale,
+  );
+  const dt = SIM_DT;
+  const maxSimSteps = world.mapScale === "grand" ? 340 : 220;
+  const gravScale = getGravityScale(params.gadgetId);
+  const ax = gadget.windAffected ? safeWind.x : 0;
+  const ay = -GRAVITY * gravScale + (gadget.windAffected ? safeWind.y : 0);
+  const az = gadget.windAffected ? safeWind.z : 0;
+
+  const prevPos: Vec3 = { ...params.origin };
+  const pos: Vec3 = { ...params.origin };
+  const vel: Vec3 = { x: dir.x * speed, y: dir.y * speed, z: dir.z * speed };
+  const seekerTarget =
+    params.gadgetId === "seeker_firefly"
+      ? resolveSeekerTarget(world, params.origin, dir, params.droneTarget)
+      : null;
+
+  for (let step = 0; step < maxSimSteps; step++) {
+    prevPos.x = pos.x;
+    prevPos.y = pos.y;
+    prevPos.z = pos.z;
+
+    if (params.gadgetId === "seeker_firefly" && seekerTarget) {
+      steerSeekerFirefly(world, pos, vel, dir, seekerTarget, speed, dt);
+    } else {
+      vel.x += ax * dt;
+      vel.y += ay * dt;
+      vel.z += az * dt;
+    }
+
+    pos.x += vel.x * dt;
+    pos.y += vel.y * dt;
+    pos.z += vel.z * dt;
+
+    const wallHit = findPrismWallCollision(prismWalls, prevPos, pos, shooterId);
+    if (wallHit !== null) {
+      return { ...wallHit.hitPos };
+    }
+
+    if (world.isSolid(pos.x, pos.y, pos.z)) {
+      return bisectSolidImpact(world, prevPos, pos);
+    }
+
+    if (pos.y <= effectiveWaterLevel) {
+      if (prevPos.y > effectiveWaterLevel && prevPos.y !== pos.y) {
+        const t = Math.max(
+          0,
+          Math.min(
+            1,
+            (prevPos.y - effectiveWaterLevel) / (prevPos.y - pos.y),
+          ),
+        );
+        return {
+          x: prevPos.x + (pos.x - prevPos.x) * t,
+          y: effectiveWaterLevel,
+          z: prevPos.z + (pos.z - prevPos.z) * t,
+        };
+      }
+      return { x: pos.x, y: effectiveWaterLevel, z: pos.z };
+    }
+
+    if (isOutOfBounds(world, pos)) {
+      return { ...pos };
+    }
+    if (
+      seekerTarget &&
+      Math.hypot(
+        pos.x - seekerTarget.x,
+        pos.y - seekerTarget.y,
+        pos.z - seekerTarget.z,
+      ) <= 0.75
+    ) {
+      return { ...pos };
+    }
+  }
+
+  return { ...pos };
 }
 
 /**
@@ -684,6 +876,31 @@ export function settleCritterPosition(
 
     if (isSolidAfterCarves(world, carveOps, nextX, nextY, nextZ)) {
       if (vel.y <= 0) {
+        // Guard against embedding into a vertical cliff wall while descending
+        if (isSolidAfterCarves(world, carveOps, nextX, pos.y, nextZ)) {
+          vel.x *= -0.25;
+          vel.z *= -0.25;
+          if (isSolidAfterCarves(world, carveOps, pos.x, nextY, pos.z)) {
+            let lo = nextY;
+            let hi = pos.y;
+            for (let step = 0; step < 6; step++) {
+              const mid = (lo + hi) * 0.5;
+              if (isSolidAfterCarves(world, carveOps, pos.x, mid, pos.z)) {
+                lo = mid;
+              } else {
+                hi = mid;
+              }
+            }
+            const drowned = hi <= waterLevel;
+            return {
+              position: { x: pos.x, y: hi, z: pos.z },
+              drowned,
+              fallDrop: drowned ? 0 : Math.max(0, peakY - hi),
+            };
+          }
+          pos.y = nextY;
+          continue;
+        }
         let lo = nextY;
         let hi = pos.y;
         for (let step = 0; step < 6; step++) {
@@ -751,10 +968,11 @@ export function simulateShot(
 
   const gadget = GADGET_CATALOG[params.gadgetId];
   const shooterStats = computeCritterStats(params.species, params.equipped);
+  const shooterApex = params.apex ?? shooterStats.apex;
   const mapCarveScale =
     world.mapScale === "grand" ? GRAND_CARVE_MULTIPLIER : 1.0;
   const carveMult = shooterStats.carveMultiplier * mapCarveScale;
-  const damageMult = params.apex === "apex_hybrid" ? 1.1 : 1.0;
+  const damageMult = shooterApex === "apex_hybrid" ? 1.1 : 1.0;
   const safeWind = isFiniteVec3(wind) ? wind : { x: 0, y: 0, z: 0 };
 
   if (!gadget.turnEnding) {
@@ -783,30 +1001,51 @@ export function simulateShot(
     };
     path.push(strikeCenter);
 
+    const shatteredWallSet = new Set<string>();
+    const strikeWallHit = findPrismWallCollision(
+      prismWalls,
+      params.origin,
+      strikeCenter,
+      params.shooterId,
+    );
+    if (strikeWallHit !== null) {
+      shatteredWallSet.add(strikeWallHit.wall.id);
+    }
+
     const carveOp: CarveOp = {
       center: strikeCenter,
       radius: Number((gadget.carveRadius * carveMult).toFixed(4)),
       shape: "sphere",
     };
-    carveOps.push(carveOp);
+    if (strikeWallHit === null) {
+      carveOps.push(carveOp);
+    }
     impacts.push({
       time: durationSec,
-      position: strikeCenter,
-      carveOp,
+      position: strikeWallHit ? { ...strikeWallHit.hitPos } : strikeCenter,
+      carveOp: strikeWallHit === null ? carveOp : null,
       damageRadius: reach,
       baseDamage: gadget.baseDamage,
       knockback: gadget.knockback,
     });
 
     const hits: CritterHitResult[] = [];
+    const hitCritterIds = new Set<string>();
     let totalThornsOnAttacker = 0;
+    let primaryThornsDefenderId: string | null = null;
+    let maxSingleThorns = 0;
 
     for (const target of critters) {
       if (!target.alive || target.id === params.shooterId) continue;
+      const targetCenter: Vec3 = {
+        x: target.position.x,
+        y: target.position.y + CRITTER_HEIGHT_CENTER,
+        z: target.position.z,
+      };
       const toTarget: Vec3 = {
-        x: target.position.x - params.origin.x,
-        y: target.position.y + CRITTER_HEIGHT_CENTER - params.origin.y,
-        z: target.position.z - params.origin.z,
+        x: targetCenter.x - params.origin.x,
+        y: targetCenter.y - params.origin.y,
+        z: targetCenter.z - params.origin.z,
       };
       const dist = Math.hypot(toTarget.x, toTarget.y, toTarget.z);
       if (dist > reach) continue;
@@ -816,6 +1055,18 @@ export function simulateShot(
         ? toDir.x * normDir.x + toDir.y * normDir.y + toDir.z * normDir.z
         : 1;
       if (dist > 1.6 && dot < GALE_SCATTER_CONE_MIN_DOT) continue;
+
+      // Enemy Prism Walls block the Gale Scatter cone and shatter on impact
+      const wallBlockingTarget = findPrismWallCollision(
+        prismWalls,
+        params.origin,
+        targetCenter,
+        params.shooterId,
+      );
+      if (wallBlockingTarget !== null) {
+        shatteredWallSet.add(wallBlockingTarget.wall.id);
+        continue;
+      }
 
       // Solid terrain walls block the wind shotgun beyond 2.0m
       if (dist > 2.0 && toDir) {
@@ -839,11 +1090,13 @@ export function simulateShot(
           : 1.0 - 0.35 * ((dist - 2.8) / (GALE_SCATTER_REACH - 2.8));
 
       const targetStats = computeCritterStats(target.species, target.equipped);
+      const targetApex = target.apex ?? targetStats.apex;
+      const bastionMult = targetApex === "bastion_tank" ? 0.9 : 1.0;
       const openingGuarded = target.actedThisRound === false;
       const guardDmgMult = openingGuarded ? OPENING_GUARD_DAMAGE_MULT : 1.0;
       const guardKbMult = openingGuarded ? OPENING_GUARD_KNOCKBACK_MULT : 1.0;
       let damage = Math.round(
-        gadget.baseDamage * damageMult * falloff * guardDmgMult,
+        gadget.baseDamage * damageMult * falloff * guardDmgMult * bastionMult,
       );
       let shieldAbsorbed = false;
       if (target.roundShieldRemaining > 0 && damage > 0) {
@@ -881,6 +1134,7 @@ export function simulateShot(
       const newHp = settled.drowned
         ? 0
         : Math.max(0, target.hp - combinedDamage);
+      hitCritterIds.add(target.id);
       hits.push({
         critterId: target.id,
         damage: combinedDamage,
@@ -895,6 +1149,10 @@ export function simulateShot(
 
       if (dist <= 2.8 && targetStats.meleeThorns > 0) {
         totalThornsOnAttacker += targetStats.meleeThorns;
+        if (targetStats.meleeThorns > maxSingleThorns) {
+          maxSingleThorns = targetStats.meleeThorns;
+          primaryThornsDefenderId = target.id;
+        }
       }
     }
 
@@ -903,27 +1161,113 @@ export function simulateShot(
         (c) => c.id === params.shooterId && c.alive,
       );
       if (attacker) {
-        let thornsDmg = totalThornsOnAttacker;
+        const attackerStats = computeCritterStats(
+          attacker.species,
+          attacker.equipped,
+        );
+        const attackerApex = attacker.apex ?? attackerStats.apex;
+        const attackerBastionMult = attackerApex === "bastion_tank" ? 0.9 : 1.0;
+        let thornsDmg = Math.round(totalThornsOnAttacker * attackerBastionMult);
         let shieldAbsorbed = false;
-        if (attacker.roundShieldRemaining > 0) {
+        if (attacker.roundShieldRemaining > 0 && thornsDmg > 0) {
           shieldAbsorbed = true;
           thornsDmg = 0;
         }
-        const newHp = Math.max(0, attacker.hp - thornsDmg);
+        const floorCarved =
+          carveOps.length > 0 &&
+          !isSolidAfterCarves(
+            world,
+            carveOps,
+            attacker.position.x,
+            attacker.position.y - 0.35,
+            attacker.position.z,
+          );
+        const settled = floorCarved
+          ? settleCritterPosition(
+              world,
+              carveOps,
+              attacker.position,
+              { x: 0, y: 0, z: 0 },
+              waterLevel,
+            )
+          : {
+              position: { ...attacker.position },
+              drowned: false,
+              fallDrop: 0,
+            };
+        const fallDmg = computeFallDamage(
+          settled.fallDrop,
+          attackerStats.fallDamageResist,
+        );
+        const combinedDamage = thornsDmg + fallDmg;
+        const newHp = settled.drowned
+          ? 0
+          : Math.max(0, attacker.hp - combinedDamage);
+        hitCritterIds.add(attacker.id);
         hits.push({
           critterId: attacker.id,
-          damage: thornsDmg,
+          damage: combinedDamage,
           shieldAbsorbed,
+          ...(primaryThornsDefenderId
+            ? { thornsSourceId: primaryThornsDefenderId }
+            : {}),
           knockbackVelocity: { x: 0, y: 0, z: 0 },
-          newPosition: { ...attacker.position },
+          newPosition: settled.position,
           newHp,
-          drowned: false,
-          knockedOut: newHp <= 0,
+          drowned: settled.drowned,
+          knockedOut: newHp <= 0 || settled.drowned,
         });
       }
     }
 
-    return { path, durationSec, impacts, carveOps, hits };
+    // Post-carve floor settling for surviving critters whose footing was carved away by quake_club
+    if (carveOps.length > 0) {
+      for (const c of critters) {
+        if (!c.alive || hitCritterIds.has(c.id)) continue;
+        const floorCarved = !isSolidAfterCarves(
+          world,
+          carveOps,
+          c.position.x,
+          c.position.y - 0.35,
+          c.position.z,
+        );
+        if (!floorCarved) continue;
+        const cStats = computeCritterStats(c.species, c.equipped);
+        const settled = settleCritterPosition(
+          world,
+          carveOps,
+          c.position,
+          { x: 0, y: 0, z: 0 },
+          waterLevel,
+        );
+        const fallDmg = computeFallDamage(
+          settled.fallDrop,
+          cStats.fallDamageResist,
+        );
+        const newHp = settled.drowned ? 0 : Math.max(0, c.hp - fallDmg);
+        hits.push({
+          critterId: c.id,
+          damage: fallDmg,
+          shieldAbsorbed: false,
+          knockbackVelocity: { x: 0, y: 0, z: 0 },
+          newPosition: settled.position,
+          newHp,
+          drowned: settled.drowned,
+          knockedOut: newHp <= 0 || settled.drowned,
+        });
+      }
+    }
+
+    return {
+      path,
+      durationSec,
+      impacts,
+      carveOps,
+      hits,
+      ...(shatteredWallSet.size > 0
+        ? { shatteredPrismWallIds: Array.from(shatteredWallSet) }
+        : {}),
+    };
   }
 
   // --- 2. Ranged ballistic / drill / homing projectiles ---
@@ -999,6 +1343,53 @@ export function simulateShot(
       };
     }
 
+    const hitCritter = findCritterCollision(critters, pos, params.shooterId, t);
+    const hitSolid = world.isSolid(pos.x, pos.y, pos.z);
+    const reachedSeekerTarget =
+      seekerTarget !== null &&
+      Math.hypot(
+        pos.x - seekerTarget.x,
+        pos.y - seekerTarget.y,
+        pos.z - seekerTarget.z,
+      ) <= 0.75;
+
+    if (params.gadgetId === "spore_burst" && hitSolid && !hitCritter && !bounced) {
+      const surfPt = bisectSolidImpact(world, prevPos, pos);
+      bounced = true;
+      const normal = world.sampleNormal(surfPt.x, surfPt.y, surfPt.z);
+      const dot = vel.x * normal.x + vel.y * normal.y + vel.z * normal.z;
+      vel.x = (vel.x - 2 * dot * normal.x) * 0.55;
+      vel.y = (vel.y - 2 * dot * normal.y) * 0.55;
+      vel.z = (vel.z - 2 * dot * normal.z) * 0.55;
+      pos.x = surfPt.x + normal.x * 0.25;
+      pos.y = surfPt.y + normal.y * 0.25;
+      pos.z = surfPt.z + normal.z * 0.25;
+      path.push({ ...pos });
+      continue;
+    }
+
+    if (bounced) {
+      postBounceTime += SIM_DT;
+    }
+
+    if (
+      hitCritter !== null ||
+      hitSolid ||
+      reachedSeekerTarget ||
+      (bounced && postBounceTime >= 0.55)
+    ) {
+      impacted = true;
+      impactPos =
+        hitSolid && hitCritter === null
+          ? bisectSolidImpact(world, prevPos, pos)
+          : { ...pos };
+      impactDir = safeNormalizeVec3(vel) ?? normDir;
+      hitTerrainForBore = hitSolid;
+      path.push({ ...impactPos });
+      break;
+    }
+
+    // Unified solid-before-water check order matching sampleAimArc
     if (pos.y <= waterLevel) {
       if (prevPos.y > waterLevel && prevPos.y !== pos.y) {
         const frac = Math.max(
@@ -1024,48 +1415,6 @@ export function simulateShot(
     if (Math.round(t / SIM_DT) % 2 === 0) {
       path.push({ ...pos });
     }
-
-    const hitCritter = findCritterCollision(critters, pos, params.shooterId, t);
-    const hitSolid = world.isSolid(pos.x, pos.y, pos.z);
-    const reachedSeekerTarget =
-      seekerTarget !== null &&
-      Math.hypot(
-        pos.x - seekerTarget.x,
-        pos.y - seekerTarget.y,
-        pos.z - seekerTarget.z,
-      ) <= 0.75;
-
-    if (params.gadgetId === "spore_burst" && hitSolid && !hitCritter && !bounced) {
-      bounced = true;
-      const normal = world.sampleNormal(pos.x, pos.y, pos.z);
-      const dot = vel.x * normal.x + vel.y * normal.y + vel.z * normal.z;
-      vel.x = (vel.x - 2 * dot * normal.x) * 0.55;
-      vel.y = (vel.y - 2 * dot * normal.y) * 0.55;
-      vel.z = (vel.z - 2 * dot * normal.z) * 0.55;
-      pos.x += normal.x * 0.25;
-      pos.y += normal.y * 0.25;
-      pos.z += normal.z * 0.25;
-      path.push({ ...pos });
-      continue;
-    }
-
-    if (bounced) {
-      postBounceTime += SIM_DT;
-    }
-
-    if (
-      hitCritter !== null ||
-      hitSolid ||
-      reachedSeekerTarget ||
-      (bounced && postBounceTime >= 0.55)
-    ) {
-      impacted = true;
-      impactPos = { ...pos };
-      impactDir = safeNormalizeVec3(vel) ?? normDir;
-      hitTerrainForBore = hitSolid;
-      path.push({ ...impactPos });
-      break;
-    }
   }
 
   if (!impacted) {
@@ -1087,9 +1436,15 @@ export function simulateShot(
     const entryPos: Vec3 = { ...impactPos };
     const endPos: Vec3 = hitTerrainForBore
       ? {
-          x: entryPos.x + impactDir.x * tunnelSpeed * tunnelDuration,
-          y: entryPos.y + impactDir.y * tunnelSpeed * tunnelDuration,
-          z: entryPos.z + impactDir.z * tunnelSpeed * tunnelDuration,
+          x: clampX(entryPos.x + impactDir.x * tunnelSpeed * tunnelDuration),
+          y: Math.max(
+            1.0,
+            Math.min(
+              world.worldHeight - 1.0,
+              entryPos.y + impactDir.y * tunnelSpeed * tunnelDuration,
+            ),
+          ),
+          z: clampZ(entryPos.z + impactDir.z * tunnelSpeed * tunnelDuration),
         }
       : { ...entryPos };
 
@@ -1134,8 +1489,8 @@ export function simulateShot(
     const splitTime = durationSec;
     for (let i = 0; i < count; i++) {
       const angle = (i * Math.PI * 2) / count;
-      const sx = impactPos.x + Math.cos(angle) * spreadRadius;
-      const sz = impactPos.z + Math.sin(angle) * spreadRadius;
+      const sx = clampX(impactPos.x + Math.cos(angle) * spreadRadius);
+      const sz = clampZ(impactPos.z + Math.sin(angle) * spreadRadius);
       const surfY = world.getSurfaceY(sx, sz);
       const sy =
         surfY !== null && Math.abs(surfY - impactPos.y) <= 3.0
@@ -1394,10 +1749,27 @@ export function simulateShot(
 
   // --- 5. Resolve damage, Aegis Crest shield, knockback, fall damage & post-carve settling ---
   const hits: CritterHitResult[] = [];
+  const hasPullThenBlast =
+    impacts.length >= 2 &&
+    impacts[0]?.isPull === true &&
+    impacts.slice(1).some((imp) => !imp.isPull);
+  const EMPTY_CARVE_OPS: readonly CarveOp[] = [];
+
+  const clampKbVel = (vel: Vec3): void => {
+    const spd = Math.hypot(vel.x, vel.y, vel.z);
+    if (spd > MAX_KB_SPEED) {
+      const s = MAX_KB_SPEED / spd;
+      vel.x *= s;
+      vel.y *= s;
+      vel.z *= s;
+    }
+  };
 
   for (const critter of critters) {
     if (!critter.alive) continue;
     const targetStats = computeCritterStats(critter.species, critter.equipped);
+    const targetApex = critter.apex ?? targetStats.apex;
+    const bastionMult = targetApex === "bastion_tank" ? 0.9 : 1.0;
     const openingGuarded =
       critter.actedThisRound === false && critter.id !== params.shooterId;
     const guardDmgMult = openingGuarded ? OPENING_GUARD_DAMAGE_MULT : 1.0;
@@ -1406,45 +1778,155 @@ export function simulateShot(
     let totalDamage = 0;
     let shieldAbsorbed = false;
     let affected = false;
-    const kbVel: Vec3 = { x: 0, y: 0, z: 0 };
 
-    const centerY = critter.position.y + CRITTER_HEIGHT_CENTER;
+    const evalImpactsAt = (
+      evalPos: Vec3,
+      stageImpacts: readonly ImpactEvent[],
+      outKbVel: Vec3,
+    ): boolean => {
+      let stageAffected = false;
+      const centerY = evalPos.y + CRITTER_HEIGHT_CENTER;
+      for (const imp of stageImpacts) {
+        const dx = evalPos.x - imp.position.x;
+        const dy = centerY - imp.position.y;
+        const dz = evalPos.z - imp.position.z;
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist > imp.damageRadius) continue;
 
-    for (const imp of impacts) {
-      const dx = critter.position.x - imp.position.x;
-      const dy = centerY - imp.position.y;
-      const dz = critter.position.z - imp.position.z;
-      const dist = Math.hypot(dx, dy, dz);
-      if (dist > imp.damageRadius) continue;
+        stageAffected = true;
+        affected = true;
+        const falloff = Math.max(0.25, 1 - (dist / imp.damageRadius) * 0.75);
+        const shotDist = Math.hypot(
+          imp.position.x - params.origin.x,
+          imp.position.y - params.origin.y,
+          imp.position.z - params.origin.z,
+        );
+        const sniperMult =
+          shooterApex === "siege_sniper" &&
+          shotDist >= SIEGE_SNIPER_MIN_RANGE_M
+            ? 1.1
+            : 1.0;
+        let dmg = Math.round(
+          imp.baseDamage *
+            falloff *
+            damageMult *
+            sniperMult *
+            guardDmgMult *
+            bastionMult,
+        );
 
-      affected = true;
-      const falloff = Math.max(0.25, 1 - (dist / imp.damageRadius) * 0.75);
-      let dmg = Math.round(imp.baseDamage * falloff * damageMult * guardDmgMult);
+        if (remainingShield > 0 && dmg > 0) {
+          remainingShield -= 1;
+          shieldAbsorbed = true;
+          dmg = 0;
+        }
+        totalDamage += dmg;
 
-      if (remainingShield > 0 && dmg > 0) {
-        remainingShield -= 1;
-        shieldAbsorbed = true;
-        dmg = 0;
+        const kbMag =
+          Math.abs(imp.knockback) *
+          falloff *
+          (1 - targetStats.knockbackResist) *
+          guardKbMult;
+        if (kbMag > 0.01) {
+          const rawDir: Vec3 = imp.isPull
+            ? { x: -dx, y: Math.max(0.35, -dy + 0.4), z: -dz }
+            : dist < 0.05
+              ? { x: 0, y: 1, z: 0 }
+              : { x: dx, y: Math.max(0.35, dy + 0.45), z: dz };
+          const kbDir = safeNormalizeVec3(rawDir) ?? { x: 0, y: 1, z: 0 };
+          outKbVel.x += kbDir.x * kbMag;
+          outKbVel.y += kbDir.y * kbMag;
+          outKbVel.z += kbDir.z * kbMag;
+        }
       }
-      totalDamage += dmg;
+      return stageAffected;
+    };
 
-      const kbMag =
-        Math.abs(imp.knockback) *
-        falloff *
-        (1 - targetStats.knockbackResist) *
-        guardKbMult;
-      if (kbMag > 0.01) {
-        const rawDir: Vec3 = imp.isPull
-          ? { x: -dx, y: Math.max(0.35, -dy + 0.4), z: -dz }
-          : dist < 0.05
-            ? { x: 0, y: 1, z: 0 }
-            : { x: dx, y: Math.max(0.35, dy + 0.45), z: dz };
-        const kbDir = safeNormalizeVec3(rawDir) ?? { x: 0, y: 1, z: 0 };
-        kbVel.x += kbDir.x * kbMag;
-        kbVel.y += kbDir.y * kbMag;
-        kbVel.z += kbDir.z * kbMag;
+    if (hasPullThenBlast) {
+      const pullImpacts = impacts.filter((imp) => imp.isPull);
+      const blastImpacts = impacts.filter((imp) => !imp.isPull);
+      let workingPos: Vec3 = { ...critter.position };
+      const pullVel: Vec3 = { x: 0, y: 0, z: 0 };
+      const pulled = evalImpactsAt(workingPos, pullImpacts, pullVel);
+      let drownedInPull = false;
+
+      if (pulled) {
+        clampKbVel(pullVel);
+        const pullSettled = settleCritterPosition(
+          world,
+          EMPTY_CARVE_OPS,
+          workingPos,
+          pullVel,
+          waterLevel,
+        );
+        workingPos = pullSettled.position;
+        drownedInPull = pullSettled.drowned;
+        if (!drownedInPull) {
+          totalDamage += computeFallDamage(
+            pullSettled.fallDrop,
+            targetStats.fallDamageResist,
+          );
+        }
       }
+
+      if (drownedInPull) {
+        hits.push({
+          critterId: critter.id,
+          damage: totalDamage,
+          shieldAbsorbed,
+          ...(openingGuarded && affected ? { openingGuarded: true } : {}),
+          knockbackVelocity: pullVel,
+          newPosition: workingPos,
+          newHp: 0,
+          drowned: true,
+          knockedOut: true,
+        });
+        continue;
+      }
+
+      const blastVel: Vec3 = { x: 0, y: 0, z: 0 };
+      const blasted = evalImpactsAt(workingPos, blastImpacts, blastVel);
+      const floorCarved = !isSolidAfterCarves(
+        world,
+        carveOps,
+        workingPos.x,
+        workingPos.y - 0.35,
+        workingPos.z,
+      );
+
+      if (!affected && !floorCarved) {
+        continue;
+      }
+
+      clampKbVel(blastVel);
+      const settled = settleCritterPosition(
+        world,
+        carveOps,
+        workingPos,
+        blastVel,
+        waterLevel,
+      );
+      totalDamage += computeFallDamage(
+        settled.fallDrop,
+        targetStats.fallDamageResist,
+      );
+      const newHp = settled.drowned ? 0 : Math.max(0, critter.hp - totalDamage);
+      hits.push({
+        critterId: critter.id,
+        damage: totalDamage,
+        shieldAbsorbed,
+        ...(openingGuarded && affected ? { openingGuarded: true } : {}),
+        knockbackVelocity: blasted ? blastVel : pullVel,
+        newPosition: settled.position,
+        newHp,
+        drowned: settled.drowned,
+        knockedOut: newHp <= 0 || settled.drowned,
+      });
+      continue;
     }
+
+    const kbVel: Vec3 = { x: 0, y: 0, z: 0 };
+    evalImpactsAt(critter.position, impacts, kbVel);
 
     // Even if outside damageRadius, check if terrain directly underfoot was carved out
     const floorCarved = !isSolidAfterCarves(
@@ -1459,6 +1941,7 @@ export function simulateShot(
       continue;
     }
 
+    clampKbVel(kbVel);
     const settled = settleCritterPosition(
       world,
       carveOps,

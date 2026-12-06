@@ -52,7 +52,7 @@ export function buildScatterPlaybackState(
       const dyPrev = pCurr.y - pPrev.y;
       const dyNext = pNext.y - pCurr.y;
       const dx0 = pCurr.x - pPrev.x;
-      const dz0 = pCurr.z - pCurr.z;
+      const dz0 = pCurr.z - pPrev.z;
       const dx1 = pNext.x - pCurr.x;
       const dz1 = pNext.z - pCurr.z;
       const len0 = Math.hypot(dx0, dyPrev, dz0);

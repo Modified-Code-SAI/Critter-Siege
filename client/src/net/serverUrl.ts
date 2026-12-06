@@ -46,11 +46,34 @@ export function normalizeServerWsUrl(raw: string): string {
     return "";
   }
 
+  parsed.hash = "";
+  parsed.username = "";
+  parsed.password = "";
+
   if (parsed.pathname === "" || parsed.pathname === "/") {
     parsed.pathname = "/ws";
   }
 
   return parsed.toString();
+}
+
+/** Return true when an insecure `ws://` URL would be blocked as mixed content on an `https:` page. */
+export function isMixedContentWsUrl(
+  wsUrl: string,
+  locationProtocol?: string,
+): boolean {
+  const proto =
+    locationProtocol ??
+    (typeof window !== "undefined" ? window.location.protocol : "http:");
+  if (proto !== "https:") {
+    return false;
+  }
+  try {
+    const parsed = new URL(wsUrl);
+    return parsed.protocol === "ws:";
+  } catch {
+    return false;
+  }
 }
 
 export function isStaticGithubPagesHost(hostname: string): boolean {

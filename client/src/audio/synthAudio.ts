@@ -113,7 +113,9 @@ export class SynthAudio {
   public setMusicMuted(muted: boolean): void {
     this.music.setMusicMuted(muted);
     if (!muted && !this.disposed && (this.ctx !== null || this.musicAutoStarted)) {
-      this.ensureContext();
+      if (!this.ensureContext()) {
+        return;
+      }
       this.music.start();
     }
   }
@@ -140,7 +142,9 @@ export class SynthAudio {
     if (this.disposed || this.muted) {
       return;
     }
-    this.ensureContext();
+    if (!this.ensureContext()) {
+      return;
+    }
     this.music.playStinger(kind, apexBonus);
   }
 
@@ -150,6 +154,7 @@ export class SynthAudio {
    * requestAnimationFrame and WebSocket callbacks without HTMLAudioElement NotAllowedError.
    */
   public createAnnouncerAudioPlayer(): AnnouncerAudioPlayer {
+    const MAX_DECODED_BUFFERS = 24;
     const decodedBuffers = new Map<string, AudioBuffer>();
     const rawBuffers = new Map<string, ArrayBuffer>();
     const inflightRawFetches = new Map<string, Promise<ArrayBuffer>>();
@@ -159,6 +164,30 @@ export class SynthAudio {
     let playSeq = 0;
     let loadingPlaySeq: number | null = null;
     let playerDisposed = false;
+
+    const getCachedDecoded = (url: string): AudioBuffer | undefined => {
+      const cached = decodedBuffers.get(url);
+      if (cached) {
+        // Refresh LRU recency on hit
+        decodedBuffers.delete(url);
+        decodedBuffers.set(url, cached);
+      }
+      return cached;
+    };
+
+    const putCachedDecoded = (url: string, buffer: AudioBuffer): void => {
+      if (decodedBuffers.has(url)) {
+        decodedBuffers.delete(url);
+      }
+      decodedBuffers.set(url, buffer);
+      while (decodedBuffers.size > MAX_DECODED_BUFFERS) {
+        const oldestKey = decodedBuffers.keys().next().value;
+        if (oldestKey === undefined) {
+          break;
+        }
+        decodedBuffers.delete(oldestKey);
+      }
+    };
 
     const fetchRawBuffer = (url: string): Promise<ArrayBuffer> => {
       const cachedRaw = rawBuffers.get(url);
@@ -189,7 +218,7 @@ export class SynthAudio {
     };
 
     const loadBuffer = (ctx: AudioContext, url: string): Promise<AudioBuffer> => {
-      const cached = decodedBuffers.get(url);
+      const cached = getCachedDecoded(url);
       if (cached) {
         return Promise.resolve(cached);
       }
@@ -218,7 +247,7 @@ export class SynthAudio {
           }
           const decoded = await ctx.decodeAudioData(arrayBuffer);
           if (!this.disposed && !playerDisposed) {
-            decodedBuffers.set(url, decoded);
+            putCachedDecoded(url, decoded);
           }
           return decoded;
         } finally {
@@ -323,7 +352,7 @@ export class SynthAudio {
         }
 
         const seq = ++playSeq;
-        const cached = decodedBuffers.get(url);
+        const cached = getCachedDecoded(url);
         if (cached) {
           startDecodedBuffer(ctx, cached, seq, onFallback);
           return;
@@ -1280,7 +1309,7 @@ export class SynthAudio {
       return this.noiseBuffer;
     }
     try {
-      const length = Math.max(1, Math.floor(ctx.sampleRate * 0.6));
+      const length = Math.max(1, Math.floor(ctx.sampleRate * 2.0));
       const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
       const data = buffer.getChannelData(0);
       // Deterministic lightweight LCG noise so buffer creation stays fast & self-contained
@@ -1395,6 +1424,7 @@ export class SynthAudio {
 
     const src = ctx.createBufferSource();
     src.buffer = buffer;
+    src.loop = true;
 
     const filter = ctx.createBiquadFilter();
     filter.type = filterType;

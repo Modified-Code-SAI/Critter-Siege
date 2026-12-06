@@ -2,74 +2,36 @@ import {
   clamp,
   createSeededRng,
 } from "@critter/shared";
+import {
+  MIN_EXP_GAIN,
+  anchorAndCancelParam,
+  expRamp,
+  getSafeCurrentTime,
+  getSafeSampleRate,
+  linearRamp,
+  safeClamp,
+  setParamImmediate as setParamAt,
+} from "./audioUtils.js";
 import type { StudioAudioBus } from "./musicEffects.js";
 import { midiToFreq } from "./musicTheory.js";
 import type { ChordVoicing, MusicStingerKind } from "./musicTypes.js";
 
 const NOISE_SEED = 0x51a7c0de;
 const NOISE_DURATION_SEC = 1.2;
-const MIN_EXP_GAIN = 0.0001;
 
-
-function safeClamp(
-  value: number,
-  min: number,
-  max: number,
-  fallback: number,
-): number {
-  if (!Number.isFinite(value)) {
-    return fallback;
-  }
-  return clamp(value, min, max);
+interface ActiveVoiceHandle {
+  readonly ctx: AudioContext;
+  readonly env: GainNode;
+  readonly oscs: readonly OscillatorNode[];
+  readonly stopTime: number;
+  readonly isPad: boolean;
 }
 
 function safeTime(ctx: AudioContext, time: number): number {
   if (Number.isFinite(time) && time >= 0) {
     return time;
   }
-  const now = ctx.currentTime;
-  return Number.isFinite(now) && now >= 0 ? now : 0;
-}
-
-function setParamAt(param: AudioParam, value: number, time: number): void {
-  try {
-    if (typeof param.setValueAtTime === "function") {
-      param.setValueAtTime(value, time);
-      return;
-    }
-  } catch {
-    // Fallback below
-  }
-  try {
-    param.value = value;
-  } catch {
-    // Ignore constrained mock AudioParam errors
-  }
-}
-
-function linearRamp(param: AudioParam, value: number, endTime: number): void {
-  try {
-    if (typeof param.linearRampToValueAtTime === "function") {
-      param.linearRampToValueAtTime(value, endTime);
-      return;
-    }
-  } catch {
-    // Fallback below
-  }
-  setParamAt(param, value, endTime);
-}
-
-function expRamp(param: AudioParam, value: number, endTime: number): void {
-  const safeVal = Math.max(MIN_EXP_GAIN, value);
-  try {
-    if (typeof param.exponentialRampToValueAtTime === "function") {
-      param.exponentialRampToValueAtTime(safeVal, endTime);
-      return;
-    }
-  } catch {
-    // Fallback below
-  }
-  setParamAt(param, safeVal, endTime);
+  return getSafeCurrentTime(ctx);
 }
 
 function createOptionalPanner(
@@ -172,6 +134,7 @@ function deriveHarmonicNotes(chord: ChordVoicing): {
 export class AcousticVoiceBank {
   private disposed = false;
   private noiseBuffers = new WeakMap<AudioContext, AudioBuffer>();
+  private activeVoices: ActiveVoiceHandle[] = [];
 
   /** Warm multi-voice bowed string / atmospheric pad chord with slow swell and lush tail. */
   public playPadChord(
@@ -252,6 +215,8 @@ export class AcousticVoiceBank {
       bowOsc.start(start);
       coreOsc.stop(stopTime);
       bowOsc.stop(stopTime);
+
+      this.trackVoice(ctx, env, [coreOsc, bowOsc], stopTime, true);
     }
   }
 
@@ -456,6 +421,8 @@ export class AcousticVoiceBank {
     sineOsc.stop(stopTime);
     triOsc.stop(stopTime);
     vibLfo.stop(stopTime);
+
+    this.trackVoice(ctx, env, [sineOsc, triOsc, vibLfo], stopTime, false);
   }
 
   /** Deep warm bowed cello / contrabass with smooth 220-680 Hz bow-pressure tone shaping. */
@@ -528,6 +495,8 @@ export class AcousticVoiceBank {
     triOsc.start(start);
     sawOsc.stop(stopTime);
     triOsc.stop(stopTime);
+
+    this.trackVoice(ctx, env, [sawOsc, triOsc], stopTime, false);
   }
 
   /** Organic hand-struck frame drum with natural skin pitch drop and warm palm transient. */
@@ -778,6 +747,7 @@ export class AcousticVoiceBank {
     linearRamp(env.gain, peak, start + dur * 0.65);
     expRamp(env.gain, MIN_EXP_GAIN, start + dur + release);
 
+    const shimmerOscs: OscillatorNode[] = [];
     for (let i = 0; i < shimmerMidis.length; i++) {
       const midi = shimmerMidis[i];
       if (midi === undefined) continue;
@@ -788,10 +758,12 @@ export class AcousticVoiceBank {
       osc.connect(filter);
       osc.start(start);
       osc.stop(stopTime);
+      shimmerOscs.push(osc);
     }
 
     filter.connect(env);
     routeVoiceOutput(env, bus, 0.36, 0.82, 0.36, 0);
+    this.trackVoice(ctx, env, shimmerOscs, stopTime, false);
   }
 
   /** Biome-key-aware orchestral stingers deriving all pitches directly from the active chord. */
@@ -890,10 +862,75 @@ export class AcousticVoiceBank {
     }
   }
 
-  /** Releases cached buffer references and prevents further scheduled synthesis. */
+  /** Smoothly fade out any currently sounding pad voices (e.g. on abrupt mood/biome change). */
+  public fadeOutActivePads(fadeSec = 0.25): void {
+    const safeFade = safeClamp(fadeSec, 0.02, 2.0, 0.25);
+    this.pruneExpiredVoices();
+    const remaining: ActiveVoiceHandle[] = [];
+    for (const voice of this.activeVoices) {
+      if (voice.isPad) {
+        this.fadeAndStopVoice(voice, safeFade);
+      } else {
+        remaining.push(voice);
+      }
+    }
+    this.activeVoices = remaining;
+  }
+
+  /** Immediately fade out and stop all tracked active long voices (pads, cello, flute, shimmer). */
+  public stopAll(): void {
+    for (const voice of this.activeVoices) {
+      this.fadeAndStopVoice(voice, 0.03);
+    }
+    this.activeVoices = [];
+  }
+
+  /** Releases cached buffer references, stops active voices, and prevents further synthesis. */
   public dispose(): void {
     this.disposed = true;
+    this.stopAll();
     this.noiseBuffers = new WeakMap<AudioContext, AudioBuffer>();
+  }
+
+  private trackVoice(
+    ctx: AudioContext,
+    env: GainNode,
+    oscs: readonly OscillatorNode[],
+    stopTime: number,
+    isPad: boolean,
+  ): void {
+    if (this.activeVoices.length >= 32) {
+      this.pruneExpiredVoices();
+    }
+    this.activeVoices.push({ ctx, env, oscs, stopTime, isPad });
+  }
+
+  private pruneExpiredVoices(): void {
+    if (this.activeVoices.length === 0) {
+      return;
+    }
+    const kept: ActiveVoiceHandle[] = [];
+    for (const voice of this.activeVoices) {
+      const now = getSafeCurrentTime(voice.ctx);
+      if (voice.stopTime > now) {
+        kept.push(voice);
+      }
+    }
+    this.activeVoices = kept;
+  }
+
+  private fadeAndStopVoice(voice: ActiveVoiceHandle, fadeSec: number): void {
+    const now = getSafeCurrentTime(voice.ctx);
+    anchorAndCancelParam(voice.env.gain, now, MIN_EXP_GAIN);
+    linearRamp(voice.env.gain, MIN_EXP_GAIN, now + fadeSec);
+    const stopAt = now + fadeSec + 0.02;
+    for (const osc of voice.oscs) {
+      try {
+        osc.stop(stopAt);
+      } catch {
+        // Ignore already-stopped oscillator errors
+      }
+    }
   }
 
   private playApexOvertoneBloom(
@@ -926,6 +963,7 @@ export class AcousticVoiceBank {
 
       osc.start(start + i * 0.04);
       osc.stop(stopTime);
+      this.trackVoice(ctx, env, [osc], stopTime, false);
     }
   }
 
@@ -981,9 +1019,7 @@ export class AcousticVoiceBank {
       return null;
     }
 
-    const rawRate = ctx.sampleRate;
-    const sampleRate =
-      Number.isFinite(rawRate) && rawRate >= 8000 ? Math.round(rawRate) : 44100;
+    const sampleRate = getSafeSampleRate(ctx);
     const length = Math.max(256, Math.round(sampleRate * NOISE_DURATION_SEC));
 
     let buffer: AudioBuffer;

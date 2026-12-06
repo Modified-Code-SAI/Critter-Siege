@@ -3,6 +3,7 @@ import {
   createSeededRng,
   type ThemeId,
 } from "@critter/shared";
+import { safeClamp } from "./audioUtils.js";
 import type {
   BiomePalette,
   ChordVoicing,
@@ -25,19 +26,6 @@ export const MOOD_TARGET_BPM: Readonly<Record<MusicMood, number>> = {
   victory: 80,
   defeat: 68,
 };
-
-
-function safeClamp(
-  value: number,
-  min: number,
-  max: number,
-  fallback: number,
-): number {
-  if (!Number.isFinite(value)) {
-    return fallback;
-  }
-  return clamp(value, min, max);
-}
 
 function atSafe<T>(arr: readonly T[], index: number, fallback: T): T {
   const len = arr.length;
@@ -109,6 +97,7 @@ const G_DORIAN_FLUTE = [67, 69, 70, 72, 74, 76, 77, 79] as const;
 const G_AEOLIAN_FLUTE = [67, 69, 70, 72, 74, 75, 77, 79] as const;
 const G_PHRYGIAN_FLUTE = [67, 68, 70, 72, 74, 75, 77, 79] as const;
 const G_LYDIAN_FLUTE = [67, 69, 71, 73, 74, 76, 78, 79] as const;
+const BB_LYDIAN_FLUTE = [69, 70, 72, 74, 76, 77, 79, 81] as const;
 
 const BIOME_PALETTES: Readonly<Record<ThemeId, BiomePalette>> = {
   // Emerald Spire: D Lydian / D Dorian (tonic D4 = 62) — sunlit woodland & misty ruins
@@ -120,7 +109,7 @@ const BIOME_PALETTES: Readonly<Record<ThemeId, BiomePalette>> = {
       makeChord("Eadd9/D", 38, 52, OPEN_ADD9, 52, PLUCK_MAJ9, D_LYDIAN_FLUTE),
       makeChord("Bm9", 47, 47, OPEN_M9, 59, PLUCK_M9, D_LYDIAN_FLUTE),
       makeChord("F#m11", 42, 42, OPEN_M11, 54, PLUCK_M9, D_LYDIAN_FLUTE),
-      makeChord("Gmaj7#11", 43, 43, OPEN_MAJ7_SHARP11, 55, PLUCK_LYDIAN, D_LYDIAN_FLUTE),
+      makeChord("Gmaj7#11", 43, 43, OPEN_MAJ7_SHARP11, 55, PLUCK_LYDIAN, G_LYDIAN_FLUTE),
       makeChord("Dadd9", 38, 50, OPEN_ADD9, 62, PLUCK_SUS2, D_LYDIAN_FLUTE),
       makeChord("Em9", 40, 40, OPEN_M9, 59, PLUCK_M9, D_LYDIAN_FLUTE),
       makeChord("A7sus4", 45, 45, OPEN_7SUS4, 57, PLUCK_SUS2, D_LYDIAN_FLUTE),
@@ -238,7 +227,7 @@ const BIOME_PALETTES: Readonly<Record<ThemeId, BiomePalette>> = {
       makeChord("Gadd9/F", 41, 43, OPEN_ADD9, 55, PLUCK_MAJ9, F_LYDIAN_FLUTE),
       makeChord("Dm11", 38, 50, OPEN_M11, 62, PLUCK_M9, F_LYDIAN_FLUTE),
       makeChord("Am9", 45, 45, OPEN_M9, 57, PLUCK_M9, F_LYDIAN_FLUTE),
-      makeChord("Bbmaj7#11", 46, 46, OPEN_MAJ7_SHARP11, 58, PLUCK_LYDIAN, F_LYDIAN_FLUTE),
+      makeChord("Bbmaj7#11", 46, 46, OPEN_MAJ7_SHARP11, 58, PLUCK_LYDIAN, BB_LYDIAN_FLUTE),
       makeChord("Cadd9", 36, 48, OPEN_ADD9, 60, PLUCK_MAJ9, F_LYDIAN_FLUTE),
       makeChord("Gm11", 43, 43, OPEN_M11, 55, PLUCK_M9, F_LYDIAN_FLUTE),
       makeChord("Csus2", 36, 48, OPEN_SUS2, 60, PLUCK_SUS2, F_LYDIAN_FLUTE),
@@ -760,28 +749,14 @@ export class GenerativePhrasePlanner {
       MAX_HUMANIZE_SEC,
     );
 
-    const turnFluteScale = isMyTurn ? 1 : 0.78;
-    const flightFluteScale = isShotFlight ? 0.72 : 1;
-    const turnPercScale = isMyTurn ? 1 : 0.72;
-    const flightDrumScale = isShotFlight ? 0.2 : 1;
-    const flightShakerScale = isShotFlight ? 0.15 : 1;
-    const flightTimpaniScale = isShotFlight ? 0.25 : 1;
+    // Turn ownership and shot-flight attenuation are applied once in computeStemMixTargets
+    // to avoid double-attenuating flute and percussion stems.
+    void isMyTurn;
+    void isShotFlight;
 
-    const frameDrumGain = clamp(
-      perc.frameDrumGain * turnPercScale * flightDrumScale,
-      0,
-      1,
-    );
-    const shakerGain = clamp(
-      perc.shakerGain * turnPercScale * flightShakerScale,
-      0,
-      1,
-    );
-    const timpaniGain = clamp(
-      perc.timpaniGain * turnPercScale * flightTimpaniScale,
-      0,
-      1,
-    );
+    const frameDrumGain = clamp(perc.frameDrumGain, 0, 1);
+    const shakerGain = clamp(perc.shakerGain, 0, 1);
+    const timpaniGain = clamp(perc.timpaniGain, 0, 1);
 
     return {
       pluckMidi: pluck ? pluck.midi : null,
@@ -789,9 +764,7 @@ export class GenerativePhrasePlanner {
       pluckPan: pluck ? clamp(pluck.pan, -1, 1) : 0,
       fluteMidi: flute ? flute.midi : null,
       fluteDurationSteps: flute ? flute.durationSteps : 0,
-      fluteVelocity: flute
-        ? clamp(flute.velocity * turnFluteScale * flightFluteScale, 0, 1)
-        : 0,
+      fluteVelocity: flute ? clamp(flute.velocity, 0, 1) : 0,
       celloMidi: cello ? cello.midi : null,
       celloDurationSteps: cello ? cello.durationSteps : 0,
       frameDrumGain,
@@ -998,7 +971,8 @@ export class GenerativePhrasePlanner {
     barIndex: number,
   ): void {
     const isCalm = mood === "lobby" || mood === "shop" || mood === "defeat";
-    const downbeatDuration = isCalm ? 16 : 8;
+    const addCalmBeat3 = isCalm && barIndex % 2 === 1 && this.rng() < 0.5;
+    const downbeatDuration = isCalm && !addCalmBeat3 ? 16 : 8;
     celloByStep[0] = {
       midi: chord.rootMidi,
       durationSteps: downbeatDuration,
@@ -1012,7 +986,7 @@ export class GenerativePhrasePlanner {
         midi: secondMidi,
         durationSteps: 8,
       };
-    } else if (barIndex % 2 === 1 && this.rng() < 0.5) {
+    } else if (addCalmBeat3) {
       celloByStep[8] = {
         midi: chord.rootMidi + 7,
         durationSteps: 8,

@@ -22,6 +22,7 @@ const CUSTOM_GLB_PATHS: Partial<Record<SpeciesId, string>> = {
 
 const templateCache = new Map<SpeciesId, Promise<THREE.Group | null>>();
 const resolvedTemplates = new Map<SpeciesId, THREE.Group>();
+let cacheEpoch = 0;
 let sharedLoader: GLTFLoader | null = null;
 
 function getLoader(): GLTFLoader {
@@ -165,6 +166,15 @@ function cloneNormalizedTemplate(template: THREE.Group): THREE.Group {
   return clone;
 }
 
+/** Synchronously clone an already-cached GLB hero model for `species`, or return null if not yet loaded. */
+export function getCachedSpeciesModel(species: SpeciesId): THREE.Group | null {
+  const template = resolvedTemplates.get(species);
+  if (!template) {
+    return null;
+  }
+  return cloneNormalizedTemplate(template);
+}
+
 /**
  * Load and cache a sculpted GLB hero model for the requested species.
  * Returns a ready-to-attach cloned THREE.Group, or null in headless Node / offline
@@ -183,18 +193,27 @@ export async function loadSpeciesModel(
     return null;
   }
 
+  const reqEpoch = cacheEpoch;
   let pending = templateCache.get(species);
   if (!pending) {
     const loader = getLoader();
     const request = loader
       .loadAsync(url)
       .then((gltf) => {
+        if (reqEpoch !== cacheEpoch) {
+          disposeTemplateTree(gltf.scene);
+          return null;
+        }
         const normalized = normalizeGlbModel(gltf.scene, species);
+        if (reqEpoch !== cacheEpoch) {
+          disposeTemplateTree(normalized);
+          return null;
+        }
         resolvedTemplates.set(species, normalized);
         return normalized;
       })
       .catch(() => {
-        if (templateCache.get(species) === request) {
+        if (reqEpoch === cacheEpoch && templateCache.get(species) === request) {
           templateCache.delete(species);
         }
         return null;
@@ -204,7 +223,7 @@ export async function loadSpeciesModel(
   }
 
   const template = await pending;
-  if (!template) {
+  if (!template || reqEpoch !== cacheEpoch) {
     return null;
   }
   return cloneNormalizedTemplate(template);
@@ -284,18 +303,27 @@ export async function loadPropModel(
     return null;
   }
 
+  const reqEpoch = cacheEpoch;
   let pending = propTemplateCache.get(kind);
   if (!pending) {
     const loader = getLoader();
     const request = loader
       .loadAsync(getPropModelUrl(kind))
       .then((gltf) => {
+        if (reqEpoch !== cacheEpoch) {
+          disposeTemplateTree(gltf.scene);
+          return null;
+        }
         const normalized = normalizePropGlbModel(gltf.scene, kind);
+        if (reqEpoch !== cacheEpoch) {
+          disposeTemplateTree(normalized);
+          return null;
+        }
         resolvedPropTemplates.set(kind, normalized);
         return normalized;
       })
       .catch(() => {
-        if (propTemplateCache.get(kind) === request) {
+        if (reqEpoch === cacheEpoch && propTemplateCache.get(kind) === request) {
           propTemplateCache.delete(kind);
         }
         return null;
@@ -305,7 +333,7 @@ export async function loadPropModel(
   }
 
   const template = await pending;
-  if (!template) {
+  if (!template || reqEpoch !== cacheEpoch) {
     return null;
   }
   return cloneNormalizedTemplate(template);
@@ -344,6 +372,8 @@ export function preloadAllSpeciesModels(): void {
 
 /** Clear and GPU-dispose all cached species & landmark prop GLB templates. */
 export function clearModelCache(): void {
+  cacheEpoch += 1;
+
   for (const template of resolvedTemplates.values()) {
     disposeTemplateTree(template);
   }

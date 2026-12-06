@@ -7,6 +7,11 @@ import {
   type Vec3,
 } from "@critter/shared";
 import { loadPropModel, type PropLandmarkKind } from "./modelLoader.js";
+import {
+  createGlowTexture,
+  disposeObjectTree,
+  drawTiledCanvas,
+} from "./vfxShared.js";
 
 const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
 
@@ -324,81 +329,6 @@ function createSculptedGrassTuftGeometry(): THREE.BufferGeometry {
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
-}
-
-/** Create ONE shared radial-gradient glow texture (CanvasTexture in browser, 16x16 DataTexture in Node). */
-function createSharedGlowTexture(): THREE.Texture {
-  if (typeof document !== "undefined") {
-    const size = 64;
-    const canvas = document.createElement("canvas");
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext("2d");
-    if (ctx) {
-      const half = size * 0.5;
-      const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
-      grad.addColorStop(0.0, "rgba(255, 255, 255, 1.0)");
-      grad.addColorStop(0.28, "rgba(255, 255, 255, 0.62)");
-      grad.addColorStop(0.62, "rgba(255, 255, 255, 0.16)");
-      grad.addColorStop(1.0, "rgba(255, 255, 255, 0.0)");
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, size, size);
-
-      const tex = new THREE.CanvasTexture(canvas);
-      tex.needsUpdate = true;
-      return tex;
-    }
-  }
-
-  const size = 16;
-  const data = new Uint8Array(size * size * 4);
-  const center = (size - 1) * 0.5;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = (x - center) / center;
-      const dy = (y - center) / center;
-      const dist = Math.hypot(dx, dy);
-      const falloff = Math.pow(Math.max(0, 1.0 - dist), 2.2);
-      const alpha = Math.round(clamp01(falloff) * 255);
-      const idx = (y * size + x) * 4;
-      data[idx] = 255;
-      data[idx + 1] = 255;
-      data[idx + 2] = 255;
-      data[idx + 3] = alpha;
-    }
-  }
-  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-/** Wrap-around 2D canvas drawing helper so 256x256 procedural prop paint tiles stay seamless. */
-function drawTiledCanvas(
-  size: number,
-  x: number,
-  y: number,
-  margin: number,
-  drawFn: (dx: number, dy: number) => void,
-): void {
-  const oxList: number[] = [0];
-  if (x < margin) {
-    oxList.push(size);
-  } else if (x > size - margin) {
-    oxList.push(-size);
-  }
-  const oyList: number[] = [0];
-  if (y < margin) {
-    oyList.push(size);
-  } else if (y > size - margin) {
-    oyList.push(-size);
-  }
-  for (const ox of oxList) {
-    for (const oy of oyList) {
-      drawFn(x + ox, y + oy);
-    }
-  }
 }
 
 /**
@@ -757,45 +687,6 @@ function createHandPaintedPropTextures(): {
   };
 }
 
-function disposeObjectTree(root: THREE.Object3D): void {
-  const geos = new Set<THREE.BufferGeometry>();
-  const mats = new Set<THREE.Material>();
-  const addMat = (material: THREE.Material | THREE.Material[]): void => {
-    if (Array.isArray(material)) {
-      for (const item of material) {
-        mats.add(item);
-      }
-      return;
-    }
-    mats.add(material);
-  };
-
-  const walk = (node: THREE.Object3D): void => {
-    if (node.userData.isCachedGlbClone === true) {
-      // Cached GLB templates own their shared GPU buffers; never dispose them per-instance
-      return;
-    }
-    if (node instanceof THREE.InstancedMesh || node instanceof THREE.Mesh) {
-      geos.add(node.geometry);
-      addMat(node.material);
-    } else if (node instanceof THREE.Sprite) {
-      // Dispose per-sprite SpriteMaterial without disposing the class-owned shared glowTexture
-      addMat(node.material);
-    }
-    for (const child of node.children) {
-      walk(child);
-    }
-  };
-  walk(root);
-
-  for (const g of geos) {
-    g.dispose();
-  }
-  for (const m of mats) {
-    m.dispose();
-  }
-}
-
 /**
  * Replace a landmark group's procedural fallback children with a loaded GLB prop clone,
  * cleanly disposing the superseded procedural meshes while protecting cached GLB buffers.
@@ -862,7 +753,9 @@ export class EnvironmentProps {
   };
 
   private readonly anchors: TrackedPropAnchor[] = [];
+  private readonly occludableAnchors: TrackedPropAnchor[] = [];
   private readonly hazardVisuals = new Map<string, HazardVisual>();
+  private readonly activeHazardIds = new Set<string>();
   private readonly aimDirtyMeshes = new Set<THREE.InstancedMesh>();
 
   private treeCount = 0;
@@ -886,7 +779,7 @@ export class EnvironmentProps {
     this.hazardGroup.name = "interactive_hazards";
     this.group.add(this.hazardGroup);
 
-    this.glowTexture = createSharedGlowTexture();
+    this.glowTexture = createGlowTexture();
     const paintTextures = createHandPaintedPropTextures();
     this.foliagePaintTexture = paintTextures.foliagePaintTexture;
     this.barkPaintTexture = paintTextures.barkPaintTexture;
@@ -1128,7 +1021,8 @@ export class EnvironmentProps {
     elapsedSec: number,
   ): void {
     const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
-    const activeIds = new Set<string>();
+    const activeIds = this.activeHazardIds;
+    activeIds.clear();
 
     for (const hazard of hazards) {
       if (!hazard.active) {
@@ -1213,7 +1107,7 @@ export class EnvironmentProps {
     dirtyMeshes.clear();
     let hiddenCount = 0;
 
-    for (const anchor of this.anchors) {
+    for (const anchor of this.occludableAnchors) {
       if (!anchor.visible) {
         continue;
       }
@@ -1302,10 +1196,18 @@ export class EnvironmentProps {
     disposeObjectTree(this.sceneryGroup);
     this.sceneryGroup.clear();
     this.anchors.length = 0;
+    this.occludableAnchors.length = 0;
     this.treeCount = 0;
     this.floraCount = 0;
     this.boulderCount = 0;
     this.landmarkCount = 0;
+  }
+
+  private registerAnchor(anchor: TrackedPropAnchor): void {
+    this.anchors.push(anchor);
+    if (anchor.category !== "flora") {
+      this.occludableAnchors.push(anchor);
+    }
   }
 
   private applyWindSway(
@@ -1494,7 +1396,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       color.setHSL(hShift - 0.02, 0.62, 0.46 + sp.tint * 0.07);
       tier3.setColorAt(i, color);
 
-      this.anchors.push({
+      this.registerAnchor({
         category: "tree",
         pos: { ...sp.pos },
         visible: true,
@@ -1614,7 +1516,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       color.setHSL(hue - 0.02, 0.62, 0.51 + sp.tint * 0.08);
       crownSideB.setColorAt(i, color);
 
-      this.anchors.push({
+      this.registerAnchor({
         category: "tree",
         pos: { ...sp.pos },
         visible: true,
@@ -1711,7 +1613,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
         mossCaps.setMatrixAt(i, ZERO_MATRIX);
       }
 
-      this.anchors.push({
+      this.registerAnchor({
         category: "boulder",
         pos: { ...sp.pos },
         visible: true,
@@ -1741,89 +1643,122 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
     const count = spots.length;
     if (count === 0) return;
 
-    const shrubGeo = new THREE.IcosahedronGeometry(0.42, 1);
-    bakeVerticalVertexGradient(shrubGeo, [0.56, 0.72, 0.78], [1.06, 1.04, 0.88]);
-    const shrubMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: this.foliagePaintTexture,
-      vertexColors: true,
-      roughness: 0.86,
-      metalness: 0.02,
-      flatShading: false,
-    });
-    this.applyWindSway(shrubMat, {
-      cacheKey: "critter_foliage_wind_shrub_v1",
-      minY: -0.42,
-      heightSpan: 0.84,
-      amp: 0.045,
-      freq: 2.25,
-      baseSway: 0.0,
-    });
-    const shrubs = new THREE.InstancedMesh(shrubGeo, shrubMat, count);
-    shrubs.castShadow = false;
-    shrubs.receiveShadow = true;
+    // Partition by flora type up front so every InstancedMesh is sized to its exact active count
+    // (zero wasted ZERO_MATRIX degenerate vertex-shader slots).
+    let shrubTotal = 0;
+    let tuftTotal = 0;
+    let flowerTotal = 0;
+    for (let i = 0; i < count; i++) {
+      const sp = spots[i];
+      if (!sp) continue;
+      if (sp.kind === "shrub") {
+        shrubTotal += 1;
+      } else {
+        tuftTotal += 1;
+      }
+      if (sp.hasFlowers) {
+        flowerTotal += 1;
+      }
+    }
 
-    const tuftGeo = createSculptedGrassTuftGeometry();
-    const tuftMat = new THREE.MeshStandardMaterial({
-      color: 0x62b844,
-      vertexColors: true,
-      roughness: 0.86,
-      metalness: 0.0,
-      side: THREE.DoubleSide,
-    });
-    this.applyWindSway(tuftMat, {
-      cacheKey: "critter_foliage_wind_flora_v1",
-      minY: 0.0,
-      heightSpan: 0.48,
-      amp: 0.095,
-      freq: 2.65,
-      baseSway: 0.0,
-    });
-    const tufts = new THREE.InstancedMesh(tuftGeo, tuftMat, count);
-    tufts.castShadow = false;
-    tufts.receiveShadow = true;
+    let shrubs: THREE.InstancedMesh | null = null;
+    if (shrubTotal > 0) {
+      const shrubGeo = new THREE.IcosahedronGeometry(0.42, 1);
+      bakeVerticalVertexGradient(shrubGeo, [0.56, 0.72, 0.78], [1.06, 1.04, 0.88]);
+      const shrubMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: this.foliagePaintTexture,
+        vertexColors: true,
+        roughness: 0.86,
+        metalness: 0.02,
+        flatShading: false,
+      });
+      this.applyWindSway(shrubMat, {
+        cacheKey: "critter_foliage_wind_shrub_v1",
+        minY: -0.42,
+        heightSpan: 0.84,
+        amp: 0.045,
+        freq: 2.25,
+        baseSway: 0.0,
+      });
+      shrubs = new THREE.InstancedMesh(shrubGeo, shrubMat, shrubTotal);
+      shrubs.castShadow = false;
+      shrubs.receiveShadow = true;
+    }
 
-    const flowerGeo = new THREE.OctahedronGeometry(0.11, 0);
-    const flowerMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      emissive: 0x2a1a05,
-      emissiveIntensity: 0.25,
-      roughness: 0.55,
-      metalness: 0.02,
-    });
-    const flowers = new THREE.InstancedMesh(flowerGeo, flowerMat, count);
-    flowers.castShadow = false;
-    flowers.receiveShadow = true;
+    let tufts: THREE.InstancedMesh | null = null;
+    if (tuftTotal > 0) {
+      const tuftGeo = createSculptedGrassTuftGeometry();
+      const tuftMat = new THREE.MeshStandardMaterial({
+        color: 0x62b844,
+        vertexColors: true,
+        roughness: 0.86,
+        metalness: 0.0,
+        side: THREE.DoubleSide,
+      });
+      this.applyWindSway(tuftMat, {
+        cacheKey: "critter_foliage_wind_flora_v1",
+        minY: 0.0,
+        heightSpan: 0.48,
+        amp: 0.095,
+        freq: 2.65,
+        baseSway: 0.0,
+      });
+      tufts = new THREE.InstancedMesh(tuftGeo, tuftMat, tuftTotal);
+      tufts.castShadow = false;
+      tufts.receiveShadow = true;
+    }
+
+    let flowers: THREE.InstancedMesh | null = null;
+    if (flowerTotal > 0) {
+      const flowerGeo = new THREE.OctahedronGeometry(0.11, 0);
+      const flowerMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: 0x2a1a05,
+        emissiveIntensity: 0.25,
+        roughness: 0.55,
+        metalness: 0.02,
+      });
+      flowers = new THREE.InstancedMesh(flowerGeo, flowerMat, flowerTotal);
+      flowers.castShadow = false;
+      flowers.receiveShadow = true;
+    }
 
     const flowerPalette = [0xffd84a, 0xff7062, 0x6ce5ff, 0xd896ff];
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
+    let shrubIdx = 0;
+    let tuftIdx = 0;
+    let flowerIdx = 0;
 
     for (let i = 0; i < count; i++) {
       const sp = spots[i];
       if (!sp) continue;
       const s = sp.scale;
+      const bindings: InstancedBinding[] = [];
 
-      if (sp.kind === "shrub") {
+      if (sp.kind === "shrub" && shrubs) {
         dummy.position.set(sp.pos.x, sp.pos.y + 0.22 * s, sp.pos.z);
         dummy.rotation.set(0, sp.rotY, 0);
         dummy.scale.set(1.22 * s, 0.74 * s, 1.18 * s);
         dummy.updateMatrix();
-        shrubs.setMatrixAt(i, dummy.matrix);
+        shrubs.setMatrixAt(shrubIdx, dummy.matrix);
 
         color.setHSL(0.27 + (i % 7) * 0.014, 0.58, 0.43 + (i % 5) * 0.03);
-        shrubs.setColorAt(i, color);
-        tufts.setMatrixAt(i, ZERO_MATRIX);
-      } else {
+        shrubs.setColorAt(shrubIdx, color);
+        bindings.push({ mesh: shrubs, index: shrubIdx });
+        shrubIdx += 1;
+      } else if (tufts) {
         dummy.position.set(sp.pos.x, sp.pos.y - 0.02 * s, sp.pos.z);
         dummy.rotation.set(0, sp.rotY, 0);
         dummy.scale.set(1.18 * s, 1.05 * s, 1.18 * s);
         dummy.updateMatrix();
-        tufts.setMatrixAt(i, dummy.matrix);
-        shrubs.setMatrixAt(i, ZERO_MATRIX);
+        tufts.setMatrixAt(tuftIdx, dummy.matrix);
+        bindings.push({ mesh: tufts, index: tuftIdx });
+        tuftIdx += 1;
       }
 
-      if (sp.hasFlowers) {
+      if (sp.hasFlowers && flowers) {
         const yOff = sp.kind === "shrub" ? 0.46 * s : 0.34 * s;
         dummy.position.set(
           sp.pos.x + Math.cos(sp.rotY) * 0.14 * s,
@@ -1833,27 +1768,26 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
         dummy.rotation.set(0.3, sp.rotY, 0.2);
         dummy.scale.setScalar(0.95 * s);
         dummy.updateMatrix();
-        flowers.setMatrixAt(i, dummy.matrix);
+        flowers.setMatrixAt(flowerIdx, dummy.matrix);
 
-        color.setHex(flowerPalette[sp.flowerColorIdx % flowerPalette.length] ?? 0xffd84a);
-        flowers.setColorAt(i, color);
-      } else {
-        flowers.setMatrixAt(i, ZERO_MATRIX);
+        color.setHex(
+          flowerPalette[sp.flowerColorIdx % flowerPalette.length] ?? 0xffd84a,
+        );
+        flowers.setColorAt(flowerIdx, color);
+        bindings.push({ mesh: flowers, index: flowerIdx });
+        flowerIdx += 1;
       }
 
-      this.anchors.push({
+      this.registerAnchor({
         category: "flora",
         pos: { ...sp.pos },
         visible: true,
-        bindings: [
-          { mesh: shrubs, index: i },
-          { mesh: tufts, index: i },
-          { mesh: flowers, index: i },
-        ],
+        bindings,
       });
     }
 
     for (const m of [shrubs, tufts, flowers]) {
+      if (!m) continue;
       m.instanceMatrix.needsUpdate = true;
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
       this.sceneryGroup.add(m);
@@ -2070,7 +2004,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
         landmarkGroup: group,
         ...(glbKind ? { glbKind } : {}),
       };
-      this.anchors.push(anchor);
+      this.registerAnchor(anchor);
 
       if (glbKind) {
         loadLandmarkGlbIntoGroup(
@@ -2121,17 +2055,12 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
         roughness: 0.42,
         metalness: 0.75,
       });
-      const lowHoop = new THREE.Mesh(
-        new THREE.TorusGeometry(0.49, 0.038, 8, 20),
-        hoopMat,
-      );
+      const hoopGeo = new THREE.TorusGeometry(0.49, 0.038, 8, 20);
+      const lowHoop = new THREE.Mesh(hoopGeo, hoopMat);
       lowHoop.rotation.x = Math.PI * 0.5;
       lowHoop.position.y = 0.28;
 
-      const highHoop = new THREE.Mesh(
-        new THREE.TorusGeometry(0.49, 0.038, 8, 20),
-        hoopMat.clone(),
-      );
+      const highHoop = new THREE.Mesh(hoopGeo, hoopMat);
       highHoop.rotation.x = Math.PI * 0.5;
       highHoop.position.y = 0.88;
 
@@ -2197,7 +2126,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
 
       const rim = new THREE.Mesh(
         new THREE.TorusGeometry(0.76, 0.22, 8, 18),
-        rockMat.clone(),
+        rockMat,
       );
       rim.rotation.x = Math.PI * 0.5;
       rim.position.y = 0.34;
@@ -2222,10 +2151,11 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
 
       const groundPool = this.createGroundLightPool(0x32f0ff, 2.1, 0.38);
 
+      const puffGeo = new THREE.SphereGeometry(0.3, 10, 8);
       const steamPuffs: THREE.Mesh[] = [];
       for (let i = 0; i < 4; i++) {
         const puff = new THREE.Mesh(
-          new THREE.SphereGeometry(0.3, 10, 8),
+          puffGeo,
           new THREE.MeshBasicMaterial({
             color: 0xe8ffff,
             transparent: true,
@@ -2269,7 +2199,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
 
       const dome = new THREE.Mesh(
         new THREE.SphereGeometry(0.44, 14, 10),
-        hullMat.clone(),
+        hullMat,
       );
       dome.name = "spark_mine_dome";
       dome.scale.set(1.0, 0.56, 1.0);
@@ -2317,12 +2247,10 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       });
       pulseMaterials.push(prongMat);
 
+      const prongGeo = new THREE.ConeGeometry(0.06, 0.24, 6);
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2;
-        const prong = new THREE.Mesh(
-          new THREE.ConeGeometry(0.06, 0.24, 6),
-          prongMat,
-        );
+        const prong = new THREE.Mesh(prongGeo, prongMat);
         prong.position.set(Math.cos(a) * 0.44, 0.31, Math.sin(a) * 0.44);
         prong.rotation.set(Math.sin(a) * 0.78, -a, -Math.cos(a) * 0.78);
         prong.castShadow = true;
@@ -2374,7 +2302,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
 
     const innerCoil = new THREE.Mesh(
       new THREE.TorusGeometry(0.55, 0.09, 7, 18),
-      vineMat.clone(),
+      vineMat,
     );
     innerCoil.rotation.set(Math.PI * 0.42, 0.4, 0.25);
     innerCoil.position.y = 0.22;
@@ -2395,23 +2323,19 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
     });
     pulseMaterials.push(sporeMat);
 
+    const thornGeo = new THREE.ConeGeometry(0.11, 0.72, 6);
+    const budGeo = new THREE.OctahedronGeometry(0.11, 0);
     for (let i = 0; i < 10; i++) {
       const a = (i / 10) * Math.PI * 2;
       const rad = i % 2 === 0 ? 0.92 : 0.46;
-      const thorn = new THREE.Mesh(
-        new THREE.ConeGeometry(0.11, 0.72, 6),
-        thornMat,
-      );
+      const thorn = new THREE.Mesh(thornGeo, thornMat);
       thorn.position.set(Math.cos(a) * rad, 0.34, Math.sin(a) * rad);
       thorn.rotation.set(Math.sin(a) * 0.38, -a, -Math.cos(a) * 0.38);
       thorn.castShadow = true;
       group.add(thorn);
 
       if (i % 2 === 0) {
-        const bud = new THREE.Mesh(
-          new THREE.OctahedronGeometry(0.11, 0),
-          sporeMat,
-        );
+        const bud = new THREE.Mesh(budGeo, sporeMat);
         bud.position.set(Math.cos(a) * (rad * 0.85), 0.52, Math.sin(a) * (rad * 0.85));
         group.add(bud);
       }

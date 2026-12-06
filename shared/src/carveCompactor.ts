@@ -11,14 +11,15 @@ export function isCarveSubsumedBySphere(
   outer: Readonly<CarveOp>,
   inner: Readonly<CarveOp>,
 ): boolean {
-  if (outer.shape !== "sphere" || inner.radius >= outer.radius) {
+  if (outer.shape !== "sphere" || inner.radius > outer.radius) {
     return false;
   }
   if (inner.shape === "sphere") {
-    return (
-      vec3Distance(outer.center, inner.center) + inner.radius <=
-      outer.radius - CONTAINMENT_EPSILON
-    );
+    const dist = vec3Distance(outer.center, inner.center);
+    if (dist <= 1e-6 && inner.radius <= outer.radius) {
+      return true;
+    }
+    return dist + inner.radius <= outer.radius - CONTAINMENT_EPSILON;
   }
   if (inner.shape === "capsule" && inner.end) {
     return (
@@ -32,8 +33,8 @@ export function isCarveSubsumedBySphere(
 }
 
 /**
- * Losslessly compacts an ordered carveLog by dropping earlier carves that were subsequently
- * completely engulfed by a larger spherical crater at the same coordinates.
+ * Losslessly compacts an ordered carveLog by dropping carves completely engulfed by
+ * any earlier or later spherical crater (keeping the first copy on exact equality).
  */
 export function compactCarveLog(carveLog: readonly CarveOp[]): CarveOp[] {
   if (carveLog.length <= 1) {
@@ -46,12 +47,18 @@ export function compactCarveLog(carveLog: readonly CarveOp[]): CarveOp[] {
       continue;
     }
     let engulfed = false;
-    for (let j = i + 1; j < carveLog.length; j++) {
-      const later = carveLog[j];
-      if (later && isCarveSubsumedBySphere(later, candidate)) {
-        engulfed = true;
-        break;
+    for (let j = 0; j < carveLog.length; j++) {
+      if (j === i) continue;
+      const other = carveLog[j];
+      if (!other || !isCarveSubsumedBySphere(other, candidate)) {
+        continue;
       }
+      // On mutual equality (identical spheres), drop only the later copy (j < i keeps first)
+      if (j > i && isCarveSubsumedBySphere(candidate, other)) {
+        continue;
+      }
+      engulfed = true;
+      break;
     }
     if (!engulfed) {
       kept.push(candidate);

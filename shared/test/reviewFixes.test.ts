@@ -326,7 +326,9 @@ describe("Review fixes — shared bot AI, physics, and MatchEngine accessors", (
       ],
     });
     expect(engine.isWarningTideActive()).toBe(false);
-    engine.tick(35);
+    engine.tick(35); // 55s remaining > 45s dynamic half-round window
+    expect(engine.isWarningTideActive()).toBe(false);
+    engine.tick(15); // 40s remaining <= 45s dynamic window
     expect(engine.isWarningTideActive()).toBe(true);
   });
 });

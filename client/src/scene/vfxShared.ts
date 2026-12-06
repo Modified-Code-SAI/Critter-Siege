@@ -82,19 +82,64 @@ export function disposeObjectTree(root: THREE.Object3D): void {
     }
     mats.add(material);
   };
-  root.traverse((obj) => {
-    if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
-      geos.add(obj.geometry);
-      addMat(obj.material);
-    } else if (obj instanceof THREE.Sprite) {
-      addMat(obj.material);
+
+  const walk = (node: THREE.Object3D): void => {
+    if (node.userData.isCachedGlbClone === true) {
+      // Cached GLB templates own their shared GPU buffers; never dispose them per-instance
+      return;
     }
-  });
+    if (
+      node instanceof THREE.InstancedMesh ||
+      node instanceof THREE.Mesh ||
+      node instanceof THREE.Line ||
+      node instanceof THREE.Points
+    ) {
+      geos.add(node.geometry);
+      addMat(node.material);
+    } else if (node instanceof THREE.Sprite) {
+      // Never dispose Three.js's shared static THREE.Sprite._geometry
+      addMat(node.material);
+    }
+    for (const child of node.children) {
+      walk(child);
+    }
+  };
+  walk(root);
+
   for (const g of geos) {
     g.dispose();
   }
   for (const m of mats) {
     m.dispose();
+  }
+}
+
+/** Draw a 2D canvas shape with automatic 3x3 periodic wrapping so procedural tiles stay seamless. */
+export function drawTiledCanvas(
+  size: number,
+  x: number,
+  y: number,
+  margin: number,
+  drawFn: (dx: number, dy: number) => void,
+): void {
+  const oxList: number[] = [0];
+  if (x < margin) {
+    oxList.push(size);
+  } else if (x > size - margin) {
+    oxList.push(-size);
+  }
+
+  const oyList: number[] = [0];
+  if (y < margin) {
+    oyList.push(size);
+  } else if (y > size - margin) {
+    oyList.push(-size);
+  }
+
+  for (const ox of oxList) {
+    for (const oy of oyList) {
+      drawFn(x + ox, y + oy);
+    }
   }
 }
 

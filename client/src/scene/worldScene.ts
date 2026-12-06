@@ -7,6 +7,7 @@ import {
   type ThemeId,
   type Vec3,
 } from "@critter/shared";
+import { disposeObjectTree } from "./vfxShared.js";
 
 const DEFAULT_WORLD_SPAN_X = SDF_DIMS.nx * SDF_DIMS.voxelSize;
 const DEFAULT_WORLD_SPAN_Y = SDF_DIMS.ny * SDF_DIMS.voxelSize;
@@ -258,6 +259,34 @@ export function getThemeAtmosphere(theme: ThemeId): ThemeAtmosphere {
   };
 }
 
+/**
+ * Blend a biome theme color across Round 1-5 progression (`rp` in [0, 1]) toward afternoon
+ * and sunset-storm keyframes while retaining >= 38% biome theme identity even at Round 5.
+ * Writes directly into `out` using `scratch` with zero `THREE.Color` allocations.
+ */
+export function blendThemeRoundColor(
+  out: THREE.Color,
+  scratch: THREE.Color,
+  themeHex: number,
+  afternoonCol: THREE.Color,
+  sunsetCol: THREE.Color,
+  roundProgress: number,
+): THREE.Color {
+  const rp = clamp01(Number.isFinite(roundProgress) ? roundProgress : 0);
+  out.setHex(themeHex);
+  if (rp <= 0.0001) {
+    return out;
+  }
+  if (rp <= 0.5) {
+    out.lerp(afternoonCol, rp * 0.76);
+  } else {
+    scratch.copy(afternoonCol).lerp(sunsetCol, (rp - 0.5) * 2);
+    const shiftWeight = 0.38 + (rp - 0.5) * 0.48;
+    out.lerp(scratch, shiftWeight);
+  }
+  return out;
+}
+
 /** Computed round-progression sky/lighting palette and churning flood wave parameters. */
 export interface AtmosphereState {
   roundProgress: number;
@@ -469,11 +498,21 @@ export function buildShorelineDepthData(
 }
 
 interface CloudCluster {
-  group: THREE.Group;
-  speed: number;
+  x: number;
   baseY: number;
+  z: number;
+  scale: number;
+  speed: number;
   bobPhase: number;
 }
+
+const CLOUD_PUFF_OFFSETS: ReadonlyArray<readonly [number, number, number, number]> = [
+  [0, 0.35, 0, 2.2],
+  [-2.1, -0.1, 0.3, 1.65],
+  [2.2, -0.05, -0.2, 1.75],
+  [-0.9, 0.45, -1.1, 1.45],
+  [1.1, 0.25, 1.1, 1.4],
+];
 
 interface DistantIslet {
   group: THREE.Group;
@@ -758,7 +797,7 @@ export function createOceanShaderMaterial(
     vertexShader: OCEAN_VERTEX_SHADER,
     fragmentShader: OCEAN_FRAGMENT_SHADER,
     transparent: true,
-    depthWrite: true,
+    depthWrite: false,
     uniforms: {
       uTime: { value: 0 },
       uWaveAmp: { value: 1.0 },
@@ -782,31 +821,6 @@ export function createOceanShaderMaterial(
       uHasShoreTex: { value: 0.0 },
     },
   });
-}
-
-function disposeObjectTree(root: THREE.Object3D): void {
-  const geometries = new Set<THREE.BufferGeometry>();
-  const materials = new Set<THREE.Material>();
-
-  root.traverse((obj) => {
-    if (obj instanceof THREE.Mesh) {
-      geometries.add(obj.geometry);
-      if (Array.isArray(obj.material)) {
-        for (const item of obj.material) {
-          materials.add(item);
-        }
-      } else {
-        materials.add(obj.material);
-      }
-    }
-  });
-
-  for (const geo of geometries) {
-    geo.dispose();
-  }
-  for (const mat of materials) {
-    mat.dispose();
-  }
 }
 
 function bakeCloudPuffVertexColors(
@@ -882,6 +896,8 @@ export class WorldScene {
   private readonly sunHaloMat: THREE.MeshBasicMaterial;
   private readonly cloudsRoot: THREE.Group;
   private readonly clouds: CloudCluster[] = [];
+  private cloudInstancedMesh!: THREE.InstancedMesh;
+  private readonly cloudDummy = new THREE.Object3D();
   private readonly cloudPuffGeo: THREE.SphereGeometry;
   private readonly cloudMat: THREE.MeshStandardMaterial;
   private readonly distantIsletsRoot: THREE.Group;
@@ -905,6 +921,7 @@ export class WorldScene {
   private readonly worldUp = new THREE.Vector3(0, 1, 0);
   private readonly atmColorScratch = new THREE.Color();
   private readonly atmFogScratch = new THREE.Color();
+  private readonly atmBlendScratch = new THREE.Color();
 
   private activeTheme: ThemeId = "emerald_spire";
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
@@ -914,7 +931,9 @@ export class WorldScene {
   private duelShadowHalf = computeWorldSceneMetrics(DEFAULT_WORLD_SPAN_X).shadowHalf;
   private worldScale = 1.0;
   private skyScale = 1.0;
+  private cloudRadiusScale = 1.0;
   private cloudYOffset = 0;
+  private lastElapsedSec = 0;
   private waterLevel = DEFAULT_WATER_LEVEL;
   private targetWaterLevel = DEFAULT_WATER_LEVEL;
   private currentRound = 1;
@@ -1131,7 +1150,13 @@ export class WorldScene {
       this.islandCenter.z,
     );
 
-    const oceanGeo = new THREE.PlaneGeometry(BASE_OCEAN_SPAN, BASE_OCEAN_SPAN, 96, 96);
+    const oceanSegs = this.isSoftwareGl ? 32 : 96;
+    const oceanGeo = new THREE.PlaneGeometry(
+      BASE_OCEAN_SPAN,
+      BASE_OCEAN_SPAN,
+      oceanSegs,
+      oceanSegs,
+    );
     this.oceanMat = createOceanShaderMaterial(sunDir);
     const initialShoreUniform = this.oceanMat.uniforms.uShoreTex;
     if (
@@ -1144,6 +1169,7 @@ export class WorldScene {
     this.oceanMesh = new THREE.Mesh(oceanGeo, this.oceanMat);
     this.oceanMesh.name = "turquoise_shader_ocean";
     this.oceanMesh.rotation.x = -Math.PI * 0.5;
+    this.oceanMesh.renderOrder = -1;
     this.waterGroup.add(this.oceanMesh);
     this.scene.add(this.waterGroup);
 
@@ -1393,9 +1419,17 @@ export class WorldScene {
       islet.group.scale.setScalar(islet.baseScale * isletVisualScale);
     }
 
-    const cloudScale = metrics.cloudRadius / BASE_CLOUD_RADIUS;
+    const nextCloudScale = metrics.cloudRadius / BASE_CLOUD_RADIUS;
+    const prevCloudScale = this.cloudRadiusScale > 0 ? this.cloudRadiusScale : 1.0;
+    const posRatio = nextCloudScale / prevCloudScale;
+    this.cloudRadiusScale = nextCloudScale;
     this.cloudsRoot.position.set(this.islandCenter.x, 0, this.islandCenter.z);
-    this.cloudsRoot.scale.set(cloudScale, 1.0, cloudScale);
+    this.cloudsRoot.scale.set(1, 1, 1);
+    for (const cloud of this.clouds) {
+      cloud.x *= posRatio;
+      cloud.z *= posRatio;
+    }
+    this.updateCloudInstances(this.lastElapsedSec);
 
     this.waterGroup.position.set(
       this.islandCenter.x,
@@ -1505,17 +1539,19 @@ export class WorldScene {
         islet.baseY + Math.sin(t * 0.35 + islet.bobPhase) * 0.45;
     }
 
-    // Drifting clouds spanning the archipelago sky (local space around island center)
-    const wrapMin = -DEFAULT_WORLD_HALF * 3.4;
-    const wrapMax = DEFAULT_WORLD_HALF * 3.4;
+    this.lastElapsedSec = t;
+
+    // Drifting clouds spanning the archipelago sky (1 batched InstancedMesh, uniform plump puff proportions)
+    const wrapHalf = DEFAULT_WORLD_HALF * 3.4 * this.cloudRadiusScale;
+    const wrapMin = -wrapHalf;
+    const wrapMax = wrapHalf;
     for (const cloud of this.clouds) {
-      cloud.group.position.x += cloud.speed * safeDt;
-      if (cloud.group.position.x > wrapMax) {
-        cloud.group.position.x = wrapMin;
+      cloud.x += cloud.speed * safeDt * Math.max(1.0, this.cloudRadiusScale * 0.7);
+      if (cloud.x > wrapMax) {
+        cloud.x = wrapMin;
       }
-      cloud.group.position.y =
-        cloud.baseY + this.cloudYOffset + Math.sin(t * 0.45 + cloud.bobPhase) * 0.35;
     }
+    this.updateCloudInstances(t);
   }
 
   /** Render the scene with the active Three.js camera (skipped safely while WebGL context is lost). */
@@ -1671,34 +1707,53 @@ export class WorldScene {
 
   private applyAtmosphere(): void {
     const atm = THEME_ATMOSPHERES[this.activeTheme];
-    const state = computeAtmosphereState(
-      this.currentRound,
-      this.currentMaxRounds,
-      this.floodIntensity,
+    const safeMax = Number.isFinite(this.currentMaxRounds)
+      ? Math.max(1, Math.floor(this.currentMaxRounds))
+      : 5;
+    const safeRound = Number.isFinite(this.currentRound)
+      ? clamp(Math.floor(this.currentRound), 1, safeMax)
+      : 1;
+    const rp = safeMax <= 1 ? 0 : (safeRound - 1) / (safeMax - 1);
+    const flood = clamp(
+      Number.isFinite(this.floodIntensity) ? this.floodIntensity : 0,
+      0,
+      1,
     );
-    const rp = state.roundProgress;
-    const flood = state.floodIntensity;
 
-    // Layer progressive Round 1-5 atmosphere smoothly on top of the active theme palette (zero allocations)
+    const from = rp <= 0.5 ? ATMOSPHERE_MORNING : ATMOSPHERE_AFTERNOON;
+    const to = rp <= 0.5 ? ATMOSPHERE_AFTERNOON : ATMOSPHERE_SUNSET_STORM;
+    const localT = rp <= 0.5 ? rp * 2 : (rp - 0.5) * 2;
+
+    const sunIntensity =
+      from.sunIntensity + (to.sunIntensity - from.sunIntensity) * localT;
+    const hemiIntensity =
+      from.hemiIntensity + (to.hemiIntensity - from.hemiIntensity) * localT;
+    const fillIntensity =
+      from.fillIntensity + (to.fillIntensity - from.fillIntensity) * localT;
+    const waveAmp = 1.0 + flood * 2.2;
+    const waveSpeed = 1.0 + flood * 1.1;
+
+    // Layer progressive Round 1-5 atmosphere smoothly while retaining >= 38% biome theme identity
+    // even at Round 5 sunset (zero THREE.Color allocations)
     const blendThemeColor = (
       out: THREE.Color,
       themeHex: number,
       afternoonCol: THREE.Color,
       sunsetCol: THREE.Color,
-    ): THREE.Color => {
-      out.setHex(themeHex);
-      if (rp <= 0.5) {
-        out.lerp(afternoonCol, rp * 2);
-      } else {
-        out.copy(afternoonCol).lerp(sunsetCol, (rp - 0.5) * 2);
-      }
-      return out;
-    };
+    ): THREE.Color =>
+      blendThemeRoundColor(
+        out,
+        this.atmBlendScratch,
+        themeHex,
+        afternoonCol,
+        sunsetCol,
+        rp,
+      );
 
     // Scale theme light intensities proportionally so PMREM IBL exposure stays balanced
-    const sunScale = state.sunIntensity / ATMOSPHERE_MORNING.sunIntensity;
-    const hemiScale = state.hemiIntensity / ATMOSPHERE_MORNING.hemiIntensity;
-    const fillScale = state.fillIntensity / ATMOSPHERE_MORNING.fillIntensity;
+    const sunScale = sunIntensity / ATMOSPHERE_MORNING.sunIntensity;
+    const hemiScale = hemiIntensity / ATMOSPHERE_MORNING.hemiIntensity;
+    const fillScale = fillIntensity / ATMOSPHERE_MORNING.fillIntensity;
 
     const zenithUniform = this.skyMat.uniforms.uZenithColor;
     if (zenithUniform && zenithUniform.value instanceof THREE.Color) {
@@ -1787,11 +1842,11 @@ export class WorldScene {
 
     const waveAmpUniform = this.oceanMat.uniforms.uWaveAmp;
     if (waveAmpUniform) {
-      waveAmpUniform.value = state.waveAmp;
+      waveAmpUniform.value = waveAmp;
     }
     const waveSpeedUniform = this.oceanMat.uniforms.uWaveSpeed;
     if (waveSpeedUniform) {
-      waveSpeedUniform.value = state.waveSpeed;
+      waveSpeedUniform.value = waveSpeed;
     }
     const shallowUniform = this.oceanMat.uniforms.uShallowColor;
     if (shallowUniform && shallowUniform.value instanceof THREE.Color) {
@@ -1934,34 +1989,56 @@ export class WorldScene {
       { ox: span * 1.35, y: 39, oz: span * 0.25, scale: 2.1, speed: 0.68, phase: 2.8 },
     ];
 
-    const puffOffsets: ReadonlyArray<readonly [number, number, number, number]> = [
-      [0, 0.35, 0, 2.2],
-      [-2.1, -0.1, 0.3, 1.65],
-      [2.2, -0.05, -0.2, 1.75],
-      [-0.9, 0.45, -1.1, 1.45],
-      [1.1, 0.25, 1.1, 1.4],
-    ];
+    const totalPuffs = cloudSpecs.length * CLOUD_PUFF_OFFSETS.length;
+    this.cloudInstancedMesh = new THREE.InstancedMesh(
+      this.cloudPuffGeo,
+      this.cloudMat,
+      totalPuffs,
+    );
+    this.cloudInstancedMesh.name = "cloud_puffs_instanced";
+    this.cloudInstancedMesh.frustumCulled = false;
+    this.cloudsRoot.add(this.cloudInstancedMesh);
 
     for (const spec of cloudSpecs) {
-      const cluster = new THREE.Group();
-
-      for (const puff of puffOffsets) {
-        const mesh = new THREE.Mesh(this.cloudPuffGeo, this.cloudMat);
-        mesh.position.set(puff[0], puff[1], puff[2]);
-        mesh.scale.set(puff[3] * 1.15, puff[3] * 0.72, puff[3]);
-        cluster.add(mesh);
-      }
-
-      cluster.position.set(spec.ox, spec.y, spec.oz);
-      cluster.scale.setScalar(spec.scale);
-      this.cloudsRoot.add(cluster);
-
       this.clouds.push({
-        group: cluster,
-        speed: spec.speed,
+        x: spec.ox,
         baseY: spec.y,
+        z: spec.oz,
+        scale: spec.scale,
+        speed: spec.speed,
         bobPhase: spec.phase,
       });
     }
+
+    this.updateCloudInstances(0);
+  }
+
+  private updateCloudInstances(elapsedSec: number): void {
+    const puffUniformScale = Math.max(1.0, Math.sqrt(this.cloudRadiusScale));
+    let idx = 0;
+    for (const cloud of this.clouds) {
+      const cy =
+        cloud.baseY +
+        this.cloudYOffset +
+        Math.sin(elapsedSec * 0.45 + cloud.bobPhase) * 0.35;
+      const clusterScale = cloud.scale * puffUniformScale;
+      for (const puff of CLOUD_PUFF_OFFSETS) {
+        this.cloudDummy.position.set(
+          cloud.x + puff[0] * clusterScale,
+          cy + puff[1] * clusterScale,
+          cloud.z + puff[2] * clusterScale,
+        );
+        this.cloudDummy.rotation.set(0, 0, 0);
+        this.cloudDummy.scale.set(
+          puff[3] * 1.15 * clusterScale,
+          puff[3] * 0.72 * clusterScale,
+          puff[3] * clusterScale,
+        );
+        this.cloudDummy.updateMatrix();
+        this.cloudInstancedMesh.setMatrixAt(idx, this.cloudDummy.matrix);
+        idx += 1;
+      }
+    }
+    this.cloudInstancedMesh.instanceMatrix.needsUpdate = true;
   }
 }

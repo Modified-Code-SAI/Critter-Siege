@@ -345,6 +345,7 @@ export class TutorialStore {
   private walkthroughCompleted = false;
   private currentStepIndex = 0;
   private completed = new Set<TutorialStepId>();
+  private cachedSnapshot: TutorialState | null = null;
 
   public constructor(storage?: TutorialStorageLike | null) {
     if (storage !== undefined) {
@@ -467,21 +468,26 @@ export class TutorialStore {
   }
 
   public getSnapshot(): TutorialState {
+    if (this.cachedSnapshot !== null) {
+      return this.cachedSnapshot;
+    }
     const completedSteps: TutorialStepId[] = [];
     for (const step of TUTORIAL_STEPS) {
       if (this.completed.has(step.id)) {
         completedSteps.push(step.id);
       }
     }
-    return {
+    this.cachedSnapshot = {
       enabled: this.enabled,
       walkthroughCompleted: this.walkthroughCompleted,
       currentStepIndex: this.currentStepIndex,
       completedSteps,
     };
+    return this.cachedSnapshot;
   }
 
   private load(): void {
+    this.cachedSnapshot = null;
     if (!this.storage) {
       return;
     }
@@ -527,6 +533,7 @@ export class TutorialStore {
   }
 
   private save(): void {
+    this.cachedSnapshot = null;
     if (!this.storage) {
       return;
     }

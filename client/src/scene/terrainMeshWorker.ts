@@ -59,7 +59,8 @@ export interface TerrainWorkerResponse {
 let activeWorld: SdfWorld | null = null;
 let activeEpoch = -1;
 
-function parseChunkKey(
+/** Parse a serialized "cx,cy,cz" chunk key into validated integer coordinates. */
+export function parseChunkKey(
   key: string,
 ): { key: string; cx: number; cy: number; cz: number } | null {
   const parts = key.split(",");

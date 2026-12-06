@@ -1,13 +1,13 @@
 import { clamp } from "@critter/shared";
 import type { ThemeId } from "@critter/shared";
 import { AmbienceEngine } from "./ambienceEngine.js";
+import { getSafeCurrentTime, safeClamp } from "./audioUtils.js";
 import { createStudioAudioBus, type StudioAudioBus } from "./musicEffects.js";
 import { AcousticVoiceBank } from "./musicInstruments.js";
 import {
   computeStemMixTargets,
   createDefaultMusicContext,
   GenerativePhrasePlanner,
-  getBiomePalette,
   getChordForBar,
   MOOD_TARGET_BPM,
 } from "./musicTheory.js";
@@ -55,24 +55,6 @@ const IMMEDIATE_TRANSITION_MOODS: ReadonlySet<MusicMood> = new Set<MusicMood>([
   "victory",
   "defeat",
 ]);
-
-
-function safeClamp(
-  value: number | undefined,
-  min: number,
-  max: number,
-  fallback: number,
-): number {
-  if (value === undefined || !Number.isFinite(value)) {
-    return fallback;
-  }
-  return clamp(value, min, max);
-}
-
-function getSafeCurrentTime(ctx: AudioContext): number {
-  const t = ctx.currentTime;
-  return Number.isFinite(t) && t >= 0 ? t : 0;
-}
 
 function getAudioContextCtor(): (typeof AudioContext) | null {
   const scope = globalThis as unknown as WebkitAudioGlobal;
@@ -170,13 +152,14 @@ export class MusicEngine {
     }, LOOKAHEAD_MS);
   }
 
-  /** Stop the lookahead conductor and ambience while preserving state & mute settings. */
+  /** Stop the lookahead conductor, active voices, and ambience while preserving state & mute settings. */
   public stop(): void {
     this.running = false;
     if (this.timerId !== null) {
       clearInterval(this.timerId);
       this.timerId = null;
     }
+    this.voices.stopAll();
     this.ambience.stop();
   }
 
@@ -283,6 +266,7 @@ export class MusicEngine {
       }
     } else if (moodChanged && IMMEDIATE_TRANSITION_MOODS.has(nextContext.mood)) {
       // Major dramatic mood shifts respond immediately rather than waiting for bar end
+      this.voices.fadeOutActivePads(0.25);
       this.activeMood = nextContext.mood;
       this.activeTheme = nextContext.theme;
       this.currentBar = 0;
@@ -291,6 +275,7 @@ export class MusicEngine {
       this.forcePadOnNextStep = true;
     } else if (themeChanged && nextContext.mood === "lobby") {
       // Lobby biome browsing previews new island harmony immediately
+      this.voices.fadeOutActivePads(0.25);
       this.activeTheme = nextContext.theme;
       this.activeMood = nextContext.mood;
       this.prevFluteMidi = null;
@@ -458,8 +443,20 @@ export class MusicEngine {
   }
 
   private attachToContext(ctx: AudioContext, owns: boolean): void {
+    const prevOwnedCtx =
+      this.ownsContext && this.ctx && this.ctx !== ctx ? this.ctx : null;
+
+    this.voices.stopAll();
     this.ambience.stop();
     this.bus?.dispose();
+
+    if (prevOwnedCtx && typeof prevOwnedCtx.close === "function") {
+      try {
+        void prevOwnedCtx.close().catch(() => undefined);
+      } catch {
+        // Safe cleanup in restricted environments
+      }
+    }
 
     const destination = this.getOutputNode?.() ?? null;
     const bus = createStudioAudioBus(ctx, destination);
@@ -559,7 +556,6 @@ export class MusicEngine {
     const stepInBar = this.stepInBar;
     const chord = getChordForBar(this.activeTheme, this.activeMood, barIndex);
     const targets = this.mixTargets;
-    const bias = getBiomePalette(this.activeTheme).timbreBias;
 
     // 1. Lush 2-bar bowed string / harmonic pad bed
     const isPadBoundary = stepInBar === 0 && barIndex % 2 === 0;
@@ -569,7 +565,7 @@ export class MusicEngine {
           ? STEPS_PER_BAR - stepInBar
           : STEPS_PER_BAR * 2;
       const padDur = clamp(remainingSteps * stepSec, 0.5, 12.0);
-      const padGain = clamp(targets.pad * 0.24 * (0.9 + 0.1 * bias.pad), 0, 1);
+      const padGain = clamp(targets.pad * 0.24, 0, 1);
       this.voices.playPadChord(bus, chord.padNotes, time, padDur, padGain);
       this.forcePadOnNextStep = false;
     }
@@ -587,11 +583,7 @@ export class MusicEngine {
 
     // 2a. Woody harp / lute plucks
     if (plan.pluckMidi !== null && targets.pluck > 0.01) {
-      const pluckVel = clamp(
-        plan.pluckVelocity * targets.pluck * (0.9 + 0.1 * bias.pluck),
-        0,
-        1,
-      );
+      const pluckVel = clamp(plan.pluckVelocity * targets.pluck, 0, 1);
       if (pluckVel > 0.01) {
         this.voices.playPluckNote(
           bus,
@@ -610,11 +602,7 @@ export class MusicEngine {
       targets.flute > 0.01
     ) {
       const fluteDur = clamp(plan.fluteDurationSteps * stepSec, 0.18, 6.0);
-      const fluteVel = clamp(
-        plan.fluteVelocity * targets.flute * (0.9 + 0.1 * bias.flute),
-        0,
-        1,
-      );
+      const fluteVel = clamp(plan.fluteVelocity * targets.flute, 0, 1);
       if (fluteVel > 0.01) {
         const glideFrom =
           this.stepsSinceLastFlute <= 12 ? this.prevFluteMidi : null;
@@ -642,11 +630,7 @@ export class MusicEngine {
       targets.cello > 0.01
     ) {
       const celloDur = clamp(plan.celloDurationSteps * stepSec, 0.25, 8.0);
-      const celloGain = clamp(
-        targets.cello * 0.24 * (0.9 + 0.1 * bias.cello),
-        0,
-        1,
-      );
+      const celloGain = clamp(targets.cello * 0.24, 0, 1);
       if (celloGain > 0.01) {
         this.voices.playCelloNote(
           bus,
@@ -660,7 +644,7 @@ export class MusicEngine {
 
     // 2d. Organic percussion: hand frame drum, brush shaker, tuned timpani
     if (targets.percussion > 0.01) {
-      const percScale = targets.percussion * (0.9 + 0.1 * bias.percussion);
+      const percScale = targets.percussion;
 
       if (plan.frameDrumGain > 0.01) {
         const accent = stepInBar === 0 || stepInBar === 8;

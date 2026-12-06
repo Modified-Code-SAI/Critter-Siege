@@ -849,6 +849,7 @@ function createBrowserAudioPlayer(): AnnouncerAudioPlayer {
     const prev = activeAudio;
     activeAudio = null;
     try {
+      prev.onended = null;
       prev.pause();
       prev.currentTime = 0;
     } catch {
@@ -899,6 +900,18 @@ function createBrowserAudioPlayer(): AnnouncerAudioPlayer {
     },
     dispose(): void {
       stop();
+      for (const el of cache.values()) {
+        try {
+          el.onended = null;
+          el.pause();
+          el.src = "";
+          if (typeof el.load === "function") {
+            el.load();
+          }
+        } catch {
+          // Safe cleanup in restricted browser contexts
+        }
+      }
       cache.clear();
     },
     isPlaying(): boolean {
@@ -1312,6 +1325,10 @@ export class SarcasticAnnouncer {
 
     const speechInFlight =
       this.speech.speaking === true || nowMs < this.activeSpeechUntilMs;
+
+    if (priority !== "high" && speechInFlight) {
+      return;
+    }
 
     if (
       priority === "high" &&
