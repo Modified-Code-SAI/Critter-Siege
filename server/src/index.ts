@@ -28,6 +28,7 @@ export interface StartServerOptions extends RoomManagerOptions {
   maxPayloadBytes?: number;
   maxConnectionsPerIp?: number;
   maxMessagesPerSecond?: number;
+  trustProxy?: boolean;
   host?: string;
   fallbackHandler?: (req: IncomingMessage, res: ServerResponse) => void;
   onClose?: () => Promise<void> | void;
@@ -65,6 +66,50 @@ const STATIC_MIME_TYPES: Readonly<Record<string, string>> = {
   ".woff2": "font/woff2",
 };
 
+type ParsedByteRangeResult =
+  | { status: "ok"; start: number; end: number }
+  | { status: "unsatisfiable" };
+
+function parseSingleByteRange(
+  rangeHeader: string,
+  fileSize: number,
+): ParsedByteRangeResult {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+  if (!match) {
+    return { status: "unsatisfiable" };
+  }
+  const startStr = match[1] ?? "";
+  const endStr = match[2] ?? "";
+  if ((startStr === "" && endStr === "") || fileSize <= 0) {
+    return { status: "unsatisfiable" };
+  }
+
+  if (startStr === "") {
+    const suffixLength = Number.parseInt(endStr, 10);
+    if (!Number.isFinite(suffixLength) || suffixLength <= 0) {
+      return { status: "unsatisfiable" };
+    }
+    const start = Math.max(0, fileSize - suffixLength);
+    return { status: "ok", start, end: fileSize - 1 };
+  }
+
+  const start = Number.parseInt(startStr, 10);
+  if (!Number.isFinite(start) || start < 0 || start >= fileSize) {
+    return { status: "unsatisfiable" };
+  }
+
+  if (endStr === "") {
+    return { status: "ok", start, end: fileSize - 1 };
+  }
+
+  const rawEnd = Number.parseInt(endStr, 10);
+  if (!Number.isFinite(rawEnd) || start > rawEnd) {
+    return { status: "unsatisfiable" };
+  }
+  const end = Math.min(rawEnd, fileSize - 1);
+  return { status: "ok", start, end };
+}
+
 /**
  * Create a safe static asset + SPA fallback HTTP handler for serving built `client/dist` assets
  * alongside `/health` and `/ws` on the same port in production.
@@ -75,6 +120,14 @@ export function createStaticClientHandler(
   const rootDir = path.resolve(clientDistDir);
   const indexHtmlPath = path.join(rootDir, "index.html");
 
+  const resolveRealRootDir = (): string => {
+    try {
+      return fs.realpathSync(rootDir);
+    } catch {
+      return rootDir;
+    }
+  };
+
   const sendNotFound = (res: ServerResponse): void => {
     res.writeHead(404, {
       "Content-Type": "application/json; charset=utf-8",
@@ -83,10 +136,26 @@ export function createStaticClientHandler(
     res.end(JSON.stringify({ ok: false, error: "Not Found" }));
   };
 
-  const statFileIfExists = (filePath: string): fs.Stats | null => {
+  const sendMethodNotAllowed = (res: ServerResponse): void => {
+    res.writeHead(405, {
+      Allow: "GET, HEAD",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.end(JSON.stringify({ ok: false, error: "Method Not Allowed" }));
+  };
+
+  const resolveSafeFile = (
+    filePath: string,
+  ): { realPath: string; stat: fs.Stats } | null => {
     try {
-      const stat = fs.statSync(filePath);
-      return stat.isFile() ? stat : null;
+      const realRoot = resolveRealRootDir();
+      const realPath = fs.realpathSync(filePath);
+      if (realPath !== realRoot && !realPath.startsWith(`${realRoot}${path.sep}`)) {
+        return null;
+      }
+      const stat = fs.statSync(realPath);
+      return stat.isFile() ? { realPath, stat } : null;
     } catch {
       return null;
     }
@@ -132,34 +201,28 @@ export function createStaticClientHandler(
           : "public, max-age=3600";
 
     const rangeHeader = req.headers.range;
-    if (
-      req.method === "GET" &&
-      typeof rangeHeader === "string" &&
-      rangeHeader.startsWith("bytes=")
-    ) {
-      const [startStr, endStr] = rangeHeader.slice(6).split("-");
-      const start = Number.parseInt(startStr ?? "0", 10);
-      const end = endStr
-        ? Number.parseInt(endStr, 10)
-        : Math.max(0, stat.size - 1);
-      if (
-        Number.isFinite(start) &&
-        Number.isFinite(end) &&
-        start >= 0 &&
-        start <= end &&
-        end < stat.size
-      ) {
-        res.writeHead(206, {
-          "Content-Type": contentType,
-          "Content-Length": String(end - start + 1),
-          "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+    if (req.method === "GET" && typeof rangeHeader === "string" && rangeHeader.trim().length > 0) {
+      const parsedRange = parseSingleByteRange(rangeHeader, stat.size);
+      if (parsedRange.status === "unsatisfiable") {
+        res.writeHead(416, {
+          "Content-Range": `bytes */${stat.size}`,
           "Accept-Ranges": "bytes",
-          "Cache-Control": cacheControl,
           "X-Content-Type-Options": "nosniff",
         });
-        pipeFileStream(filePath, res, { start, end });
+        res.end();
         return;
       }
+      const { start, end } = parsedRange;
+      res.writeHead(206, {
+        "Content-Type": contentType,
+        "Content-Length": String(end - start + 1),
+        "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+        "Accept-Ranges": "bytes",
+        "Cache-Control": cacheControl,
+        "X-Content-Type-Options": "nosniff",
+      });
+      pipeFileStream(filePath, res, { start, end });
+      return;
     }
 
     res.writeHead(200, {
@@ -179,7 +242,7 @@ export function createStaticClientHandler(
   return (req: IncomingMessage, res: ServerResponse): void => {
     const method = req.method ?? "GET";
     if (method !== "GET" && method !== "HEAD") {
-      sendNotFound(res);
+      sendMethodNotAllowed(res);
       return;
     }
 
@@ -206,16 +269,16 @@ export function createStaticClientHandler(
       return;
     }
 
-    const candidateStat = statFileIfExists(candidatePath);
-    if (candidateStat) {
-      serveFile(req, res, candidatePath, candidateStat);
+    const resolvedCandidate = resolveSafeFile(candidatePath);
+    if (resolvedCandidate) {
+      serveFile(req, res, resolvedCandidate.realPath, resolvedCandidate.stat);
       return;
     }
 
     if (path.extname(relativePath) === "") {
-      const indexStat = statFileIfExists(indexHtmlPath);
-      if (indexStat) {
-        serveFile(req, res, indexHtmlPath, indexStat);
+      const resolvedIndex = resolveSafeFile(indexHtmlPath);
+      if (resolvedIndex) {
+        serveFile(req, res, resolvedIndex.realPath, resolvedIndex.stat);
         return;
       }
     }
@@ -237,12 +300,18 @@ function rawDataToString(data: RawData): string {
   return Buffer.from(data).toString("utf8");
 }
 
-function resolveClientIp(req: IncomingMessage): string {
-  const forwarded = req.headers["x-forwarded-for"];
-  if (typeof forwarded === "string" && forwarded.length > 0) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) {
-      return first;
+/** Resolve the client's IP address, only honoring `x-forwarded-for` when `trustProxy` is enabled. */
+export function resolveClientIp(
+  req: IncomingMessage,
+  trustProxy = false,
+): string {
+  if (trustProxy) {
+    const forwarded = req.headers["x-forwarded-for"];
+    if (typeof forwarded === "string" && forwarded.length > 0) {
+      const first = forwarded.split(",")[0]?.trim();
+      if (first) {
+        return first;
+      }
     }
   }
   return req.socket.remoteAddress ?? "unknown";
@@ -262,7 +331,7 @@ function createHttpHandler(
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "no-store",
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
     };
 
     if (method === "OPTIONS" && (urlPath === "/health" || !fallbackHandler)) {
@@ -271,13 +340,19 @@ function createHttpHandler(
       return;
     }
 
-    if (method === "GET" && urlPath === "/health") {
+    if ((method === "GET" || method === "HEAD") && urlPath === "/health") {
+      const body = JSON.stringify({ ok: true, title: GAME_TITLE });
       res.writeHead(200, {
         ...baseHeaders,
+        "Content-Length": String(Buffer.byteLength(body)),
         "X-Uptime-Sec": String(Math.floor((Date.now() - startedAtMs) / 1000)),
         "X-Active-Connections": String(getActiveConnections()),
       });
-      res.end(JSON.stringify({ ok: true, title: GAME_TITLE }));
+      if (method === "HEAD") {
+        res.end();
+      } else {
+        res.end(body);
+      }
       return;
     }
 
@@ -293,7 +368,7 @@ function createHttpHandler(
 
 /**
  * Start the authoritative Critter Siege HTTP + WebSocket room server.
- * Serves `GET /health` and WebSocket room connections at `/ws` with payload, rate, & per-IP limits.
+ * Serves `GET`/`HEAD /health` and WebSocket room connections at `/ws` with payload, rate, & per-IP limits.
  */
 export function startServer(
   port: number,
@@ -314,6 +389,9 @@ export function startServer(
     5,
     options?.maxMessagesPerSecond ?? DEFAULT_MAX_MESSAGES_PER_SECOND,
   );
+  const trustProxy =
+    options?.trustProxy ??
+    (process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true");
 
   let wssRef: WebSocketServer | null = null;
   const server = http.createServer(
@@ -327,6 +405,9 @@ export function startServer(
     server,
     path: "/ws",
     maxPayload,
+  });
+  wss.on("error", () => {
+    // Server bind/listen errors are handled and rejected via http.Server's error listener
   });
   wssRef = wss;
 
@@ -342,7 +423,7 @@ export function startServer(
   );
 
   wss.on("connection", (ws, req) => {
-    const clientIp = resolveClientIp(req);
+    const clientIp = resolveClientIp(req, trustProxy);
     const activeForIp = ipConnectionCounts.get(clientIp) ?? 0;
     if (activeForIp >= maxConnectionsPerIp) {
       ws.close(1008, "Too many concurrent connections from IP.");
@@ -381,19 +462,23 @@ export function startServer(
         rateWindowCount += 1;
         if (rateWindowCount > maxMessagesPerSecond) {
           if (ws.readyState === ws.OPEN) {
-            ws.send(
-              JSON.stringify({
-                type: "ERROR",
-                code: "RATE_LIMITED",
-                message: "Message rate limit exceeded.",
-              }),
-            );
+            try {
+              ws.send(
+                JSON.stringify({
+                  type: "ERROR",
+                  code: "RATE_LIMITED",
+                  message: "Message rate limit exceeded.",
+                }),
+              );
+            } catch {
+              // Ignore send error before closing
+            }
           }
           ws.close(1008, "Message rate limit exceeded.");
           return;
         }
       }
-      manager.handleMessage(ws, rawDataToString(data));
+      manager.handleMessage(ws, rawDataToString(data), clientIp);
     });
     ws.on("close", releaseConnection);
     ws.on("error", releaseConnection);
@@ -402,11 +487,22 @@ export function startServer(
   const heartbeatTimer = setInterval(() => {
     for (const client of wss.clients) {
       if (aliveSockets.get(client) === false) {
-        client.terminate();
+        try {
+          client.terminate();
+        } catch {
+          // Ignore already-closed client errors
+        }
+        continue;
+      }
+      if (client.readyState !== client.OPEN) {
         continue;
       }
       aliveSockets.set(client, false);
-      client.ping();
+      try {
+        client.ping();
+      } catch {
+        // Ignore transient ping failure on closing socket
+      }
     }
   }, heartbeatIntervalMs);
   heartbeatTimer.unref?.();
@@ -421,7 +517,11 @@ export function startServer(
     manager.dispose();
     ipConnectionCounts.clear();
     for (const client of wss.clients) {
-      client.terminate();
+      try {
+        client.terminate();
+      } catch {
+        // Ignore termination errors during shutdown
+      }
     }
     return new Promise<void>((resolve, reject) => {
       wss.close((wssErr) => {
@@ -443,9 +543,18 @@ export function startServer(
 
   return new Promise<RunningServer>((resolve, reject) => {
     const onError = (err: Error): void => {
+      closed = true;
       clearInterval(heartbeatTimer);
       manager.dispose();
-      reject(err);
+      ipConnectionCounts.clear();
+      wss.close(() => {
+        Promise.resolve()
+          .then(() => options?.onClose?.())
+          .catch(() => undefined)
+          .finally(() => {
+            reject(err);
+          });
+      });
     };
     const onListening = (): void => {
       server.off("error", onError);
@@ -484,7 +593,12 @@ function isDirectEntrypoint(): boolean {
 }
 
 if (isDirectEntrypoint()) {
-  const listenPort = Number(process.env.PORT ?? 3000);
+  const rawPort = process.env.PORT?.trim();
+  const parsedPort = rawPort ? Number(rawPort) : 3000;
+  const listenPort =
+    Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535
+      ? parsedPort
+      : 3000;
   const currentDir = path.dirname(fileURLToPath(import.meta.url));
   const candidateDistDirs = [
     path.resolve(currentDir, "../../client/dist"),
@@ -493,7 +607,7 @@ if (isDirectEntrypoint()) {
   const foundDistDir = candidateDistDirs.find((dir) =>
     fs.existsSync(path.join(dir, "index.html")),
   );
-  void startServer(Number.isFinite(listenPort) ? listenPort : 3000, {
+  void startServer(listenPort, {
     host: "0.0.0.0",
     ...(foundDistDir
       ? { fallbackHandler: createStaticClientHandler(foundDistDir) }
@@ -501,6 +615,23 @@ if (isDirectEntrypoint()) {
   }).then(
     (running) => {
       console.log(`${getServerBanner()} on port ${running.port}`);
+      let shuttingDown = false;
+      const shutdown = (): void => {
+        if (shuttingDown) {
+          return;
+        }
+        shuttingDown = true;
+        void running
+          .close()
+          .catch((closeErr: unknown) => {
+            console.error("Error while shutting down Critter Siege server:", closeErr);
+          })
+          .finally(() => {
+            process.exit(0);
+          });
+      };
+      process.once("SIGINT", shutdown);
+      process.once("SIGTERM", shutdown);
     },
     (err: unknown) => {
       console.error("Failed to start Critter Siege server:", err);

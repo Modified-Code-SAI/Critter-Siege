@@ -63,6 +63,13 @@ const SHOT_CAM_PULLBACK_MARGIN = 0.45;
 const SHOT_CAM_SDF_CLEARANCE = 0.28;
 const SHOT_CAM_MIN_ARM = 1.8;
 
+const SHOT_VANTAGE_BACK_DISTANCES: readonly number[] = [
+  3.5, 5.5, 7.5, 10, 13, 17, 22, 28,
+];
+const SHOT_VANTAGE_LIFTS: readonly number[] = [2, 4, 6, 9, 12, 16, 20, 26];
+const SHOT_VANTAGE_FLANK_DISTANCES: readonly number[] = [5, 8, 12, 16, 22];
+const SHOT_VANTAGE_FLANK_SIGNS: readonly number[] = [1, -1];
+
 const DEFAULT_ISLAND_CENTER = new THREE.Vector3(
   SDF_DIMS.nx * SDF_DIMS.voxelSize * 0.5,
   SDF_DIMS.ny * SDF_DIMS.voxelSize * 0.25,
@@ -385,7 +392,39 @@ export class CameraRig {
 
     // Final hard safety guard: over_shoulder & shot_cam may never end up inside solid SDF rock
     if (
-      (this.mode === "over_shoulder" || this.mode === "shot_cam") &&
+      this.mode === "over_shoulder" &&
+      ctx.world.isSolid(
+        this.currentPos.x,
+        this.currentPos.y,
+        this.currentPos.z,
+      )
+    ) {
+      const pivot = this.scratchPivot.set(
+        targetX,
+        targetY + OVER_SHOULDER_PIVOT_Y,
+        targetZ,
+      );
+      const startX = this.currentPos.x;
+      const startY = this.currentPos.y;
+      const startZ = this.currentPos.z;
+      let foundAir = false;
+      const steps = 16;
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const cx = startX + (pivot.x - startX) * t;
+        const cy = startY + (pivot.y - startY) * t;
+        const cz = startZ + (pivot.z - startZ) * t;
+        if (!ctx.world.isSolid(cx, cy, cz)) {
+          this.currentPos.set(cx, cy, cz);
+          foundAir = true;
+          break;
+        }
+      }
+      if (!foundAir) {
+        this.currentPos.copy(pivot);
+      }
+    } else if (
+      this.mode === "shot_cam" &&
       ctx.world.isSolid(
         this.currentPos.x,
         this.currentPos.y,
@@ -506,10 +545,11 @@ export class CameraRig {
       this.mode = "over_shoulder";
     }
 
-    const immediateFov =
+    const baseFov =
       this.mode === "first_person" ? FIRST_PERSON_FOV : DEFAULT_FOV;
+    const immediateFov = clamp(baseFov + this.getFovKickOffset(), 42, 84);
+    this.currentFov = baseFov;
     if (Math.abs(this.camera.fov - immediateFov) > 0.01) {
-      this.currentFov = immediateFov;
       this.camera.fov = immediateFov;
       this.camera.updateProjectionMatrix();
     }
@@ -820,8 +860,7 @@ export class CameraRig {
       !world.isSolid(x, y, z) && world.sample(x, y, z) >= clearance;
 
     // 1. Back out along reverse travel direction + upward lift (outside tunnel entrance)
-    const backDistances = [3.5, 5.5, 7.5, 10, 13, 17, 22, 28];
-    for (const d of backDistances) {
+    for (const d of SHOT_VANTAGE_BACK_DISTANCES) {
       const bx = this.lastShotPos.x - this.shotTravelDir.x * d + sideX * 1.6;
       const by = Math.max(3.2, this.lastShotPos.y + 2.2 + d * 0.35);
       const bz = this.lastShotPos.z - this.shotTravelDir.z * d + sideZ * 1.6;
@@ -848,8 +887,7 @@ export class CameraRig {
         return true;
       }
     }
-    const lifts = [2, 4, 6, 9, 12, 16, 20, 26];
-    for (const lift of lifts) {
+    for (const lift of SHOT_VANTAGE_LIFTS) {
       if (isClear(idealX, idealY + lift, idealZ)) {
         this.desiredPos.set(idealX, idealY + lift, idealZ);
         return true;
@@ -857,10 +895,9 @@ export class CameraRig {
     }
 
     // 3. Sideways open-air flanks
-    const flankDistances = [5, 8, 12, 16, 22];
-    for (const d of flankDistances) {
+    for (const d of SHOT_VANTAGE_FLANK_DISTANCES) {
       const fy = Math.max(3.2, this.lastShotPos.y + 3.0 + d * 0.25);
-      for (const sign of [1, -1]) {
+      for (const sign of SHOT_VANTAGE_FLANK_SIGNS) {
         const fx =
           this.lastShotPos.x + sideX * d * sign - this.shotTravelDir.x * 2.5;
         const fz =

@@ -27,6 +27,11 @@ export function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/** Returns true when all three components of a Vec3 are finite numbers. */
+export function isFiniteVec3(v: Readonly<Vec3>): boolean {
+  return Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
+}
+
 /** Squared Euclidean distance between two 3D points. */
 export function vec3DistanceSq(a: Readonly<Vec3>, b: Readonly<Vec3>): number {
   const dx = a.x - b.x;
@@ -52,20 +57,67 @@ export function normalizeVec3OrFallback(
   return { x: v.x / len, y: v.y / len, z: v.z / len };
 }
 
+/** Zero-allocation shortest 2D XZ-plane distance from point (px, pz) to segment [(ax, az), (bx, bz)]. */
+export function distToHorizontalSegmentScalars(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+): number {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const lenSq = abx * abx + abz * abz;
+  if (lenSq <= 1e-10) {
+    const dx = px - ax;
+    const dz = pz - az;
+    return Math.sqrt(dx * dx + dz * dz);
+  }
+  const t = clamp01(((px - ax) * abx + (pz - az) * abz) / lenSq);
+  const dx = px - (ax + abx * t);
+  const dz = pz - (az + abz * t);
+  return Math.sqrt(dx * dx + dz * dz);
+}
+
 /** Shortest 2D XZ-plane distance from point p to horizontal segment [a, b]. */
 export function distToHorizontalSegment(
   p: Readonly<Vec3>,
   a: Readonly<Vec3>,
   b: Readonly<Vec3>,
 ): number {
-  const abx = b.x - a.x;
-  const abz = b.z - a.z;
-  const lenSq = abx * abx + abz * abz;
+  return distToHorizontalSegmentScalars(p.x, p.z, a.x, a.z, b.x, b.z);
+}
+
+/** Zero-allocation shortest 3D Euclidean distance from point (px, py, pz) to segment [(ax, ay, az), (bx, by, bz)]. */
+export function distToSegment3DScalars(
+  px: number,
+  py: number,
+  pz: number,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+): number {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const abz = bz - az;
+  const lenSq = abx * abx + aby * aby + abz * abz;
   if (lenSq <= 1e-10) {
-    return Math.hypot(p.x - a.x, p.z - a.z);
+    const dx = px - ax;
+    const dy = py - ay;
+    const dz = pz - az;
+    return Math.sqrt(dx * dx + dy * dy + dz * dz);
   }
-  const t = clamp01(((p.x - a.x) * abx + (p.z - a.z) * abz) / lenSq);
-  return Math.hypot(p.x - (a.x + abx * t), p.z - (a.z + abz * t));
+  const t = clamp01(
+    ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / lenSq,
+  );
+  const dx = px - (ax + abx * t);
+  const dy = py - (ay + aby * t);
+  const dz = pz - (az + abz * t);
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
 }
 
 /** Shortest 3D Euclidean distance from point p to segment [a, b]. */
@@ -74,19 +126,5 @@ export function distToSegment3D(
   a: Readonly<Vec3>,
   b: Readonly<Vec3>,
 ): number {
-  const abx = b.x - a.x;
-  const aby = b.y - a.y;
-  const abz = b.z - a.z;
-  const lenSq = abx * abx + aby * aby + abz * abz;
-  if (lenSq <= 1e-10) {
-    return vec3Distance(p, a);
-  }
-  const t = clamp01(
-    ((p.x - a.x) * abx + (p.y - a.y) * aby + (p.z - a.z) * abz) / lenSq,
-  );
-  return Math.hypot(
-    p.x - (a.x + abx * t),
-    p.y - (a.y + aby * t),
-    p.z - (a.z + abz * t),
-  );
+  return distToSegment3DScalars(p.x, p.y, p.z, a.x, a.y, a.z, b.x, b.y, b.z);
 }

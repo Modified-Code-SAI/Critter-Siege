@@ -89,10 +89,16 @@ interface EvoPodVisual {
 }
 
 interface WindRibbon {
-  mesh: THREE.Mesh;
-  material: THREE.MeshBasicMaterial;
+  position: THREE.Vector3;
   speedFactor: number;
   phase: number;
+}
+
+interface GrappleTetherVisual {
+  group: THREE.Group;
+  outer: THREE.Mesh;
+  core: THREE.Mesh;
+  hookHead: THREE.Group;
 }
 
 interface DroneBeaconVisual {
@@ -225,8 +231,8 @@ export class VfxSystem {
   private readonly glowSpritePool: SpriteParticlePool;
   private readonly smokeSpritePool: SpriteParticlePool;
 
-  private readonly shardPaletteMaterials: THREE.MeshStandardMaterial[];
-  private readonly prismShardMaterial: THREE.MeshStandardMaterial;
+  private readonly windRibbonMaterial: THREE.MeshBasicMaterial;
+  private readonly windRibbonInstanced: THREE.InstancedMesh;
   private readonly dummyObj = new THREE.Object3D();
   private readonly scratchColor = new THREE.Color();
   private readonly tempVec = new THREE.Vector3();
@@ -235,7 +241,14 @@ export class VfxSystem {
   private readonly tempUp = new THREE.Vector3();
   private readonly tempTarget = new THREE.Vector3();
   private readonly tempOrigin = new THREE.Vector3();
+  private readonly tempMid = new THREE.Vector3();
+  private readonly tempForkEnd = new THREE.Vector3();
   private readonly tempQuat = new THREE.Quaternion();
+  private readonly boltNodesScratch: THREE.Vector3[] = Array.from(
+    { length: 10 },
+    () => new THREE.Vector3(),
+  );
+  private readonly activeSyncIds = new Set<string>();
 
   private readonly particles: DynamicParticle[] = [];
   private readonly craterSmolders: Array<{
@@ -250,6 +263,7 @@ export class VfxSystem {
   }> = [];
   private readonly evoPods: Map<string, EvoPodVisual> = new Map();
   private readonly prismWallVisuals = new Map<string, PrismWallVisual>();
+  private readonly grappleTethers = new Map<string, GrappleTetherVisual>();
   private readonly windRibbons: WindRibbon[] = [];
 
   private readonly projectileGroup: THREE.Group;
@@ -433,50 +447,41 @@ export class VfxSystem {
       this.poolGroup,
     );
 
-    // Shared rock palette & crystal prism shard materials (zero per-blast material allocation)
-    this.shardPaletteMaterials = ROCK_SHARD_PALETTE.map(
-      (color) =>
-        new THREE.MeshStandardMaterial({
-          color,
-          roughness: 0.85,
-          metalness: 0.05,
-          flatShading: true,
-        }),
-    );
-    this.prismShardMaterial = new THREE.MeshStandardMaterial({
-      color: 0x67e8f9,
-      emissive: 0x22d3ee,
-      emissiveIntensity: 0.85,
-      roughness: 0.18,
-      metalness: 0.12,
-      flatShading: true,
+    // Batch translucent sunlit wind-stream ribbons into 1 InstancedMesh + 1 shared material
+    this.windRibbonMaterial = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.24,
+      depthWrite: false,
+      side: THREE.DoubleSide,
     });
+    this.windRibbonInstanced = new THREE.InstancedMesh(
+      this.sharedGeos.ribbon,
+      this.windRibbonMaterial,
+      WIND_RIBBON_COUNT,
+    );
+    this.windRibbonInstanced.name = "vfx_wind_ribbons_instanced";
+    this.windRibbonInstanced.frustumCulled = false;
+    this.windGroup.add(this.windRibbonInstanced);
 
-    // Build translucent sunlit wind-stream ribbons spanning the archipelago sky
     for (let i = 0; i < WIND_RIBBON_COUNT; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0.24,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      });
-      const mesh = new THREE.Mesh(this.sharedGeos.ribbon, mat);
-      mesh.position.set(
+      const pos = new THREE.Vector3(
         2 + this.nextRand() * (WORLD_SPAN_X - 4),
         Math.max(5.5, WORLD_SPAN_Y * 0.26) + this.nextRand() * (WORLD_SPAN_Y * 0.56),
         2 + this.nextRand() * (WORLD_SPAN_Z - 4),
       );
-      this.windGroup.add(mesh);
       this.windRibbons.push({
-        mesh,
-        material: mat,
+        position: pos,
         speedFactor: 0.75 + this.nextRand() * 0.55,
         phase: this.nextRand() * Math.PI * 2,
       });
+      this.dummyObj.position.copy(pos);
+      this.dummyObj.quaternion.identity();
+      this.dummyObj.scale.set(1, 1, 1);
+      this.dummyObj.updateMatrix();
+      this.windRibbonInstanced.setMatrixAt(i, this.dummyObj.matrix);
     }
+    this.windRibbonInstanced.instanceMatrix.needsUpdate = true;
 
     // Drifting golden sunlit ambient pollen motes rendered as soft round bokeh orbs
     const pollenPositions = new Float32Array(POLLEN_MOTE_COUNT * 3);
@@ -770,67 +775,34 @@ export class VfxSystem {
       });
     }
 
-    // 14-22 tumbling irregular faceted rock shards reusing shared palette materials (zero per-blast material allocation)
+    // 14-22 tumbling irregular faceted rock shards routed through InstancedMesh pools (zero per-blast Mesh allocation)
     const shardCount = 14 + Math.floor(this.nextRand() * 9);
     for (let i = 0; i < shardCount; i++) {
-      const useTetra = i % 3 === 0;
-      const shardGeo = useTetra
-        ? this.sharedGeos.shardTetra
-        : this.sharedGeos.shardDodeca;
-      const shardMat =
-        this.shardPaletteMaterials[i % this.shardPaletteMaterials.length] ??
-        this.shardPaletteMaterials[0];
-      if (!shardMat) {
-        continue;
-      }
-      const shardMesh = new THREE.Mesh(shardGeo, shardMat);
-      shardMesh.castShadow = true;
-
+      const pool = i % 3 === 0 ? this.tetraShardPool : this.dodecaShardPool;
+      const paletteColor =
+        ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0xb96c43;
       const theta = this.nextRand() * Math.PI * 2;
       const elev = 0.35 + this.nextRand() * 0.95;
       const speed = (3.4 + this.nextRand() * 5.2) * Math.min(1.6, safeRadius * 0.65);
 
-      shardMesh.position.set(
-        position.x + Math.cos(theta) * 0.25,
-        position.y + 0.12 + this.nextRand() * 0.25,
-        position.z + Math.sin(theta) * 0.25,
-      );
-      shardMesh.rotation.set(
-        this.nextRand() * Math.PI,
-        this.nextRand() * Math.PI,
-        this.nextRand() * Math.PI,
-      );
-
-      // Irregular non-uniform aspect ratios for authentic fractured rock silhouettes
-      const baseScaleVec = new THREE.Vector3(
-        0.55 + this.nextRand() * 0.95,
-        0.45 + this.nextRand() * 0.85,
-        0.5 + this.nextRand() * 0.9,
-      );
-
-      this.particleGroup.add(shardMesh);
-      this.particles.push({
-        mesh: shardMesh,
-        material: shardMat,
-        sharedMaterial: true,
-        velocity: new THREE.Vector3(
-          Math.cos(theta) * Math.cos(elev) * speed * (isPull ? -0.4 : 1),
-          Math.sin(elev) * speed + 2.4,
-          Math.sin(theta) * Math.cos(elev) * speed * (isPull ? -0.4 : 1),
-        ),
-        spin: new THREE.Vector3(
-          (this.nextRand() - 0.5) * 14,
-          (this.nextRand() - 0.5) * 14,
-          (this.nextRand() - 0.5) * 14,
-        ),
+      this.emitInstanceFromPool(pool, {
+        x: position.x + Math.cos(theta) * 0.25,
+        y: position.y + 0.12 + this.nextRand() * 0.25,
+        z: position.z + Math.sin(theta) * 0.25,
+        vx: Math.cos(theta) * Math.cos(elev) * speed * (isPull ? -0.4 : 1),
+        vy: Math.sin(elev) * speed + 2.4,
+        vz: Math.sin(theta) * Math.cos(elev) * speed * (isPull ? -0.4 : 1),
+        spinX: (this.nextRand() - 0.5) * 14,
+        spinY: (this.nextRand() - 0.5) * 14,
+        spinZ: (this.nextRand() - 0.5) * 14,
         gravity: 18.0,
-        age: 0,
         maxAge: 0.85 + this.nextRand() * 0.5,
         startScale: 1.0,
-        endScale: 0.72,
-        baseScaleVec,
-        baseOpacity: 1.0,
-        kind: "shard",
+        endScale: 0.12,
+        sx: 0.55 + this.nextRand() * 0.95,
+        sy: 0.45 + this.nextRand() * 0.85,
+        sz: 0.5 + this.nextRand() * 0.9,
+        colorHex: paletteColor,
       });
     }
 
@@ -1195,13 +1167,16 @@ export class VfxSystem {
 
     const boltHeight = 26;
     const segments = 9;
-    const nodes: THREE.Vector3[] = [];
+    const nodes = this.boltNodesScratch;
     for (let i = 0; i <= segments; i++) {
       const frac = i / segments; // 0 = sky top (py + 26), 1 = impact ground (py)
       const jitterWeight = i === 0 || i === segments ? 0 : Math.sin(frac * Math.PI);
       const jx = (this.nextRand() - 0.5) * 3.1 * jitterWeight;
       const jz = (this.nextRand() - 0.5) * 3.1 * jitterWeight;
-      nodes.push(new THREE.Vector3(px + jx, py + boltHeight * (1 - frac), pz + jz));
+      const node = nodes[i];
+      if (node) {
+        node.set(px + jx, py + boltHeight * (1 - frac), pz + jz);
+      }
     }
 
     const addBoltSegment = (
@@ -1285,12 +1260,12 @@ export class VfxSystem {
       addBoltSegment(a, b, 1.0, 0.42);
       // Forked branch on 2 mid-air vertices
       if (i === 3 || i === 6) {
-        const forkEnd = new THREE.Vector3(
+        this.tempForkEnd.set(
           b.x + (this.nextRand() - 0.5) * 4.5,
           Math.max(py + 0.5, b.y - (2.4 + this.nextRand() * 2.2)),
           b.z + (this.nextRand() - 0.5) * 4.5,
         );
-        addBoltSegment(b, forkEnd, 0.52, 0.3);
+        addBoltSegment(b, this.tempForkEnd, 0.52, 0.3);
       }
     }
 
@@ -1444,12 +1419,12 @@ export class VfxSystem {
     // Diagonal flaming sky-streak plunging from orbit straight into impact point
     const entryAzimuth = this.nextRand() * Math.PI * 2;
     const lateralDist = 10.5 + this.nextRand() * 4.0;
-    const skyStart = new THREE.Vector3(
+    const skyStart = this.tempOrigin.set(
       px + Math.cos(entryAzimuth) * lateralDist,
       py + 24.0,
       pz + Math.sin(entryAzimuth) * lateralDist,
     );
-    const groundEnd = new THREE.Vector3(px, py + 0.15, pz);
+    const groundEnd = this.tempTarget.set(px, py + 0.15, pz);
     const delta = this.tempVec.subVectors(groundEnd, skyStart);
     const streakLen = delta.length();
     if (Number.isFinite(streakLen) && streakLen > 0.2) {
@@ -2425,18 +2400,17 @@ export class VfxSystem {
 
   /** Spawn a glowing 3D emerald-cyan vine/rope tether beam between grapple origin and anchor. */
   public spawnGrappleBeam(from: Vec3, to: Vec3): void {
-    const start = new THREE.Vector3(from.x, from.y + 0.55, from.z);
-    const end = new THREE.Vector3(to.x, to.y + 0.45, to.z);
-    const delta = end.clone().sub(start);
+    const start = this.tempOrigin.set(from.x, from.y + 0.55, from.z);
+    const end = this.tempTarget.set(to.x, to.y + 0.45, to.z);
+    const delta = this.tempVec.subVectors(end, start);
     const dist = delta.length();
     if (!Number.isFinite(dist) || dist < 0.1) {
       return;
     }
 
-    const dir = delta.clone().divideScalar(dist);
-    const mid = start.clone().addScaledVector(delta, 0.5);
-    const upY = new THREE.Vector3(0, 1, 0);
-    const quat = new THREE.Quaternion().setFromUnitVectors(upY, dir);
+    const dir = this.tempDir.copy(delta).divideScalar(dist);
+    const mid = this.tempMid.copy(start).addScaledVector(delta, 0.5);
+    const quat = this.tempQuat.setFromUnitVectors(UP_Y, dir);
 
     // Outer luminous emerald vine rope cylinder
     const outerMat = new THREE.MeshBasicMaterial({
@@ -2541,11 +2515,10 @@ export class VfxSystem {
     const sparkCount = Math.min(10, Math.max(4, Math.floor(dist / 2.2)));
     for (let i = 0; i < sparkCount; i++) {
       const frac = (i + 0.5) / sparkCount;
-      const pt = start.clone().addScaledVector(delta, frac);
       this.emitInstanceFromPool(this.sparkPool, {
-        x: pt.x,
-        y: pt.y,
-        z: pt.z,
+        x: start.x + delta.x * frac,
+        y: start.y + delta.y * frac,
+        z: start.z + delta.z * frac,
         vx: (this.nextRand() - 0.5) * 1.4,
         vy: 0.6 + this.nextRand() * 1.2,
         vz: (this.nextRand() - 0.5) * 1.4,
@@ -2573,13 +2546,13 @@ export class VfxSystem {
     from: Vec3 | null,
     to?: Vec3,
   ): void {
-    const name = `grapple_tether_${id}`;
-    const existing = this.group.getObjectByName(name);
+    const existing = this.grappleTethers.get(id);
 
     if (!from || !to) {
       if (existing) {
-        this.group.remove(existing);
-        disposeObjectMaterialsOnly(existing);
+        this.group.remove(existing.group);
+        disposeObjectMaterialsOnly(existing.group);
+        this.grappleTethers.delete(id);
       }
       return;
     }
@@ -2593,12 +2566,10 @@ export class VfxSystem {
       return;
     }
 
-    let tetherGroup: THREE.Group;
-    if (existing instanceof THREE.Group) {
-      tetherGroup = existing;
-    } else {
-      tetherGroup = new THREE.Group();
-      tetherGroup.name = name;
+    let tether = existing;
+    if (!tether) {
+      const tetherGroup = new THREE.Group();
+      tetherGroup.name = `grapple_tether_${id}`;
       tetherGroup.userData.isGrappleTether = true;
       const outerMesh = new THREE.Mesh(
         this.sharedGeos.grappleBeam,
@@ -2662,24 +2633,21 @@ export class VfxSystem {
 
       tetherGroup.add(outerMesh, coreMesh, hookHead);
       this.group.add(tetherGroup);
+      tether = {
+        group: tetherGroup,
+        outer: outerMesh,
+        core: coreMesh,
+        hookHead,
+      };
+      this.grappleTethers.set(id, tether);
     }
 
     const dir = this.tempDir.copy(delta).divideScalar(dist);
-    tetherGroup.position.copy(start).addScaledVector(delta, 0.5);
-    tetherGroup.quaternion.setFromUnitVectors(UP_Y, dir);
-
-    const outer = tetherGroup.getObjectByName("tether_outer");
-    if (outer) {
-      outer.scale.set(1.15, dist, 1.15);
-    }
-    const core = tetherGroup.getObjectByName("tether_core");
-    if (core) {
-      core.scale.set(0.42, dist, 0.42);
-    }
-    const hookHead = tetherGroup.getObjectByName("grapple_hook_head");
-    if (hookHead) {
-      hookHead.position.set(0, dist * 0.5, 0);
-    }
+    tether.group.position.copy(start).addScaledVector(delta, 0.5);
+    tether.group.quaternion.setFromUnitVectors(UP_Y, dir);
+    tether.outer.scale.set(1.15, dist, 1.15);
+    tether.core.scale.set(0.42, dist, 0.42);
+    tether.hookHead.position.set(0, dist * 0.5, 0);
   }
 
   /** Emit a crisp emerald/gold metallic latch spark burst + small shock ring when a grappling hook locks onto rock or an Evo Pod. */
@@ -3159,7 +3127,8 @@ export class VfxSystem {
     pods: readonly EvoPodState[],
     elapsedSec: number,
   ): void {
-    const activeIds = new Set<string>();
+    const activeIds = this.activeSyncIds;
+    activeIds.clear();
     const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
 
     for (const pod of pods) {
@@ -3227,7 +3196,8 @@ export class VfxSystem {
     walls: readonly PrismWallState[],
     elapsedSec: number,
   ): void {
-    const activeIds = new Set<string>();
+    const activeIds = this.activeSyncIds;
+    activeIds.clear();
     const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
 
     for (const wall of walls) {
@@ -3300,56 +3270,30 @@ export class VfxSystem {
       kind: "shockwave",
     });
 
-    // 16 shimmering cyan tetrahedral crystal shards reusing shared prismShardMaterial
+    // 16 shimmering cyan tetrahedral crystal shards routed through the pooled InstancedMesh
     for (let i = 0; i < 16; i++) {
-      const shardMesh = new THREE.Mesh(
-        this.sharedGeos.shardTetra,
-        this.prismShardMaterial,
-      );
       const theta = (i / 16) * Math.PI * 2 + this.nextRand() * 0.35;
       const elev = 0.15 + this.nextRand() * 0.95;
       const speed = 3.8 + this.nextRand() * 4.8;
 
-      shardMesh.position.set(
-        position.x + Math.cos(theta) * 0.45,
-        position.y + 0.5 + this.nextRand() * 1.1,
-        position.z + Math.sin(theta) * 0.45,
-      );
-      shardMesh.rotation.set(
-        this.nextRand() * Math.PI,
-        this.nextRand() * Math.PI,
-        this.nextRand() * Math.PI,
-      );
-
-      const baseScaleVec = new THREE.Vector3(
-        0.55 + this.nextRand() * 0.85,
-        0.85 + this.nextRand() * 0.95,
-        0.45 + this.nextRand() * 0.7,
-      );
-
-      this.particleGroup.add(shardMesh);
-      this.particles.push({
-        mesh: shardMesh,
-        material: this.prismShardMaterial,
-        sharedMaterial: true,
-        velocity: new THREE.Vector3(
-          Math.cos(theta) * Math.cos(elev) * speed,
-          Math.sin(elev) * speed + 2.2,
-          Math.sin(theta) * Math.cos(elev) * speed,
-        ),
-        spin: new THREE.Vector3(
-          (this.nextRand() - 0.5) * 16,
-          (this.nextRand() - 0.5) * 16,
-          (this.nextRand() - 0.5) * 16,
-        ),
+      this.emitInstanceFromPool(this.tetraShardPool, {
+        x: position.x + Math.cos(theta) * 0.45,
+        y: position.y + 0.5 + this.nextRand() * 1.1,
+        z: position.z + Math.sin(theta) * 0.45,
+        vx: Math.cos(theta) * Math.cos(elev) * speed,
+        vy: Math.sin(elev) * speed + 2.2,
+        vz: Math.sin(theta) * Math.cos(elev) * speed,
+        spinX: (this.nextRand() - 0.5) * 16,
+        spinY: (this.nextRand() - 0.5) * 16,
+        spinZ: (this.nextRand() - 0.5) * 16,
         gravity: 16.0,
-        age: 0,
         maxAge: 0.78 + this.nextRand() * 0.42,
         startScale: 1.1,
-        endScale: 0.75,
-        baseScaleVec,
-        baseOpacity: 0.85,
-        kind: "shard",
+        endScale: 0.14,
+        sx: 0.55 + this.nextRand() * 0.85,
+        sy: 0.85 + this.nextRand() * 0.95,
+        sz: 0.45 + this.nextRand() * 0.7,
+        colorHex: i % 2 === 0 ? 0x67e8f9 : 0x22d3ee,
       });
     }
   }
@@ -3368,13 +3312,21 @@ export class VfxSystem {
     this.worldSpanY = safeH;
     this.worldSpanZ = safeD;
 
-    for (const ribbon of this.windRibbons) {
-      ribbon.mesh.position.set(
+    for (let i = 0; i < this.windRibbons.length; i++) {
+      const ribbon = this.windRibbons[i];
+      if (!ribbon) continue;
+      ribbon.position.set(
         2 + this.nextRand() * (safeW - 4),
         Math.max(5.5, safeH * 0.26) + this.nextRand() * (safeH * 0.56),
         2 + this.nextRand() * (safeD - 4),
       );
+      this.dummyObj.position.copy(ribbon.position);
+      this.dummyObj.quaternion.identity();
+      this.dummyObj.scale.set(1, 1, 1);
+      this.dummyObj.updateMatrix();
+      this.windRibbonInstanced.setMatrixAt(i, this.dummyObj.matrix);
     }
+    this.windRibbonInstanced.instanceMatrix.needsUpdate = true;
 
     const pollenPos = this.pollenPoints.geometry.getAttribute("position");
     if (pollenPos instanceof THREE.BufferAttribute) {
@@ -3403,24 +3355,30 @@ export class VfxSystem {
     const quat = this.tempQuat.setFromUnitVectors(FORWARD_Z, dir);
     const driftSpeed = hasWind ? Math.max(2.0, speed * 1.45) : 0.45;
     const targetOpacity = hasWind ? Math.min(0.28, 0.08 + speed * 0.032) : 0.04;
+    const stretch = hasWind ? Math.min(2.1, 0.8 + speed * 0.16) : 0.6;
+    this.windRibbonMaterial.opacity = targetOpacity;
 
-    for (const ribbon of this.windRibbons) {
-      ribbon.mesh.quaternion.copy(quat);
-      ribbon.mesh.position.addScaledVector(
+    const minY = Math.max(4.5, this.worldSpanY * 0.24);
+    const maxY = this.worldSpanY * 0.88;
+
+    for (let i = 0; i < this.windRibbons.length; i++) {
+      const ribbon = this.windRibbons[i];
+      if (!ribbon) continue;
+      ribbon.position.addScaledVector(
         dir,
         driftSpeed * ribbon.speedFactor * safeDt,
       );
-      ribbon.mesh.position.x = wrapCoord(ribbon.mesh.position.x, -3, this.worldSpanX + 3);
-      ribbon.mesh.position.y = wrapCoord(
-        ribbon.mesh.position.y,
-        Math.max(4.5, this.worldSpanY * 0.24),
-        this.worldSpanY * 0.88,
-      );
-      ribbon.mesh.position.z = wrapCoord(ribbon.mesh.position.z, -3, this.worldSpanZ + 3);
-      ribbon.material.opacity = targetOpacity;
-      const stretch = hasWind ? Math.min(2.1, 0.8 + speed * 0.16) : 0.6;
-      ribbon.mesh.scale.set(1, 1, stretch);
+      ribbon.position.x = wrapCoord(ribbon.position.x, -3, this.worldSpanX + 3);
+      ribbon.position.y = wrapCoord(ribbon.position.y, minY, maxY);
+      ribbon.position.z = wrapCoord(ribbon.position.z, -3, this.worldSpanZ + 3);
+
+      this.dummyObj.position.copy(ribbon.position);
+      this.dummyObj.quaternion.copy(quat);
+      this.dummyObj.scale.set(1, 1, stretch);
+      this.dummyObj.updateMatrix();
+      this.windRibbonInstanced.setMatrixAt(i, this.dummyObj.matrix);
     }
+    this.windRibbonInstanced.instanceMatrix.needsUpdate = true;
   }
 
   /**
@@ -3845,7 +3803,8 @@ export class VfxSystem {
     }
 
     const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
-    const seen = new Set<string>();
+    const seen = this.activeSyncIds;
+    seen.clear();
 
     for (let i = 0; i < beacons.length; i++) {
       const beacon = beacons[i];
@@ -3974,7 +3933,7 @@ export class VfxSystem {
       pollenPos.needsUpdate = true;
     }
 
-    // Advance lightweight shockwave rings & grapple beams in vfx_particles
+    // Advance lightweight shockwave rings & grapple beams in vfx_particles (O(1) swap-and-pop removal)
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       if (!p) {
@@ -3983,7 +3942,14 @@ export class VfxSystem {
       p.age += safeDt;
       if (p.age >= p.maxAge) {
         this.disposeParticle(p);
-        this.particles.splice(i, 1);
+        const lastIdx = this.particles.length - 1;
+        if (i !== lastIdx) {
+          const lastItem = this.particles[lastIdx];
+          if (lastItem) {
+            this.particles[i] = lastItem;
+          }
+        }
+        this.particles.pop();
         continue;
       }
 
@@ -4037,7 +4003,14 @@ export class VfxSystem {
         if (!sm) continue;
         sm.remainingSec -= safeDt;
         if (sm.remainingSec <= 0) {
-          this.craterSmolders.splice(i, 1);
+          const lastIdx = this.craterSmolders.length - 1;
+          if (i !== lastIdx) {
+            const lastSm = this.craterSmolders[lastIdx];
+            if (lastSm) {
+              this.craterSmolders[i] = lastSm;
+            }
+          }
+          this.craterSmolders.pop();
           continue;
         }
         sm.emitCooldownSec -= safeDt;
@@ -4162,17 +4135,15 @@ export class VfxSystem {
     this.particles.length = 0;
     this.craterSmolders.length = 0;
 
-    // Dispose pooled InstancedMesh materials & pooled SpriteMaterials cleanly
-    disposeObjectTree(this.poolGroup);
+    // Dispose pooled InstancedMesh materials & pooled SpriteMaterials only (sharedGeos disposed once below)
+    disposeObjectMaterialsOnly(this.poolGroup);
     this.poolGroup.clear();
 
-    for (let i = this.group.children.length - 1; i >= 0; i--) {
-      const child = this.group.children[i];
-      if (child && child.userData.isGrappleTether === true) {
-        this.group.remove(child);
-        disposeObjectMaterialsOnly(child);
-      }
+    for (const tether of this.grappleTethers.values()) {
+      this.group.remove(tether.group);
+      disposeObjectMaterialsOnly(tether.group);
     }
+    this.grappleTethers.clear();
 
     for (const visual of this.evoPods.values()) {
       this.evoPodGroup.remove(visual.group);
@@ -4187,10 +4158,8 @@ export class VfxSystem {
     this.prismWallVisuals.clear();
     this.group.remove(this.prismWallGroup);
 
-    for (const ribbon of this.windRibbons) {
-      this.windGroup.remove(ribbon.mesh);
-      ribbon.material.dispose();
-    }
+    this.windGroup.remove(this.windRibbonInstanced);
+    this.windRibbonMaterial.dispose();
     this.windRibbons.length = 0;
 
     this.pollenPoints.geometry.dispose();
@@ -4214,11 +4183,6 @@ export class VfxSystem {
     }
     this.droneBeacons.clear();
     this.group.remove(this.droneBeaconGroup);
-
-    for (const mat of this.shardPaletteMaterials) {
-      mat.dispose();
-    }
-    this.prismShardMaterial.dispose();
 
     this.sharedGeos.shardDodeca.dispose();
     this.sharedGeos.shardTetra.dispose();
@@ -5528,9 +5492,10 @@ export class VfxSystem {
   private spawnBombTrail(px: number, py: number, pz: number): void {
     this.trailEmitCounter += 1;
 
-    // Emit burning wick ember sparks from rotated wick tip
+    // Emit burning wick ember sparks from scaled & rotated wick tip (accurate for napalm 1.24x / nuke 1.52x)
     this.tempVec
       .copy(this.bombWickTipLocal)
+      .multiplyScalar(this.bombGroup.scale.x)
       .applyEuler(this.bombGroup.rotation)
       .add(this.tempOrigin.set(px, py, pz));
 

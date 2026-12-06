@@ -5,7 +5,12 @@ import type {
   MutationId,
   SpeciesId,
 } from "@critter/shared";
-import { hasCustomGlbSpecies, loadSpeciesModel } from "./modelLoader.js";
+import {
+  getCachedSpeciesModel,
+  hasCustomGlbSpecies,
+  loadSpeciesModel,
+} from "./modelLoader.js";
+import { disposeMaterial, disposeObjectTree } from "./vfxShared.js";
 
 /** Load a species' sculpted Hunyuan3D GLB model if available in browser runtime. */
 export async function loadCritterGlbModel(
@@ -39,54 +44,6 @@ const APEX_COLORS: Record<ApexId, number> = {
   siege_sniper: 0xb57cff,
   apex_hybrid: 0xffdf55,
 };
-
-function disposeMaterial(material: THREE.Material | THREE.Material[]): void {
-  if (Array.isArray(material)) {
-    for (const item of material) {
-      item.dispose();
-    }
-    return;
-  }
-  material.dispose();
-}
-
-/** Recursively dispose all unique geometries and materials inside an Object3D subtree once. */
-function disposeObjectTree(root: THREE.Object3D): void {
-  const geometries = new Set<THREE.BufferGeometry>();
-  const materials = new Set<THREE.Material>();
-  const collectMaterial = (
-    material: THREE.Material | THREE.Material[],
-  ): void => {
-    if (Array.isArray(material)) {
-      for (const item of material) {
-        materials.add(item);
-      }
-      return;
-    }
-    materials.add(material);
-  };
-
-  root.traverse((obj) => {
-    if (
-      obj instanceof THREE.Mesh ||
-      obj instanceof THREE.Line ||
-      obj instanceof THREE.Points
-    ) {
-      geometries.add(obj.geometry);
-      collectMaterial(obj.material);
-    } else if (obj instanceof THREE.Sprite) {
-      // Never dispose Three.js's shared static THREE.Sprite._geometry
-      collectMaterial(obj.material);
-    }
-  });
-
-  for (const geometry of geometries) {
-    geometry.dispose();
-  }
-  for (const material of materials) {
-    material.dispose();
-  }
-}
 
 let activeMaterialCache: Map<string, THREE.MeshStandardMaterial> | null = null;
 
@@ -1387,7 +1344,13 @@ function buildAimIndicator(teamColor: string): THREE.Group {
   return group;
 }
 
-function createDropShadowTexture(): THREE.CanvasTexture | null {
+let sharedDropShadowTexture: THREE.CanvasTexture | null = null;
+let sharedSelectionHaloTexture: THREE.CanvasTexture | null = null;
+
+function getSharedDropShadowTexture(): THREE.CanvasTexture | null {
+  if (sharedDropShadowTexture) {
+    return sharedDropShadowTexture;
+  }
   if (typeof document === "undefined") {
     return null;
   }
@@ -1413,10 +1376,14 @@ function createDropShadowTexture(): THREE.CanvasTexture | null {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
+  sharedDropShadowTexture = texture;
   return texture;
 }
 
-function createSelectionHaloTexture(): THREE.CanvasTexture | null {
+function getSharedSelectionHaloTexture(): THREE.CanvasTexture | null {
+  if (sharedSelectionHaloTexture) {
+    return sharedSelectionHaloTexture;
+  }
   if (typeof document === "undefined") {
     return null;
   }
@@ -1440,6 +1407,7 @@ function createSelectionHaloTexture(): THREE.CanvasTexture | null {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
+  sharedSelectionHaloTexture = texture;
   return texture;
 }
 
@@ -1515,10 +1483,19 @@ export class CritterRig {
     this.bodyGroup.name = "body_group";
     this.root.add(this.bodyGroup);
 
-    this.proceduralBody = withMaterialCache(() =>
-      buildSpeciesGeometry(species, teamColor),
-    );
-    this.bodyGroup.add(this.proceduralBody);
+    const cachedModel =
+      autoLoadGlb && hasCustomGlbSpecies(species)
+        ? getCachedSpeciesModel(species)
+        : null;
+
+    if (cachedModel) {
+      this.proceduralBody = null;
+    } else {
+      this.proceduralBody = withMaterialCache(() =>
+        buildSpeciesGeometry(species, teamColor),
+      );
+      this.bodyGroup.add(this.proceduralBody);
+    }
 
     this.anchors = {
       back: this.createAnchor("hardpoint_back", 0, 0.56, -0.32),
@@ -1563,7 +1540,7 @@ export class CritterRig {
     this.selectionRing.visible = false;
     this.root.add(this.selectionRing);
 
-    this.selectionHaloTexture = createSelectionHaloTexture();
+    this.selectionHaloTexture = getSharedSelectionHaloTexture();
     const haloGeo = new THREE.CircleGeometry(0.76, 28);
     const haloMat = new THREE.MeshBasicMaterial({
       color: teamColor,
@@ -1581,7 +1558,7 @@ export class CritterRig {
     this.selectionHalo.visible = false;
     this.root.add(this.selectionHalo);
 
-    this.dropShadowTexture = createDropShadowTexture();
+    this.dropShadowTexture = getSharedDropShadowTexture();
     const shadowGeo = new THREE.CircleGeometry(0.56, 24);
     const shadowMat = new THREE.MeshBasicMaterial({
       color: this.dropShadowTexture ? 0xffffff : 0x06101d,
@@ -1614,7 +1591,9 @@ export class CritterRig {
 
     this.initHpBarSprite();
 
-    if (autoLoadGlb) {
+    if (cachedModel) {
+      this.attachCustomModel(cachedModel);
+    } else if (autoLoadGlb) {
       void this.tryLoadCustomModel();
     }
   }
@@ -1978,10 +1957,15 @@ export class CritterRig {
 
     if (this.backflipTimerSec > 0) {
       this.backflipTimerSec = Math.max(0, this.backflipTimerSec - safeDt);
-      const flipProgress = 1 - this.backflipTimerSec / BACKFLIP_ANIM_SEC;
-      this.bodyGroup.rotation.x = -flipProgress * Math.PI * 2;
+      if (this.backflipTimerSec <= 0) {
+        // Normalize -2pi to 0 so the next frame's pitch lerp never spins backward 360 degrees
+        this.bodyGroup.rotation.x = 0;
+      } else {
+        const flipProgress = 1 - this.backflipTimerSec / BACKFLIP_ANIM_SEC;
+        this.bodyGroup.rotation.x = -flipProgress * Math.PI * 2;
+      }
       this.bodyGroup.rotation.y = 0;
-      this.bodyGroup.rotation.z *= 0.85;
+      this.bodyGroup.rotation.z *= Math.exp(-10 * safeDt);
     } else {
       const targetPitch =
         Math.max(-0.26, Math.min(0.26, -safeVy * 0.036)) +
@@ -2071,9 +2055,6 @@ export class CritterRig {
     this.root.remove(this.selectionHalo);
     this.selectionHalo.geometry.dispose();
     disposeMaterial(this.selectionHalo.material);
-    if (this.selectionHaloTexture) {
-      this.selectionHaloTexture.dispose();
-    }
 
     this.bodyGroup.remove(this.hitFlashMesh);
     this.hitFlashMesh.geometry.dispose();
@@ -2082,9 +2063,6 @@ export class CritterRig {
     this.root.remove(this.dropShadow);
     this.dropShadow.geometry.dispose();
     disposeMaterial(this.dropShadow.material);
-    if (this.dropShadowTexture) {
-      this.dropShadowTexture.dispose();
-    }
 
     if (this.hpSprite) {
       this.root.remove(this.hpSprite);
@@ -2100,7 +2078,13 @@ export class CritterRig {
 
   private async tryLoadCustomModel(): Promise<void> {
     const model = await loadCritterGlbModel(this.species);
-    if (!model || this.disposed) {
+    if (!model) {
+      return;
+    }
+    if (this.disposed || this.customModel !== null) {
+      if (model.userData.isCachedGlbClone !== true) {
+        disposeObjectTree(model);
+      }
       return;
     }
     this.attachCustomModel(model);
@@ -2153,6 +2137,7 @@ export class CritterRig {
     sprite.name = "hp_bar_sprite";
     sprite.position.set(0, 1.56, 0);
     sprite.scale.set(1.34, 0.36, 1);
+    sprite.renderOrder = 10;
     sprite.visible = this.nameplateVisible;
     this.hpSprite = sprite;
     this.root.add(sprite);

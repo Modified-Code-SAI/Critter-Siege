@@ -982,7 +982,8 @@ describe("authoritative WebSocket room server", () => {
           ?.pitch,
       ).toBeCloseTo(-0.42, 4);
 
-      // Verify sky_bomber_drop UTILITY_ACTION passes protocol & server validation in ACTIVE
+      // Verify sky_bomber_drop UTILITY_ACTION passes protocol & phase validation in ACTIVE
+      // (returns INVALID_UTILITY_ACTION because sky_bomber Apex is not yet unlocked, NOT NOT_YOUR_TURN)
       const activeDropIdx = host.messages.length;
       host.send({
         type: "UTILITY_ACTION",
@@ -990,19 +991,14 @@ describe("authoritative WebSocket room server", () => {
         origin: { ...p1.position },
         direction: { x: 0, y: -1, z: 0 },
       });
-      await host.waitFor(
-        (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
-          m.type === "STATE_SNAPSHOT",
+      const activeDropErr = await host.waitFor(
+        (m): m is Extract<ServerMessage, { type: "ERROR" }> => m.type === "ERROR",
         15000,
         activeDropIdx,
       );
-      expect(
-        host.messages
-          .slice(activeDropIdx)
-          .some((m) => m.type === "ERROR"),
-      ).toBe(false);
+      expect(activeDropErr.code).toBe("INVALID_UTILITY_ACTION");
 
-      // Fire to enter RESOLVING -> RETREAT and verify sky_bomber_drop is also accepted in RETREAT
+      // Fire to enter RESOLVING -> RETREAT and verify sky_bomber_drop also passes phase check in RETREAT
       const fireIdx = host.messages.length;
       host.send({
         type: "FIRE_ACTION",
@@ -1025,17 +1021,12 @@ describe("authoritative WebSocket room server", () => {
         origin: { ...p1.position },
         direction: { x: 0, y: -1, z: 0 },
       });
-      await host.waitFor(
-        (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
-          m.type === "STATE_SNAPSHOT",
+      const retreatDropErr = await host.waitFor(
+        (m): m is Extract<ServerMessage, { type: "ERROR" }> => m.type === "ERROR",
         15000,
         retreatDropIdx,
       );
-      expect(
-        host.messages
-          .slice(retreatDropIdx)
-          .some((m) => m.type === "ERROR"),
-      ).toBe(false);
+      expect(retreatDropErr.code).toBe("INVALID_UTILITY_ACTION");
 
       // Contrast: mend_brew during RETREAT must still be rejected with NOT_YOUR_TURN
       const retreatMendIdx = host.messages.length;

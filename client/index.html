@@ -323,14 +323,6 @@
         font-size: 12px;
       }
 
-      .cs-dot {
-        display: inline-block;
-        width: 9px;
-        height: 9px;
-        border-radius: 50%;
-        flex-shrink: 0;
-      }
-
       .cs-roster-name {
         font-weight: 700;
         overflow: hidden;
@@ -698,9 +690,9 @@
         padding: 10px 16px;
         border-radius: 16px;
         display: flex;
-        flex-direction: column;
-        align-items: flex-end;
-        gap: 2px;
+        flex-direction: row;
+        align-items: center;
+        gap: 10px;
         pointer-events: none;
       }
 
@@ -711,6 +703,9 @@
       }
 
       .cs-hero-stage-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
         font-size: 11px;
         font-weight: 700;
         color: var(--cyan);
@@ -860,6 +855,7 @@
       .cs-compass-pip {
         position: absolute;
         top: 50%;
+        left: 50%;
         transform: translate(-50%, -50%);
         font-size: 10.5px;
         font-weight: 900;
@@ -867,7 +863,7 @@
         white-space: nowrap;
         padding: 1px 6px;
         border-radius: 999px;
-        transition: left 0.08s linear;
+        transition: transform 0.08s linear;
       }
 
       .cs-compass-rival {
@@ -1131,6 +1127,9 @@
       }
 
       .cs-bl-shield {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
         font-size: 12px;
       }
 
@@ -1255,6 +1254,9 @@
       }
 
       .cs-apex-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
         padding: 4px 10px;
         border-radius: 999px;
         font-size: 10.5px;
@@ -1490,6 +1492,10 @@
         top: 50%;
         left: 50%;
         transform: translate(-50%, -50%);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
       }
 
       /* ── Tactical Drone Recon Overlay ─────────────────────────────────── */
@@ -1879,6 +1885,9 @@
       .cs-draft-footer {
         display: flex;
         justify-content: center;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
       }
 
       .cs-winner-title {
@@ -1892,7 +1901,6 @@
         font-size: 13px;
       }
 
-      .cs-scoreboard th,
       .cs-scoreboard td {
         padding: 8px 10px;
         text-align: left;
@@ -1900,14 +1908,13 @@
       }
 
       .cs-scoreboard th {
+        padding: 8px 10px;
+        text-align: left;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.1);
         font-size: 10.5px;
         text-transform: uppercase;
         letter-spacing: 0.08em;
         color: var(--text-dim);
-      }
-
-      .cs-scoreboard td .cs-dot {
-        margin-right: 7px;
       }
 
       .cs-row-local {
@@ -1926,6 +1933,12 @@
         justify-content: space-between;
         font-size: 14px;
         color: #fef08a;
+      }
+
+      .cs-essence-total span {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
       }
 
       .cs-modal-actions {
@@ -2064,12 +2077,6 @@
         border: 2px solid var(--cyan);
         flex-shrink: 0;
         background: rgba(8, 18, 34, 0.8);
-      }
-
-      .cs-hero-stage-badge {
-        flex-direction: row;
-        align-items: center;
-        gap: 10px;
       }
 
       .cs-hero-stage-avatar {
@@ -2381,11 +2388,13 @@
 
       .cs-power-bar-fill {
         height: 100%;
-        width: 58%;
+        width: 100%;
         border-radius: 999px;
         background: linear-gradient(90deg, #38f5ff 0%, #34d399 35%, #fbbf24 72%, #fb7185 100%);
         box-shadow: 0 0 14px rgba(251, 191, 36, 0.6);
-        transition: width 0.04s linear;
+        transform-origin: left center;
+        transform: scaleX(0.58);
+        transition: transform 0.04s linear;
       }
 
       /* GPU-composited peripheral screen-edge damage flash & critical low-HP vignette */
@@ -2631,6 +2640,9 @@
       }
 
       .cs-loadout-coins {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
         font-size: 11px;
         font-weight: 900;
         color: #fde68a;
@@ -2638,6 +2650,10 @@
       }
 
       .cs-loadout-toggle {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
         width: 100%;
         border: 1px solid rgba(251, 191, 36, 0.55);
         background: linear-gradient(
@@ -2701,6 +2717,9 @@
       }
 
       .cs-coin-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
         padding: 3px 9px;
         border-radius: 999px;
         background: rgba(251, 191, 36, 0.2);
@@ -2811,6 +2830,9 @@
       }
 
       .cs-loadout-price {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
         font-size: 10px;
         font-weight: 900;
         padding: 2px 7px;
@@ -2975,6 +2997,9 @@
       }
 
       .cs-swap-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
         border: 1px solid rgba(251, 191, 36, 0.5);
         background: rgba(10, 21, 36, 0.72);
         color: #ffffff;
@@ -3085,6 +3110,9 @@
       }
 
       .cs-armory-action {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
         border: 1px solid rgba(251, 191, 36, 0.62);
         background: linear-gradient(
           135deg,
@@ -3109,14 +3137,6 @@
       .cs-armory-action:disabled {
         opacity: 0.42;
         cursor: not-allowed;
-      }
-
-      .cs-draft-footer {
-        display: flex;
-        justify-content: center;
-        align-items: center;
-        gap: 10px;
-        flex-wrap: wrap;
       }
 
       .cs-draft-armory-btn {
@@ -3348,26 +3368,11 @@
         flex-shrink: 0;
       }
 
-      .cs-bl-shield,
-      .cs-apex-badge,
-      .cs-loadout-coins,
-      .cs-loadout-toggle,
-      .cs-loadout-price,
-      .cs-coin-badge,
       .cs-shop-head-title,
-      .cs-shop-trait-line,
-      .cs-hero-stage-chip,
-      .cs-armory-action,
-      .cs-swap-btn,
-      .cs-essence-total span {
+      .cs-shop-trait-line {
         display: inline-flex;
         align-items: center;
         gap: 4px;
-      }
-
-      .cs-loadout-toggle {
-        justify-content: center;
-        gap: 6px;
       }
 
       .cs-armory-sep {
@@ -3767,13 +3772,6 @@
       }
 
       /* ── AAA First-Person Optic Visor Ballistic Telemetry ── */
-      .cs-visor-reticle {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 10px;
-      }
-
       .cs-visor-svg {
         display: block;
         transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
@@ -4688,14 +4686,6 @@
         letter-spacing: 0.05em;
         white-space: nowrap;
         box-shadow: 0 6px 18px rgba(0, 0, 0, 0.58);
-      }
-
-      @media (prefers-reduced-motion: reduce) {
-        .cs-tut-spotlight,
-        .cs-tut-spotlight::before,
-        .cs-drone-marker.cs-dm-spotlight .cs-dm-pill {
-          animation: none !important;
-        }
       }
 
       @media (max-width: 1180px) {

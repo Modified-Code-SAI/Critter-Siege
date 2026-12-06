@@ -1,0 +1,1014 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import * as THREE from "three";
+import { describe, expect, it } from "vitest";
+import {
+  SdfWorld,
+  computePreviewBlastRadius,
+  type CritterState,
+  type ImpactEvent,
+  type MatchState,
+  type OverdriveGadgetId,
+  type StandardGadgetId,
+  type Vec3,
+} from "@critter/shared";
+import { CameraRig } from "../src/game/cameraRig.js";
+import {
+  InputController,
+  isEditableTarget,
+  type InputCallbacks,
+  type InputCanvasTarget,
+  type InputDocumentTarget,
+  type InputGlobalTarget,
+} from "../src/game/inputController.js";
+import { buildScatterPlaybackState } from "../src/game/scatterPlayback.js";
+import { TrajectoryPreview } from "../src/game/trajectoryPreview.js";
+import { TutorialStore } from "../src/game/tutorialCoach.js";
+import {
+  HudController,
+  sanitizeCssColor,
+  type HudCallbacks,
+  type LobbySelectionState,
+} from "../src/ui/hud.js";
+import type { PlayerProfile } from "../src/profile/progression.js";
+
+// ── Shared Event Bus for InputController tests ───────────────────────────────
+
+interface EventBus {
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
+  removeEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
+  dispatch(type: string, event: Event): void;
+}
+
+function createEventBus(): EventBus {
+  const store = new Map<string, Set<EventListenerOrEventListenerObject>>();
+  return {
+    addEventListener(type, listener) {
+      let set = store.get(type);
+      if (!set) {
+        set = new Set();
+        store.set(type, set);
+      }
+      set.add(listener);
+    },
+    removeEventListener(type, listener) {
+      store.get(type)?.delete(listener);
+    },
+    dispatch(type, event) {
+      const set = store.get(type);
+      if (!set) return;
+      for (const fn of set) {
+        if (typeof fn === "function") {
+          fn(event);
+        } else {
+          fn.handleEvent(event);
+        }
+      }
+    },
+  };
+}
+
+function createInputHarness(): {
+  controller: InputController;
+  canvasBus: EventBus;
+  windowBus: EventBus;
+  docBus: EventBus;
+  firedPowers: number[];
+  selectedIndices: number[];
+  fpStates: boolean[];
+  utilityCalls: () => number;
+  toggleDroneCalls: () => number;
+  toggleArcCalls: () => number;
+  setPointerLocked: (locked: boolean) => void;
+} {
+  const canvasBus = createEventBus();
+  const windowBus = createEventBus();
+  const docBus = createEventBus();
+  let lockedEl: unknown = null;
+
+  const mockCanvas: InputCanvasTarget = {
+    addEventListener: (t, l) => canvasBus.addEventListener(t, l),
+    removeEventListener: (t, l) => canvasBus.removeEventListener(t, l),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    requestPointerLock: () => undefined,
+  };
+  const mockWindow: InputGlobalTarget = {
+    addEventListener: (t, l) => windowBus.addEventListener(t, l),
+    removeEventListener: (t, l) => windowBus.removeEventListener(t, l),
+  };
+  const mockDoc: InputDocumentTarget = {
+    get pointerLockElement() {
+      return lockedEl;
+    },
+    exitPointerLock: () => {
+      lockedEl = null;
+      docBus.dispatch("pointerlockchange", {} as Event);
+    },
+    addEventListener: (t, l) => docBus.addEventListener(t, l),
+    removeEventListener: (t, l) => docBus.removeEventListener(t, l),
+  };
+
+  const firedPowers: number[] = [];
+  const selectedIndices: number[] = [];
+  const fpStates: boolean[] = [];
+  let utilityCount = 0;
+  let droneCount = 0;
+  let arcCount = 0;
+
+  const callbacks: InputCallbacks = {
+    onFire: (p) => firedPowers.push(p),
+    onUtility: () => {
+      utilityCount += 1;
+    },
+    onRetreatBurrow: () => undefined,
+    onDroneNudge: () => undefined,
+    onDronePing: () => undefined,
+    onSelectGadgetIndex: (idx) => selectedIndices.push(idx),
+    onToggleDrone: () => {
+      droneCount += 1;
+    },
+    onFirstPersonChange: (active) => fpStates.push(active),
+    onToggleArcMode: () => {
+      arcCount += 1;
+    },
+  };
+
+  const camera = new THREE.PerspectiveCamera(64, 800 / 600, 0.1, 200);
+  const controller = new InputController(
+    mockCanvas,
+    camera,
+    callbacks,
+    undefined,
+    mockWindow,
+    mockDoc,
+  );
+  controller.setCanAct(true, true, false);
+  controller.setAim(0, 0.2);
+
+  return {
+    controller,
+    canvasBus,
+    windowBus,
+    docBus,
+    firedPowers,
+    selectedIndices,
+    fpStates,
+    utilityCalls: () => utilityCount,
+    toggleDroneCalls: () => droneCount,
+    toggleArcCalls: () => arcCount,
+    setPointerLocked: (locked: boolean) => {
+      lockedEl = locked ? mockCanvas : null;
+      docBus.dispatch("pointerlockchange", {} as Event);
+    },
+  };
+}
+
+// ── Minimal Pure-Node DOM Stub for HudController verification ────────────────
+
+class MockClassList {
+  private readonly classes = new Set<string>();
+
+  public setFromString(raw: string): void {
+    this.classes.clear();
+    for (const token of raw.split(/\s+/)) {
+      if (token) this.classes.add(token);
+    }
+  }
+
+  public toString(): string {
+    return Array.from(this.classes).join(" ");
+  }
+
+  public add(...tokens: string[]): void {
+    for (const t of tokens) {
+      if (t) this.classes.add(t);
+    }
+  }
+
+  public remove(...tokens: string[]): void {
+    for (const t of tokens) {
+      this.classes.delete(t);
+    }
+  }
+
+  public contains(token: string): boolean {
+    return this.classes.has(token);
+  }
+
+  public toggle(token: string, force?: boolean): boolean {
+    if (force === undefined) {
+      if (this.classes.has(token)) {
+        this.classes.delete(token);
+        return false;
+      }
+      this.classes.add(token);
+      return true;
+    }
+    if (force) {
+      this.classes.add(token);
+      return true;
+    }
+    this.classes.delete(token);
+    return false;
+  }
+}
+
+class MockStyle {
+  private readonly props = new Map<string, string>();
+  public zIndex = "";
+  public width = "";
+  public left = "";
+  public top = "";
+  public transform = "";
+  public opacity = "";
+  public borderColor = "";
+  public strokeDashoffset = "";
+  public transformWriteCount = 0;
+
+  public setProperty(name: string, value: string): void {
+    this.props.set(name, value);
+  }
+
+  public getPropertyValue(name: string): string {
+    return this.props.get(name) ?? "";
+  }
+}
+
+class MockElement {
+  public readonly tagName: string;
+  public readonly classList = new MockClassList();
+  public readonly style = new MockStyle();
+  public readonly dataset: Record<string, string> = {};
+  public readonly attributes = new Map<string, string>();
+  public readonly children: MockElement[] = [];
+  public readonly listeners = new Map<string, Set<EventListener>>();
+  public parentElement: MockElement | null = null;
+  public textContent = "";
+  public title = "";
+  public disabled = false;
+  public src = "";
+  public alt = "";
+  public value = "";
+  public offsetWidth = 100;
+  public isConnected = true;
+  private _innerHTML = "";
+  private readonly refCache = new Map<string, MockElement>();
+  private readonly attrElCache = new Map<string, MockElement>();
+
+  public constructor(tagName: string) {
+    this.tagName = tagName.toUpperCase();
+  }
+
+  public get className(): string {
+    return this.classList.toString();
+  }
+
+  public set className(val: string) {
+    this.classList.setFromString(val);
+  }
+
+  public get innerHTML(): string {
+    return this._innerHTML;
+  }
+
+  public set innerHTML(val: string) {
+    this._innerHTML = val;
+    this.children.length = 0;
+    this.refCache.clear();
+    this.attrElCache.clear();
+
+    // Parse simple data-ref / data-cam / data-pause-action / data-species-card markers for queries
+    const refRe = /data-ref="([^"]+)"/g;
+    let m: RegExpExecArray | null;
+    while ((m = refRe.exec(val)) !== null) {
+      const refName = m[1];
+      if (refName && !this.refCache.has(refName)) {
+        const stub = new MockElement("div");
+        stub.dataset.ref = refName;
+        this.refCache.set(refName, stub);
+      }
+    }
+    const camRe = /data-cam="([^"]+)"/g;
+    while ((m = camRe.exec(val)) !== null) {
+      const cam = m[1];
+      if (cam) {
+        const stub = new MockElement("button");
+        stub.dataset.cam = cam;
+        this.attrElCache.set(`[data-cam="${cam}"]`, stub);
+      }
+    }
+    const pauseRe = /data-pause-action="([^"]+)"/g;
+    while ((m = pauseRe.exec(val)) !== null) {
+      const act = m[1];
+      if (act) {
+        const stub = new MockElement("button");
+        stub.dataset.pauseAction = act;
+        this.attrElCache.set(`[data-pause-action="${act}"]`, stub);
+      }
+    }
+  }
+
+  public get firstElementChild(): MockElement | null {
+    return this.children[0] ?? null;
+  }
+
+  public appendChild(child: MockElement): MockElement {
+    child.parentElement = this;
+    this.children.push(child);
+    return child;
+  }
+
+  public remove(): void {
+    if (this.parentElement) {
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    }
+  }
+
+  public setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+  }
+
+  public getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  public addEventListener(type: string, listener: EventListener): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener);
+  }
+
+  public removeEventListener(type: string, listener: EventListener): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  public getBoundingClientRect(): {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+    width: number;
+    height: number;
+  } {
+    return { left: 400, right: 1000, top: 92, bottom: 260, width: 600, height: 168 };
+  }
+
+  public querySelector(selector: string): MockElement | null {
+    const refMatch = /^\[data-ref="([^"]+)"\]$/.exec(selector);
+    if (refMatch?.[1]) {
+      const hit = this.refCache.get(refMatch[1]);
+      if (hit) return hit;
+    }
+    const attrHit = this.attrElCache.get(selector);
+    if (attrHit) return attrHit;
+    if (selector.startsWith(".")) {
+      const cls = selector.slice(1);
+      if (this.classList.contains(cls)) return this;
+    }
+    for (const child of this.children) {
+      const found = child.querySelector(selector);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  public querySelectorAll(_selector: string): MockElement[] {
+    return [];
+  }
+}
+
+function installMockDocument(): {
+  root: MockElement;
+  restore: () => void;
+} {
+  const prevDoc = globalThis.document;
+  const root = new MockElement("div");
+  const mockDoc = {
+    createElement: (tag: string) => new MockElement(tag),
+  };
+  (globalThis as unknown as { document: unknown }).document = mockDoc;
+  return {
+    root,
+    restore: () => {
+      (globalThis as unknown as { document: unknown }).document = prevDoc;
+    },
+  };
+}
+
+function makeCritter(overrides: Partial<CritterState> & { id: string }): CritterState {
+  const defaultCharges: Record<StandardGadgetId | OverdriveGadgetId, number | null> = {
+    gale_mortar: null,
+    quake_club: null,
+    vine_grapple: 6,
+    spore_burst: 2,
+    burrow_bore: 2,
+    seeker_firefly: 1,
+    gravity_mine: 1,
+    prism_wall: 1,
+    shock_magnet: 1,
+    mend_brew: 1,
+    napalm_bomb: 0,
+    thunder_barrage: 0,
+    meteor_swarm: 0,
+    singularity_rift: 0,
+    acorn_nuke: 0,
+  };
+  return {
+    name: overrides.id,
+    species: "mole",
+    isBot: false,
+    team: null,
+    seatIndex: 0,
+    connected: true,
+    position: { x: 30, y: 10, z: 30 },
+    velocity: { x: 0, y: 0, z: 0 },
+    yaw: 0,
+    pitch: 0,
+    hp: 240,
+    maxHp: 240,
+    moveStamina: 100,
+    maxMoveDistance: 10,
+    alive: true,
+    evoCharge: 0,
+    pendingEvoDraft: false,
+    equipped: {},
+    apex: null,
+    coins: 50,
+    loadout: ["gale_mortar", "quake_club", "vine_grapple"],
+    gadgetCharges: defaultCharges,
+    roundShieldRemaining: 0,
+    kills: 0,
+    damageDealt: 0,
+    podsCollected: 0,
+    score: 0,
+    droneNudgeUsedThisTurn: false,
+    retreatBurrowUsedThisTurn: false,
+    skyBomberDropUsedThisTurn: false,
+    grappleUsedThisTurn: false,
+    colorIndex: 0,
+    color: "#38bdf8",
+    ...overrides,
+  };
+}
+
+function makeHudCallbacks(): HudCallbacks {
+  return {
+    onNameChange: () => undefined,
+    onColorChange: () => undefined,
+    onSelectSpecies: () => undefined,
+    onUnlockSpecies: () => undefined,
+    onStartingLoadoutChange: () => undefined,
+    onThemeChange: () => undefined,
+    onGameModeChange: () => undefined,
+    onBotCountChange: () => undefined,
+    onPlaySandbox: () => undefined,
+    onCreateRoom: () => undefined,
+    onJoinRoom: () => undefined,
+    onStartOnlineMatch: () => undefined,
+    onLeaveRoom: () => undefined,
+    onCopyInviteLink: () => undefined,
+    onSelectGadget: () => undefined,
+    onBuyAbility: () => undefined,
+    onPickMutation: () => undefined,
+    onRerollDraft: () => undefined,
+    onToggleMute: () => undefined,
+    onToggleMusicMute: () => undefined,
+    onPlayAgain: () => undefined,
+    onBackToLobby: () => undefined,
+  };
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+
+describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, TrajectoryPreview, CameraRig, TutorialStore & HUD", () => {
+  it("scatterPlayback detects Z-axis-only wall rebounds accurately without dz0=0 bug", () => {
+    const subImpact: ImpactEvent = {
+      time: 1.2,
+      position: { x: 10, y: 8, z: 2 },
+      damageRadius: 2.9,
+      baseDamage: 18,
+      knockbackForce: 9,
+      carveOp: null,
+      isSubSpore: true,
+    };
+
+    // Pure Z-axis rebound (dx === 0, dy === 0, z reverses from +5 to -5 at index 2)
+    const zBouncePath: Vec3[] = [
+      { x: 10, y: 8, z: 0 },
+      { x: 10, y: 8, z: 5 },
+      { x: 10, y: 8, z: 10 },
+      { x: 10, y: 8, z: 5 },
+      { x: 10, y: 8, z: 2 },
+    ];
+    const bounceState = buildScatterPlaybackState(zBouncePath, [subImpact]);
+    expect(bounceState).toBeDefined();
+    expect(bounceState?.bouncePos).toEqual({ x: 10, y: 8, z: 10 });
+    expect(bounceState?.bounceSec).not.toBeNull();
+    expect(bounceState?.bounceSec ?? 0).toBeGreaterThan(0);
+
+    // Straight Z-axis path with no rebound should NOT report a false bounce
+    const straightZPath: Vec3[] = [
+      { x: 10, y: 8, z: 0 },
+      { x: 10, y: 8, z: 4 },
+      { x: 10, y: 8, z: 8 },
+      { x: 10, y: 8, z: 12 },
+    ];
+    const noBounceState = buildScatterPlaybackState(straightZPath, [subImpact]);
+    expect(noBounceState).toBeDefined();
+    expect(noBounceState?.bouncePos).toBeNull();
+    expect(noBounceState?.bounceSec).toBeNull();
+  });
+
+  it("InputController ignores browser modifier combos, bare Shift / Shift+?, gates gameplayActive, KeyG, Q/E, and fixes lmbStartedLocked drag race", () => {
+    const h = createInputHarness();
+
+    // 1. Browser modifier combos must never trigger gameplay actions
+    h.windowBus.dispatch("keydown", { code: "KeyR", ctrlKey: true, repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "KeyR", metaKey: true, repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "KeyV", ctrlKey: true, repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "Digit1", altKey: true, repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "KeyG", ctrlKey: true, repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "KeyC", metaKey: true, repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "Enter", altKey: true, repeat: false } as unknown as Event);
+    expect(h.firedPowers).toEqual([]);
+    expect(h.fpStates).toEqual([]);
+    expect(h.selectedIndices).toEqual([]);
+    expect(h.utilityCalls()).toBe(0);
+    expect(h.toggleArcCalls()).toBe(0);
+
+    // 2. Bare ShiftLeft / ShiftRight and Shift + ? must NOT fire
+    h.windowBus.dispatch("keydown", { code: "ShiftLeft", shiftKey: true, repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "ShiftRight", shiftKey: true, repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "Slash", key: "?", shiftKey: true, repeat: false } as unknown as Event);
+    expect(h.firedPowers).toEqual([]);
+
+    // 3. setGameplayActive(false) blocks Tab preventDefault, KeyV, Digit1-7, KeyG, Enter, KeyR
+    h.controller.setGameplayActive(false);
+    let tabPrevented = false;
+    h.windowBus.dispatch("keydown", {
+      code: "Tab",
+      repeat: false,
+      preventDefault: () => {
+        tabPrevented = true;
+      },
+    } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "KeyV", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "Digit2", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "KeyG", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
+    h.windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
+    expect(tabPrevented).toBe(false);
+    expect(h.toggleDroneCalls()).toBe(0);
+    expect(h.fpStates).toEqual([]);
+    expect(h.controller.isFirstPersonActive()).toBe(false);
+    expect(h.selectedIndices).toEqual([]);
+    expect(h.utilityCalls()).toBe(0);
+    expect(h.firedPowers).toEqual([]);
+
+    // Re-enabling gameplayActive restores controls
+    h.controller.setGameplayActive(true);
+    h.windowBus.dispatch("keydown", { code: "KeyG", repeat: false } as unknown as Event);
+    expect(h.utilityCalls()).toBe(1);
+
+    // 4. KeyG is gated on canFire; Q/E yaw is gated on canMove || canFire
+    h.controller.setCanAct(false, false, false);
+    h.windowBus.dispatch("keydown", { code: "KeyG", repeat: false } as unknown as Event);
+    expect(h.utilityCalls()).toBe(1);
+    const yawBeforeQE = h.controller.update(0).yaw;
+    h.windowBus.dispatch("keydown", { code: "KeyQ", repeat: false } as unknown as Event);
+    const yawAfterQ = h.controller.update(0.25).yaw;
+    h.windowBus.dispatch("keyup", { code: "KeyQ" } as unknown as Event);
+    expect(yawAfterQ).toBeCloseTo(yawBeforeQE, 6);
+
+    // 5. Async Pointer Lock drag race: LMB starts unlocked, pointer lock resolves mid-drag -> must NOT fire on mouseup!
+    h.controller.setCanAct(true, true, false);
+    h.setPointerLocked(false);
+    h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    h.setPointerLocked(true);
+    h.windowBus.dispatch("mousemove", { movementX: 45, movementY: 5 } as unknown as Event);
+    h.windowBus.dispatch("mouseup", { button: 0, clientX: 445, clientY: 305 } as unknown as Event);
+    expect(h.firedPowers).toEqual([]);
+
+    // 6. isEditableTarget handles contentEditable as well as form controls
+    expect(isEditableTarget({ tagName: "INPUT" } as unknown as EventTarget)).toBe(true);
+    expect(isEditableTarget({ tagName: "DIV", isContentEditable: true } as unknown as EventTarget)).toBe(true);
+    expect(isEditableTarget({ tagName: "DIV", isContentEditable: false } as unknown as EventTarget)).toBe(false);
+
+    h.controller.dispose();
+  });
+
+  it("TrajectoryPreview uses computePreviewBlastRadius (mapScale + carveMultiplier + weapon damageRadius) and caches static ghostDots matrices", () => {
+    const duelWorld = new SdfWorld(42, "emerald_spire", "duel");
+    const grandWorld = new SdfWorld(42, "emerald_spire", "grand");
+    const duelSpawn = duelWorld.findSpawnPoints(2)[0];
+    const grandSpawn = grandWorld.findSpawnPoints(2)[0];
+    expect(duelSpawn).toBeDefined();
+    expect(grandSpawn).toBeDefined();
+    if (!duelSpawn || !grandSpawn) return;
+
+    const preview = new TrajectoryPreview();
+    const blastRing = preview.group.getObjectByName("trajectory_blast_ring");
+    const ghostDots = preview.group.getObjectByName("trajectory_ghost_dots") as THREE.InstancedMesh | undefined;
+    expect(blastRing).toBeDefined();
+    expect(ghostDots).toBeDefined();
+    if (!blastRing || !ghostDots) return;
+
+    const makeAimDir = (world: SdfWorld, spawn: Vec3): Vec3 => {
+      const dx = world.centerX - spawn.x;
+      const dz = world.centerZ - spawn.z;
+      const len = Math.hypot(dx, dz) || 1;
+      return { x: (dx / len) * 0.78, y: 0.62, z: (dz / len) * 0.78 };
+    };
+
+    const duelOrigin = { x: duelSpawn.x, y: duelSpawn.y + 0.6, z: duelSpawn.z };
+    const duelDir = makeAimDir(duelWorld, duelSpawn);
+
+    // 1. carveMultiplier = 1.3 scales blastRing on duel world
+    preview.update(
+      duelWorld,
+      { gadgetId: "gale_mortar", origin: duelOrigin, direction: duelDir, power: 0.5, elapsedSec: 0 },
+      { x: 0, y: 0, z: 0 },
+      false,
+      true,
+      null,
+      undefined,
+      undefined,
+      false,
+      1.3,
+    );
+    const expectedDuelBoosted = computePreviewBlastRadius("gale_mortar", "duel", 1.3);
+    expect(blastRing.scale.x).toBeCloseTo(expectedDuelBoosted.visualRadius, 3);
+
+    // 2. Grand mapScale applies 1.35x scaling cleanly
+    const grandOrigin = { x: grandSpawn.x, y: grandSpawn.y + 0.6, z: grandSpawn.z };
+    const grandDir = makeAimDir(grandWorld, grandSpawn);
+    preview.update(
+      grandWorld,
+      { gadgetId: "gale_mortar", origin: grandOrigin, direction: grandDir, power: 0.5, elapsedSec: 0 },
+      { x: 0, y: 0, z: 0 },
+      false,
+      true,
+      null,
+      undefined,
+      undefined,
+      false,
+      1.0,
+    );
+    const expectedGrand = computePreviewBlastRadius("gale_mortar", "grand", 1.0);
+    expect(blastRing.scale.x).toBeCloseTo(expectedGrand.visualRadius, 3);
+
+    // 3. Weapon-specific damageRadius (singularity_rift = 11.5m) drives isTargetLocked accurately
+    preview.update(
+      duelWorld,
+      { gadgetId: "singularity_rift", origin: duelOrigin, direction: duelDir, power: 0.5, elapsedSec: 0 },
+      { x: 0, y: 0, z: 0 },
+      false,
+      true,
+    );
+    const landing = preview.getLandingPoint();
+    expect(landing).not.toBeNull();
+    if (landing) {
+      // Place rival 9.5m away — inside singularity_rift's 11.5m damageRadius, outside a generic 4.8m visual radius
+      preview.update(
+        duelWorld,
+        {
+          gadgetId: "singularity_rift",
+          origin: duelOrigin,
+          direction: duelDir,
+          power: 0.5,
+          elapsedSec: 0,
+          enemyTargets: [{ x: landing.x + 9.5, y: landing.y, z: landing.z }],
+        },
+        { x: 0, y: 0, z: 0 },
+        false,
+        true,
+      );
+      expect(preview.isTargetLocked()).toBe(true);
+    }
+
+    // 4. Ghost arc caching skips rewriting ghostDots matrices on identical params/droneView/minDotDistanceM
+    const ghostParams = {
+      gadgetId: "gale_mortar" as const,
+      origin: duelOrigin,
+      direction: duelDir,
+      power: 0.45,
+      minDotDistanceM: 0.85,
+    };
+    preview.update(
+      duelWorld,
+      { gadgetId: "gale_mortar", origin: duelOrigin, direction: duelDir, power: 0.55, elapsedSec: 0.1 },
+      { x: 0, y: 0, z: 0 },
+      false,
+      true,
+      ghostParams,
+      undefined,
+      undefined,
+      false,
+    );
+    expect(ghostDots.count).toBeGreaterThan(0);
+
+    // Spy on setMatrixAt and track instanceMatrix.version to confirm cache hit skips matrix writes & uploads
+    let matrixWrites = 0;
+    const origSetMatrixAt = ghostDots.setMatrixAt.bind(ghostDots);
+    ghostDots.setMatrixAt = (index: number, matrix: THREE.Matrix4): void => {
+      matrixWrites += 1;
+      origSetMatrixAt(index, matrix);
+    };
+    const versionBeforeHit = ghostDots.instanceMatrix.version;
+
+    preview.update(
+      duelWorld,
+      { gadgetId: "gale_mortar", origin: duelOrigin, direction: duelDir, power: 0.55, elapsedSec: 0.25 },
+      { x: 0, y: 0, z: 0 },
+      false,
+      true,
+      ghostParams,
+      undefined,
+      undefined,
+      false,
+    );
+    expect(matrixWrites).toBe(0);
+    expect(ghostDots.instanceMatrix.version).toBe(versionBeforeHit);
+
+    // Changing droneView invalidates ghost render cache and rewrites matrices
+    preview.update(
+      duelWorld,
+      { gadgetId: "gale_mortar", origin: duelOrigin, direction: duelDir, power: 0.55, elapsedSec: 0.3 },
+      { x: 0, y: 0, z: 0 },
+      false,
+      true,
+      ghostParams,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(matrixWrites).toBeGreaterThan(0);
+    expect(ghostDots.instanceMatrix.version).toBeGreaterThan(versionBeforeHit);
+
+    preview.dispose();
+  });
+
+  it("CameraRig preserves active fovKickOffset in syncImmediateMode and avoids sky teleport in underground tunnels", () => {
+    const rig = new CameraRig(16 / 9);
+
+    // 1. Trigger FOV kick then immediately activate shot cam -> kick must NOT be clobbered
+    rig.triggerFovKick(7.0, 0.24);
+    expect(rig.getFovKickOffset()).toBeCloseTo(7.0, 3);
+    rig.setShotCamActive(true, { x: 0, y: 0, z: 1 });
+    expect(rig.getMode()).toBe("shot_cam");
+    expect(rig.camera.fov).toBeCloseTo(64 + 7.0, 2);
+
+    // 2. Underground tunnel safety guard: over_shoulder steps toward pivot in open air instead of sky-teleporting
+    const world = new SdfWorld(7, "emerald_spire", "duel");
+    const cx = world.centerX;
+    const cz = world.centerZ;
+    const surfaceY = world.getSurfaceY(cx, cz) ?? 12;
+    const tunnelY = Math.max(4.0, surfaceY - 4.5);
+
+    // Carve an enclosed pocket/tunnel beneath solid rock
+    world.applyCarve({
+      shape: "sphere",
+      center: { x: cx, y: tunnelY + 1.0, z: cz },
+      radius: 2.2,
+    });
+    // Ensure roof above tunnel is solid and critter pivot is open air
+    expect(world.isSolid(cx, tunnelY + 1.1, cz)).toBe(false);
+
+    const tunnelRig = new CameraRig(16 / 9);
+    // Prime camera outside tunnel, then damp into tunnel so currentPos would cross solid rock wall
+    tunnelRig.update({
+      targetPos: { x: cx, y: tunnelY, z: cz },
+      yaw: 0,
+      pitch: 0,
+      phase: "ACTIVE",
+      localAlive: true,
+      shotPos: null,
+      world,
+      dtSec: 0.016,
+    });
+    // Step multiple frames rotating yaw inside the tunnel
+    for (let i = 0; i < 12; i++) {
+      tunnelRig.update({
+        targetPos: { x: cx, y: tunnelY, z: cz },
+        yaw: i * 0.55,
+        pitch: 0.1,
+        phase: "ACTIVE",
+        localAlive: true,
+        shotPos: null,
+        world,
+        dtSec: 0.016,
+      });
+      expect(tunnelRig.camera.position.y).toBeLessThan(world.worldHeight);
+      expect(
+        world.isSolid(
+          tunnelRig.camera.position.x,
+          tunnelRig.camera.position.y,
+          tunnelRig.camera.position.z,
+        ),
+      ).toBe(false);
+    }
+  });
+
+  it("TutorialStore caches getSnapshot() across calls and invalidates cleanly on state mutations", () => {
+    const store = new TutorialStore(null);
+    const snap1 = store.getSnapshot();
+    const snap2 = store.getSnapshot();
+    expect(snap1).toBe(snap2);
+
+    store.recordAction("open_drone");
+    const snap3 = store.getSnapshot();
+    expect(snap3).not.toBe(snap1);
+    expect(snap3.currentStepIndex).toBe(1);
+    expect(store.getSnapshot()).toBe(snap3);
+
+    store.toggleEnabled();
+    const snap4 = store.getSnapshot();
+    expect(snap4).not.toBe(snap3);
+    expect(snap4.enabled).toBe(false);
+    expect(store.getSnapshot()).toBe(snap4);
+
+    store.replayWalkthrough();
+    const snap5 = store.getSnapshot();
+    expect(snap5).not.toBe(snap4);
+    expect(snap5.enabled).toBe(true);
+    expect(snap5.currentStepIndex).toBe(0);
+    expect(snap5.completedSteps).toEqual([]);
+  });
+
+  it("sanitizeCssColor blocks CSS injection payloads and HudController satisfies modal, pause-sync, showLobby reset, and CSS cleanup invariants", () => {
+    // 1. sanitizeCssColor validation
+    expect(sanitizeCssColor("#38bdf8")).toBe("#38bdf8");
+    expect(sanitizeCssColor("  #FF00aa  ")).toBe("#FF00aa");
+    expect(sanitizeCssColor("#ff0000;position:fixed;inset:0", "#f97316")).toBe("#f97316");
+    expect(sanitizeCssColor("url(javascript:alert(1))")).toBe("#38bdf8");
+    expect(sanitizeCssColor("#fff")).toBe("#38bdf8");
+    expect(sanitizeCssColor("rgb(255,0,0)")).toBe("#38bdf8");
+    expect(sanitizeCssColor("", "invalid-fallback")).toBe("#38bdf8");
+
+    // 2. HudController DOM checks via minimal Node mock
+    const dom = installMockDocument();
+    try {
+      const hud = new HudController(
+        dom.root as unknown as HTMLElement,
+        makeHudCallbacks(),
+      );
+
+      // Modals have role="dialog" and aria-modal="true"
+      const modals = dom.root.children.filter((c) =>
+        c.classList.contains("cs-modal-backdrop"),
+      );
+      expect(modals.length).toBe(4);
+      for (const modal of modals) {
+        expect(modal.getAttribute("role")).toBe("dialog");
+        expect(modal.getAttribute("aria-modal")).toBe("true");
+      }
+
+      // Pause modal uses cs-modal-card (not undefined cs-modal) and syncTutorialEnabledUi keeps label synced
+      hud.setPauseOpen(true, false, true);
+      const pauseModal = modals[2];
+      expect(pauseModal?.innerHTML).toContain("cs-modal-card cs-glass cs-pause-modal");
+      expect(pauseModal?.innerHTML).not.toContain('class="cs-modal ');
+
+      hud.syncTutorialEnabledUi(false);
+      const pauseTutBtn = pauseModal?.querySelector('[data-pause-action="toggle-tutorial"]');
+      expect(pauseTutBtn?.textContent).toBe("Tutorial Coach: OFF (Turn On)");
+
+      // Quick Controls card reflects Click / Enter / R fire keys
+      const gameLayer = dom.root.children.find((c) =>
+        c.classList.contains("cs-game-layer"),
+      );
+      const helpCard = gameLayer?.children.find((c) =>
+        c.classList.contains("cs-help-card"),
+      );
+      expect(helpCard?.innerHTML).toContain("<kbd>Click</kbd> / <kbd>Enter</kbd> / <kbd>R</kbd> Fire");
+
+      // Server-provided malicious color is sanitized in standings & match-over HTML
+      const evilColor = "#ff0000;background-image:url(evil)";
+      const c1 = makeCritter({ id: "p1", name: "Mole", color: evilColor, hp: 50, maxHp: 200, kills: 2, score: 100 });
+      const c2 = makeCritter({ id: "p2", name: "Rat", color: "#22c55e", hp: 0, maxHp: 200, alive: false });
+      const state: MatchState = {
+        matchId: "m1",
+        roomCode: "TEST",
+        mode: "ffa",
+        theme: "emerald_spire",
+        mapScale: "duel",
+        seed: 42,
+        round: 1,
+        maxRounds: 5,
+        turnNumber: 2,
+        phase: "MATCH_OVER",
+        phaseTimeRemainingSec: 0,
+        roundTimeRemainingSec: 90,
+        overdriveGrantedThisRound: false,
+        activePlayerId: "p1",
+        activeCritterId: "p1",
+        turnOrder: ["p1", "p2"],
+        wind: { x: 1, y: 0, z: 0 },
+        waterLevel: 1.8,
+        carveLog: [],
+        critters: [c1, c2],
+        evoPods: [],
+        prismWalls: [],
+        hazards: [],
+        pendingDrafts: [],
+        winnerId: "p1",
+        winnerTeam: null,
+        matchEndReason: "ko_limit",
+      };
+
+      hud.updateGameHud({
+        matchState: state,
+        localPlayerId: "p1",
+        cameraMode: "over_shoulder",
+        selectedGadget: "gale_mortar",
+        charging: false,
+        chargePower: 0.58,
+        muted: false,
+        musicMuted: false,
+        dronePingActive: false,
+        essenceBreakdown: null,
+        compass: {
+          rival: { bearingRad: 0.4, distanceM: 18, color: evilColor, label: "Rat" },
+          evoPod: null,
+        },
+      });
+
+      const matchOverModal = modals[3];
+      expect(matchOverModal?.innerHTML).not.toContain("background-image");
+      expect(matchOverModal?.innerHTML).toContain("#38bdf8");
+
+      // showLobby() resets HP ghost / telemetry state and renders keyboard-accessible species cards
+      const profile: PlayerProfile = {
+        displayName: "Tester",
+        selectedSpecies: "mole",
+        selectedColor: "#f97316",
+        essence: 100,
+        unlockedSpecies: ["mole", "norway_rat", "badger", "glider_squirrel"],
+        unlockedCosmetics: [],
+        unlockedBonusGadgets: [],
+        matchesPlayed: 1,
+        wins: 1,
+      };
+      const selection: LobbySelectionState = {
+        theme: "emerald_spire",
+        gameMode: "ffa",
+        botCount: 2,
+        bonusGadget: null,
+        startingLoadout: ["gale_mortar", "quake_club", "vine_grapple"],
+        joinCodeInput: "",
+      };
+      hud.showLobby(profile, selection, null);
+      const lobbyLayer = dom.root.children.find((c) =>
+        c.classList.contains("cs-lobby-layer"),
+      );
+      expect(lobbyLayer?.innerHTML).toContain('role="button"');
+      expect(lobbyLayer?.innerHTML).toContain('tabindex="0"');
+
+      // Starting a fresh match after showLobby() snaps HP ghost cleanly (no stale 25% HP carry-over)
+      const freshState: MatchState = {
+        ...state,
+        phase: "ACTIVE",
+        critters: [makeCritter({ id: "p1", hp: 200, maxHp: 200 }), c2],
+      };
+      hud.updateGameHud({
+        matchState: freshState,
+        localPlayerId: "p1",
+        cameraMode: "over_shoulder",
+        selectedGadget: "gale_mortar",
+        charging: false,
+        chargePower: 0.58,
+        muted: false,
+        musicMuted: false,
+        dronePingActive: false,
+        essenceBreakdown: null,
+      });
+      const hpGhost = gameLayer?.querySelector('[data-ref="bl-hp-ghost"]');
+      expect(hpGhost?.classList.contains("cs-hp-ghost-snap")).toBe(true);
+
+      hud.dispose();
+    } finally {
+      dom.restore();
+    }
+
+    // 3. client/index.html CSS cleanup checks
+    const indexHtml = readFileSync(
+      resolve(process.cwd(), "client/index.html"),
+      "utf8",
+    );
+    expect(indexHtml).not.toMatch(/^\s*\.cs-dot\s*\{/m);
+    expect(indexHtml).not.toContain(".cs-scoreboard td .cs-dot");
+    expect(
+      (indexHtml.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)/g) ?? [])
+        .length,
+    ).toBe(1);
+    expect((indexHtml.match(/^\s*\.cs-visor-reticle\s*\{/gm) ?? []).length).toBe(1);
+    expect((indexHtml.match(/^\s*\.cs-draft-footer\s*\{/gm) ?? []).length).toBe(1);
+    expect((indexHtml.match(/^\s*\.cs-scoreboard th\s*\{/gm) ?? []).length).toBe(1);
+    expect((indexHtml.match(/^\s*\.cs-loadout-toggle\s*\{/gm) ?? []).length).toBe(1);
+  });
+});

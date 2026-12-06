@@ -245,7 +245,7 @@ function parseOptionalBonusGadget(
   if (value === undefined) return { ok: true, value: undefined };
   if (value === null) return { ok: true, value: null };
   const parsed = parseStandardGadgetId(value);
-  if (!parsed) return { ok: false };
+  if (!parsed || !GADGET_CATALOG[parsed].bonusLobbyOnly) return { ok: false };
   return { ok: true, value: parsed };
 }
 
@@ -470,13 +470,31 @@ function parseMoveState(raw: Record<string, unknown>): ClientMessage | null {
 function parseUtilityAction(
   raw: Record<string, unknown>,
 ): ClientMessage | null {
-  const gadgetId: GadgetId | "sky_bomber_drop" | null =
-    raw.gadgetId === "sky_bomber_drop"
-      ? "sky_bomber_drop"
-      : parseGadgetId(raw.gadgetId);
+  const isSkyBomber = raw.gadgetId === "sky_bomber_drop";
+  const parsedGadget = isSkyBomber ? null : parseGadgetId(raw.gadgetId);
+  if (
+    !isSkyBomber &&
+    (!parsedGadget ||
+      GADGET_CATALOG[parsedGadget].turnEnding ||
+      GADGET_CATALOG[parsedGadget].isOverdrive)
+  ) {
+    return null;
+  }
+  const gadgetId: GadgetId | "sky_bomber_drop" = isSkyBomber
+    ? "sky_bomber_drop"
+    : (parsedGadget as GadgetId);
+
   const origin = parseVec3(raw.origin);
   const direction = parseVec3(raw.direction);
-  if (!gadgetId || !origin || !direction) return null;
+  if (!origin || !direction) return null;
+
+  if (gadgetId !== "mend_brew" && gadgetId !== "sky_bomber_drop") {
+    const dirLenSq =
+      direction.x * direction.x +
+      direction.y * direction.y +
+      direction.z * direction.z;
+    if (dirLenSq <= 1e-8) return null;
+  }
 
   const msg: Extract<ClientMessage, { type: "UTILITY_ACTION" }> = {
     type: "UTILITY_ACTION",
@@ -496,7 +514,9 @@ function parseFireAction(raw: Record<string, unknown>): ClientMessage | null {
   const gadgetId = parseGadgetId(raw.gadgetId);
   const origin = parseVec3(raw.origin);
   const direction = parseVec3(raw.direction);
-  if (!gadgetId || !origin || !direction) return null;
+  if (!gadgetId || !GADGET_CATALOG[gadgetId].turnEnding || !origin || !direction) {
+    return null;
+  }
 
   const dirLenSq =
     direction.x * direction.x +
@@ -587,11 +607,18 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return parseBuyAbility(raw);
     case "RETREAT_BURROW": {
       const direction = parseVec3(raw.direction);
-      return direction ? { type: "RETREAT_BURROW", direction } : null;
+      if (!direction) return null;
+      const dirLenSq =
+        direction.x * direction.x +
+        direction.y * direction.y +
+        direction.z * direction.z;
+      return dirLenSq > 1e-8 ? { type: "RETREAT_BURROW", direction } : null;
     }
     case "DRONE_NUDGE": {
       const windDelta = parseVec3(raw.windDelta);
-      return windDelta ? { type: "DRONE_NUDGE", windDelta } : null;
+      if (!windDelta) return null;
+      const horizLenSq = windDelta.x * windDelta.x + windDelta.z * windDelta.z;
+      return horizLenSq > 1e-8 ? { type: "DRONE_NUDGE", windDelta } : null;
     }
     case "PICK_MUTATION":
       return parsePickMutation(raw);
@@ -618,14 +645,19 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
         typeof raw.reconnectToken !== "string" ||
         typeof raw.hostId !== "string" ||
         !isRecord(raw.lobby) ||
-        !Array.isArray(raw.lobby.players)
+        !Array.isArray(raw.lobby.players) ||
+        !raw.lobby.players.every((p) => isRecord(p))
       ) {
         return null;
       }
       return raw as unknown as ServerMessage;
     }
     case "LOBBY_UPDATED": {
-      if (!isRecord(raw.lobby) || !Array.isArray(raw.lobby.players)) {
+      if (
+        !isRecord(raw.lobby) ||
+        !Array.isArray(raw.lobby.players) ||
+        !raw.lobby.players.every((p) => isRecord(p))
+      ) {
         return null;
       }
       return raw as unknown as ServerMessage;
@@ -633,15 +665,19 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
     case "STATE_SNAPSHOT": {
       if (
         !isRecord(raw.state) ||
-        typeof raw.state.seed !== "number" ||
-        !Array.isArray(raw.state.critters)
+        !isFiniteNumber(raw.state.seed) ||
+        !Array.isArray(raw.state.critters) ||
+        !raw.state.critters.every((c) => isRecord(c))
       ) {
         return null;
       }
       return raw as unknown as ServerMessage;
     }
     case "ENGINE_EVENTS": {
-      if (!Array.isArray(raw.events)) {
+      if (
+        !Array.isArray(raw.events) ||
+        !raw.events.every((e) => isRecord(e))
+      ) {
         return null;
       }
       return raw as unknown as ServerMessage;

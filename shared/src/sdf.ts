@@ -1,3 +1,4 @@
+import { distToSegment3DScalars, isFiniteVec3 } from "./math.js";
 import type {
   CarveOp,
   HazardType,
@@ -51,10 +52,6 @@ export function chunkKey(cx: number, cy: number, cz: number): string {
   return `${cx},${cy},${cz}`;
 }
 
-function isFiniteVec3(v: Vec3): boolean {
-  return Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
-}
-
 /** Polynomial smooth minimum for organic sculpted SDF unions. */
 function smin(a: number, b: number, k: number): number {
   const h = Math.max(k - Math.abs(a - b), 0) / k;
@@ -75,7 +72,10 @@ function sdSphere(
   cz: number,
   r: number,
 ): number {
-  return Math.hypot(px - cx, py - cy, pz - cz) - r;
+  const dx = px - cx;
+  const dy = py - cy;
+  const dz = pz - cz;
+  return Math.sqrt(dx * dx + dy * dy + dz * dz) - r;
 }
 
 function sdEllipsoid(
@@ -92,11 +92,14 @@ function sdEllipsoid(
   const qx = (px - cx) / rx;
   const qy = (py - cy) / ry;
   const qz = (pz - cz) / rz;
-  const k0 = Math.hypot(qx, qy, qz);
+  const k0 = Math.sqrt(qx * qx + qy * qy + qz * qz);
   if (k0 < 1e-6) {
     return -Math.min(rx, ry, rz);
   }
-  const k1 = Math.hypot(qx / rx, qy / ry, qz / rz);
+  const ex = qx / rx;
+  const ey = qy / ry;
+  const ez = qz / rz;
+  const k1 = Math.sqrt(ex * ex + ey * ey + ez * ez);
   return (k0 * (k0 - 1.0)) / Math.max(k1, 1e-6);
 }
 
@@ -125,13 +128,19 @@ function sdTaperedPlateau(
     const smoothU = u * u * (3 - 2 * u);
     rAtY = midRadius + (topRadius * 0.92 - midRadius) * smoothU;
   }
-  const radial = Math.hypot(px - cx, pz - cz) - Math.max(0.1, rAtY - bevel);
+  const dx = px - cx;
+  const dz = pz - cz;
+  const radial = Math.sqrt(dx * dx + dz * dz) - Math.max(0.1, rAtY - bevel);
   const halfH = Math.max(0.1, h * 0.5 - bevel);
   const midY = (bottomY + topY) * 0.5;
   const vertical = Math.abs(py - midY) - halfH;
   const outX = Math.max(radial, 0);
   const outY = Math.max(vertical, 0);
-  return Math.hypot(outX, outY) + Math.min(Math.max(radial, vertical), 0) - bevel;
+  return (
+    Math.sqrt(outX * outX + outY * outY) +
+    Math.min(Math.max(radial, vertical), 0) -
+    bevel
+  );
 }
 
 /**
@@ -162,7 +171,9 @@ function sdBastionWall(
       : 0;
   const cx = ax + dx * t;
   const cz = az + dz * t;
-  const distXZ = Math.hypot(px - cx, pz - cz);
+  const rdx = px - cx;
+  const rdz = pz - cz;
+  const distXZ = Math.sqrt(rdx * rdx + rdz * rdz);
 
   const h = Math.max(0.4, topY - bottomY);
   const v = Math.max(0, Math.min(1, (py - bottomY) / h));
@@ -182,7 +193,11 @@ function sdBastionWall(
   const vert = Math.abs(py - midY) - halfH;
   const outX = Math.max(horiz, 0);
   const outY = Math.max(vert, 0);
-  return Math.hypot(outX, outY) + Math.min(Math.max(horiz, vert), 0) - bevel;
+  return (
+    Math.sqrt(outX * outX + outY * outY) +
+    Math.min(Math.max(horiz, vert), 0) -
+    bevel
+  );
 }
 
 function sdStoneArch(
@@ -200,7 +215,7 @@ function sdStoneArch(
 ): number {
   const dx = bx - ax;
   const dz = bz - az;
-  const span = Math.hypot(dx, dz);
+  const span = Math.sqrt(dx * dx + dz * dz);
   if (span < 1e-5) {
     return sdSphere(px, py, pz, ax, apexY, az, thickness);
   }
@@ -213,40 +228,14 @@ function sdStoneArch(
   const cz = az + uz * clampedProj;
   const archY = baseY + 4 * t * (1 - t) * (apexY - baseY);
 
-  const distXZ = Math.hypot(px - cx, pz - cz);
+  const rdx = px - cx;
+  const rdz = pz - cz;
+  const distXZ = Math.sqrt(rdx * rdx + rdz * rdz);
   const distY = Math.abs(py - archY);
   const nx = distXZ / Math.max(0.2, width);
   const ny = distY / Math.max(0.2, thickness);
-  const normDist = Math.hypot(nx, ny);
+  const normDist = Math.sqrt(nx * nx + ny * ny);
   return (normDist - 1.0) * Math.min(width, thickness);
-}
-
-function distToSegment(
-  px: number,
-  py: number,
-  pz: number,
-  ax: number,
-  ay: number,
-  az: number,
-  bx: number,
-  by: number,
-  bz: number,
-): number {
-  const abx = bx - ax;
-  const aby = by - ay;
-  const abz = bz - az;
-  const abLenSq = abx * abx + aby * aby + abz * abz;
-  if (abLenSq < 1e-8) {
-    return Math.hypot(px - ax, py - ay, pz - az);
-  }
-  const t = Math.max(
-    0,
-    Math.min(1, ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / abLenSq),
-  );
-  const cx = ax + abx * t;
-  const cy = ay + aby * t;
-  const cz = az + abz * t;
-  return Math.hypot(px - cx, py - cy, pz - cz);
 }
 
 /** Deterministic 3D smooth value noise sampler seeded via Mulberry32. */
@@ -317,15 +306,133 @@ interface ThemeLayoutContext {
   cx: number;
   cz: number;
   halfSpan: number;
+  invHalfSpan: number;
   worldHeight: number;
   wScale: number;
   hScale: number;
+  invHScale: number;
   isGrand: boolean;
   bottomY: number;
   spawnTopY: number;
   wallTopY: number;
   centralPeakY: number;
   tunnelY: number;
+  noiseAmp: number;
+  bevel: number;
+  wallBaseThick: number;
+  wallTopThick: number;
+  wallBevel: number;
+  passY: number;
+  passRadius: number;
+  unionK: number;
+  wallBottomY: number;
+  plugBaseHalfThick: number;
+  plugTopHalfThick: number;
+  plugBevel: number;
+  plugSpan: number;
+  plugTopY: number;
+  plugBound: number;
+  wx: (nu: number) => number;
+  wz: (nv: number) => number;
+}
+
+function evalGatePlugs(
+  x: number,
+  y: number,
+  z: number,
+  ctx: ThemeLayoutContext,
+  passOffset: number,
+): number {
+  const {
+    cx,
+    cz,
+    halfSpan,
+    wallBottomY,
+    plugBaseHalfThick,
+    plugTopHalfThick,
+    plugBevel,
+    plugSpan,
+    plugTopY,
+    plugBound,
+  } = ctx;
+  const dxCenter = Math.abs(x - cx);
+  const dzCenter = Math.abs(z - cz);
+  if (y > plugTopY + 2.5 || (dxCenter > plugBound && dzCenter > plugBound)) {
+    return 10.0;
+  }
+  let best = 10.0;
+  const offsetWorld = passOffset * halfSpan;
+  if (dxCenter <= plugBound) {
+    const nZ = cz - offsetWorld;
+    const sZ = cz + offsetWorld;
+    const nPlug = sdBastionWall(
+      x,
+      y,
+      z,
+      cx,
+      nZ - plugSpan,
+      cx,
+      nZ + plugSpan,
+      wallBottomY,
+      plugTopY,
+      plugBaseHalfThick,
+      plugTopHalfThick,
+      plugBevel,
+      0.06,
+    );
+    const sPlug = sdBastionWall(
+      x,
+      y,
+      z,
+      cx,
+      sZ - plugSpan,
+      cx,
+      sZ + plugSpan,
+      wallBottomY,
+      plugTopY,
+      plugBaseHalfThick,
+      plugTopHalfThick,
+      plugBevel,
+      0.06,
+    );
+    best = Math.min(best, nPlug, sPlug);
+  }
+  if (dzCenter <= plugBound) {
+    const wX = cx - offsetWorld;
+    const eX = cx + offsetWorld;
+    const wPlug = sdBastionWall(
+      x,
+      y,
+      z,
+      wX - plugSpan,
+      cz,
+      wX + plugSpan,
+      cz,
+      wallBottomY,
+      plugTopY,
+      plugBaseHalfThick,
+      plugTopHalfThick,
+      plugBevel,
+      0.06,
+    );
+    const ePlug = sdBastionWall(
+      x,
+      y,
+      z,
+      eX - plugSpan,
+      cz,
+      eX + plugSpan,
+      cz,
+      wallBottomY,
+      plugTopY,
+      plugBaseHalfThick,
+      plugTopHalfThick,
+      plugBevel,
+      0.06,
+    );
+    best = Math.min(best, wPlug, ePlug);
+  }
+  return best;
 }
 
 function evaluateThemeSdf(
@@ -341,124 +448,37 @@ function evaluateThemeSdf(
     cx,
     cz,
     halfSpan,
+    invHalfSpan,
     worldHeight,
-    wScale,
     hScale,
+    invHScale,
     isGrand,
     bottomY,
     spawnTopY,
     wallTopY,
     centralPeakY,
     tunnelY,
+    noiseAmp,
+    bevel,
+    wallBaseThick,
+    wallTopThick,
+    wallBevel,
+    passY,
+    passRadius,
+    unionK,
+    wallBottomY,
+    wx,
+    wz,
   } = ctx;
 
   // Normalized radial coordinates u, v in ~[-1..1] across the playable island
-  const u = (x - cx) / halfSpan;
-  const v = (z - cz) / halfSpan;
+  const u = (x - cx) * invHalfSpan;
+  const v = (z - cz) * invHalfSpan;
+  const yNorm = y * invHScale;
 
-  const n1 = noise(u * 3.4, (y / hScale) * 0.15, v * 3.4);
-  const n2 = noise(
-    u * 7.6 + 17.3,
-    (y / hScale) * 0.29 + 5.1,
-    v * 7.6 - 11.7,
-  );
-  const noiseAmp = isGrand ? 0.56 : 0.4;
+  const n1 = noise(u * 3.4, yNorm * 0.15, v * 3.4);
+  const n2 = noise(u * 7.6 + 17.3, yNorm * 0.29 + 5.1, v * 7.6 - 11.7);
   const organicNoise = (n1 * 0.72 + n2 * 0.28) * noiseAmp;
-
-  const bevel = 1.15 * Math.min(1.65, wScale * 0.6 + 0.4);
-  const wallBaseThick = isGrand ? 4.6 : 2.5;
-  const wallTopThick = isGrand ? 3.1 : 1.72;
-  const wallBevel = isGrand ? 1.1 : 0.75;
-  const passY = worldHeight * 0.165;
-  const passRadius = isGrand ? 2.55 : 1.55;
-  const unionK = isGrand ? 3.4 : 1.7;
-  const wallBottomY = Math.max(0.5, bottomY - 0.7);
-  const plugBaseHalfThick = isGrand ? 1.85 : 1.48;
-  const plugTopHalfThick = isGrand ? 1.55 : 1.24;
-  const plugBevel = isGrand ? 0.55 : 0.42;
-  const plugSpan = passRadius * 1.25;
-  const plugTopY = passY + (isGrand ? 4.1 : 3.3);
-
-  // Helper converting normalized (nu, nv) into world (x, z)
-  const wx = (nu: number): number => cx + nu * halfSpan;
-  const wz = (nv: number): number => cz + nv * halfSpan;
-
-  const evalGatePlugs = (passOffset: number): number => {
-    const bound = plugBaseHalfThick + 2.5;
-    const dxCenter = Math.abs(x - cx);
-    const dzCenter = Math.abs(z - cz);
-    if (y > plugTopY + 2.5 || (dxCenter > bound && dzCenter > bound)) {
-      return 10.0;
-    }
-    let best = 10.0;
-    if (dxCenter <= bound) {
-      const nPlug = sdBastionWall(
-        x,
-        y,
-        z,
-        cx,
-        wz(-passOffset) - plugSpan,
-        cx,
-        wz(-passOffset) + plugSpan,
-        wallBottomY,
-        plugTopY,
-        plugBaseHalfThick,
-        plugTopHalfThick,
-        plugBevel,
-        0.06,
-      );
-      const sPlug = sdBastionWall(
-        x,
-        y,
-        z,
-        cx,
-        wz(passOffset) - plugSpan,
-        cx,
-        wz(passOffset) + plugSpan,
-        wallBottomY,
-        plugTopY,
-        plugBaseHalfThick,
-        plugTopHalfThick,
-        plugBevel,
-        0.06,
-      );
-      best = Math.min(best, nPlug, sPlug);
-    }
-    if (dzCenter <= bound) {
-      const wPlug = sdBastionWall(
-        x,
-        y,
-        z,
-        wx(-passOffset) - plugSpan,
-        cz,
-        wx(-passOffset) + plugSpan,
-        cz,
-        wallBottomY,
-        plugTopY,
-        plugBaseHalfThick,
-        plugTopHalfThick,
-        plugBevel,
-        0.06,
-      );
-      const ePlug = sdBastionWall(
-        x,
-        y,
-        z,
-        wx(passOffset) - plugSpan,
-        cz,
-        wx(passOffset) + plugSpan,
-        cz,
-        wallBottomY,
-        plugTopY,
-        plugBaseHalfThick,
-        plugTopHalfThick,
-        plugBevel,
-        0.06,
-      );
-      best = Math.min(best, wPlug, ePlug);
-    }
-    return best;
-  };
 
   if (theme === "emerald_spire") {
     // 1. 4 sheltered quadrant emerald fort basins (NE, SW, NW, SE)
@@ -699,7 +719,7 @@ function evaluateThemeSdf(
     // 6. Carved pass-through cave tunnel straight through the central pinnacle's base
     const spireTunnelR = isGrand ? 3.8 : 2.3;
     const spireTunnel =
-      distToSegment(
+      distToSegment3DScalars(
         x,
         y,
         z,
@@ -714,7 +734,7 @@ function evaluateThemeSdf(
 
     // 7. Carved lower arched passes through the 4 radiating walls, sealed by thin destructible rock gate plugs
     const nPass =
-      distToSegment(
+      distToSegment3DScalars(
         x,
         y,
         z,
@@ -726,7 +746,7 @@ function evaluateThemeSdf(
         wz(-0.58),
       ) - passRadius;
     const sPass =
-      distToSegment(
+      distToSegment3DScalars(
         x,
         y,
         z,
@@ -738,7 +758,7 @@ function evaluateThemeSdf(
         wz(0.58),
       ) - passRadius;
     const wPass =
-      distToSegment(
+      distToSegment3DScalars(
         x,
         y,
         z,
@@ -750,7 +770,7 @@ function evaluateThemeSdf(
         wz(0.2),
       ) - passRadius;
     const ePass =
-      distToSegment(
+      distToSegment3DScalars(
         x,
         y,
         z,
@@ -766,10 +786,10 @@ function evaluateThemeSdf(
     d = smax(d, -sPass, 0.65);
     d = smax(d, -wPass, 0.65);
     d = smax(d, -ePass, 0.65);
-    d = smin(d, evalGatePlugs(0.58), isGrand ? 0.5 : 0.35);
+    d = smin(d, evalGatePlugs(x, y, z, ctx, 0.58), isGrand ? 0.5 : 0.35);
 
     // Subtle floating-island skirt taper near outer archipelago rim (preserving sheer coastal bastion walls)
-    const radialNorm = Math.hypot(u, v);
+    const radialNorm = Math.sqrt(u * u + v * v);
     const wallAxisRelief = Math.max(
       0,
       1 - Math.min(Math.abs(u), Math.abs(v)) / 0.18,
@@ -787,7 +807,8 @@ function evaluateThemeSdf(
     // natural stone arches with shadowed cliffside alcoves and Monument Valley rim buttes.
     const canyonU = 0.22 * Math.sin(v * Math.PI * 0.95);
     const canyonSlope = 0.22 * Math.PI * 0.95 * Math.cos(v * Math.PI * 0.95);
-    const canyonDistNorm = Math.abs(u - canyonU) / Math.hypot(1.0, canyonSlope);
+    const canyonDistNorm =
+      Math.abs(u - canyonU) / Math.sqrt(1.0 + canyonSlope * canyonSlope);
     const canyonDist = canyonDistNorm * halfSpan;
 
     const mesaBaseTop = worldHeight * 0.475;
@@ -1111,7 +1132,7 @@ function evaluateThemeSdf(
     d = smin(d, southArch, unionK * 0.5);
 
     // Subtle floating-island cliff skirt taper near outer shoreline
-    const radialNorm = Math.hypot(u, v);
+    const radialNorm = Math.sqrt(u * u + v * v);
     const skirtCut =
       wallBottomY - y + Math.max(0, radialNorm - 0.96) * halfSpan * 0.34;
     d = smax(d, skirtCut, 0.85);
@@ -1129,7 +1150,8 @@ function evaluateThemeSdf(
     const spineCurve = 0.14 * Math.sin(spineAngle);
     const cross = rawCross - spineCurve;
     const spineSlope = 0.14 * Math.PI * 1.05 * Math.cos(spineAngle);
-    const crossDist = (Math.abs(cross) / Math.hypot(1.0, spineSlope)) * halfSpan;
+    const crossDist =
+      (Math.abs(cross) / Math.sqrt(1.0 + spineSlope * spineSlope)) * halfSpan;
 
     // Continuous steep diagonal alpine mountain mass along |along| <= 1.0
     const spineTopY = worldHeight * (0.49 - 0.11 * Math.min(1.0, along * along));
@@ -1141,8 +1163,10 @@ function evaluateThemeSdf(
     const spineHoriz = Math.max(crossDist - spineHalfW, spineAlongTrim);
     const spineMidY = (bottomY + spineTopY) * 0.5;
     const spineVert = Math.abs(y - spineMidY) - spineH * 0.5;
+    const spineOutX = Math.max(spineHoriz, 0);
+    const spineOutY = Math.max(spineVert, 0);
     const spineCore =
-      Math.hypot(Math.max(spineHoriz, 0), Math.max(spineVert, 0)) +
+      Math.sqrt(spineOutX * spineOutX + spineOutY * spineOutY) +
       Math.min(Math.max(spineHoriz, spineVert), 0);
 
     // 5 Jagged Serrated "Vertebrae" Crag Peaks along the dragon's crest (zero per-voxel alloc)
@@ -1342,7 +1366,7 @@ function evaluateThemeSdf(
     const swTunY = worldHeight * 0.2;
     const swTunR = isGrand ? 3.4 : 2.1;
     const swTunnel =
-      distToSegment(
+      distToSegment3DScalars(
         x,
         y,
         z,
@@ -1357,7 +1381,7 @@ function evaluateThemeSdf(
     const midTunY = worldHeight * 0.23;
     const midTunR = isGrand ? 3.7 : 2.25;
     const midTunnel =
-      distToSegment(
+      distToSegment3DScalars(
         x,
         y,
         z,
@@ -1372,7 +1396,7 @@ function evaluateThemeSdf(
     const neTunY = worldHeight * 0.27;
     const neTunR = isGrand ? 3.25 : 2.0;
     const neTunnel =
-      distToSegment(
+      distToSegment3DScalars(
         x,
         y,
         z,
@@ -1389,7 +1413,7 @@ function evaluateThemeSdf(
     d = smax(d, -neTunnel, isGrand ? 0.85 : 0.55);
 
     // Sheer ocean drop-offs outside the island perimeter
-    const radialNorm = Math.hypot(u, v);
+    const radialNorm = Math.sqrt(u * u + v * v);
     const skirtCut =
       wallBottomY - y + Math.max(0, radialNorm - 0.96) * halfSpan * 0.36;
     d = smax(d, skirtCut, 0.8);
@@ -1481,9 +1505,16 @@ function evaluateThemeSdf(
   d = smin(d, seWing, unionK * 0.75);
 
   // Carve dramatic open ocean drop shafts / moon-wells through Story 1
-  const northWell = Math.hypot(x - cx, z - wz(-0.58)) - 0.23 * halfSpan;
-  const southWell = Math.hypot(x - cx, z - wz(0.58)) - 0.23 * halfSpan;
-  const centerWell = Math.hypot(x - cx, z - cz) - 0.1 * halfSpan;
+  const dxWell = x - cx;
+  const dzNorthWell = z - wz(-0.58);
+  const dzSouthWell = z - wz(0.58);
+  const dzCenterWell = z - cz;
+  const northWell =
+    Math.sqrt(dxWell * dxWell + dzNorthWell * dzNorthWell) - 0.23 * halfSpan;
+  const southWell =
+    Math.sqrt(dxWell * dxWell + dzSouthWell * dzSouthWell) - 0.23 * halfSpan;
+  const centerWell =
+    Math.sqrt(dxWell * dxWell + dzCenterWell * dzCenterWell) - 0.1 * halfSpan;
   d = smax(d, -northWell, isGrand ? 0.9 : 0.55);
   d = smax(d, -southWell, isGrand ? 0.9 : 0.55);
   d = smax(d, -centerWell, isGrand ? 0.75 : 0.45);
@@ -1786,7 +1817,11 @@ function sdCylinderPillar(
   const vert = Math.abs(py - midY) - halfH;
   const outX = Math.max(radial, 0);
   const outY = Math.max(vert, 0);
-  return Math.hypot(outX, outY) + Math.min(Math.max(radial, vert), 0) - bevel;
+  return (
+    Math.sqrt(outX * outX + outY * outY) +
+    Math.min(Math.max(radial, vert), 0) -
+    bevel
+  );
 }
 
 /**
@@ -1814,17 +1849,25 @@ function sdRoundedSlab(
   const effRz = Math.max(0.35, rz * scale - bevel);
   const qx = (px - cx) / effRx;
   const qz = (pz - cz) / effRz;
-  const k0 = Math.hypot(qx, qz);
-  const radial =
-    k0 < 1e-6
-      ? -Math.min(effRx, effRz)
-      : (k0 * (k0 - 1.0)) / Math.max(Math.hypot(qx / effRx, qz / effRz), 1e-6);
+  const k0 = Math.sqrt(qx * qx + qz * qz);
+  let radial: number;
+  if (k0 < 1e-6) {
+    radial = -Math.min(effRx, effRz);
+  } else {
+    const ex = qx / effRx;
+    const ez = qz / effRz;
+    radial = (k0 * (k0 - 1.0)) / Math.max(Math.sqrt(ex * ex + ez * ez), 1e-6);
+  }
   const midY = (bottomY + topY) * 0.5;
   const halfH = Math.max(0.2, h * 0.5 - bevel);
   const vert = Math.abs(py - midY) - halfH;
   const outX = Math.max(radial, 0);
   const outY = Math.max(vert, 0);
-  return Math.hypot(outX, outY) + Math.min(Math.max(radial, vert), 0) - bevel;
+  return (
+    Math.sqrt(outX * outX + outY * outY) +
+    Math.min(Math.max(radial, vert), 0) -
+    bevel
+  );
 }
 
 /**
@@ -1847,7 +1890,7 @@ function sdRampArch(
 ): number {
   const dx = bx - ax;
   const dz = bz - az;
-  const span = Math.hypot(dx, dz);
+  const span = Math.sqrt(dx * dx + dz * dz);
   if (span < 1e-5) {
     return sdSphere(px, py, pz, ax, (ay + by) * 0.5, az, thickness);
   }
@@ -1859,11 +1902,13 @@ function sdRampArch(
   const cz = az + uz * (t * span);
   const smoothT = t * t * (3 - 2 * t);
   const pathY = ay + (by - ay) * smoothT + 4 * t * (1 - t) * archLift;
-  const distXZ = Math.hypot(px - cx, pz - cz);
+  const rdx = px - cx;
+  const rdz = pz - cz;
+  const distXZ = Math.sqrt(rdx * rdx + rdz * rdz);
   const distY = Math.abs(py - pathY);
   const nx = distXZ / Math.max(0.2, width);
   const ny = distY / Math.max(0.2, thickness);
-  return (Math.hypot(nx, ny) - 1.0) * Math.min(width, thickness);
+  return (Math.sqrt(nx * nx + ny * ny) - 1.0) * Math.min(width, thickness);
 }
 
 /**
@@ -1922,6 +1967,71 @@ export class SdfWorld {
     return this.values[idx] ?? OUTSIDE_AIR_VALUE;
   }
 
+  /** Copy a contiguous 3D voxel slab into `out` and return true if any sign change occurs. */
+  public copyChunkSlab(
+    startX: number,
+    startY: number,
+    startZ: number,
+    slabW: number,
+    slabH: number,
+    slabD: number,
+    out: Float32Array,
+  ): boolean {
+    const { nx, ny, nz } = this.dims;
+    const vals = this.values;
+    const slabWH = slabW * slabH;
+    const inBounds =
+      startX >= 0 &&
+      startY >= 0 &&
+      startZ >= 0 &&
+      startX + slabW <= nx &&
+      startY + slabH <= ny &&
+      startZ + slabD <= nz;
+
+    const firstVal = inBounds
+      ? (vals[startX + nx * (startY + ny * startZ)] ?? OUTSIDE_AIR_VALUE)
+      : this.getValue(startX, startY, startZ);
+    const firstSolid = firstVal < 0;
+    let hasSignChange = false;
+
+    if (inBounds) {
+      for (let sz = 0; sz < slabD; sz++) {
+        const gz = startZ + sz;
+        const zBase = sz * slabWH;
+        const gridZBase = ny * gz;
+        for (let sy = 0; sy < slabH; sy++) {
+          let slabIdx = zBase + sy * slabW;
+          let gridIdx = startX + nx * (startY + sy + gridZBase);
+          for (let sx = 0; sx < slabW; sx++) {
+            const val = vals[gridIdx++] ?? OUTSIDE_AIR_VALUE;
+            out[slabIdx++] = val;
+            if ((val < 0) !== firstSolid) {
+              hasSignChange = true;
+            }
+          }
+        }
+      }
+      return hasSignChange;
+    }
+
+    for (let sz = 0; sz < slabD; sz++) {
+      const gz = startZ + sz;
+      const zBase = sz * slabWH;
+      for (let sy = 0; sy < slabH; sy++) {
+        const gy = startY + sy;
+        let slabIdx = zBase + sy * slabW;
+        for (let sx = 0; sx < slabW; sx++) {
+          const val = this.getValue(startX + sx, gy, gz);
+          out[slabIdx++] = val;
+          if ((val < 0) !== firstSolid) {
+            hasSignChange = true;
+          }
+        }
+      }
+    }
+    return hasSignChange;
+  }
+
   /** Trilinearly sample the SDF in world meters, returning +2.0 outside bounds. */
   public sample(x: number, y: number, z: number): number {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
@@ -1943,14 +2053,47 @@ export class SdfWorld {
     const fy = gy - y0;
     const fz = gz - z0;
 
-    const c000 = this.getValue(x0, y0, z0);
-    const c100 = this.getValue(x0 + 1, y0, z0);
-    const c010 = this.getValue(x0, y0 + 1, z0);
-    const c110 = this.getValue(x0 + 1, y0 + 1, z0);
-    const c001 = this.getValue(x0, y0, z0 + 1);
-    const c101 = this.getValue(x0 + 1, y0, z0 + 1);
-    const c011 = this.getValue(x0, y0 + 1, z0 + 1);
-    const c111 = this.getValue(x0 + 1, y0 + 1, z0 + 1);
+    let c000: number;
+    let c100: number;
+    let c010: number;
+    let c110: number;
+    let c001: number;
+    let c101: number;
+    let c011: number;
+    let c111: number;
+
+    if (
+      x0 >= 0 &&
+      x0 < nx - 1 &&
+      y0 >= 0 &&
+      y0 < ny - 1 &&
+      z0 >= 0 &&
+      z0 < nz - 1
+    ) {
+      const vals = this.values;
+      const strideZ = nx * ny;
+      const base = x0 + nx * (y0 + ny * z0);
+      const baseY1 = base + nx;
+      const baseZ1 = base + strideZ;
+      const baseY1Z1 = baseZ1 + nx;
+      c000 = vals[base] ?? OUTSIDE_AIR_VALUE;
+      c100 = vals[base + 1] ?? OUTSIDE_AIR_VALUE;
+      c010 = vals[baseY1] ?? OUTSIDE_AIR_VALUE;
+      c110 = vals[baseY1 + 1] ?? OUTSIDE_AIR_VALUE;
+      c001 = vals[baseZ1] ?? OUTSIDE_AIR_VALUE;
+      c101 = vals[baseZ1 + 1] ?? OUTSIDE_AIR_VALUE;
+      c011 = vals[baseY1Z1] ?? OUTSIDE_AIR_VALUE;
+      c111 = vals[baseY1Z1 + 1] ?? OUTSIDE_AIR_VALUE;
+    } else {
+      c000 = this.getValue(x0, y0, z0);
+      c100 = this.getValue(x0 + 1, y0, z0);
+      c010 = this.getValue(x0, y0 + 1, z0);
+      c110 = this.getValue(x0 + 1, y0 + 1, z0);
+      c001 = this.getValue(x0, y0, z0 + 1);
+      c101 = this.getValue(x0 + 1, y0, z0 + 1);
+      c011 = this.getValue(x0, y0 + 1, z0 + 1);
+      c111 = this.getValue(x0 + 1, y0 + 1, z0 + 1);
+    }
 
     const x00 = c000 + (c100 - c000) * fx;
     const x10 = c010 + (c110 - c010) * fx;
@@ -1963,10 +2106,13 @@ export class SdfWorld {
     return y0v + (y1v - y0v) * fz;
   }
 
-  /** Compute outward-pointing unit normal via central differences; never returns NaN. */
-  public sampleNormal(x: number, y: number, z: number): Vec3 {
+  /** Compute outward-pointing unit normal into an existing Vec3 without allocating. */
+  public sampleNormalInto(x: number, y: number, z: number, out: Vec3): void {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
-      return { x: 0, y: 1, z: 0 };
+      out.x = 0;
+      out.y = 1;
+      out.z = 0;
+      return;
     }
     const eps = this.dims.voxelSize * 0.5;
     const dx = this.sample(x + eps, y, z) - this.sample(x - eps, y, z);
@@ -1974,9 +2120,21 @@ export class SdfWorld {
     const dz = this.sample(x, y, z + eps) - this.sample(x, y, z - eps);
     const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (!Number.isFinite(len) || len < 1e-5) {
-      return { x: 0, y: 1, z: 0 };
+      out.x = 0;
+      out.y = 1;
+      out.z = 0;
+      return;
     }
-    return { x: dx / len, y: dy / len, z: dz / len };
+    out.x = dx / len;
+    out.y = dy / len;
+    out.z = dz / len;
+  }
+
+  /** Compute outward-pointing unit normal via central differences; never returns NaN. */
+  public sampleNormal(x: number, y: number, z: number): Vec3 {
+    const out: Vec3 = { x: 0, y: 1, z: 0 };
+    this.sampleNormalInto(x, y, z, out);
+    return out;
   }
 
   /** Returns true when world coordinate (x, y, z) lies inside solid rock/earth. */
@@ -2084,7 +2242,7 @@ export class SdfWorld {
           const wx = ix * vs;
           let dist: number;
           if (isCapsule) {
-            dist = distToSegment(
+            dist = distToSegment3DScalars(
               wx,
               wy,
               wz,
@@ -2679,6 +2837,116 @@ export class SdfWorld {
   }
 
   /**
+   * Fast deterministic dry-surface probe sampler with minimum spacing and zero LOS raymarching.
+   * Ideal for frequent mid-match Evo Pod air-drops and Water Rescue Parachute landings.
+   */
+  public findDrySurfacePoints(
+    count: number,
+    waterLevel: number,
+    minSpacing?: number,
+    salt = 0,
+  ): Vec3[] {
+    const targetCount = Math.max(0, Math.floor(count));
+    if (targetCount === 0) {
+      return [];
+    }
+
+    const isGrand = this.mapScale === "grand";
+    const margin = isGrand ? 8.0 : 4.5;
+    const spacing =
+      minSpacing !== undefined && Number.isFinite(minSpacing) && minSpacing > 0
+        ? minSpacing
+        : isGrand
+          ? 8.5
+          : 4.5;
+    const spacingSq = spacing * spacing;
+    const spanX = Math.max(1.0, this.worldWidth - margin * 2);
+    const spanZ = Math.max(1.0, this.worldDepth - margin * 2);
+    const rng = createSeededRng((this.seed ^ 0x4b7d21 ^ (salt | 0)) >>> 0);
+    const picked: Vec3[] = [];
+    const tmpNormal: Vec3 = { x: 0, y: 1, z: 0 };
+
+    const isFarEnough = (x: number, y: number, z: number, minDistSq: number): boolean => {
+      for (const existing of picked) {
+        const dx = x - existing.x;
+        const dy = y - existing.y;
+        const dz = z - existing.z;
+        if (dx * dx + dy * dy + dz * dz < minDistSq) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    // Pass 1: Fast seeded random surface probes
+    const maxProbes = Math.max(64, targetCount * 24);
+    for (let i = 0; i < maxProbes && picked.length < targetCount; i++) {
+      const x = margin + rng() * spanX;
+      const z = margin + rng() * spanZ;
+      const surfaceY = this.getSurfaceY(x, z);
+      if (surfaceY === null || surfaceY <= waterLevel + 0.85) {
+        continue;
+      }
+      this.sampleNormalInto(x, surfaceY, z, tmpNormal);
+      if (tmpNormal.y < 0.45) {
+        continue;
+      }
+      if (
+        this.sample(x, surfaceY + 0.9, z) <= 0.05 ||
+        !this.isSolid(x, surfaceY - 1.0, z)
+      ) {
+        continue;
+      }
+      if (!isFarEnough(x, surfaceY, z, spacingSq)) {
+        continue;
+      }
+      picked.push({ x, y: surfaceY, z });
+    }
+
+    if (picked.length >= targetCount) {
+      return picked;
+    }
+
+    // Pass 2: Coarse deterministic grid sweep for heavily carved islands
+    const step = isGrand ? 5.25 : 3.0;
+    const relaxedSpacingSq = Math.min(spacingSq * 0.25, 4.0);
+    for (let x = margin; x <= this.worldWidth - margin && picked.length < targetCount; x += step) {
+      for (let z = margin; z <= this.worldDepth - margin && picked.length < targetCount; z += step) {
+        const surfaceY = this.getSurfaceY(x, z);
+        if (surfaceY === null || surfaceY <= waterLevel + 0.4) {
+          continue;
+        }
+        this.sampleNormalInto(x, surfaceY, z, tmpNormal);
+        if (tmpNormal.y < 0.35 || this.sample(x, surfaceY + 0.8, z) <= 0) {
+          continue;
+        }
+        if (!isFarEnough(x, surfaceY, z, relaxedSpacingSq)) {
+          continue;
+        }
+        picked.push({ x, y: surfaceY, z });
+      }
+    }
+
+    // Pass 3: Any remaining solid surface above waterLevel + 0.25
+    if (picked.length < targetCount) {
+      for (let x = margin; x <= this.worldWidth - margin && picked.length < targetCount; x += step) {
+        for (let z = margin; z <= this.worldDepth - margin && picked.length < targetCount; z += step) {
+          const surfaceY = this.getSurfaceY(x, z);
+          if (surfaceY === null || surfaceY <= waterLevel + 0.25) {
+            continue;
+          }
+          if (!isFarEnough(x, surfaceY, z, 0.25)) {
+            continue;
+          }
+          picked.push({ x, y: surfaceY, z });
+        }
+      }
+    }
+
+    return picked;
+  }
+
+  /**
    * Deterministically place 8-10 interactive hazards on Duel (60m) and 14-18 hazards
    * on Grand (144m) across all 4 types (blast_barrel, spark_mine, steam_geyser, thorn_patch),
    * tucking Blast Barrels near destructible wall seams and Spark Mines in narrow passes.
@@ -3027,20 +3295,47 @@ export class SdfWorld {
     const { nx, ny, nz, voxelSize: vs } = this.dims;
     const isGrand = this.mapScale === "grand";
     const halfSpan = this.worldWidth * 0.44;
+    const wScale = halfSpan / 26.4;
+    const hScale = this.worldHeight / 27.0;
+    const bottomY = isGrand ? 2.4 : 1.85;
     const spawnTopY = isGrand ? 16.0 : 9.1;
+    const passY = this.worldHeight * 0.165;
+    const passRadius = isGrand ? 2.55 : 1.55;
+    const plugBaseHalfThick = isGrand ? 1.85 : 1.48;
+    const cx = this.centerX;
+    const cz = this.centerZ;
     const layout: ThemeLayoutContext = {
-      cx: this.centerX,
-      cz: this.centerZ,
+      cx,
+      cz,
       halfSpan,
+      invHalfSpan: 1 / halfSpan,
       worldHeight: this.worldHeight,
-      wScale: halfSpan / 26.4,
-      hScale: this.worldHeight / 27.0,
+      wScale,
+      hScale,
+      invHScale: 1 / hScale,
       isGrand,
-      bottomY: isGrand ? 2.4 : 1.85,
+      bottomY,
       spawnTopY,
       wallTopY: spawnTopY + (isGrand ? 11.4 : 8.5),
       centralPeakY: this.worldHeight * 0.66,
       tunnelY: this.worldHeight * 0.2,
+      noiseAmp: isGrand ? 0.56 : 0.4,
+      bevel: 1.15 * Math.min(1.65, wScale * 0.6 + 0.4),
+      wallBaseThick: isGrand ? 4.6 : 2.5,
+      wallTopThick: isGrand ? 3.1 : 1.72,
+      wallBevel: isGrand ? 1.1 : 0.75,
+      passY,
+      passRadius,
+      unionK: isGrand ? 3.4 : 1.7,
+      wallBottomY: Math.max(0.5, bottomY - 0.7),
+      plugBaseHalfThick,
+      plugTopHalfThick: isGrand ? 1.55 : 1.24,
+      plugBevel: isGrand ? 0.55 : 0.42,
+      plugSpan: passRadius * 1.25,
+      plugTopY: passY + (isGrand ? 4.1 : 3.3),
+      plugBound: plugBaseHalfThick + 2.5,
+      wx: (nu: number): number => cx + nu * halfSpan,
+      wz: (nv: number): number => cz + nv * halfSpan,
     };
 
     for (let iz = 0; iz < nz; iz++) {

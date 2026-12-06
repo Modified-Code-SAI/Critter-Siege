@@ -437,6 +437,17 @@ const GADGET_CONCISE_EFFECT: Record<StandardGadgetId | OverdriveGadgetId, string
   acorn_nuke: "R5 Overdrive · Colossal mega-nuke",
 };
 
+const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+/** Validate a 6-digit hex CSS color string to prevent inline style injection. */
+export function sanitizeCssColor(raw: string, fallback = "#38bdf8"): string {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (SAFE_HEX_COLOR_RE.test(trimmed)) {
+    return trimmed;
+  }
+  return SAFE_HEX_COLOR_RE.test(fallback) ? fallback : "#38bdf8";
+}
+
 function escapeHtml(text: string): string {
   return text
     .replaceAll("&", "&amp;")
@@ -445,6 +456,19 @@ function escapeHtml(text: string): string {
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
 }
+
+interface DroneMarkerCacheEntry {
+  el: HTMLDivElement;
+  lastClass: string;
+  lastTransform: string;
+  lastColor: string;
+  lastTitle: string;
+  lastCritterId: string;
+  lastAngle: string;
+  lastSig: string;
+}
+
+const COMPASS_STRIP_HALF_TRAVEL_PX = 104.16;
 
 function formatRoundClock(seconds: number): string {
   const clamped = Math.max(0, Math.ceil(Number.isFinite(seconds) ? seconds : 0));
@@ -591,8 +615,11 @@ export class HudController {
   private readonly droneBadgeEl: HTMLDivElement;
   private readonly droneCompassEl: HTMLDivElement;
   private readonly droneMarkersEl: HTMLDivElement;
-  private readonly droneMarkerEls = new Map<string, HTMLDivElement>();
+  private readonly droneMarkerEntries = new Map<string, DroneMarkerCacheEntry>();
+  private readonly seenDroneMarkerIds = new Set<string>();
+  private readonly popupLayerEl: HTMLDivElement;
   private readonly damageVignetteEl: HTMLDivElement;
+  private readonly onWindowResizeBound: () => void;
 
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private bannerTimer: ReturnType<typeof setTimeout> | null = null;
@@ -623,6 +650,15 @@ export class HudController {
   private lastNarratorMuted: boolean | null = null;
   private lastArmoryBtnCoins: number | null = null;
   private lastFireBtnSig = "";
+  private lastPowerFillVal = "";
+  private lastPowerPctText = "";
+  private lastDroneBadgeText = "";
+  private lastDroneCompassText = "";
+  private lastCompassSig = "";
+  private lastTutorialAriaPressed: boolean | null = null;
+  private cachedBannerRect: { left: number; right: number; bottom: number } | null =
+    null;
+  private cachedBannerRectDirty = true;
   private lastTimerIsFlood: boolean | null = null;
   private lastHardpointSig = "";
   private lastHotbarSig = "";
@@ -661,6 +697,11 @@ export class HudController {
     this.damageVignetteEl.className = "cs-damage-vignette";
     this.damageVignetteEl.setAttribute("aria-hidden", "true");
     this.gameLayer.appendChild(this.damageVignetteEl);
+
+    // Cached floating 3D-projected combat popup layer
+    this.popupLayerEl = document.createElement("div");
+    this.popupLayerEl.className = "cs-popup-layer";
+    this.gameLayer.appendChild(this.popupLayerEl);
 
     // Top-center compact telemetry pill + compass pips + top-right camera switcher + ? help + Music + Narrator + SFX
     const topBar = document.createElement("div");
@@ -780,7 +821,7 @@ export class HudController {
         <div class="cs-help-icon" aria-hidden="true">${getUiIcon("fire", 20)}</div>
         <div class="cs-help-text">
           <strong>Aim, Power &amp; Launch</strong>
-          <span><kbd>LMB</kbd> Tap Fire or Hold Charge (<kbd>RMB</kbd> cancel) · <kbd>Scroll</kbd> / <kbd>[</kbd><kbd>]</kbd> Power · <kbd>C</kbd> / <kbd>MMB</kbd> Flat/Lob Arc · <kbd>1–7</kbd> Gear</span>
+          <span><kbd>Click</kbd> / <kbd>Enter</kbd> / <kbd>R</kbd> Fire · Hold <kbd>LMB</kbd> Charge (<kbd>RMB</kbd> cancel) · <kbd>Scroll</kbd> / <kbd>[</kbd><kbd>]</kbd> Power · <kbd>C</kbd> / <kbd>MMB</kbd> Flat/Lob Arc · <kbd>1–7</kbd> Gear</span>
         </div>
       </div>
       <div class="cs-help-row">
@@ -1101,7 +1142,7 @@ export class HudController {
         <button type="button" class="cs-armory-pill-btn cs-glass" data-ref="armory-btn" title="Open Tactical Armory (B)">
           ${getUiIcon("coin", 16)}<span>0</span><span class="cs-armory-sep">·</span>${getUiIcon("armory", 15)}<span>Armory</span><kbd>B</kbd>
         </button>
-        <button type="button" class="cs-hold-fire-btn cs-hidden" data-ref="hold-fire" title="Launch Selected Weapon (Left-Click / Space in Drone / Enter)">
+        <button type="button" class="cs-hold-fire-btn cs-hidden" data-ref="hold-fire" title="Launch Selected Weapon (Click / Enter / R · Space in Drone)">
           ${getUiIcon("fire", 18)}<span>LAUNCH · 58%</span>
         </button>
       </div>
@@ -1258,11 +1299,17 @@ export class HudController {
     // 5. Mutation Draft Modal
     this.draftModal = document.createElement("div");
     this.draftModal.className = "cs-modal-backdrop cs-hidden";
+    this.draftModal.setAttribute("role", "dialog");
+    this.draftModal.setAttribute("aria-modal", "true");
+    this.draftModal.setAttribute("aria-label", "Mutation Draft");
     this.root.appendChild(this.draftModal);
 
     // 6. Anytime Tactical Armory Modal (sits cleanly above Draft Modal when toggled between rounds)
     this.armoryModal = document.createElement("div");
     this.armoryModal.className = "cs-modal-backdrop cs-hidden";
+    this.armoryModal.setAttribute("role", "dialog");
+    this.armoryModal.setAttribute("aria-modal", "true");
+    this.armoryModal.setAttribute("aria-label", "Tactical Armory");
     this.armoryModal.style.zIndex = "35";
     this.armoryModal.addEventListener("click", (e) => {
       if (e.target === this.armoryModal) {
@@ -1274,6 +1321,9 @@ export class HudController {
     // 6.5. Pause / Match Menu Modal
     this.pauseModal = document.createElement("div");
     this.pauseModal.className = "cs-modal-backdrop cs-hidden";
+    this.pauseModal.setAttribute("role", "dialog");
+    this.pauseModal.setAttribute("aria-modal", "true");
+    this.pauseModal.setAttribute("aria-label", "Match Menu");
     this.pauseModal.style.zIndex = "46";
     this.pauseModal.addEventListener("click", (e) => {
       if (e.target === this.pauseModal) {
@@ -1285,12 +1335,22 @@ export class HudController {
     // 7. Match Over Summary Modal
     this.matchOverModal = document.createElement("div");
     this.matchOverModal.className = "cs-modal-backdrop cs-hidden";
+    this.matchOverModal.setAttribute("role", "dialog");
+    this.matchOverModal.setAttribute("aria-modal", "true");
+    this.matchOverModal.setAttribute("aria-label", "Match Over Summary");
     this.root.appendChild(this.matchOverModal);
 
     // 8. Floating Toast Notification
     this.toastEl = document.createElement("div");
     this.toastEl.className = "cs-toast cs-hidden";
     this.root.appendChild(this.toastEl);
+
+    this.onWindowResizeBound = () => {
+      this.cachedBannerRectDirty = true;
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", this.onWindowResizeBound);
+    }
 
     this.updateMuteIcon(false);
     this.updateMusicMuteIcon(false);
@@ -1315,16 +1375,34 @@ export class HudController {
     return this.helpOpen;
   }
 
-  /** Immediately reflect tutorial ON/OFF state on toggle button, banner, and real-button spotlights without waiting for next frame. */
+  /** Immediately reflect tutorial ON/OFF state on toggle button, banner, pause modal, and spotlights without waiting for next frame. */
   public syncTutorialEnabledUi(enabled: boolean): void {
     this.lastTutorialEnabled = enabled;
-    this.tutorialToggleBtnEl.classList.toggle("cs-cam-active", enabled);
-    this.tutorialToggleBtnEl.setAttribute("aria-pressed", enabled ? "true" : "false");
+    if (this.lastTutorialAriaPressed !== enabled) {
+      this.lastTutorialAriaPressed = enabled;
+      this.tutorialToggleBtnEl.classList.toggle("cs-cam-active", enabled);
+      this.tutorialToggleBtnEl.setAttribute(
+        "aria-pressed",
+        enabled ? "true" : "false",
+      );
+    }
+    if (this.pauseOpen) {
+      const pauseTutBtn = this.pauseModal.querySelector<HTMLButtonElement>(
+        '[data-pause-action="toggle-tutorial"]',
+      );
+      if (pauseTutBtn) {
+        pauseTutBtn.textContent = enabled
+          ? "Tutorial Coach: ON (Turn Off)"
+          : "Tutorial Coach: OFF (Turn On)";
+      }
+    }
     if (!enabled) {
       this.tutorialBannerEl.classList.add("cs-hidden");
+      this.cachedBannerRectDirty = true;
       this.clearTutorialSpotlights();
     } else {
       this.lastTutorialSig = "";
+      this.cachedBannerRectDirty = true;
     }
   }
 
@@ -1406,7 +1484,7 @@ export class HudController {
       ? "Tutorial Coach: ON (Turn Off)"
       : "Tutorial Coach: OFF (Turn On)";
     this.pauseModal.innerHTML = `
-      <div class="cs-modal cs-glass cs-pause-modal" role="dialog" aria-modal="true" aria-labelledby="cs-pause-title">
+      <div class="cs-modal-card cs-glass cs-pause-modal" aria-labelledby="cs-pause-title">
         <div class="cs-pause-badge">${isOnline ? "MATCH MENU" : "PAUSED"}</div>
         <h2 id="cs-pause-title" class="cs-pause-title">${isOnline ? "Tactical Menu" : "Match Paused"}</h2>
         <p class="cs-pause-sub">${escapeHtml(subtitle)}</p>
@@ -1426,8 +1504,11 @@ export class HudController {
     restartBtn?.addEventListener("click", () => this.callbacks.onRestartMatch?.());
     const tutorialBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="toggle-tutorial"]');
     tutorialBtn?.addEventListener("click", () => {
-      this.lastTutorialEnabled = !this.lastTutorialEnabled;
+      const nextFallback = !this.lastTutorialEnabled;
       this.callbacks.onToggleTutorial?.();
+      if (this.lastTutorialEnabled !== nextFallback) {
+        this.lastTutorialEnabled = nextFallback;
+      }
       tutorialBtn.textContent = this.lastTutorialEnabled
         ? "Tutorial Coach: ON (Turn Off)"
         : "Tutorial Coach: OFF (Turn On)";
@@ -1501,18 +1582,12 @@ export class HudController {
     if (!Number.isFinite(screenX) || !Number.isFinite(screenY) || text.length === 0) {
       return;
     }
-    let layer = this.gameLayer.querySelector<HTMLDivElement>(".cs-popup-layer");
-    if (!layer) {
-      layer = document.createElement("div");
-      layer.className = "cs-popup-layer";
-      this.gameLayer.appendChild(layer);
-    }
     const popup = document.createElement("div");
     popup.className = `cs-float-popup cs-float-${tone}`;
     popup.textContent = text;
     popup.style.left = `${Math.round(screenX)}px`;
     popup.style.top = `${Math.round(screenY)}px`;
-    layer.appendChild(popup);
+    this.popupLayerEl.appendChild(popup);
     const timer = setTimeout(() => {
       this.popupTimers.delete(timer);
       popup.remove();
@@ -1669,6 +1744,16 @@ export class HudController {
     this.gameLayer.classList.add("cs-hidden");
     this.lastMatchState = null;
     this.lastLocalPlayerId = null;
+    this.lastHudHpPct = 100;
+    this.lastStatusSig = "";
+    this.lastTopTelemetrySig = "";
+    this.lastCompassSig = "";
+    this.lastPowerFillVal = "";
+    this.lastPowerPctText = "";
+    this.lastDroneBadgeText = "";
+    this.lastDroneCompassText = "";
+    this.lastTutorialSig = "";
+    this.cachedBannerRectDirty = true;
     this.visorOverlay.classList.add("cs-hidden");
     this.droneOverlay.classList.add("cs-hidden");
     this.syncDroneMarkersDom(undefined, false);
@@ -1998,13 +2083,21 @@ export class HudController {
           effectiveArcMode === "lob",
         );
       }
-      this.powerBarFillEl.style.width = `${(powerFrac * 100).toFixed(1)}%`;
+      const nextFillScale = `scaleX(${powerFrac.toFixed(3)})`;
+      if (nextFillScale !== this.lastPowerFillVal) {
+        this.lastPowerFillVal = nextFillScale;
+        this.powerBarFillEl.style.transform = nextFillScale;
+      }
       const targetTag = frame.aimTargetLocked
         ? " · LOCK"
         : frame.aimLandsInWater
           ? " · WATER"
           : "";
-      this.powerBarPctEl.textContent = `${distMetersText}${targetTag}`;
+      const nextPctText = `${distMetersText}${targetTag}`;
+      if (nextPctText !== this.lastPowerPctText) {
+        this.lastPowerPctText = nextPctText;
+        this.powerBarPctEl.textContent = nextPctText;
+      }
       this.powerBarWrapEl.classList.toggle(
         "cs-power-locked",
         Boolean(frame.aimTargetLocked),
@@ -2102,7 +2195,7 @@ export class HudController {
           this.blAvatarEl.src = getSpeciesPortraitUrl(localCritter.species);
           this.blAvatarEl.alt = SPECIES_CATALOG[localCritter.species].name;
         }
-        this.blAvatarEl.style.borderColor = localCritter.color;
+        this.blAvatarEl.style.borderColor = sanitizeCssColor(localCritter.color);
 
         if (matchState.mode === "2v2" && localCritter.team) {
           this.blTeamEl.textContent = `T${localCritter.team}`;
@@ -2229,21 +2322,30 @@ export class HudController {
     // Tactical Drone Recon / Spectator Drone overlay
     this.droneOverlay.classList.toggle("cs-hidden", !isDrone);
     if (isDrone) {
+      let nextBadgeText: string;
       if (cameraMode === "spectator_drone") {
         const canNudge = localCritter ? !localCritter.droneNudgeUsedThisTurn : false;
-        this.droneBadgeEl.textContent = canNudge
+        nextBadgeText = canNudge
           ? "SPECTATOR DRONE · [X] NUDGE WIND"
           : "SPECTATOR DRONE · NUDGE USED";
       } else if (canAimInDrone && selectedGadget === "seeker_firefly") {
-        this.droneBadgeEl.textContent =
+        nextBadgeText =
           "DRONE RECON · CLICK TARGET FOR HOMING LOCK (IGNORES WIND) · [SPACE] FIRE";
       } else {
-        this.droneBadgeEl.textContent = canAimInDrone
+        nextBadgeText = canAimInDrone
           ? "DRONE RECON · CLICK TARGET TO ESTIMATE RANGE · ADJUST FOR WIND · [SPACE] FIRE"
           : "DRONE RECON · CLICK ISLAND TO PING · [TAB] EXIT";
       }
+      if (nextBadgeText !== this.lastDroneBadgeText) {
+        this.lastDroneBadgeText = nextBadgeText;
+        this.droneBadgeEl.textContent = nextBadgeText;
+      }
       const compass = getWindCompassLabel(matchState.wind.x, matchState.wind.z);
-      this.droneCompassEl.textContent = `WIND ${compass} · ${windSpeed.toFixed(1)} m/s`;
+      const nextCompassText = `WIND ${compass} · ${windSpeed.toFixed(1)} m/s`;
+      if (nextCompassText !== this.lastDroneCompassText) {
+        this.lastDroneCompassText = nextCompassText;
+        this.droneCompassEl.textContent = nextCompassText;
+      }
     }
     // Live Collapsible 5-Round Standings Panel
     this.syncStandingsDom(matchState, localPlayerId);
@@ -2350,8 +2452,14 @@ export class HudController {
     const tutState = frame.tutorialState;
     const enabled = tutState ? tutState.enabled : false;
     this.lastTutorialEnabled = enabled;
-    this.tutorialToggleBtnEl.classList.toggle("cs-cam-active", enabled);
-    this.tutorialToggleBtnEl.setAttribute("aria-pressed", enabled ? "true" : "false");
+    if (this.lastTutorialAriaPressed !== enabled) {
+      this.lastTutorialAriaPressed = enabled;
+      this.tutorialToggleBtnEl.classList.toggle("cs-cam-active", enabled);
+      this.tutorialToggleBtnEl.setAttribute(
+        "aria-pressed",
+        enabled ? "true" : "false",
+      );
+    }
 
     const hideForOverlay =
       !enabled ||
@@ -2364,7 +2472,11 @@ export class HudController {
       matchState.phase === "DRAFT_IF_READY" ||
       frame.cameraMode === "shot_cam";
 
+    const wasHidden = this.tutorialBannerEl.classList.contains("cs-hidden");
     this.tutorialBannerEl.classList.toggle("cs-hidden", hideForOverlay);
+    if (wasHidden !== hideForOverlay) {
+      this.cachedBannerRectDirty = true;
+    }
     if (hideForOverlay || !tutState) {
       this.clearTutorialSpotlights();
       return;
@@ -2373,11 +2485,19 @@ export class HudController {
     const isDrone =
       frame.cameraMode === "drone_recon" ||
       frame.cameraMode === "spectator_drone";
+    const wasDroneShift =
+      this.tutorialBannerEl.classList.contains("cs-tut-drone-shift");
     this.tutorialBannerEl.classList.toggle("cs-tut-drone-shift", isDrone);
+    if (wasDroneShift !== isDrone) {
+      this.cachedBannerRectDirty = true;
+    }
 
     // Mode A: Guided 6-step walkthrough with big bold top action banner + glowing real-button spotlights
     if (!tutState.walkthroughCompleted) {
-      this.tutorialBannerEl.classList.remove("cs-tut-compact");
+      if (this.tutorialBannerEl.classList.contains("cs-tut-compact")) {
+        this.tutorialBannerEl.classList.remove("cs-tut-compact");
+        this.cachedBannerRectDirty = true;
+      }
       const activeStep =
         TUTORIAL_STEPS[tutState.currentStepIndex] ?? TUTORIAL_STEPS[0];
       if (!activeStep) {
@@ -2397,6 +2517,7 @@ export class HudController {
         return;
       }
       this.lastTutorialSig = sig;
+      this.cachedBannerRectDirty = true;
       this.tutorialBannerEl.dataset.tone = canInteractThisTurn ? "guided" : "info";
 
       const completedSet = new Set(tutState.completedSteps);
@@ -2466,7 +2587,10 @@ export class HudController {
 
     // Mode B: Post-walkthrough big 1-line bold weapon cue while Tutorial stays ON
     this.clearTutorialSpotlights();
-    this.tutorialBannerEl.classList.add("cs-tut-compact");
+    if (!this.tutorialBannerEl.classList.contains("cs-tut-compact")) {
+      this.tutorialBannerEl.classList.add("cs-tut-compact");
+      this.cachedBannerRectDirty = true;
+    }
 
     const anyRivalGuarded = matchState.critters.some(
       (c) =>
@@ -2503,6 +2627,7 @@ export class HudController {
       return;
     }
     this.lastTutorialSig = sig;
+    this.cachedBannerRectDirty = true;
     this.tutorialBannerEl.dataset.tone = cue.tone;
 
     const accent = GADGET_SLOT_ACCENT[cue.gadgetId];
@@ -2528,6 +2653,9 @@ export class HudController {
 
   /** Clean up timers and detach HUD DOM. */
   public dispose(): void {
+    if (typeof window !== "undefined") {
+      window.removeEventListener("resize", this.onWindowResizeBound);
+    }
     if (this.toastTimer !== null) {
       clearTimeout(this.toastTimer);
       this.toastTimer = null;
@@ -2553,7 +2681,8 @@ export class HudController {
     }
     this.popupTimers.clear();
     this.clearCombatFeed();
-    this.droneMarkerEls.clear();
+    this.droneMarkerEntries.clear();
+    this.seenDroneMarkerIds.clear();
     this.root.innerHTML = "";
   }
 
@@ -2564,9 +2693,9 @@ export class HudController {
     spotlightLabel = "CLICK ENEMY",
   ): void {
     if (!visible || !markers || markers.length === 0) {
-      if (this.droneMarkerEls.size > 0) {
+      if (this.droneMarkerEntries.size > 0) {
         this.droneMarkersEl.innerHTML = "";
-        this.droneMarkerEls.clear();
+        this.droneMarkerEntries.clear();
       }
       return;
     }
@@ -2584,7 +2713,41 @@ export class HudController {
       }
     }
 
-    const seen = new Set<string>();
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 900;
+    const safeMinY = 146;
+    const safeMaxY = Math.max(safeMinY, vh - 178);
+    const safeMinX = Math.min(182, vw * 0.45);
+
+    const bannerVisible = !this.tutorialBannerEl.classList.contains("cs-hidden");
+    let bannerBounds: { left: number; right: number; bottom: number } | null = null;
+    if (bannerVisible) {
+      if (this.cachedBannerRectDirty) {
+        const rect = this.tutorialBannerEl.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          this.cachedBannerRect = {
+            left: rect.left - 16,
+            right: rect.right + 16,
+            bottom: rect.bottom + 14,
+          };
+        } else {
+          const isCompact =
+            this.tutorialBannerEl.classList.contains("cs-tut-compact");
+          const fallbackHalfW = isCompact ? 390 : 320;
+          const fallbackBottom = isCompact ? 196 : 338;
+          this.cachedBannerRect = {
+            left: vw * 0.5 - fallbackHalfW,
+            right: vw * 0.5 + fallbackHalfW,
+            bottom: fallbackBottom,
+          };
+        }
+        this.cachedBannerRectDirty = false;
+      }
+      bannerBounds = this.cachedBannerRect;
+    }
+
+    const seen = this.seenDroneMarkerIds;
+    seen.clear();
     for (let i = 0; i < markers.length; i++) {
       const m = markers[i];
       if (!m || !Number.isFinite(m.screenX) || !Number.isFinite(m.screenY)) {
@@ -2592,56 +2755,89 @@ export class HudController {
       }
       seen.add(m.id);
 
-      let el = this.droneMarkerEls.get(m.id);
-      if (!el) {
-        el = document.createElement("div");
+      let entry = this.droneMarkerEntries.get(m.id);
+      if (!entry) {
+        const el = document.createElement("div");
         el.dataset.markerId = m.id;
         this.droneMarkersEl.appendChild(el);
-        this.droneMarkerEls.set(m.id, el);
+        entry = {
+          el,
+          lastClass: "",
+          lastTransform: "",
+          lastColor: "",
+          lastTitle: "",
+          lastCritterId: "",
+          lastAngle: "",
+          lastSig: "",
+        };
+        this.droneMarkerEntries.set(m.id, entry);
       }
+      const el = entry.el;
 
       const isSpotlightRival = !m.isLocal && m.id === nearestRivalId;
-      const accentColor = m.isLocal ? "#facc15" : m.color;
-      el.className = `cs-drone-marker${m.isLocal ? " cs-dm-local" : " cs-dm-clickable"}${m.isActiveTurn ? " cs-dm-active" : ""}${m.offscreen ? " cs-dm-offscreen" : ""}${isSpotlightRival ? " cs-dm-spotlight" : ""}`;
-      if (m.isLocal) {
-        delete el.dataset.critterId;
-        el.title = "";
-      } else {
-        el.dataset.critterId = m.id;
-        el.title = "Click for Calm-Air Range Estimate / Seeker Lock";
+      const accentColor = m.isLocal ? "#facc15" : sanitizeCssColor(m.color);
+      const nextClass = `cs-drone-marker${m.isLocal ? " cs-dm-local" : " cs-dm-clickable"}${m.isActiveTurn ? " cs-dm-active" : ""}${m.offscreen ? " cs-dm-offscreen" : ""}${isSpotlightRival ? " cs-dm-spotlight" : ""}`;
+      if (entry.lastClass !== nextClass) {
+        entry.lastClass = nextClass;
+        el.className = nextClass;
       }
-      el.style.setProperty("--dm-color", accentColor);
-      const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
-      const vh = typeof window !== "undefined" ? window.innerHeight : 900;
-      const safeMinY = 146;
-      const safeMaxY = Math.max(safeMinY, vh - 178);
-      const safeMinX = Math.min(182, vw * 0.45);
-      const rightPad =
-        this.standingsOpen && m.screenY < 310 ? 396 : 168;
+
+      const nextCritterId = m.isLocal ? "" : m.id;
+      if (entry.lastCritterId !== nextCritterId) {
+        entry.lastCritterId = nextCritterId;
+        if (nextCritterId) {
+          el.dataset.critterId = nextCritterId;
+        } else {
+          delete el.dataset.critterId;
+        }
+      }
+
+      const nextTitle = m.isLocal
+        ? ""
+        : "Click for Calm-Air Range Estimate / Seeker Lock";
+      if (entry.lastTitle !== nextTitle) {
+        entry.lastTitle = nextTitle;
+        el.title = nextTitle;
+      }
+
+      if (entry.lastColor !== accentColor) {
+        entry.lastColor = accentColor;
+        el.style.setProperty("--dm-color", accentColor);
+      }
+
+      const rightPad = this.standingsOpen && m.screenY < 310 ? 396 : 168;
       const safeMaxX = Math.max(safeMinX, vw - rightPad);
       const drawX = Math.max(safeMinX, Math.min(safeMaxX, m.screenX));
       let drawY = Math.max(safeMinY, Math.min(safeMaxY, m.screenY));
-      const bannerVisible = !this.tutorialBannerEl.classList.contains("cs-hidden");
-      if (bannerVisible) {
-        const isCompact = this.tutorialBannerEl.classList.contains("cs-tut-compact");
-        const clearHalfW = isCompact ? 500 : 485;
-        const clearBottomY = isCompact ? 196 : 338;
-        if (Math.abs(drawX - vw * 0.5) < clearHalfW && drawY < clearBottomY) {
-          drawY = Math.min(safeMaxY, clearBottomY);
-        }
+      if (
+        bannerBounds &&
+        drawX >= bannerBounds.left &&
+        drawX <= bannerBounds.right &&
+        drawY < bannerBounds.bottom
+      ) {
+        drawY = Math.min(safeMaxY, bannerBounds.bottom);
       }
-      el.style.transform = `translate3d(${drawX.toFixed(1)}px, ${drawY.toFixed(1)}px, 0) translate(-50%, -100%)`;
+      const nextTransform = `translate3d(${drawX.toFixed(1)}px, ${drawY.toFixed(1)}px, 0) translate(-50%, -100%)`;
+      if (entry.lastTransform !== nextTransform) {
+        entry.lastTransform = nextTransform;
+        el.style.transform = nextTransform;
+      }
 
       if (m.offscreen) {
         const deg = Number.isFinite(m.edgeAngleRad)
           ? (m.edgeAngleRad * 180) / Math.PI
           : 0;
-        el.style.setProperty("--dm-angle", `${deg.toFixed(1)}deg`);
+        const nextAngle = `${deg.toFixed(1)}deg`;
+        if (entry.lastAngle !== nextAngle) {
+          entry.lastAngle = nextAngle;
+          el.style.setProperty("--dm-angle", nextAngle);
+        }
       }
 
       const hpVal = Math.max(0, Math.ceil(m.hp));
       const sig = `${m.isLocal ? 1 : 0}|${m.isActiveTurn ? 1 : 0}|${m.openingGuarded ? 1 : 0}|${m.offscreen ? 1 : 0}|${isSpotlightRival ? spotlightLabel : ""}|${m.name}|${m.speciesName}|${hpVal}|${m.team ?? ""}|${m.distanceMeters ?? ""}`;
-      if (el.dataset.sig !== sig) {
+      if (entry.lastSig !== sig) {
+        entry.lastSig = sig;
         el.dataset.sig = sig;
         const turnDot = m.isActiveTurn
           ? `<span class="cs-dm-turn-dot" title="Active Turn"></span>`
@@ -2691,10 +2887,10 @@ export class HudController {
       }
     }
 
-    for (const [id, el] of this.droneMarkerEls.entries()) {
+    for (const [id, entry] of this.droneMarkerEntries.entries()) {
       if (!seen.has(id)) {
-        el.remove();
-        this.droneMarkerEls.delete(id);
+        entry.el.remove();
+        this.droneMarkerEntries.delete(id);
       }
     }
   }
@@ -2737,7 +2933,7 @@ export class HudController {
         const isMatchPoint = c.kills >= KO_WIN_TARGET - 1;
         return `
           <div class="cs-standings-row ${isActive ? "cs-st-active" : ""} ${isLocal ? "cs-st-local" : ""} ${c.alive ? "" : "cs-st-ko"}">
-            <span class="cs-st-pip" style="background:${escapeHtml(c.color)}"></span>
+            <span class="cs-st-pip" style="background:${sanitizeCssColor(c.color)}"></span>
             <div class="cs-st-main">
               <div class="cs-st-name-line">
                 <span class="cs-st-name">${escapeHtml(c.name)}</span>
@@ -2797,35 +2993,63 @@ export class HudController {
     const rival = compass?.rival ?? null;
     const pod = compass?.evoPod ?? null;
     const hasAny = rival !== null || pod !== null;
-    this.compassBarEl.classList.toggle("cs-hidden", !hasAny);
     if (!hasAny) {
+      if (this.lastCompassSig !== "none") {
+        this.lastCompassSig = "none";
+        this.compassBarEl.classList.add("cs-hidden");
+      }
       return;
     }
 
+    const rivalNorm = rival
+      ? Math.max(-1, Math.min(1, rival.bearingRad / (Math.PI * 0.72)))
+      : 0;
+    const rivalDist = rival ? Math.round(rival.distanceM) : -1;
+    const rivalColor = rival
+      ? sanitizeCssColor(rival.color ?? "#fb7185", "#fb7185")
+      : "";
+    const rivalArrow = rival
+      ? rival.bearingRad < -0.32
+        ? "◂"
+        : rival.bearingRad > 0.32
+          ? "▸"
+          : "▼"
+      : "";
+
+    const podNorm = pod
+      ? Math.max(-1, Math.min(1, pod.bearingRad / (Math.PI * 0.72)))
+      : 0;
+    const podDist = pod ? Math.round(pod.distanceM) : -1;
+    const podArrow = pod
+      ? pod.bearingRad < -0.32
+        ? "◂"
+        : pod.bearingRad > 0.32
+          ? "▸"
+          : "◆"
+      : "";
+
+    const sig = `${rival ? `${Math.round(rivalNorm * 200)}:${rivalDist}:${rivalArrow}:${rivalColor}` : "x"}|${pod ? `${Math.round(podNorm * 200)}:${podDist}:${podArrow}` : "x"}`;
+    if (sig === this.lastCompassSig) {
+      return;
+    }
+    this.lastCompassSig = sig;
+    this.compassBarEl.classList.remove("cs-hidden");
+
     if (rival) {
       this.compassRivalEl.classList.remove("cs-hidden");
-      const norm = Math.max(-1, Math.min(1, rival.bearingRad / (Math.PI * 0.72)));
-      const pct = 50 + norm * 42;
-      const arrow =
-        rival.bearingRad < -0.32 ? "◂" : rival.bearingRad > 0.32 ? "▸" : "▼";
-      this.compassRivalEl.style.left = `${pct.toFixed(1)}%`;
-      this.compassRivalEl.style.setProperty(
-        "--pip-color",
-        rival.color ?? "#fb7185",
-      );
-      this.compassRivalEl.textContent = `${arrow} RIVAL ${Math.round(rival.distanceM)}m`;
+      const offsetPx = rivalNorm * COMPASS_STRIP_HALF_TRAVEL_PX;
+      this.compassRivalEl.style.transform = `translateX(${offsetPx.toFixed(1)}px) translate(-50%, -50%)`;
+      this.compassRivalEl.style.setProperty("--pip-color", rivalColor);
+      this.compassRivalEl.textContent = `${rivalArrow} RIVAL ${rivalDist}m`;
     } else {
       this.compassRivalEl.classList.add("cs-hidden");
     }
 
     if (pod) {
       this.compassPodEl.classList.remove("cs-hidden");
-      const norm = Math.max(-1, Math.min(1, pod.bearingRad / (Math.PI * 0.72)));
-      const pct = 50 + norm * 42;
-      const arrow =
-        pod.bearingRad < -0.32 ? "◂" : pod.bearingRad > 0.32 ? "▸" : "◆";
-      this.compassPodEl.style.left = `${pct.toFixed(1)}%`;
-      this.compassPodEl.textContent = `${arrow} POD ${Math.round(pod.distanceM)}m`;
+      const offsetPx = podNorm * COMPASS_STRIP_HALF_TRAVEL_PX;
+      this.compassPodEl.style.transform = `translateX(${offsetPx.toFixed(1)}px) translate(-50%, -50%)`;
+      this.compassPodEl.textContent = `${podArrow} POD ${podDist}m`;
     } else {
       this.compassPodEl.classList.add("cs-hidden");
     }
@@ -2880,6 +3104,9 @@ export class HudController {
         <div
           class="cs-sp-tile ${selected ? "cs-selected" : ""} ${unlocked ? "" : "cs-locked"}"
           data-species-card="${id}"
+          role="button"
+          tabindex="0"
+          aria-pressed="${selected ? "true" : "false"}"
           style="--sp-accent:${meta.accent}"
           title="${escapeHtml(def.name)} (${def.baseHp} HP)"
         >
@@ -3016,7 +3243,7 @@ export class HudController {
               .map(
                 (p) => `
               <div class="cs-roster-row">
-                <img class="cs-roster-avatar" src="${getSpeciesPortraitUrl(p.species)}" alt="${escapeHtml(SPECIES_CATALOG[p.species].name)}" style="border-color:${escapeHtml(p.color)}" />
+                <img class="cs-roster-avatar" src="${getSpeciesPortraitUrl(p.species)}" alt="${escapeHtml(SPECIES_CATALOG[p.species].name)}" style="border-color:${sanitizeCssColor(p.color)}" />
                 <span class="cs-roster-name">${escapeHtml(p.name)}${p.id === onlineLobby.hostId ? ` ${getUiIcon("essence", 11)}` : ""}</span>
                 <span class="cs-roster-species">${escapeHtml(SPECIES_BADGE_META[p.species].shortName)}</span>
                 ${activeMode === "2v2" ? `<span class="cs-team-chip">T${p.team === 0 ? "A" : "B"}</span>` : ""}
@@ -3054,7 +3281,7 @@ export class HudController {
         const selected = profile.selectedSpecies === id;
         const canAfford = profile.essence >= def.unlockCost;
         return `
-          <div class="cs-shop-item ${selected ? "cs-selected" : ""}" data-species-card="${id}" title="${escapeHtml(def.description)}">
+          <div class="cs-shop-item ${selected ? "cs-selected" : ""}" data-species-card="${id}" role="button" tabindex="0" aria-pressed="${selected ? "true" : "false"}" title="${escapeHtml(def.description)}">
             <img class="cs-roster-avatar" src="${getSpeciesPortraitUrl(id)}" alt="${escapeHtml(def.name)}" style="border-color:${meta.accent}" />
             <div class="cs-shop-info">
               <strong>${escapeHtml(def.name)}</strong>
@@ -3075,9 +3302,10 @@ export class HudController {
       const equipped =
         profile.selectedColor.toLowerCase() === cosmetic.hex.toLowerCase();
       const canAfford = profile.essence >= cosmetic.cost;
+      const safeHex = sanitizeCssColor(cosmetic.hex);
       return `
-        <div class="cs-shop-item ${equipped ? "cs-selected" : ""}" data-cosmetic-card="${cosmetic.id}" title="${escapeHtml(cosmetic.description)}">
-          <span class="cs-cosmetic-swatch" style="background:${escapeHtml(cosmetic.hex)};box-shadow:0 0 12px ${escapeHtml(cosmetic.hex)}88"></span>
+        <div class="cs-shop-item ${equipped ? "cs-selected" : ""}" data-cosmetic-card="${cosmetic.id}" role="button" tabindex="0" aria-pressed="${equipped ? "true" : "false"}" title="${escapeHtml(cosmetic.description)}">
+          <span class="cs-cosmetic-swatch" style="background:${safeHex};box-shadow:0 0 12px ${safeHex}88"></span>
           <div class="cs-shop-info">
             <strong>${escapeHtml(cosmetic.name)}</strong>
             <span>${escapeHtml(cosmetic.description)}</span>
@@ -3361,10 +3589,20 @@ export class HudController {
     this.lobbyLayer
       .querySelectorAll<HTMLDivElement>("[data-species-card]")
       .forEach((card) => {
-        card.addEventListener("click", () => {
+        const activate = (): void => {
           const sp = card.dataset.speciesCard as SpeciesId | undefined;
           if (sp && profile.unlockedSpecies.includes(sp)) {
             this.callbacks.onSelectSpecies(sp);
+          }
+        };
+        card.addEventListener("click", activate);
+        card.addEventListener("keydown", (e) => {
+          if (e.target !== card) {
+            return;
+          }
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            activate();
           }
         });
       });
@@ -3382,7 +3620,7 @@ export class HudController {
     this.lobbyLayer
       .querySelectorAll<HTMLDivElement>("[data-cosmetic-card]")
       .forEach((card) => {
-        card.addEventListener("click", () => {
+        const activate = (): void => {
           const cid = card.dataset.cosmeticCard;
           if (!cid || !profile.unlockedCosmetics.includes(cid)) {
             return;
@@ -3390,6 +3628,16 @@ export class HudController {
           const def = COSMETIC_ACCENT_CATALOG.find((c) => c.id === cid);
           if (def) {
             this.callbacks.onColorChange(def.hex);
+          }
+        };
+        card.addEventListener("click", activate);
+        card.addEventListener("keydown", (e) => {
+          if (e.target !== card) {
+            return;
+          }
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            activate();
           }
         });
       });
@@ -4155,7 +4403,7 @@ export class HudController {
         const portraitsHtml = teamChamps
           .map(
             (c) =>
-              `<img class="cs-ws-avatar" src="${getSpeciesPortraitUrl(c.species)}" alt="${escapeHtml(SPECIES_CATALOG[c.species].name)}" style="border-color:${escapeHtml(c.color)}" />`,
+              `<img class="cs-ws-avatar" src="${getSpeciesPortraitUrl(c.species)}" alt="${escapeHtml(SPECIES_CATALOG[c.species].name)}" style="border-color:${sanitizeCssColor(c.color)}" />`,
           )
           .join("");
         winnerSpotlightHtml = `
@@ -4169,14 +4417,15 @@ export class HudController {
           </div>
         `;
       } else if (winnerCritter) {
+        const winnerColor = sanitizeCssColor(winnerCritter.color);
         winnerSpotlightHtml = `
           <div class="cs-winner-spotlight">
             <div class="cs-ws-portraits">
-              <img class="cs-ws-avatar" src="${getSpeciesPortraitUrl(winnerCritter.species)}" alt="${escapeHtml(SPECIES_CATALOG[winnerCritter.species].name)}" style="border-color:${escapeHtml(winnerCritter.color)}" />
+              <img class="cs-ws-avatar" src="${getSpeciesPortraitUrl(winnerCritter.species)}" alt="${escapeHtml(SPECIES_CATALOG[winnerCritter.species].name)}" style="border-color:${winnerColor}" />
             </div>
             <div class="cs-ws-info">
               <span class="cs-ws-tag">${escapeHtml(winnerTag)}</span>
-              <span class="cs-ws-name" style="color:${escapeHtml(winnerCritter.color)}">${escapeHtml(winnerCritter.name)}</span>
+              <span class="cs-ws-name" style="color:${winnerColor}">${escapeHtml(winnerCritter.name)}</span>
             </div>
             <span class="cs-ws-ko-stat">${winnerCritter.kills} ${winnerCritter.kills === 1 ? "KO" : "KOs"}</span>
           </div>
@@ -4194,7 +4443,7 @@ export class HudController {
               (h) => `
             <div class="cs-mvp-item">
               <span class="cs-mvp-title">${escapeHtml(h.title)}</span>
-              <span class="cs-mvp-player" style="color:${escapeHtml(h.playerColor)}">${escapeHtml(h.playerName)}</span>
+              <span class="cs-mvp-player" style="color:${sanitizeCssColor(h.playerColor)}">${escapeHtml(h.playerName)}</span>
               <span class="cs-mvp-val">${escapeHtml(h.valueText)}</span>
             </div>
           `,
@@ -4216,7 +4465,7 @@ export class HudController {
         <tr class="${c.id === localPlayerId ? "cs-row-local" : ""}">
           <td>
             <div class="cs-score-player">
-              <img class="cs-score-avatar" src="${getSpeciesPortraitUrl(c.species)}" alt="${escapeHtml(SPECIES_CATALOG[c.species].name)}" style="border-color:${escapeHtml(c.color)}" />
+              <img class="cs-score-avatar" src="${getSpeciesPortraitUrl(c.species)}" alt="${escapeHtml(SPECIES_CATALOG[c.species].name)}" style="border-color:${sanitizeCssColor(c.color)}" />
               <span>${escapeHtml(c.name)}</span>
             </div>
           </td>

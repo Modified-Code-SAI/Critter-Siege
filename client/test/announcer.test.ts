@@ -192,7 +192,7 @@ describe("SarcasticAnnouncer live broadcast engine", () => {
     expect(uDeadpan?.pitch).toBe(0.86);
 
     // Hype tone (big_hit)
-    clockMs += 3000;
+    clockMs += 8000;
     const hype = announcer.announce("big_hit", {
       actor: "Diggs",
       target: "Clover",
@@ -207,7 +207,7 @@ describe("SarcasticAnnouncer live broadcast engine", () => {
     expect(uHype?.pitch).toBe(1.14);
 
     // Normal tone (match_start)
-    clockMs += 3000;
+    clockMs += 8000;
     const normal = announcer.announce("match_start", { round: 1 });
     expect(normal?.tone).toBe("normal");
     const uNormal = speech.spoken[2];

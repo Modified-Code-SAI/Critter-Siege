@@ -60,6 +60,7 @@ import {
 } from "./game/grappleAnimation.js";
 import {
   InputController,
+  isEditableTarget,
   isInstantFireGadget,
 } from "./game/inputController.js";
 import { TrajectoryPreview } from "./game/trajectoryPreview.js";
@@ -105,7 +106,10 @@ import {
 } from "./profile/progression.js";
 import { CritterRig } from "./scene/critterMesh.js";
 import { EnvironmentProps } from "./scene/environmentProps.js";
-import { preloadAllSpeciesModels } from "./scene/modelLoader.js";
+import {
+  clearModelCache,
+  preloadAllSpeciesModels,
+} from "./scene/modelLoader.js";
 import { TerrainRenderer } from "./scene/terrainRenderer.js";
 import {
   VfxSystem,
@@ -251,16 +255,50 @@ function computeAimDirection(yaw: number, pitch: number): Vec3 {
 }
 
 
-function findLocalGroundY(
+const SHORELINE_BORE_THROTTLE_MS = 250;
+
+const UTILITY_FALLBACK_ORDER: readonly GadgetId[] = [
+  "vine_grapple",
+  "prism_wall",
+  "mend_brew",
+];
+
+interface DropShadowCacheEntry {
+  worldKey: string;
+  carveCount: number;
+  qx: number;
+  qy: number;
+  qz: number;
+  qw: number;
+  groundY: number | null;
+}
+
+function isRemoteWsUrl(wsUrl: string): boolean {
+  try {
+    const parsed = new URL(wsUrl);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host !== "localhost" &&
+      host !== "127.0.0.1" &&
+      host !== "::1" &&
+      host !== "[::1]"
+    );
+  } catch {
+    return false;
+  }
+}
+
+function bisectVerticalGroundY(
   world: SdfWorld,
   x: number,
   z: number,
-  refY: number,
+  startY: number,
+  endY: number,
+  step: number,
 ): number | null {
-  const startY = Math.min(world.worldHeight - 1.5, refY + 1.3);
-  const endY = Math.max(0.5, refY - 1.6);
-  const step = 0.2;
-
+  if (startY <= endY) {
+    return null;
+  }
   let prevY = startY;
   let prevVal = world.sample(x, prevY, z);
 
@@ -281,6 +319,21 @@ function findLocalGroundY(
     }
     prevY = y;
     prevVal = currVal;
+  }
+  return null;
+}
+
+function findLocalGroundY(
+  world: SdfWorld,
+  x: number,
+  z: number,
+  refY: number,
+): number | null {
+  const startY = Math.min(world.worldHeight - 1.5, refY + 1.3);
+  const endY = Math.max(0.5, refY - 1.6);
+  const hitY = bisectVerticalGroundY(world, x, z, startY, endY, 0.2);
+  if (hitY !== null) {
+    return hitY;
   }
 
   const topY = world.getSurfaceY(x, z);
@@ -299,44 +352,7 @@ function findDropShadowGroundY(
 ): number | null {
   const startY = Math.min(world.worldHeight - 1.0, refY + 0.35);
   const endY = Math.max(0.4, waterLevel);
-  if (startY <= endY) {
-    return null;
-  }
-  const step = 0.25;
-  let prevY = startY;
-  let prevVal = world.sample(x, prevY, z);
-
-  for (let y = startY - step; y >= endY; y -= step) {
-    const currVal = world.sample(x, y, z);
-    if (prevVal >= 0 && currVal < 0) {
-      let lo = y;
-      let hi = prevY;
-      for (let i = 0; i < 4; i++) {
-        const mid = (lo + hi) * 0.5;
-        if (world.sample(x, mid, z) < 0) {
-          lo = mid;
-        } else {
-          hi = mid;
-        }
-      }
-      return (lo + hi) * 0.5;
-    }
-    prevY = y;
-    prevVal = currVal;
-  }
-
-  return null;
-}
-
-function isEditableElement(target: EventTarget | null): boolean {
-  if (!target || typeof target !== "object") {
-    return false;
-  }
-  const tag =
-    "tagName" in target && typeof target.tagName === "string"
-      ? target.tagName.toUpperCase()
-      : "";
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  return bisectVerticalGroundY(world, x, z, startY, endY, 0.25);
 }
 
 /**
@@ -364,10 +380,7 @@ class CritterSiegeApp {
 
   private readonly critterRoot = new THREE.Group();
   private readonly critterRigs = new Map<string, CritterRig>();
-  private readonly dropShadowCache = new Map<
-    string,
-    { key: string; groundY: number | null }
-  >();
+  private readonly dropShadowCache = new Map<string, DropShadowCacheEntry>();
 
   private activeWorld: SdfWorld;
   private terrainRenderer: TerrainRenderer;
@@ -377,6 +390,8 @@ class CritterSiegeApp {
   private lastMatchRound = 0;
   private appliedCarveCount = 0;
   private lastShorelineWaterLevel = 1.8;
+  private lastShorelineBakeMs = 0;
+  private shorelineDirty = false;
   private shadowFocusPos: Vec3 = { x: WORLD_CENTER_X, y: 8, z: WORLD_CENTER_Z };
   private musicUnlocked = false;
   private lastMusicContext: MusicGameplayContext | null = null;
@@ -389,6 +404,7 @@ class CritterSiegeApp {
   private onlineLobby: LobbyViewState | null = null;
   private matchState: MatchState | null = null;
   private inMatch = false;
+  private isDailyPuzzleMatch = false;
   private paused = false;
   private lobbyPointerX = 0;
   private lobbyPointerY = 0;
@@ -496,44 +512,12 @@ class CritterSiegeApp {
     this.cameraRig = new CameraRig(aspect);
 
     // Build initial live Lobby sculpted sky-island + lush scenery + sample critters & hazards
-    this.activeWorld = new SdfWorld(4242, this.lobbySelection.theme);
-    this.worldScene.configureForWorldSize(
-      this.activeWorld.worldWidth,
-      this.activeWorld.worldHeight,
-      this.activeWorld.worldDepth,
-    );
-    this.worldScene.setTheme(this.activeWorld.theme);
-    this.worldScene.setWaterLevel(1.8);
-    this.worldScene.updateShorelineFromWorld(this.activeWorld, 1.8);
-    this.lastShorelineWaterLevel = 1.8;
+    this.activeWorld = new SdfWorld(4242, this.lobbySelection.theme, "duel");
     this.terrainRenderer = new TerrainRenderer(this.activeWorld);
-    this.terrainRenderer.setWaterLevel(1.8);
-    this.terrainRenderer.setSunDirection(
-      getThemeSunDirection(this.activeWorld.theme),
-    );
     this.worldScene.scene.add(this.terrainRenderer.group);
-
-    const previewSpawns = this.activeWorld.findSpawnPoints(
-      LOBBY_SHOWCASE_SPECIES.length,
-    );
-    this.previewHazards = this.activeWorld
-      .findHazardPoints(previewSpawns)
-      .map((p, idx) => ({
-        id: `preview-haz-${idx + 1}`,
-        type: p.type,
-        position: { ...p.position },
-        radius: p.radius,
-        active: true,
-      }));
-    this.environmentProps = new EnvironmentProps(
-      this.activeWorld,
-      1.8,
-      [...previewSpawns, ...this.previewHazards.map((h) => h.position)],
-    );
-    this.environmentProps.syncHazards(this.previewHazards, 0);
+    this.environmentProps = new EnvironmentProps(this.activeWorld, 1.8, []);
     this.worldScene.scene.add(this.environmentProps.group);
-
-    this.spawnLobbyShowcaseCritters();
+    this.applyLobbyPreviewWorld(this.lobbySelection.theme, false);
 
     // GameClient (Sandbox + WebSocket Online)
     this.gameClient = new GameClient({
@@ -708,13 +692,12 @@ class CritterSiegeApp {
       onCreateRoom: () => {
         this.audio.playUiClick();
         const wsUrl = resolveWsUrl();
-    if (wsUrl) {
-      this.serverWarmup.startWarmup(wsUrl);
-    }
         if (!wsUrl) {
           this.hud.showToast(NO_WS_SERVER_TOAST, "info");
           return;
         }
+        this.serverWarmup.startWarmup(wsUrl);
+        this.isDailyPuzzleMatch = false;
         const p = this.progression.getProfile();
         this.hud.showToast("Connecting to room server...", "info");
         this.gameClient.connectAndCreateRoom(
@@ -745,6 +728,8 @@ class CritterSiegeApp {
           this.hud.showToast(NO_WS_SERVER_TOAST, "info");
           return;
         }
+        this.serverWarmup.startWarmup(wsUrl);
+        this.isDailyPuzzleMatch = false;
         const p = this.progression.getProfile();
         if (/^[A-Z]{4}$/.test(roomCode.trim().toUpperCase())) {
           this.hud.showToast("Connecting to room server...", "info");
@@ -760,6 +745,7 @@ class CritterSiegeApp {
       },
       onStartOnlineMatch: () => {
         this.audio.playUiClick();
+        this.isDailyPuzzleMatch = false;
         this.gameClient.startOnlineMatch();
       },
       onLeaveRoom: () => {
@@ -785,32 +771,22 @@ class CritterSiegeApp {
         this.audio.playUiClick();
         this.gameClient.sendRerollDraft();
       },
-      onToggleMute: () => {
-        const muted = this.audio.toggleMute();
-        this.announcer.setMasterMuted(muted);
-        this.hud.showToast(muted ? "Audio muted" : "Audio enabled", "info");
-      },
-      onToggleMusicMute: () => {
-        const muted = this.audio.toggleMusicMute();
-        this.hud.showToast(muted ? "Music muted" : "Music enabled", "info");
-      },
-      onToggleNarratorMute: () => {
-        const muted = this.announcer.toggleMute();
-        this.hud.showToast(
-          muted ? "Announcer voice muted" : "Announcer voice enabled",
-          "info",
-        );
-      },
+      onToggleMute: () => this.toggleMasterMute(),
+      onToggleMusicMute: () => this.toggleMusicMute(),
+      onToggleNarratorMute: () => this.toggleNarratorMute(),
       onArmoryOpenChange: (open) => {
         if (open) {
           this.input.exitPointerLock();
           this.tutorialStore.recordAction("switch_weapon_or_armory");
         }
+        this.syncInputGameplayActive();
         this.updateAdaptiveMusicMood();
       },
       onPlayAgain: () => {
         this.audio.playUiClick();
-        if (this.gameClient.getMode() === "sandbox") {
+        if (this.isDailyPuzzleMatch) {
+          this.launchDailyPuzzleMatch();
+        } else if (this.gameClient.getMode() === "sandbox") {
           this.launchSandboxMatch();
         } else {
           this.returnToLobby();
@@ -865,7 +841,9 @@ class CritterSiegeApp {
       onRestartMatch: () => {
         this.audio.playUiClick();
         this.setMatchPaused(false);
-        if (this.gameClient.getMode() === "sandbox") {
+        if (this.isDailyPuzzleMatch) {
+          this.launchDailyPuzzleMatch();
+        } else if (this.gameClient.getMode() === "sandbox") {
           this.launchSandboxMatch();
         } else {
           this.returnToLobby();
@@ -874,36 +852,10 @@ class CritterSiegeApp {
       onDronePingCritter: (critterId) => this.handleDronePingCritter(critterId),
       onToggleArcMode: () => this.handleToggleArcMode(),
       onToggleTutorial: () => {
-        this.audio.playUiClick();
-        const enabled = this.tutorialStore.toggleEnabled();
-        this.lobbySelection.tutorialEnabled = enabled;
-        if (!enabled) {
-          this.gameClient.setSandboxTurnClockFrozen(false);
-        }
-        this.hud.syncTutorialEnabledUi(enabled);
-        this.hud.showToast(
-          enabled ? "Tutorial ON (T)" : "Tutorial OFF (T)",
-          "info",
-        );
-        if (!this.inMatch) {
-          this.refreshLobbyHud();
-        }
+        this.applyTutorialEnabled(!this.tutorialStore.isEnabled());
       },
       onSetTutorialEnabled: (enabled) => {
-        this.audio.playUiClick();
-        const next = this.tutorialStore.setEnabled(enabled);
-        this.lobbySelection.tutorialEnabled = next;
-        if (!next) {
-          this.gameClient.setSandboxTurnClockFrozen(false);
-        }
-        this.hud.syncTutorialEnabledUi(next);
-        this.hud.showToast(
-          next ? "Tutorial ON (T)" : "Tutorial OFF (T)",
-          "info",
-        );
-        if (!this.inMatch) {
-          this.refreshLobbyHud();
-        }
+        this.applyTutorialEnabled(enabled);
       },
       onTutorialCommand: (command) => {
         this.handleTutorialCommand(command);
@@ -969,6 +921,7 @@ class CritterSiegeApp {
       },
     );
     this.input.setRaycastTargets([this.terrainRenderer.group]);
+    this.syncInputGameplayActive();
 
     this.onWindowResizeBound = () => this.handleResize();
     this.onWindowPointerMoveBound = (e: PointerEvent) => {
@@ -981,7 +934,7 @@ class CritterSiegeApp {
       this.lobbyPointerY = Math.max(-1, Math.min(1, (e.clientY / h) * 2 - 1));
     };
     this.onWindowKeyDownBound = (e: KeyboardEvent) => {
-      if (isEditableElement(e.target) || e.repeat) {
+      if (isEditableTarget(e.target) || e.repeat || e.ctrlKey || e.metaKey || e.altKey) {
         return;
       }
       if (
@@ -1047,18 +1000,11 @@ class CritterSiegeApp {
         }
       }
       if (e.code === "KeyM") {
-        const muted = this.audio.toggleMute();
-        this.announcer.setMasterMuted(muted);
-        this.hud.showToast(muted ? "Audio muted" : "Audio enabled", "info");
+        this.toggleMasterMute();
       } else if (e.code === "KeyN") {
-        const muted = this.audio.toggleMusicMute();
-        this.hud.showToast(muted ? "Music muted" : "Music enabled", "info");
+        this.toggleMusicMute();
       } else if (e.code === "KeyK") {
-        const muted = this.announcer.toggleMute();
-        this.hud.showToast(
-          muted ? "Announcer voice muted" : "Announcer voice enabled",
-          "info",
-        );
+        this.toggleNarratorMute();
       } else if (
         e.code === "KeyB" &&
         this.inMatch &&
@@ -1091,17 +1037,7 @@ class CritterSiegeApp {
       } else if (e.code === "KeyL" && this.inMatch) {
         this.hud.toggleStandings();
       } else if (e.code === "KeyT" && this.inMatch) {
-        this.audio.playUiClick();
-        const enabled = this.tutorialStore.toggleEnabled();
-        this.lobbySelection.tutorialEnabled = enabled;
-        if (!enabled) {
-          this.gameClient.setSandboxTurnClockFrozen(false);
-        }
-        this.hud.syncTutorialEnabledUi(enabled);
-        this.hud.showToast(
-          enabled ? "Tutorial ON (T)" : "Tutorial OFF (T)",
-          "info",
-        );
+        this.applyTutorialEnabled(!this.tutorialStore.isEnabled());
       } else if (e.key === "?" && this.inMatch) {
         this.hud.toggleHelpCard();
       }
@@ -1135,6 +1071,9 @@ class CritterSiegeApp {
     // Seamlessly reconnect to an active online room after browser refresh, or autostart sandbox if ?autostart=1
     const queryParams = new URLSearchParams(window.location.search);
     const reconnectWsUrl = resolveWsUrl();
+    if (reconnectWsUrl && isRemoteWsUrl(reconnectWsUrl)) {
+      this.serverWarmup.startWarmup(reconnectWsUrl);
+    }
     if (queryParams.get("autostart") === "1") {
       this.launchSandboxMatch();
     } else if (
@@ -1149,6 +1088,63 @@ class CritterSiegeApp {
     this.rafId = requestAnimationFrame((now) => this.loop(now));
   }
 
+  private toggleMasterMute(): void {
+    const muted = this.audio.toggleMute();
+    this.announcer.setMasterMuted(muted);
+    this.hud.showToast(muted ? "Audio muted" : "Audio enabled", "info");
+  }
+
+  private toggleMusicMute(): void {
+    const muted = this.audio.toggleMusicMute();
+    this.hud.showToast(muted ? "Music muted" : "Music enabled", "info");
+  }
+
+  private toggleNarratorMute(): void {
+    const muted = this.announcer.toggleMute();
+    this.hud.showToast(
+      muted ? "Announcer voice muted" : "Announcer voice enabled",
+      "info",
+    );
+  }
+
+  private applyTutorialEnabled(enabled: boolean): void {
+    this.audio.playUiClick();
+    const next = this.tutorialStore.setEnabled(enabled);
+    this.lobbySelection.tutorialEnabled = next;
+    if (!next) {
+      this.gameClient.setSandboxTurnClockFrozen(false);
+    }
+    this.hud.syncTutorialEnabledUi(next);
+    this.hud.showToast(next ? "Tutorial ON (T)" : "Tutorial OFF (T)", "info");
+    if (!this.inMatch) {
+      this.refreshLobbyHud();
+    }
+  }
+
+  private syncInputGameplayActive(): void {
+    const phase = this.matchState?.phase;
+    const blockingPhase =
+      phase === "ROUND_DRAFT" ||
+      phase === "DRAFT_IF_READY" ||
+      phase === "MATCH_OVER";
+    const active =
+      this.inMatch &&
+      !this.paused &&
+      !this.hud.isArmoryOpen() &&
+      !blockingPhase;
+    this.input.setGameplayActive(active);
+  }
+
+  private flushDirtyShoreline(waterLevel: number): void {
+    if (!this.shorelineDirty) {
+      return;
+    }
+    this.shorelineDirty = false;
+    this.worldScene.updateShorelineFromWorld(this.activeWorld, waterLevel);
+    this.lastShorelineWaterLevel = waterLevel;
+    this.lastShorelineBakeMs = performance.now();
+  }
+
   private clearGrappleGlides(): void {
     for (const id of this.grappleGlides.keys()) {
       this.vfx.setGrappleTether(id, null);
@@ -1158,6 +1154,26 @@ class CritterSiegeApp {
 
   private cancelAnnouncerSpeech(): void {
     this.announcer.cancelSpeech();
+  }
+
+  private clearRoundTransientVisuals(): void {
+    this.flushDirtyShoreline(
+      this.matchState?.waterLevel ?? this.lastShorelineWaterLevel,
+    );
+    this.dronePing = null;
+    this.dronePingCritterId = null;
+    this.shotPlayback = null;
+    this.lastLocalShotAim = null;
+    this.lastCountdownKey = "";
+    this.localTurnKey = "";
+    this.clearGrappleGlides();
+    this.chipcam.reset();
+    this.hud.setChipcamActive(false);
+    this.vfx.setDronePing(null);
+    this.vfx.setProjectileVisual(null);
+    this.vfx.clearScatterBomblets();
+    this.vfx.clearCraterSmolders();
+    this.cameraRig.setShotCamActive(false);
   }
 
   private resetMatchTransientState(): void {
@@ -1170,28 +1186,16 @@ class CritterSiegeApp {
     this.shotFiredThisActiveTurn = false;
     this.cancelAnnouncerSpeech();
     this.announcer.preloadMatchClips();
-    this.dronePing = null;
-    this.dronePingCritterId = null;
     this.arcMode = "direct";
     this.lastMatchRound = 0;
     this.quickStartMoved = false;
     this.quickStartFired = false;
-    this.lastLocalShotAim = null;
-    this.lastCountdownKey = "";
-    this.clearGrappleGlides();
     this.hud.setArmoryOpen(false);
-    this.vfx.setDronePing(null);
     this.vfx.syncDronePlayerBeacons([], false, 0);
-    this.vfx.setProjectileVisual(null);
-    this.vfx.clearScatterBomblets();
-    this.vfx.clearCraterSmolders();
     this.vfx.syncPrismWalls([], 0);
     this.hud.clearCombatFeed();
     this.environmentProps.updateAimOcclusion(null);
-    this.shotPlayback = null;
-    this.chipcam.reset();
-    this.hud.setChipcamActive(false);
-    this.cameraRig.setShotCamActive(false);
+    this.clearRoundTransientVisuals();
     this.cameraRig.exitDroneRecon();
     this.cameraRig.setFirstPerson(false);
     this.input.syncFirstPerson(false);
@@ -1215,10 +1219,12 @@ class CritterSiegeApp {
       this.input.exitPointerLock();
       this.input.cancelCharge();
     }
+    this.syncInputGameplayActive();
   }
 
   private launchSandboxMatch(): void {
     this.audio.playUiClick();
+    this.isDailyPuzzleMatch = false;
     const p = this.progression.getProfile();
     this.resetMatchTransientState();
 
@@ -1244,6 +1250,7 @@ class CritterSiegeApp {
 
   private launchDailyPuzzleMatch(): void {
     this.audio.playUiClick();
+    this.isDailyPuzzleMatch = true;
     const p = this.progression.getProfile();
     const puzzle = buildDailySiegePuzzle(undefined, p.displayName);
     this.resetMatchTransientState();
@@ -1262,34 +1269,24 @@ class CritterSiegeApp {
   private returnToLobby(): void {
     this.setMatchPaused(false);
     this.jumpBufferSec = 0;
-    this.chipcam.reset();
-    this.hud.setChipcamActive(false);
     this.input.exitPointerLock();
     this.hud.setArmoryOpen(false);
     this.gameClient.setSandboxTurnClockFrozen(false);
     this.gameClient.disconnect();
     this.inMatch = false;
+    this.isDailyPuzzleMatch = false;
     this.matchState = null;
     this.onlineLobby = null;
-    this.shotPlayback = null;
-    this.lastLocalShotAim = null;
-    this.lastCountdownKey = "";
     this.announcedMatchId = null;
     this.lastTurnPhase = null;
     this.lastActivePlayerId = null;
     this.lastActivePlayerName = "";
     this.shotFiredThisActiveTurn = false;
     this.cancelAnnouncerSpeech();
-    this.clearGrappleGlides();
-    this.dronePing = null;
-    this.dronePingCritterId = null;
     this.arcMode = "direct";
     this.essenceBreakdown = null;
-    this.vfx.setDronePing(null);
+    this.clearRoundTransientVisuals();
     this.vfx.syncDronePlayerBeacons([], false, 0);
-    this.vfx.setProjectileVisual(null);
-    this.vfx.clearScatterBomblets();
-    this.vfx.clearCraterSmolders();
     this.vfx.syncEvoPods([], 0);
     this.vfx.syncPrismWalls([], 0);
     this.hud.clearCombatFeed();
@@ -1306,12 +1303,12 @@ class CritterSiegeApp {
       false,
       false,
     );
-    this.cameraRig.setShotCamActive(false);
     this.cameraRig.exitDroneRecon();
     this.cameraRig.setFirstPerson(false);
     this.input.syncFirstPerson(false);
     this.cameraRig.setSpectatorOverride(false);
     this.input.setCanAct(false, false, false);
+    this.syncInputGameplayActive();
 
     this.activeWorldKey = "";
     this.lastMatchRound = 0;
@@ -1365,6 +1362,10 @@ class CritterSiegeApp {
   private handleStateSnapshot(state: MatchState): void {
     this.matchState = state;
     this.inMatch = true;
+    if (this.gameClient.getMode() === "online") {
+      this.isDailyPuzzleMatch = false;
+    }
+    this.syncInputGameplayActive();
 
     if (this.announcedMatchId !== state.matchId) {
       this.announcedMatchId = state.matchId;
@@ -1441,6 +1442,8 @@ class CritterSiegeApp {
       this.terrainRenderer.setWaterLevel(state.waterLevel);
       this.worldScene.updateShorelineFromWorld(this.activeWorld, state.waterLevel);
       this.lastShorelineWaterLevel = state.waterLevel;
+      this.lastShorelineBakeMs = performance.now();
+      this.shorelineDirty = false;
       this.input.setRaycastTargets([this.terrainRenderer.group]);
 
       const avoidPoints: Vec3[] = [
@@ -1457,18 +1460,7 @@ class CritterSiegeApp {
       }
       this.environmentProps.syncHazards(state.hazards ?? [], this.elapsedSec);
 
-      this.dronePing = null;
-      this.dronePingCritterId = null;
-      this.vfx.setDronePing(null);
-      this.vfx.setProjectileVisual(null);
-      this.vfx.clearScatterBomblets();
-      this.vfx.clearCraterSmolders();
-      this.shotPlayback = null;
-      this.lastLocalShotAim = null;
-      this.clearGrappleGlides();
-      this.cameraRig.setShotCamActive(false);
-      this.localTurnKey = "";
-      this.lastCountdownKey = "";
+      this.clearRoundTransientVisuals();
     } else {
       if (state.round !== this.lastMatchRound) {
         this.lastMatchRound = state.round;
@@ -1477,20 +1469,9 @@ class CritterSiegeApp {
         this.worldScene.setFloodIntensity(0);
         roundSnappedWater = true;
 
-        this.dronePing = null;
-        this.dronePingCritterId = null;
-        this.vfx.setDronePing(null);
-        this.vfx.setProjectileVisual(null);
-        this.vfx.clearScatterBomblets();
-        this.vfx.clearCraterSmolders();
-        this.shotPlayback = null;
-        this.lastLocalShotAim = null;
-        this.clearGrappleGlides();
-        this.cameraRig.setShotCamActive(false);
+        this.clearRoundTransientVisuals();
         this.cameraRig.setSpectatorOverride(false);
         this.cameraRig.exitDroneRecon();
-        this.localTurnKey = "";
-        this.lastCountdownKey = "";
         this.environmentProps.syncHazards(state.hazards ?? [], this.elapsedSec);
 
         if (state.round > 1) {
@@ -1519,6 +1500,8 @@ class CritterSiegeApp {
     if (Math.abs(state.waterLevel - this.lastShorelineWaterLevel) >= 0.1) {
       this.worldScene.updateShorelineFromWorld(this.activeWorld, state.waterLevel);
       this.lastShorelineWaterLevel = state.waterLevel;
+      this.lastShorelineBakeMs = performance.now();
+      this.shorelineDirty = false;
     }
 
     let floodIntensity = 0;
@@ -1685,6 +1668,7 @@ class CritterSiegeApp {
               this.matchState?.critters.find((c) => c.id === ev.activePlayerId)
                 ?.name ?? "";
           }
+          this.syncInputGameplayActive();
           break;
         }
         case "OVERDRIVE_GRANTED": {
@@ -2367,6 +2351,8 @@ class CritterSiegeApp {
       if (dirtyList.some((key) => key.includes(",0,"))) {
         this.worldScene.updateShorelineFromWorld(this.activeWorld, state.waterLevel);
         this.lastShorelineWaterLevel = state.waterLevel;
+        this.lastShorelineBakeMs = performance.now();
+        this.shorelineDirty = false;
       }
     }
   }
@@ -2420,6 +2406,9 @@ class CritterSiegeApp {
   }
 
   private handleUtilityAction(): void {
+    if (this.paused || this.hud.isArmoryOpen()) {
+      return;
+    }
     const state = this.matchState;
     const localId = this.gameClient.getPlayerId();
     if (!state || !localId || state.phase !== "ACTIVE" || state.activePlayerId !== localId) {
@@ -2430,12 +2419,55 @@ class CritterSiegeApp {
       return;
     }
 
-    const utilityGadget: GadgetId =
-      this.selectedGadget === "prism_wall"
-        ? "prism_wall"
-        : this.selectedGadget === "mend_brew"
-          ? "mend_brew"
-          : "vine_grapple";
+    const isSelectedUtility =
+      this.selectedGadget === "vine_grapple" ||
+      this.selectedGadget === "prism_wall" ||
+      this.selectedGadget === "mend_brew";
+
+    let utilityGadget: GadgetId | null = isSelectedUtility
+      ? this.selectedGadget
+      : null;
+
+    if (!utilityGadget) {
+      // Smart [G] utility fallback: prefer an equipped, charged, immediately usable utility
+      for (const candidate of UTILITY_FALLBACK_ORDER) {
+        if (!localCritter.loadout.includes(candidate)) {
+          continue;
+        }
+        const ch = localCritter.gadgetCharges[candidate];
+        if (ch !== null && ch <= 0) {
+          continue;
+        }
+        if (candidate === "vine_grapple" && localCritter.grappleUsedThisTurn) {
+          continue;
+        }
+        if (candidate === "mend_brew" && localCritter.hp >= localCritter.maxHp) {
+          continue;
+        }
+        utilityGadget = candidate;
+        break;
+      }
+      // Second pass: if an equipped+charged utility exists but is blocked (e.g. full HP / already grappled), pick it so the specific reason toast displays
+      if (!utilityGadget) {
+        for (const candidate of UTILITY_FALLBACK_ORDER) {
+          if (!localCritter.loadout.includes(candidate)) {
+            continue;
+          }
+          const ch = localCritter.gadgetCharges[candidate];
+          if (ch === null || ch > 0) {
+            utilityGadget = candidate;
+            break;
+          }
+        }
+      }
+      if (!utilityGadget) {
+        this.hud.showToast(
+          "No utility gadget ready — buy Grapple, Prism Wall, or Mend Brew in Armory [B]!",
+          "info",
+        );
+        return;
+      }
+    }
 
     if (!localCritter.loadout.includes(utilityGadget)) {
       return;
@@ -3135,6 +3167,11 @@ class CritterSiegeApp {
     const isDroneMode =
       camMode === "drone_recon" || camMode === "spectator_drone";
 
+    const localStats = localCritter
+      ? computeCritterStats(localCritter.species, localCritter.equipped)
+      : null;
+
+    this.syncInputGameplayActive();
     this.input.setCanAct(canMove, canFire, isDroneMode);
     this.input.setSelectedGadget(this.selectedGadget);
     const moveInput = this.input.update(dtSec);
@@ -3178,7 +3215,7 @@ class CritterSiegeApp {
     }
 
     // Update Shot Cam projectile flight animation (dilated smoothly during Final-KO Chipcam slow-mo)
-    const shotPos = this.advanceShotPlayback(shotDtSec, state);
+    const shotPos = this.advanceShotPlayback(shotDtSec, dtSec, state);
 
     // Keep locked rival GPS ping synced while the rival is still moving (e.g. during their turn/RETREAT)
     if (
@@ -3268,11 +3305,12 @@ class CritterSiegeApp {
     const localIsGliding = localId !== null && activeGlidePositions.has(localId);
 
     // Smooth local critter kinematics (WASD + Auto-Hop + Double-Tap Space Backflip) + 15 Hz sync
-    if (canMove && localCritter && !isDroneMode && !localIsGliding) {
+    if (canMove && localCritter && localStats && !isDroneMode && !localIsGliding) {
       this.stepLocalCritterMovement(
         dtSec,
         nowMs,
         localCritter,
+        localStats,
         state,
         moveInput.forward,
         moveInput.right,
@@ -3434,10 +3472,21 @@ class CritterSiegeApp {
         rig.root.visible = rig.isVisuallyActive();
       }
       if (rig.root.visible) {
-        const shadowKey = `${this.activeWorldKey}|${this.appliedCarveCount}|${Math.round(rig.root.position.x * 50)},${Math.round(rig.root.position.y * 50)},${Math.round(rig.root.position.z * 50)}|${Math.round(state.waterLevel * 50)}`;
+        const qx = Math.round(rig.root.position.x * 50);
+        const qy = Math.round(rig.root.position.y * 50);
+        const qz = Math.round(rig.root.position.z * 50);
+        const qw = Math.round(state.waterLevel * 50);
         const cachedShadow = this.dropShadowCache.get(c.id);
         let shadowGroundY: number | null;
-        if (cachedShadow && cachedShadow.key === shadowKey) {
+        if (
+          cachedShadow &&
+          cachedShadow.worldKey === this.activeWorldKey &&
+          cachedShadow.carveCount === this.appliedCarveCount &&
+          cachedShadow.qx === qx &&
+          cachedShadow.qy === qy &&
+          cachedShadow.qz === qz &&
+          cachedShadow.qw === qw
+        ) {
           shadowGroundY = cachedShadow.groundY;
         } else {
           shadowGroundY = findDropShadowGroundY(
@@ -3447,10 +3496,25 @@ class CritterSiegeApp {
             rig.root.position.y,
             state.waterLevel,
           );
-          this.dropShadowCache.set(c.id, {
-            key: shadowKey,
-            groundY: shadowGroundY,
-          });
+          if (cachedShadow) {
+            cachedShadow.worldKey = this.activeWorldKey;
+            cachedShadow.carveCount = this.appliedCarveCount;
+            cachedShadow.qx = qx;
+            cachedShadow.qy = qy;
+            cachedShadow.qz = qz;
+            cachedShadow.qw = qw;
+            cachedShadow.groundY = shadowGroundY;
+          } else {
+            this.dropShadowCache.set(c.id, {
+              worldKey: this.activeWorldKey,
+              carveCount: this.appliedCarveCount,
+              qx,
+              qy,
+              qz,
+              qw,
+              groundY: shadowGroundY,
+            });
+          }
         }
         rig.updateDropShadow(shadowGroundY);
       }
@@ -3515,8 +3579,8 @@ class CritterSiegeApp {
       (gadgetDef.turnEnding || showGrapplePreview);
     const isDroneReconView = effectiveCamMode === "drone_recon";
 
-    if (showArc && localCritter) {
-      const stats = computeCritterStats(localCritter.species, localCritter.equipped);
+    if (showArc && localCritter && localStats) {
+      const stats = localStats;
       const aimDir = computeAimDirection(moveInput.yaw, moveInput.pitch);
       const aimOrigin: Vec3 = {
         x: this.localPos.x,
@@ -3583,6 +3647,7 @@ class CritterSiegeApp {
         state.prismWalls,
         localId ?? undefined,
         isDroneReconView,
+        stats.carveMultiplier,
       );
     } else {
       this.trajectoryPreview.update(
@@ -3692,14 +3757,18 @@ class CritterSiegeApp {
     this.audio.setMusicContext(ctx);
   }
 
-  private advanceShotPlayback(dtSec: number, state: MatchState): Vec3 | null {
+  private advanceShotPlayback(
+    dtSec: number,
+    rawDtSec: number,
+    state: MatchState,
+  ): Vec3 | null {
     const pb = this.shotPlayback;
     if (!pb) {
       return null;
     }
 
     if ((pb.hitStopSec ?? 0) > 0) {
-      pb.hitStopSec = Math.max(0, (pb.hitStopSec ?? 0) - dtSec);
+      pb.hitStopSec = Math.max(0, (pb.hitStopSec ?? 0) - rawDtSec);
     } else {
       pb.elapsedSec += dtSec;
     }
@@ -3803,11 +3872,18 @@ class CritterSiegeApp {
             state.waterLevel,
           );
           if (dirtyList.some((key) => key.includes(",0,"))) {
-            this.worldScene.updateShorelineFromWorld(
-              this.activeWorld,
-              state.waterLevel,
-            );
-            this.lastShorelineWaterLevel = state.waterLevel;
+            const bakeNowMs = performance.now();
+            if (bakeNowMs - this.lastShorelineBakeMs >= SHORELINE_BORE_THROTTLE_MS) {
+              this.worldScene.updateShorelineFromWorld(
+                this.activeWorld,
+                state.waterLevel,
+              );
+              this.lastShorelineWaterLevel = state.waterLevel;
+              this.lastShorelineBakeMs = bakeNowMs;
+              this.shorelineDirty = false;
+            } else {
+              this.shorelineDirty = true;
+            }
           }
         }
         this.vfx.spawnBoreDebris(lastSliceEnd, boreDir);
@@ -4269,6 +4345,7 @@ class CritterSiegeApp {
       emitHitPopups();
       announceShotOutcome();
       this.flushPendingCarves(state);
+      this.flushDirtyShoreline(state.waterLevel);
       this.vfx.setProjectileVisual(null);
       this.vfx.clearScatterBomblets();
       this.shotPlayback = null;
@@ -4283,6 +4360,7 @@ class CritterSiegeApp {
     dtSec: number,
     nowMs: number,
     critter: CritterState,
+    stats: ReturnType<typeof computeCritterStats>,
     state: MatchState,
     forward: number,
     right: number,
@@ -4292,7 +4370,6 @@ class CritterSiegeApp {
     yaw: number,
     pitch: number,
   ): void {
-    const stats = computeCritterStats(critter.species, critter.equipped);
     const isRetreat = state.phase === "RETREAT";
     const speedMult = isRetreat ? stats.retreatRollBoost : 1.0;
     const moveSpeed = stats.moveSpeed * speedMult;
@@ -4614,11 +4691,13 @@ class CritterSiegeApp {
     };
   }
 
-  private rebuildLobbyPreview(theme: ThemeId): void {
+  private applyLobbyPreviewWorld(theme: ThemeId, rebuildTerrain: boolean): void {
     this.previewTheme = theme;
     this.audio.setMusicTheme(theme);
     this.lastMusicContext = null;
-    this.activeWorld = new SdfWorld(4242, theme, "duel");
+    if (rebuildTerrain) {
+      this.activeWorld = new SdfWorld(4242, theme, "duel");
+    }
     this.worldScene.configureForWorldSize(
       this.activeWorld.worldWidth,
       this.activeWorld.worldHeight,
@@ -4633,11 +4712,15 @@ class CritterSiegeApp {
       this.activeWorld.worldHeight,
       this.activeWorld.worldDepth,
     );
-    this.terrainRenderer.rebuildAll(this.activeWorld);
+    if (rebuildTerrain) {
+      this.terrainRenderer.rebuildAll(this.activeWorld);
+    }
     this.terrainRenderer.setWaterLevel(1.8);
     this.worldScene.setWaterLevel(1.8);
     this.worldScene.updateShorelineFromWorld(this.activeWorld, 1.8);
     this.lastShorelineWaterLevel = 1.8;
+    this.lastShorelineBakeMs = performance.now();
+    this.shorelineDirty = false;
 
     const previewSpawns = this.activeWorld.findSpawnPoints(
       LOBBY_SHOWCASE_SPECIES.length,
@@ -4659,6 +4742,10 @@ class CritterSiegeApp {
     this.environmentProps.syncHazards(this.previewHazards, this.elapsedSec);
 
     this.spawnLobbyShowcaseCritters();
+  }
+
+  private rebuildLobbyPreview(theme: ThemeId): void {
+    this.applyLobbyPreviewWorld(theme, true);
   }
 
   private computeCompassState(
@@ -4838,7 +4925,8 @@ class CritterSiegeApp {
     window.removeEventListener("keydown", this.onWindowKeyDownBound);
     window.removeEventListener("pointerdown", this.onUserGestureUnlockBound);
     window.removeEventListener("keydown", this.onUserGestureUnlockBound);
-    this.gameClient.disconnect();
+    this.serverWarmup.stop();
+    this.gameClient.disconnect(true);
     this.input.dispose();
     this.hud.dispose();
     this.clearCritterRigs();
@@ -4849,6 +4937,7 @@ class CritterSiegeApp {
     this.announcer.dispose();
     this.audio.dispose();
     this.worldScene.dispose();
+    clearModelCache();
   }
 }
 

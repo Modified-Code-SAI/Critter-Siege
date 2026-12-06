@@ -1,5 +1,5 @@
 import { clamp } from "@critter/shared";
-import type { MatchState, ThemeId } from "@critter/shared";
+import type { CritterState, MatchState, ThemeId } from "@critter/shared";
 import type { CameraMode } from "../game/cameraRig.js";
 import type { MusicGameplayContext, MusicMood } from "./musicTypes.js";
 
@@ -49,13 +49,28 @@ export function deriveMusicGameplayContext(
     };
   }
 
-  const localCritter =
-    input.localPlayerId !== null
-      ? (state.critters.find((c) => c.id === input.localPlayerId) ?? null)
-      : null;
+  let localCritter: CritterState | null = null;
+  let aliveCount = 0;
+  let teamAAlive = 0;
+  let teamBAlive = 0;
 
-  const aliveCritters = state.critters.filter((c) => c.alive);
-  const aliveCount = aliveCritters.length;
+  for (let i = 0; i < state.critters.length; i++) {
+    const critter = state.critters[i];
+    if (!critter) {
+      continue;
+    }
+    if (input.localPlayerId !== null && critter.id === input.localPlayerId) {
+      localCritter = critter;
+    }
+    if (critter.alive) {
+      aliveCount++;
+      if (critter.team === "A") {
+        teamAAlive++;
+      } else if (critter.team === "B") {
+        teamBAlive++;
+      }
+    }
+  }
 
   const isMyTurn =
     input.localPlayerId !== null &&
@@ -86,8 +101,6 @@ export function deriveMusicGameplayContext(
   // Duel-safe showdown detection: 2-player Duel on Turn 1 stays in battle mood
   let isShowdown = false;
   if (state.mode === "2v2") {
-    const teamAAlive = aliveCritters.filter((c) => c.team === "A").length;
-    const teamBAlive = aliveCritters.filter((c) => c.team === "B").length;
     isShowdown =
       state.critters.length >= 4 && teamAAlive === 1 && teamBAlive === 1;
   } else {

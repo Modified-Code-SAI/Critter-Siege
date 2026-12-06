@@ -9,6 +9,7 @@ import {
   parseServerMessage,
   planBotTurn,
   SDF_DIMS,
+  type BotPlan,
   type ClientMessage,
   type EngineEvent,
   type GadgetId,
@@ -26,6 +27,9 @@ import {
   type ThemeId,
   type Vec3,
 } from "@critter/shared";
+
+/** Maximum automatic mid-match WebSocket reconnect retries before surfacing disconnect error. */
+export const MAX_AUTO_RECONNECT_ATTEMPTS = 3;
 
 /** SessionStorage key for automatic WebSocket room reconnect after page refresh. */
 export const RECONNECT_STORAGE_KEY = "critter_siege_reconnect_v1";
@@ -224,6 +228,12 @@ export class GameClient {
   private sandboxLastTickMs = 0;
   private sandboxLastSnapMs = 0;
   private sandboxBotTurnKey: string | null = null;
+  private sandboxBotMovedTurnKey: string | null = null;
+  private sandboxBotPendingPlan: {
+    turnKey: string;
+    botId: string;
+    plan: BotPlan;
+  } | null = null;
   private sandboxBotMoveTimer: ReturnType<typeof setTimeout> | null = null;
   private sandboxBotFireTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly sandboxBotDraftTimers = new Map<
@@ -236,6 +246,11 @@ export class GameClient {
   // Online WebSocket runtime
   private ws: WebSocket | null = null;
   private wsConnected = false;
+  private onlineWsUrl: string | null = null;
+  private explicitDisconnect = false;
+  private hasJoinedCurrentSession = false;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingOpenMessages: ClientMessage[] = [];
 
   public constructor(callbacks: GameClientCallbacks) {
@@ -824,9 +839,14 @@ export class GameClient {
     }
   }
 
-  /** Cleanly close any active WebSocket or local sandbox timers and clear reconnect state. */
-  public disconnect(): void {
-    this.cleanupSession(true);
+  /**
+   * Cleanly close any active WebSocket or local sandbox timers.
+   * Pass `preserveReconnect = true` (e.g. from `beforeunload`) to keep the stored
+   * sessionStorage reconnect credentials intact across page reloads.
+   */
+  public disconnect(preserveReconnect = false): void {
+    this.explicitDisconnect = true;
+    this.cleanupSession(!preserveReconnect);
   }
 
   private getLocalAimOrigin(): Vec3 {
@@ -849,9 +869,22 @@ export class GameClient {
     };
   }
 
-  private openOnlineSocket(wsUrl: string, initialMsg: ClientMessage): void {
-    this.cleanupSession(false);
+  private openOnlineSocket(
+    wsUrl: string,
+    initialMsg: ClientMessage,
+    isAutoRetry = false,
+  ): void {
+    if (!isAutoRetry) {
+      this.cleanupSession(false);
+      this.explicitDisconnect = false;
+      this.reconnectAttempts = 0;
+      this.hasJoinedCurrentSession = false;
+    } else {
+      this.clearReconnectTimer();
+      this.closeActiveSocketOnly();
+    }
 
+    this.onlineWsUrl = wsUrl;
     this.mode = "online";
     this.pendingOpenMessages = [initialMsg];
 
@@ -859,6 +892,7 @@ export class GameClient {
     try {
       socket = new WebSocket(wsUrl);
     } catch {
+      this.pendingOpenMessages = [];
       this.mode = null;
       this.callbacks.onError("Could not open WebSocket connection to room server.");
       return;
@@ -866,6 +900,7 @@ export class GameClient {
 
     this.ws = socket;
     this.wsConnected = false;
+    let hadSocketError = false;
 
     socket.addEventListener("open", () => {
       if (this.ws !== socket) {
@@ -890,20 +925,93 @@ export class GameClient {
       if (this.ws !== socket) {
         return;
       }
-      this.callbacks.onError(
-        "Unable to reach multiplayer room server. Play vs Bots is always available offline!",
-      );
+      hadSocketError = true;
+      this.pendingOpenMessages = [];
+      if (!isAutoRetry && !this.hasJoinedCurrentSession) {
+        this.callbacks.onError(
+          "Unable to reach multiplayer room server. Play vs Bots is always available offline!",
+        );
+      }
     });
 
-    socket.addEventListener("close", () => {
+    socket.addEventListener("close", (event) => {
       if (this.ws !== socket) {
         return;
       }
+      const wasOpen = this.wsConnected;
       this.wsConnected = false;
       this.ws = null;
+      this.pendingOpenMessages = [];
+
       if (this.lobbyView) {
         this.lobbyView = { ...this.lobbyView, connected: false };
         this.callbacks.onLobbyUpdate(this.lobbyView);
+      }
+
+      const stored = readReconnectSession();
+      const canAutoReconnect =
+        !this.explicitDisconnect &&
+        this.hasJoinedCurrentSession &&
+        this.onlineWsUrl !== null &&
+        stored !== null &&
+        this.lastState?.phase !== "MATCH_OVER" &&
+        this.reconnectAttempts < MAX_AUTO_RECONNECT_ATTEMPTS;
+
+      if (canAutoReconnect && this.onlineWsUrl) {
+        this.reconnectAttempts += 1;
+        const delayMs = Math.min(
+          4_000,
+          500 * Math.pow(2, this.reconnectAttempts - 1),
+        );
+        const targetUrl = this.onlineWsUrl;
+        this.clearReconnectTimer();
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
+          if (this.explicitDisconnect) {
+            return;
+          }
+          const latestSession = readReconnectSession();
+          if (!latestSession) {
+            this.mode = null;
+            return;
+          }
+          this.openOnlineSocket(
+            targetUrl,
+            {
+              type: "RECONNECT_ROOM",
+              roomCode: latestSession.roomCode,
+              playerId: latestSession.playerId,
+              reconnectToken: latestSession.reconnectToken,
+            },
+            true,
+          );
+        }, delayMs);
+        return;
+      }
+
+      if (
+        !wasOpen ||
+        !this.hasJoinedCurrentSession ||
+        this.reconnectAttempts >= MAX_AUTO_RECONNECT_ATTEMPTS
+      ) {
+        this.mode = null;
+      }
+
+      if (!this.explicitDisconnect) {
+        const closeDetail = event.reason
+          ? ` (${event.reason})`
+          : event.code && event.code !== 1000
+            ? ` (code ${event.code})`
+            : "";
+        if (this.hasJoinedCurrentSession) {
+          this.callbacks.onError(
+            `Disconnected from multiplayer room server${closeDetail}.`,
+          );
+        } else if (!hadSocketError) {
+          this.callbacks.onError(
+            `Connection to multiplayer room server closed${closeDetail}.`,
+          );
+        }
       }
     });
   }
@@ -915,6 +1023,14 @@ export class GameClient {
     if (this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(msg));
     } else if (this.ws.readyState === WebSocket.CONNECTING) {
+      if (msg.type === "MOVE_STATE" && this.pendingOpenMessages.length > 0) {
+        const last =
+          this.pendingOpenMessages[this.pendingOpenMessages.length - 1];
+        if (last?.type === "MOVE_STATE") {
+          this.pendingOpenMessages[this.pendingOpenMessages.length - 1] = msg;
+          return;
+        }
+      }
       this.pendingOpenMessages.push(msg);
     }
   }
@@ -928,6 +1044,9 @@ export class GameClient {
     switch (msg.type) {
       case "ROOM_JOINED": {
         this.playerId = msg.playerId;
+        this.hasJoinedCurrentSession = true;
+        this.reconnectAttempts = 0;
+        this.clearReconnectTimer();
         saveReconnectSession({
           roomCode: msg.roomCode,
           playerId: msg.playerId,
@@ -964,6 +1083,22 @@ export class GameClient {
           msg.code === "INVALID_RECONNECT_TOKEN"
         ) {
           clearReconnectSession();
+          this.hasJoinedCurrentSession = false;
+          this.reconnectAttempts = 0;
+          this.clearReconnectTimer();
+          this.closeActiveSocketOnly();
+          this.pendingOpenMessages = [];
+          this.mode = null;
+          if (this.lobbyView) {
+            this.lobbyView = {
+              ...this.lobbyView,
+              connected: false,
+              error: msg.message,
+            };
+            this.callbacks.onLobbyUpdate(this.lobbyView);
+          }
+          this.callbacks.onError(msg.message);
+          return;
         }
         if (this.lobbyView) {
           this.lobbyView = { ...this.lobbyView, error: msg.message };
@@ -1031,8 +1166,21 @@ export class GameClient {
     }
     const snap = existingSnap ?? this.sandboxEngine.getSnapshot();
 
-    if (snap.phase === "FINAL_FLOOD" || snap.phase === "MATCH_OVER") {
+    if (snap.phase === "MATCH_OVER") {
       this.clearSandboxBotTimers();
+      this.sandboxBotMovedTurnKey = null;
+      this.sandboxBotPendingPlan = null;
+      if (this.sandboxTickTimer !== null) {
+        clearInterval(this.sandboxTickTimer);
+        this.sandboxTickTimer = null;
+      }
+      return;
+    }
+
+    if (snap.phase === "FINAL_FLOOD") {
+      this.clearSandboxBotTimers();
+      this.sandboxBotMovedTurnKey = null;
+      this.sandboxBotPendingPlan = null;
       return;
     }
 
@@ -1060,12 +1208,16 @@ export class GameClient {
           this.sandboxBotDraftTimers.delete(botId);
         }
       }
+    } else if (this.sandboxBotDraftTimers.size > 0) {
+      this.clearSandboxDraftTimers();
     }
 
     // 2. Handle active bot turn (move -> aim -> fire)
     const active = snap.critters.find((c) => c.id === snap.activePlayerId);
     if (!active || !active.isBot || !active.alive) {
       this.clearSandboxTurnTimers();
+      this.sandboxBotMovedTurnKey = null;
+      this.sandboxBotPendingPlan = null;
       return;
     }
 
@@ -1078,6 +1230,22 @@ export class GameClient {
       this.sandboxBotTurnKey = turnKey;
 
       const botId = active.id;
+      if (
+        this.sandboxBotMovedTurnKey === turnKey &&
+        this.sandboxBotPendingPlan &&
+        this.sandboxBotPendingPlan.turnKey === turnKey &&
+        this.sandboxBotPendingPlan.botId === botId
+      ) {
+        this.scheduleSandboxBotFire(
+          botId,
+          turnKey,
+          this.sandboxBotPendingPlan.plan,
+        );
+        return;
+      }
+
+      this.sandboxBotMovedTurnKey = null;
+      this.sandboxBotPendingPlan = null;
       this.sandboxBotMoveTimer = setTimeout(() => {
         this.sandboxBotMoveTimer = null;
         this.executeSandboxBotTurn(botId, turnKey);
@@ -1091,6 +1259,8 @@ export class GameClient {
         return;
       }
       this.clearSandboxTurnTimers();
+      this.sandboxBotMovedTurnKey = null;
+      this.sandboxBotPendingPlan = null;
       this.sandboxBotTurnKey = retreatKey;
 
       const botId = active.id;
@@ -1101,39 +1271,18 @@ export class GameClient {
     }
   }
 
-  private executeSandboxBotTurn(botId: string, expectedKey: string): void {
-    if (!this.sandboxEngine || this.sandboxBotTurnKey !== expectedKey) {
-      return;
-    }
-    const snap = this.sandboxEngine.getSnapshot();
-    if (snap.phase !== "ACTIVE" || snap.activePlayerId !== botId) {
-      return;
-    }
-
-    const plan = planBotTurn(snap, this.sandboxEngine.world, botId);
-    const yaw = Math.atan2(plan.direction.x, plan.direction.z);
-    const pitch = Math.asin(Math.max(-0.95, Math.min(0.95, plan.direction.y)));
-
-    const moveEvents = this.sandboxEngine.applyMove(
-      botId,
-      plan.moveTarget,
-      yaw,
-      pitch,
-    );
-    this.publishSandboxResult(moveEvents, true);
-
-    if (plan.preUtilities && plan.preUtilities.length > 0) {
-      for (const util of plan.preUtilities) {
-        const utilEvents = this.sandboxEngine.applyUtility(botId, util);
-        if (utilEvents.length > 0) {
-          this.publishSandboxResult(utilEvents, true);
-        }
-      }
-    }
-
+  private scheduleSandboxBotFire(
+    botId: string,
+    expectedKey: string,
+    plan: BotPlan,
+  ): void {
     this.sandboxBotFireTimer = setTimeout(() => {
       this.sandboxBotFireTimer = null;
-      if (!this.sandboxEngine || this.sandboxBotTurnKey !== expectedKey) {
+      if (
+        !this.sandboxEngine ||
+        this.sandboxPaused ||
+        this.sandboxBotTurnKey !== expectedKey
+      ) {
         return;
       }
       if (
@@ -1142,6 +1291,8 @@ export class GameClient {
       ) {
         return;
       }
+      this.sandboxBotMovedTurnKey = null;
+      this.sandboxBotPendingPlan = null;
       let fireEvents = this.sandboxEngine.applyFire(botId, {
         gadgetId: plan.gadgetId,
         direction: plan.direction,
@@ -1156,8 +1307,66 @@ export class GameClient {
     }, 450);
   }
 
+  private executeSandboxBotTurn(botId: string, expectedKey: string): void {
+    if (
+      !this.sandboxEngine ||
+      this.sandboxPaused ||
+      this.sandboxBotTurnKey !== expectedKey
+    ) {
+      return;
+    }
+    const snap = this.sandboxEngine.getSnapshot();
+    if (snap.phase !== "ACTIVE" || snap.activePlayerId !== botId) {
+      return;
+    }
+
+    const plan = planBotTurn(snap, this.sandboxEngine.world, botId);
+    const yaw = Math.atan2(plan.direction.x, plan.direction.z);
+    const pitch = Math.asin(Math.max(-0.95, Math.min(0.95, plan.direction.y)));
+
+    this.sandboxBotMovedTurnKey = expectedKey;
+    this.sandboxBotPendingPlan = { turnKey: expectedKey, botId, plan };
+
+    const moveEvents = this.sandboxEngine.applyMove(
+      botId,
+      plan.moveTarget,
+      yaw,
+      pitch,
+    );
+    this.publishSandboxResult(moveEvents, true);
+
+    if (plan.preUtilities && plan.preUtilities.length > 0) {
+      for (const util of plan.preUtilities) {
+        if (
+          !this.sandboxEngine ||
+          this.sandboxPaused ||
+          this.sandboxEngine.getPhase() !== "ACTIVE" ||
+          this.sandboxEngine.getActivePlayerId() !== botId
+        ) {
+          return;
+        }
+        const utilEvents = this.sandboxEngine.applyUtility(botId, util);
+        if (utilEvents.length > 0) {
+          this.publishSandboxResult(utilEvents, true);
+        }
+      }
+    }
+
+    if (
+      !this.sandboxEngine ||
+      this.sandboxPaused ||
+      this.sandboxBotTurnKey !== expectedKey ||
+      this.sandboxEngine.getPhase() !== "ACTIVE" ||
+      this.sandboxEngine.getActivePlayerId() !== botId
+    ) {
+      return;
+    }
+
+    this.scheduleSandboxBotFire(botId, expectedKey, plan);
+  }
+
   private executeSandboxBotRetreat(botId: string): void {
-    if (!this.sandboxEngine) {
+    if (!this.sandboxEngine || this.sandboxPaused) {
       return;
     }
     const snap = this.sandboxEngine.getSnapshot();
@@ -1206,7 +1415,7 @@ export class GameClient {
   }
 
   private executeSandboxBotDraft(botId: string): void {
-    if (!this.sandboxEngine) {
+    if (!this.sandboxEngine || this.sandboxPaused) {
       return;
     }
     const snap = this.sandboxEngine.getSnapshot();
@@ -1271,24 +1480,26 @@ export class GameClient {
     }
   }
 
-  private clearSandboxBotTimers(): void {
-    this.clearSandboxTurnTimers();
+  private clearSandboxDraftTimers(): void {
     for (const timer of this.sandboxBotDraftTimers.values()) {
       clearTimeout(timer);
     }
     this.sandboxBotDraftTimers.clear();
   }
 
-  private cleanupSession(clearReconnect: boolean): void {
-    if (this.sandboxTickTimer !== null) {
-      clearInterval(this.sandboxTickTimer);
-      this.sandboxTickTimer = null;
-    }
-    this.clearSandboxBotTimers();
-    this.sandboxPaused = false;
-    this.sandboxTurnClockFrozen = false;
-    this.sandboxEngine = null;
+  private clearSandboxBotTimers(): void {
+    this.clearSandboxTurnTimers();
+    this.clearSandboxDraftTimers();
+  }
 
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private closeActiveSocketOnly(): void {
     if (this.ws) {
       const oldWs = this.ws;
       this.ws = null;
@@ -1299,6 +1510,25 @@ export class GameClient {
         // Safe close
       }
     }
+  }
+
+  private cleanupSession(clearReconnect: boolean): void {
+    if (this.sandboxTickTimer !== null) {
+      clearInterval(this.sandboxTickTimer);
+      this.sandboxTickTimer = null;
+    }
+    this.clearSandboxBotTimers();
+    this.sandboxBotMovedTurnKey = null;
+    this.sandboxBotPendingPlan = null;
+    this.sandboxPaused = false;
+    this.sandboxTurnClockFrozen = false;
+    this.sandboxEngine = null;
+
+    this.clearReconnectTimer();
+    this.closeActiveSocketOnly();
+    this.onlineWsUrl = null;
+    this.hasJoinedCurrentSession = false;
+    this.reconnectAttempts = 0;
     this.pendingOpenMessages = [];
 
     if (clearReconnect) {

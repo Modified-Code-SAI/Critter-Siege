@@ -520,8 +520,10 @@ describe("CameraRig", () => {
     expect(controller.getAimPower()).toBeCloseTo(mid.aimPower, 4);
     expect(firedPowers.length).toBe(0);
 
-    // Fire via ShiftLeft at exact persisted aimPower
+    // Fire via Enter at exact persisted aimPower (bare ShiftLeft never misfires)
     windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
+    expect(firedPowers.length).toBe(0);
+    windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
     expect(firedPowers.length).toBe(1);
     expect(firedPowers[0]).toBeCloseTo(mid.aimPower, 4);
 
@@ -1299,31 +1301,30 @@ describe("CameraRig", () => {
     windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     expect(firedPowers).toEqual([1.0, 1.0]);
 
-    // 3. Pressing ShiftLeft while locked fires immediately at power 1.0 without double-firing on keyup
+    // 3. Pressing bare ShiftLeft while locked does NOT misfire; Enter and KeyR fire at power 1.0 without double-firing on keyup
     lockedEl = mockCanvas;
     docBus.dispatch("pointerlockchange", {} as Event);
     windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0]);
     windowBus.dispatch("keyup", { code: "ShiftLeft" } as unknown as Event);
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0]);
 
     // 4. Pressing Enter or KeyR fires immediately at power 1.0 without double-firing on keyup
     windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0]);
     windowBus.dispatch("keyup", { code: "Enter" } as unknown as Event);
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0]);
     windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0]);
     windowBus.dispatch("keyup", { code: "KeyR" } as unknown as Event);
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0]);
 
     // 5. Tapping HUD fire button (triggerUiFire / legacy startUiFireCharge) fires immediately at power 1.0
     controller.triggerUiFire();
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0]);
     controller.startUiFireCharge();
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
     controller.releaseUiFireCharge();
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
 
     controller.dispose();
   });
