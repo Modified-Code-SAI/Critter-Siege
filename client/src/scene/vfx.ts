@@ -9,21 +9,70 @@ import {
   type Vec3,
 } from "@critter/shared";
 import {
+  GLOW_SPRITE_POOL_CAPACITY_HW,
+  GLOW_SPRITE_POOL_CAPACITY_SW,
+  INSTANCE_POOL_CAPACITY_HW,
+  INSTANCE_POOL_CAPACITY_SW,
+  SMOKE_SPRITE_POOL_CAPACITY_HW,
+  SMOKE_SPRITE_POOL_CAPACITY_SW,
+  TransientBlastLight,
+  clearInstancedPool,
+  clearSpritePool,
+  createInstancedPool,
+  createSpritePool,
+  emitInstanceFromPool,
+  emitSpriteFromPool,
+  updateInstancedPool,
+  updateSpritePool,
+} from "./vfxPools.js";
+import {
+  ROCK_SHARD_PALETTE,
+  spawnEnergyBeam,
+  spawnFlashDome,
+  spawnRadialShardBurst,
+  spawnRadialSmokeBurst,
+  spawnRadialSparkBurst,
+  spawnShockwaveRing,
+  type VfxPrimitiveContext,
+  type VfxSharedGeometries,
+} from "./vfxPrimitives.js";
+import {
+  createBombVisual,
+  createDrillVisual,
+  createDroneLockReticle,
+  createMissileVisual,
+  createOrbProjectileVisual,
+  createScatterBombletsVisual,
+  createScatterCanisterVisual,
+  emitDrillTrail,
+  emitFuseTrail,
+  emitMissileTrail,
+  emitProjectileSparkTrail,
+  type TrailEmitContext,
+} from "./vfxProjectiles.js";
+import {
   buildOrthonormalBasis,
   createBokehTexture,
-  createGlowTexture,
   createSmokeTexture,
   disposeMaterial,
   disposeObjectMaterialsOnly,
   disposeObjectTree,
+  getSharedGlowTexture,
+  isFiniteVec3,
   wrapCoord,
   type DynamicParticle,
   type InstancedParticlePool,
-  type PooledInstanceSlot,
-  type PooledSpriteSlot,
   type SpriteParticlePool,
 } from "./vfxShared.js";
-
+import {
+  createEvoPodVisual,
+  createGrappleTetherVisual,
+  createPrismWallVisual,
+  type DroneBeaconVisual,
+  type EvoPodVisual,
+  type GrappleTetherVisual,
+  type PrismWallVisual,
+} from "./vfxWorldObjects.js";
 
 export interface ProjectileVisualOptions {
   readonly gadgetId?: GadgetId;
@@ -46,17 +95,16 @@ export interface DroneBeaconInput {
   readonly isActiveTurn: boolean;
 }
 
+export interface VfxSystemOptions {
+  readonly isSoftwareGl?: boolean;
+}
+
 const WORLD_SPAN_X = SDF_DIMS.nx * SDF_DIMS.voxelSize;
 const WORLD_SPAN_Y = SDF_DIMS.ny * SDF_DIMS.voxelSize;
 const WORLD_SPAN_Z = SDF_DIMS.nz * SDF_DIMS.voxelSize;
 const POLLEN_MOTE_COUNT = 110;
 const WIND_RIBBON_COUNT = 22;
-const INSTANCE_POOL_CAPACITY = 128;
-const GLOW_SPRITE_POOL_CAPACITY = 80;
-const SMOKE_SPRITE_POOL_CAPACITY = 96;
 
-const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
-const WHITE_COLOR = new THREE.Color(0xffffff);
 const FORWARD_Z = new THREE.Vector3(0, 0, 1);
 const UP_Y = new THREE.Vector3(0, 1, 0);
 const GALE_SCATTER_CONE_TAN = Math.tan(Math.acos(GALE_SCATTER_CONE_MIN_DOT));
@@ -66,128 +114,28 @@ const DRONE_BEACON_GOLD_HEX = 0xfacc15;
 const DRONE_BEACON_PILLAR_HEIGHT = 18;
 const DRONE_BEACON_BASE_Y_OFFSET = 0.15;
 
-const ROCK_SHARD_PALETTE: readonly number[] = [
-  0xb96c43,
-  0x9a5938,
-  0x7a7673,
-  0xc98b5b,
-  0x5e6268,
-];
-
-interface PrismWallVisual {
-  group: THREE.Group;
-  mat: THREE.MeshStandardMaterial;
-  rimMat: THREE.MeshBasicMaterial;
-}
-
-interface EvoPodVisual {
-  group: THREE.Group;
-  podCore: THREE.Mesh;
-  parachuteGroup: THREE.Group;
-  beaconMesh: THREE.Mesh;
-  groundPoolMesh?: THREE.Mesh;
-}
-
 interface WindRibbon {
   position: THREE.Vector3;
   speedFactor: number;
   phase: number;
 }
 
-interface GrappleTetherVisual {
-  group: THREE.Group;
-  outer: THREE.Mesh;
-  core: THREE.Mesh;
-  hookHead: THREE.Group;
-}
-
-interface DroneBeaconVisual {
-  group: THREE.Group;
-  pillar: THREE.Mesh;
-  pillarMat: THREE.MeshBasicMaterial;
-  ring: THREE.Mesh;
-  ringMat: THREE.MeshBasicMaterial;
-}
-
-function createInstancedPool(
-  geometry: THREE.BufferGeometry,
-  material: THREE.Material,
-  capacity: number,
-  name: string,
-  castShadow: boolean,
-): InstancedParticlePool {
-  const mesh = new THREE.InstancedMesh(geometry, material, capacity);
-  mesh.name = name;
-  mesh.castShadow = castShadow;
-  mesh.receiveShadow = false;
-  mesh.frustumCulled = false;
-
-  const slots: PooledInstanceSlot[] = [];
-  for (let i = 0; i < capacity; i++) {
-    mesh.setMatrixAt(i, ZERO_MATRIX);
-    mesh.setColorAt(i, WHITE_COLOR);
-    slots.push({
-      active: false,
-      position: new THREE.Vector3(),
-      velocity: new THREE.Vector3(),
-      rotation: new THREE.Euler(),
-      spin: new THREE.Vector3(),
-      gravity: 0,
-      age: 0,
-      maxAge: 1,
-      startScale: 1,
-      endScale: 0.1,
-      baseScaleVec: new THREE.Vector3(1, 1, 1),
-    });
-  }
-  mesh.instanceMatrix.needsUpdate = true;
-  if (mesh.instanceColor) {
-    mesh.instanceColor.needsUpdate = true;
-  }
-
-  return { mesh, slots, cursor: 0 };
-}
-
-function createSpritePool(
-  texture: THREE.Texture,
-  capacity: number,
-  additive: boolean,
-  parent: THREE.Group,
-): SpriteParticlePool {
-  const slots: PooledSpriteSlot[] = [];
-  for (let i = 0; i < capacity; i++) {
-    const mat = new THREE.SpriteMaterial({
-      map: texture,
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-      ...(additive ? { blending: THREE.AdditiveBlending } : {}),
-    });
-    const sprite = new THREE.Sprite(mat);
-    sprite.visible = false;
-    sprite.frustumCulled = false;
-    parent.add(sprite);
-    slots.push({
-      active: false,
-      sprite,
-      velocity: new THREE.Vector3(),
-      gravity: 0,
-      age: 0,
-      maxAge: 1,
-      startScale: 1,
-      endScale: 1,
-      baseOpacity: 1,
-      rotationSpeed: 0,
-    });
-  }
-  return { slots, cursor: 0 };
+interface CraterSmolder {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  remainingSec: number;
+  maxSec: number;
+  emitCooldownSec: number;
+  fiery: boolean;
 }
 
 /**
  * Stylized 3D VFX system for Critter Siege: pooled InstancedMesh jagged rock shards,
  * additive billboard blast flashes & comet halos, soft billowing smoke/steam plumes,
- * round bokeh pollen motes, parachuting Evo Pods, scaled wind ribbons, and drone pings.
+ * dynamic blast illumination light, round bokeh pollen motes, parachuting Evo Pods,
+ * scaled wind ribbons, and drone pings.
  */
 export class VfxSystem {
   public readonly group: THREE.Group;
@@ -201,28 +149,14 @@ export class VfxSystem {
   private readonly pollenPhases: Float32Array;
   private readonly pollenSpeeds: Float32Array;
   private lastWind: Vec3 = { x: 1.0, y: 0, z: 0.4 };
+  private lastRibbonWindX = Number.NaN;
+  private lastRibbonWindY = Number.NaN;
+  private lastRibbonWindZ = Number.NaN;
 
   private readonly glowTexture: THREE.Texture;
   private readonly smokeTexture: THREE.Texture;
   private readonly bokehTexture: THREE.Texture;
-
-  private readonly sharedGeos: {
-    shardDodeca: THREE.DodecahedronGeometry;
-    shardTetra: THREE.TetrahedronGeometry;
-    droplet: THREE.SphereGeometry;
-    flashSphere: THREE.SphereGeometry;
-    shockRing: THREE.TorusGeometry;
-    spark: THREE.OctahedronGeometry;
-    ribbon: THREE.CylinderGeometry;
-    grappleBeam: THREE.CylinderGeometry;
-    energyBeam: THREE.CylinderGeometry;
-    hookCollar: THREE.CylinderGeometry;
-    hookShankRing: THREE.TorusGeometry;
-    hookProngCurve: THREE.TubeGeometry;
-    hookProngTip: THREE.ConeGeometry;
-    droneBeaconPillar: THREE.CylinderGeometry;
-    droneBeaconRing: THREE.TorusGeometry;
-  };
+  private readonly sharedGeos: VfxSharedGeometries;
 
   private readonly dodecaShardPool: InstancedParticlePool;
   private readonly tetraShardPool: InstancedParticlePool;
@@ -230,6 +164,7 @@ export class VfxSystem {
   private readonly dropletPool: InstancedParticlePool;
   private readonly glowSpritePool: SpriteParticlePool;
   private readonly smokeSpritePool: SpriteParticlePool;
+  private readonly blastLight: TransientBlastLight;
 
   private readonly windRibbonMaterial: THREE.MeshBasicMaterial;
   private readonly windRibbonInstanced: THREE.InstancedMesh;
@@ -241,7 +176,6 @@ export class VfxSystem {
   private readonly tempUp = new THREE.Vector3();
   private readonly tempTarget = new THREE.Vector3();
   private readonly tempOrigin = new THREE.Vector3();
-  private readonly tempMid = new THREE.Vector3();
   private readonly tempForkEnd = new THREE.Vector3();
   private readonly tempQuat = new THREE.Quaternion();
   private readonly boltNodesScratch: THREE.Vector3[] = Array.from(
@@ -251,17 +185,8 @@ export class VfxSystem {
   private readonly activeSyncIds = new Set<string>();
 
   private readonly particles: DynamicParticle[] = [];
-  private readonly craterSmolders: Array<{
-    x: number;
-    y: number;
-    z: number;
-    radius: number;
-    remainingSec: number;
-    maxSec: number;
-    emitCooldownSec: number;
-    fiery: boolean;
-  }> = [];
-  private readonly evoPods: Map<string, EvoPodVisual> = new Map();
+  private readonly craterSmolders: CraterSmolder[] = [];
+  private readonly evoPods = new Map<string, EvoPodVisual>();
   private readonly prismWallVisuals = new Map<string, PrismWallVisual>();
   private readonly grappleTethers = new Map<string, GrappleTetherVisual>();
   private readonly windRibbons: WindRibbon[] = [];
@@ -294,6 +219,8 @@ export class VfxSystem {
   private trailEmitCounter = 0;
   private drillIsBoring = false;
   private bombRotatedThisTick = false;
+  private bombFlameMult = 1.0;
+  private bombSpinMult = 1.0;
   private scatterCanisterRotatedThisTick = false;
   private drillSpunThisTick = false;
   private flamePhase = 0;
@@ -308,12 +235,26 @@ export class VfxSystem {
   private readonly droneBeaconGroup: THREE.Group;
   private readonly droneBeacons = new Map<string, DroneBeaconVisual>();
 
+  private readonly primCtx: VfxPrimitiveContext;
+  private readonly trailCtx: TrailEmitContext;
+
   private pseudoSeed = 1337;
   private worldSpanX = WORLD_SPAN_X;
   private worldSpanY = WORLD_SPAN_Y;
   private worldSpanZ = WORLD_SPAN_Z;
 
-  public constructor() {
+  public constructor(options?: VfxSystemOptions) {
+    const isSoftwareGl = options?.isSoftwareGl === true;
+    const instanceCap = isSoftwareGl
+      ? INSTANCE_POOL_CAPACITY_SW
+      : INSTANCE_POOL_CAPACITY_HW;
+    const glowCap = isSoftwareGl
+      ? GLOW_SPRITE_POOL_CAPACITY_SW
+      : GLOW_SPRITE_POOL_CAPACITY_HW;
+    const smokeCap = isSoftwareGl
+      ? SMOKE_SPRITE_POOL_CAPACITY_SW
+      : SMOKE_SPRITE_POOL_CAPACITY_HW;
+
     this.group = new THREE.Group();
     this.group.name = "vfx_system";
 
@@ -337,13 +278,12 @@ export class VfxSystem {
     this.windGroup.name = "vfx_wind_ribbons";
     this.group.add(this.windGroup);
 
-    this.glowTexture = createGlowTexture();
+    this.glowTexture = getSharedGlowTexture();
     this.smokeTexture = createSmokeTexture();
     this.bokehTexture = createBokehTexture();
 
     const ribbonGeo = new THREE.CylinderGeometry(0.02, 0.062, 4.6, 6, 1, true);
     ribbonGeo.rotateX(Math.PI * 0.5);
-
     const hookCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, 0.06, 0.06),
       new THREE.Vector3(0, 0.14, 0.21),
@@ -376,7 +316,6 @@ export class VfxSystem {
       droneBeaconRing: new THREE.TorusGeometry(1.15, 0.08, 8, 28),
     };
 
-    // Pooled InstancedMesh rock chips, additive sparks, and glossy water droplets (zero per-blast churn)
     const shardMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.85,
@@ -386,14 +325,14 @@ export class VfxSystem {
     this.dodecaShardPool = createInstancedPool(
       this.sharedGeos.shardDodeca,
       shardMat,
-      INSTANCE_POOL_CAPACITY,
+      instanceCap,
       "vfx_pool_dodeca_shards",
       true,
     );
     this.tetraShardPool = createInstancedPool(
       this.sharedGeos.shardTetra,
       shardMat,
-      INSTANCE_POOL_CAPACITY,
+      instanceCap,
       "vfx_pool_tetra_shards",
       true,
     );
@@ -408,7 +347,7 @@ export class VfxSystem {
     this.sparkPool = createInstancedPool(
       this.sharedGeos.spark,
       sparkMat,
-      INSTANCE_POOL_CAPACITY,
+      instanceCap,
       "vfx_pool_sparks",
       false,
     );
@@ -421,7 +360,7 @@ export class VfxSystem {
     this.dropletPool = createInstancedPool(
       this.sharedGeos.droplet,
       dropletMat,
-      INSTANCE_POOL_CAPACITY,
+      instanceCap,
       "vfx_pool_droplets",
       false,
     );
@@ -433,21 +372,51 @@ export class VfxSystem {
       this.dropletPool.mesh,
     );
 
-    // Pooled additive glow & billowing smoke billboard sprites
     this.glowSpritePool = createSpritePool(
       this.glowTexture,
-      GLOW_SPRITE_POOL_CAPACITY,
+      glowCap,
       true,
       this.poolGroup,
     );
     this.smokeSpritePool = createSpritePool(
       this.smokeTexture,
-      SMOKE_SPRITE_POOL_CAPACITY,
+      smokeCap,
       false,
       this.poolGroup,
     );
 
-    // Batch translucent sunlit wind-stream ribbons into 1 InstancedMesh + 1 shared material
+    this.blastLight = new TransientBlastLight();
+    this.group.add(this.blastLight.light);
+
+    const randBound = (): number => this.nextRand();
+    this.primCtx = {
+      particleGroup: this.particleGroup,
+      particles: this.particles,
+      sharedGeos: this.sharedGeos,
+      dodecaShardPool: this.dodecaShardPool,
+      tetraShardPool: this.tetraShardPool,
+      sparkPool: this.sparkPool,
+      dropletPool: this.dropletPool,
+      glowSpritePool: this.glowSpritePool,
+      smokeSpritePool: this.smokeSpritePool,
+      blastLight: this.blastLight,
+      dummyObj: this.dummyObj,
+      scratchColor: this.scratchColor,
+      tempVec: this.tempVec,
+      tempDir: this.tempDir,
+      tempQuat: this.tempQuat,
+      nextRand: randBound,
+    };
+    this.trailCtx = {
+      sparkPool: this.sparkPool,
+      glowSpritePool: this.glowSpritePool,
+      smokeSpritePool: this.smokeSpritePool,
+      dummyObj: this.dummyObj,
+      scratchColor: this.scratchColor,
+      nextRand: randBound,
+    };
+
+    // Batched translucent sunlit wind-stream ribbons (1 InstancedMesh)
     this.windRibbonMaterial = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
@@ -483,7 +452,7 @@ export class VfxSystem {
     }
     this.windRibbonInstanced.instanceMatrix.needsUpdate = true;
 
-    // Drifting golden sunlit ambient pollen motes rendered as soft round bokeh orbs
+    // Drifting golden sunlit ambient pollen motes (frustumCulled=false for Grand maps)
     const pollenPositions = new Float32Array(POLLEN_MOTE_COUNT * 3);
     const pollenColors = new Float32Array(POLLEN_MOTE_COUNT * 3);
     this.pollenPhases = new Float32Array(POLLEN_MOTE_COUNT);
@@ -506,6 +475,7 @@ export class VfxSystem {
     const pollenGeo = new THREE.BufferGeometry();
     pollenGeo.setAttribute("position", new THREE.BufferAttribute(pollenPositions, 3));
     pollenGeo.setAttribute("color", new THREE.BufferAttribute(pollenColors, 3));
+    pollenGeo.computeBoundingSphere();
     const pollenMat = new THREE.PointsMaterial({
       size: 0.38,
       map: this.bokehTexture,
@@ -518,58 +488,25 @@ export class VfxSystem {
     });
     this.pollenPoints = new THREE.Points(pollenGeo, pollenMat);
     this.pollenPoints.name = "vfx_pollen_motes";
+    this.pollenPoints.frustumCulled = false;
     this.group.add(this.pollenPoints);
 
-    // Glowing projectile energy shell + soft additive comet halo
-    this.projectileGroup = new THREE.Group();
-    this.projectileGroup.name = "vfx_projectile";
-    this.projectileGroup.visible = false;
-
-    this.projectileCoreMat = new THREE.MeshStandardMaterial({
-      color: 0xffb347,
-      emissive: 0xff8c24,
-      emissiveIntensity: 1.35,
-      roughness: 0.2,
-      metalness: 0.1,
-    });
-    const projCore = new THREE.Mesh(
-      new THREE.SphereGeometry(0.22, 14, 12),
-      this.projectileCoreMat,
-    );
-    this.projectileRingMat = new THREE.MeshBasicMaterial({
-      color: 0xfff0c2,
-      transparent: true,
-      opacity: 0.85,
-      depthWrite: false,
-    });
-    const projRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.34, 0.036, 8, 20),
-      this.projectileRingMat,
-    );
-    const projHaloMat = new THREE.SpriteMaterial({
-      map: this.glowTexture,
-      color: 0xffb347,
-      transparent: true,
-      opacity: 0.85,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    this.projectileHalo = new THREE.Sprite(projHaloMat);
-    this.projectileHalo.name = "vfx_projectile_halo";
-    this.projectileHalo.scale.set(1.55, 1.55, 1);
-
-    this.projectileGroup.add(projCore, projRing, this.projectileHalo);
+    // Projectile visuals
+    const orbBuilt = createOrbProjectileVisual(this.glowTexture);
+    this.projectileGroup = orbBuilt.group;
+    this.projectileCoreMat = orbBuilt.coreMat;
+    this.projectileRingMat = orbBuilt.ringMat;
+    this.projectileHalo = orbBuilt.halo;
     this.group.add(this.projectileGroup);
 
-    // Signature 3D Projectile Visuals: Gale Mortar black bomb, Seeker Firefly GPS missile + lock beam, Burrow Bore auger drill, Scatter Bomb canister + 5 bomblets
-    const bombBuilt = this.createBombVisual();
+    const bombBuilt = createBombVisual(this.glowTexture, this.bombWickTipLocal);
     this.bombGroup = bombBuilt.group;
     this.bombFlameSprite = bombBuilt.flameSprite;
     this.bombFlameCoreSprite = bombBuilt.flameCoreSprite;
     this.bombGroup.visible = false;
     this.group.add(this.bombGroup);
 
-    const missileBuilt = this.createMissileVisual();
+    const missileBuilt = createMissileVisual(this.glowTexture);
     this.missileGroup = missileBuilt.group;
     this.missileThrusterSprite = missileBuilt.thrusterSprite;
     this.missileGroup.visible = false;
@@ -590,14 +527,14 @@ export class VfxSystem {
     this.gpsLockBeam.visible = false;
     this.group.add(this.gpsLockBeam);
 
-    const drillBuilt = this.createDrillVisual();
+    const drillBuilt = createDrillVisual(this.glowTexture);
     this.drillGroup = drillBuilt.group;
     this.drillSpinPivot = drillBuilt.spinPivot;
     this.drillThrusterSprite = drillBuilt.thrusterSprite;
     this.drillGroup.visible = false;
     this.group.add(this.drillGroup);
 
-    const scatterBuilt = this.createScatterCanisterVisual();
+    const scatterBuilt = createScatterCanisterVisual(this.glowTexture);
     this.scatterCanisterGroup = scatterBuilt.group;
     this.scatterFuseSprite = scatterBuilt.flameSprite;
     this.scatterFuseCoreSprite = scatterBuilt.flameCoreSprite;
@@ -605,16 +542,14 @@ export class VfxSystem {
     this.scatterCanisterGroup.visible = false;
     this.group.add(this.scatterCanisterGroup);
 
-    const bombletsBuilt = this.createScatterBombletsVisual();
+    const bombletsBuilt = createScatterBombletsVisual(this.glowTexture);
     this.scatterBombletGroup = bombletsBuilt.group;
     this.scatterBomblets = bombletsBuilt.bomblets;
-    this.scatterBombletLastPos = bombletsBuilt.bomblets.map(
-      () => new THREE.Vector3(),
-    );
+    this.scatterBombletLastPos = bombletsBuilt.bomblets.map(() => new THREE.Vector3());
     this.scatterBombletHasLastPos = bombletsBuilt.bomblets.map(() => false);
     this.group.add(this.scatterBombletGroup);
 
-    // Glowing cyan drone recon target ping + GPS target-lock crosshair reticle
+    // Drone ping + GPS target-lock crosshair reticle
     this.dronePingGroup = new THREE.Group();
     this.dronePingGroup.name = "vfx_drone_ping";
     this.dronePingGroup.visible = false;
@@ -655,7 +590,7 @@ export class VfxSystem {
     );
     pingBeam.position.y = 1.65;
 
-    const reticleBuilt = this.createDroneLockReticle();
+    const reticleBuilt = createDroneLockReticle();
     this.droneLockReticleGroup = reticleBuilt.group;
     this.droneLockInnerRing = reticleBuilt.innerRing;
     this.droneLockInnerMat = reticleBuilt.innerMat;
@@ -669,7 +604,6 @@ export class VfxSystem {
     );
     this.group.add(this.dronePingGroup);
 
-    // Tall vertical 3D player beacons shown only while Tactical Drone View is active
     this.droneBeaconGroup = new THREE.Group();
     this.droneBeaconGroup.name = "vfx_drone_player_beacons";
     this.droneBeaconGroup.visible = false;
@@ -678,186 +612,183 @@ export class VfxSystem {
 
   /**
    * Spawn a stylized blast with an expanding shockwave ring, luminous additive glow flash,
-   * soft billowing smoke billboards, and 14-22 pooled tumbling jagged rock shards.
+   * soft billowing smoke billboards, dynamic blast light, and 22-30 pooled tumbling rock shards.
    */
-  public spawnExplosion(
-    position: Vec3,
-    radius: number,
-    isPull = false,
-  ): void {
+  public spawnExplosion(position: Vec3, radius: number, isPull = false): void {
+    if (!isFiniteVec3(position)) {
+      return;
+    }
     const safeRadius = Number.isFinite(radius) ? Math.max(0.6, radius) : 1.6;
     const accentColor = isPull ? 0x38f2ff : 0xff8a2b;
     const coreColor = isPull ? 0xb4fbff : 0xffdf80;
 
-    // Expanding shockwave ring
-    const ringMat = new THREE.MeshBasicMaterial({
+    this.blastLight.trigger(
+      position.x,
+      position.y + 0.85,
+      position.z,
+      accentColor,
+      Math.min(10, 3.2 + safeRadius * 1.4),
+      Math.max(12, safeRadius * 6.5),
+      0.42,
+    );
+
+    spawnShockwaveRing(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.06,
+      z: position.z,
       color: accentColor,
-      transparent: true,
       opacity: 0.92,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const ringMesh = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
-    ringMesh.position.set(position.x, position.y + 0.06, position.z);
-    ringMesh.rotation.x = Math.PI * 0.5;
-    this.particleGroup.add(ringMesh);
-    this.particles.push({
-      mesh: ringMesh,
-      material: ringMat,
-      velocity: new THREE.Vector3(0, 0.15, 0),
-      spin: new THREE.Vector3(0, 0, 0),
-      gravity: 0,
-      age: 0,
+      vy: 0.15,
       maxAge: 0.48,
       startScale: isPull ? safeRadius * 2.1 : 0.35,
       endScale: isPull ? 0.25 : safeRadius * 2.2,
-      baseScaleVec: new THREE.Vector3(1, 1, 1),
-      baseOpacity: 0.92,
-      kind: "shockwave",
     });
 
-    // Luminous additive core flash + outer warm bloom halo
-    this.emitSpriteFromPool(this.glowSpritePool, {
+    emitSpriteFromPool(
+      this.glowSpritePool,
+      {
+        x: position.x,
+        y: position.y + 0.18,
+        z: position.z,
+        vx: 0,
+        vy: 0.5,
+        vz: 0,
+        gravity: 0,
+        maxAge: 0.28,
+        startScale: safeRadius * 1.15,
+        endScale: safeRadius * 2.95,
+        colorHex: coreColor,
+        baseOpacity: 0.95,
+        rotationSpeed: 0,
+      },
+      this.primCtx.nextRand,
+    );
+    emitSpriteFromPool(
+      this.glowSpritePool,
+      {
+        x: position.x,
+        y: position.y + 0.25,
+        z: position.z,
+        vx: 0,
+        vy: 0.8,
+        vz: 0,
+        gravity: 0,
+        maxAge: 0.42,
+        startScale: safeRadius * 1.4,
+        endScale: safeRadius * 3.4,
+        colorHex: accentColor,
+        baseOpacity: 0.65,
+        rotationSpeed: 0,
+      },
+      this.primCtx.nextRand,
+    );
+
+    spawnRadialSmokeBurst(this.primCtx, {
       x: position.x,
       y: position.y + 0.18,
       z: position.z,
-      vx: 0,
-      vy: 0.5,
-      vz: 0,
-      gravity: 0,
-      maxAge: 0.28,
-      startScale: safeRadius * 1.15,
-      endScale: safeRadius * 2.95,
-      colorHex: coreColor,
-      baseOpacity: 0.95,
-      rotationSpeed: 0,
+      count: 7,
+      spreadMin: 0.32 * safeRadius * 0.42,
+      spreadRange: 0.6 * safeRadius * 0.42,
+      yJitter: 0.35,
+      horizSpeedMin: 0.75,
+      horizSpeedRange: 0.95,
+      vyMin: 1.35,
+      vyRange: 1.55,
+      gravity: -0.55,
+      maxAgeMin: 0.8,
+      maxAgeRange: 0.4,
+      startScale: 0.9 + safeRadius * 0.22,
+      endScale: 2.8 + safeRadius * 0.55,
+      baseOpacity: 0.56,
+      rotSpeedRange: 1.1,
+      colorAt: (i) => (isPull ? 0xb4f3ff : i % 2 === 0 ? 0xf4ece2 : 0xd9cfc4),
     });
-    this.emitSpriteFromPool(this.glowSpritePool, {
+
+    const speedMult = Math.min(1.6, safeRadius * 0.65);
+    const horizMult = isPull ? -0.4 : 1;
+    spawnRadialShardBurst(this.primCtx, {
       x: position.x,
-      y: position.y + 0.25,
+      y: position.y + 0.12,
       z: position.z,
-      vx: 0,
-      vy: 0.8,
-      vz: 0,
-      gravity: 0,
-      maxAge: 0.42,
-      startScale: safeRadius * 1.4,
-      endScale: safeRadius * 3.4,
-      colorHex: accentColor,
-      baseOpacity: 0.65,
-      rotationSpeed: 0,
+      count: 14 + Math.floor(this.nextRand() * 9),
+      offsetR: 0.25,
+      yJitter: 0.25,
+      elevMin: 0.35,
+      elevRange: 0.95,
+      speedMin: 3.4,
+      speedRange: 5.2,
+      speedMult,
+      horizMult,
+      vyBoost: 2.4,
+      spinRange: 14,
+      gravity: 18.0,
+      maxAgeMin: 0.85,
+      maxAgeRange: 0.5,
+      startScale: 1.0,
+      endScale: 0.12,
+      sxMin: 0.55,
+      sxRange: 0.95,
+      syMin: 0.45,
+      syRange: 0.85,
+      szMin: 0.5,
+      szRange: 0.9,
+      poolAt: (i) => (i % 3 === 0 ? this.tetraShardPool : this.dodecaShardPool),
+      colorAt: (i) => ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0xb96c43,
     });
 
-    // Soft billowing smoke cloud billboards
-    const smokeCount = 7;
-    for (let i = 0; i < smokeCount; i++) {
-      const angle = (i / smokeCount) * Math.PI * 2 + this.nextRand() * 0.5;
-      const spread = (0.32 + this.nextRand() * 0.6) * safeRadius * 0.42;
-      const smokeTint = isPull
-        ? 0xb4f3ff
-        : i % 2 === 0
-          ? 0xf4ece2
-          : 0xd9cfc4;
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: position.x + Math.cos(angle) * spread,
-        y: position.y + 0.18 + this.nextRand() * 0.35,
-        z: position.z + Math.sin(angle) * spread,
-        vx: Math.cos(angle) * (0.75 + this.nextRand() * 0.95),
-        vy: 1.35 + this.nextRand() * 1.55,
-        vz: Math.sin(angle) * (0.75 + this.nextRand() * 0.95),
-        gravity: -0.55,
-        maxAge: 0.8 + this.nextRand() * 0.4,
-        startScale: 0.9 + safeRadius * 0.22,
-        endScale: 2.8 + safeRadius * 0.55,
-        colorHex: smokeTint,
-        baseOpacity: 0.56,
-        rotationSpeed: (this.nextRand() - 0.5) * 1.1,
-      });
-    }
-
-    // 14-22 tumbling irregular faceted rock shards routed through InstancedMesh pools (zero per-blast Mesh allocation)
-    const shardCount = 14 + Math.floor(this.nextRand() * 9);
-    for (let i = 0; i < shardCount; i++) {
-      const pool = i % 3 === 0 ? this.tetraShardPool : this.dodecaShardPool;
-      const paletteColor =
-        ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0xb96c43;
-      const theta = this.nextRand() * Math.PI * 2;
-      const elev = 0.35 + this.nextRand() * 0.95;
-      const speed = (3.4 + this.nextRand() * 5.2) * Math.min(1.6, safeRadius * 0.65);
-
-      this.emitInstanceFromPool(pool, {
-        x: position.x + Math.cos(theta) * 0.25,
-        y: position.y + 0.12 + this.nextRand() * 0.25,
-        z: position.z + Math.sin(theta) * 0.25,
-        vx: Math.cos(theta) * Math.cos(elev) * speed * (isPull ? -0.4 : 1),
-        vy: Math.sin(elev) * speed + 2.4,
-        vz: Math.sin(theta) * Math.cos(elev) * speed * (isPull ? -0.4 : 1),
-        spinX: (this.nextRand() - 0.5) * 14,
-        spinY: (this.nextRand() - 0.5) * 14,
-        spinZ: (this.nextRand() - 0.5) * 14,
-        gravity: 18.0,
-        maxAge: 0.85 + this.nextRand() * 0.5,
-        startScale: 1.0,
-        endScale: 0.12,
-        sx: 0.55 + this.nextRand() * 0.95,
-        sy: 0.45 + this.nextRand() * 0.85,
-        sz: 0.5 + this.nextRand() * 0.9,
-        colorHex: paletteColor,
-      });
-    }
-
-    // Secondary burst of 8 pooled InstancedMesh fine rock chips for extra blast debris density
-    for (let i = 0; i < 8; i++) {
-      const pool = i % 2 === 0 ? this.tetraShardPool : this.dodecaShardPool;
-      const paletteColor =
-        ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0xb96c43;
-      const theta = this.nextRand() * Math.PI * 2;
-      const elev = 0.4 + this.nextRand() * 0.95;
-      const speed = (4.2 + this.nextRand() * 6.0) * Math.min(1.6, safeRadius * 0.65);
-
-      this.emitInstanceFromPool(pool, {
-        x: position.x + Math.cos(theta) * 0.2,
-        y: position.y + 0.14 + this.nextRand() * 0.25,
-        z: position.z + Math.sin(theta) * 0.2,
-        vx: Math.cos(theta) * Math.cos(elev) * speed * (isPull ? -0.4 : 1),
-        vy: Math.sin(elev) * speed + 2.8,
-        vz: Math.sin(theta) * Math.cos(elev) * speed * (isPull ? -0.4 : 1),
-        spinX: (this.nextRand() - 0.5) * 16,
-        spinY: (this.nextRand() - 0.5) * 16,
-        spinZ: (this.nextRand() - 0.5) * 16,
-        gravity: 18.5,
-        maxAge: 0.65 + this.nextRand() * 0.45,
-        startScale: 0.62,
-        endScale: 0.08,
-        sx: 0.45 + this.nextRand() * 0.65,
-        sy: 0.4 + this.nextRand() * 0.55,
-        sz: 0.45 + this.nextRand() * 0.6,
-        colorHex: paletteColor,
-      });
-    }
+    spawnRadialShardBurst(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.14,
+      z: position.z,
+      count: 8,
+      offsetR: 0.2,
+      yJitter: 0.25,
+      elevMin: 0.4,
+      elevRange: 0.95,
+      speedMin: 4.2,
+      speedRange: 6.0,
+      speedMult,
+      horizMult,
+      vyBoost: 2.8,
+      spinRange: 16,
+      gravity: 18.5,
+      maxAgeMin: 0.65,
+      maxAgeRange: 0.45,
+      startScale: 0.62,
+      endScale: 0.08,
+      sxMin: 0.45,
+      sxRange: 0.65,
+      syMin: 0.4,
+      syRange: 0.55,
+      szMin: 0.45,
+      szRange: 0.6,
+      poolAt: (i) => (i % 2 === 0 ? this.tetraShardPool : this.dodecaShardPool),
+      colorAt: (i) => ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0xb96c43,
+    });
 
     if (!isPull && safeRadius >= 1.5) {
       this.spawnCraterSmolder(position, safeRadius, 4.4, false);
     }
   }
 
-  /**
-   * Register a lightweight lingering smoke & glowing ember emitter inside a fresh blast crater.
-   * Strictly reuses pooled smoke & glow sprites (zero per-frame mesh or material allocations).
-   */
+  /** Register a lightweight lingering smoke & glowing ember emitter inside a fresh blast crater. */
   public spawnCraterSmolder(
     position: Vec3,
     radius: number,
     durationSec = 4.6,
     fiery = false,
   ): void {
+    if (!isFiniteVec3(position)) {
+      return;
+    }
     const safeRadius = Number.isFinite(radius)
       ? Math.max(0.8, Math.min(8.0, radius))
       : 2.0;
     const safeDur = Number.isFinite(durationSec)
       ? Math.max(0.8, Math.min(10.0, durationSec))
       : 4.6;
-    // Upgrade an existing smolder at virtually the same crater (e.g. barrel blast on top of base explosion)
+
     for (const existing of this.craterSmolders) {
       const dx = existing.x - position.x;
       const dy = existing.y - position.y;
@@ -885,7 +816,7 @@ export class VfxSystem {
     });
   }
 
-  /** Clear all active lingering crater smolder emitters (e.g. on round reset or return to lobby). */
+  /** Clear all active lingering crater smolder emitters. */
   public clearCraterSmolders(): void {
     this.craterSmolders.length = 0;
   }
@@ -895,287 +826,280 @@ export class VfxSystem {
     return this.craterSmolders.length;
   }
 
-  /** Spawn a fiery crimson-amber Blast Barrel chain-explosion with double shockwave, fireball glow & pooled ember shower. */
+  /** Clear all transient particles, pools, smolders, grapple tethers, projectiles, and blast light (rematch / return-to-lobby). */
+  public clearTransientEffects(): void {
+    for (const p of this.particles) {
+      this.disposeParticle(p);
+    }
+    this.particles.length = 0;
+    this.craterSmolders.length = 0;
+
+    clearInstancedPool(this.dodecaShardPool);
+    clearInstancedPool(this.tetraShardPool);
+    clearInstancedPool(this.sparkPool);
+    clearInstancedPool(this.dropletPool);
+    clearSpritePool(this.glowSpritePool);
+    clearSpritePool(this.smokeSpritePool);
+
+    for (const tether of this.grappleTethers.values()) {
+      this.group.remove(tether.group);
+      disposeObjectMaterialsOnly(tether.group);
+    }
+    this.grappleTethers.clear();
+
+    this.blastLight.reset();
+    this.setProjectileVisual(null);
+    this.clearScatterBomblets();
+  }
+
+  /** Spawn a fiery crimson-amber Blast Barrel chain-explosion. */
   public spawnBarrelExplosion(position: Vec3, radius = 2.8): void {
+    if (!isFiniteVec3(position)) {
+      return;
+    }
     const safeRadius = Number.isFinite(radius) ? Math.max(1.4, radius) : 2.8;
     this.spawnExplosion(position, safeRadius, false);
     this.spawnCraterSmolder(position, safeRadius * 1.1, 5.4, true);
 
-    // Secondary fiery crimson shockwave ring
-    const crimsonRingMat = new THREE.MeshBasicMaterial({
+    this.blastLight.trigger(
+      position.x,
+      position.y + 1.0,
+      position.z,
+      0xff4d1a,
+      11.0,
+      Math.max(18, safeRadius * 7.5),
+      0.52,
+    );
+
+    spawnShockwaveRing(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.22,
+      z: position.z,
       color: 0xff3d1f,
-      transparent: true,
       opacity: 0.95,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const crimsonRing = new THREE.Mesh(this.sharedGeos.shockRing, crimsonRingMat);
-    crimsonRing.position.set(position.x, position.y + 0.22, position.z);
-    crimsonRing.rotation.x = Math.PI * 0.5;
-    this.particleGroup.add(crimsonRing);
-    this.particles.push({
-      mesh: crimsonRing,
-      material: crimsonRingMat,
-      velocity: new THREE.Vector3(0, 0.55, 0),
-      spin: new THREE.Vector3(0, 0, 0),
-      gravity: 0,
-      age: 0,
+      vy: 0.55,
       maxAge: 0.56,
       startScale: 0.5,
       endScale: safeRadius * 2.8,
-      baseScaleVec: new THREE.Vector3(1, 1, 1),
-      baseOpacity: 0.95,
-      kind: "shockwave",
     });
 
-    // Fiery barrel core fireball bloom
-    this.emitSpriteFromPool(this.glowSpritePool, {
-      x: position.x,
-      y: position.y + 0.45,
-      z: position.z,
-      vx: 0,
-      vy: 1.4,
-      vz: 0,
-      gravity: 0,
-      maxAge: 0.46,
-      startScale: safeRadius * 1.45,
-      endScale: safeRadius * 3.8,
-      colorHex: 0xff5a1f,
-      baseOpacity: 0.85,
-      rotationSpeed: 0,
-    });
-
-    // Pooled fiery ember octahedron sparks flying in high arcs
-    for (let i = 0; i < 16; i++) {
-      const angle = (i / 16) * Math.PI * 2 + this.nextRand() * 0.4;
-      const spd = 4.2 + this.nextRand() * 5.8;
-      this.emitInstanceFromPool(this.sparkPool, {
+    emitSpriteFromPool(
+      this.glowSpritePool,
+      {
         x: position.x,
-        y: position.y + 0.4,
+        y: position.y + 0.45,
         z: position.z,
-        vx: Math.cos(angle) * spd,
-        vy: 4.5 + this.nextRand() * 5.5,
-        vz: Math.sin(angle) * spd,
-        spinX: 8,
-        spinY: 10,
-        spinZ: 7,
-        gravity: 12.5,
-        maxAge: 0.65 + this.nextRand() * 0.45,
-        startScale: 1.55,
-        endScale: 0.12,
-        sx: 1,
-        sy: 1,
-        sz: 1,
-        colorHex: i % 2 === 0 ? 0xffc83b : 0xff4b1f,
-      });
-    }
+        vx: 0,
+        vy: 1.4,
+        vz: 0,
+        gravity: 0,
+        maxAge: 0.46,
+        startScale: safeRadius * 1.45,
+        endScale: safeRadius * 3.8,
+        colorHex: 0xff5a1f,
+        baseOpacity: 0.85,
+        rotationSpeed: 0,
+      },
+      this.primCtx.nextRand,
+    );
+
+    spawnRadialSparkBurst(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.4,
+      z: position.z,
+      count: 16,
+      angleJitter: 0.4,
+      speedMin: 4.2,
+      speedRange: 5.8,
+      vyMin: 4.5,
+      vyRange: 5.5,
+      spin: [8, 10, 7],
+      gravity: 12.5,
+      maxAgeMin: 0.65,
+      maxAgeRange: 0.45,
+      startScale: 1.55,
+      endScale: 0.12,
+      colorAt: (i) => (i % 2 === 0 ? 0xffc83b : 0xff4b1f),
+    });
   }
 
-  /**
-   * Round 1 Overdrive VFX — Napalm Firebomb:
-   * Blazing crimson-orange fireballs, towering rising fiery glow plumes, warm scorch ring, and ember sparks.
-   */
+  /** Round 1 Overdrive VFX — Napalm Firebomb. */
   public spawnNapalmBurst(pos: Vec3, radius: number): void {
-    const px = Number.isFinite(pos.x) ? pos.x : 0;
-    const py = Number.isFinite(pos.y) ? pos.y : 0;
-    const pz = Number.isFinite(pos.z) ? pos.z : 0;
+    if (!isFiniteVec3(pos)) {
+      return;
+    }
     const safeRadius = Number.isFinite(radius) ? Math.max(0.8, radius) : 3.0;
 
-    // Warm crimson-orange scorch shockwave ring hugging the terrain
-    const scorchMat = new THREE.MeshBasicMaterial({
+    this.blastLight.trigger(
+      pos.x,
+      pos.y + 1.2,
+      pos.z,
+      0xff5514,
+      10.5,
+      Math.max(18, safeRadius * 7.0),
+      0.58,
+    );
+
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.14,
+      z: pos.z,
       color: 0xff4500,
-      transparent: true,
       opacity: 0.94,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const scorchMesh = new THREE.Mesh(this.sharedGeos.shockRing, scorchMat);
-    scorchMesh.position.set(px, py + 0.14, pz);
-    scorchMesh.rotation.x = Math.PI * 0.5;
-    this.particleGroup.add(scorchMesh);
-    this.particles.push({
-      mesh: scorchMesh,
-      material: scorchMat,
-      velocity: new THREE.Vector3(0, 0.25, 0),
-      spin: new THREE.Vector3(0, 0, 0),
-      gravity: 0,
-      age: 0,
+      vy: 0.25,
       maxAge: 0.68,
       startScale: 0.45,
       endScale: safeRadius * 2.75,
-      baseScaleVec: new THREE.Vector3(1, 1, 1),
-      baseOpacity: 0.94,
-      kind: "shockwave",
     });
 
-    // Expanding blazing crimson-orange fireball dome + white-gold incandescent inner core
-    const fireballConfigs: ReadonlyArray<{
-      color: number;
-      maxAge: number;
-      startScale: number;
-      endScale: number;
-      vy: number;
-      opacity: number;
-    }> = [
-      {
-        color: 0xff3b14,
-        maxAge: 0.58,
-        startScale: safeRadius * 0.65,
-        endScale: safeRadius * 2.1,
-        vy: 1.8,
-        opacity: 0.72,
-      },
-      {
-        color: 0xffb703,
-        maxAge: 0.36,
-        startScale: safeRadius * 0.48,
-        endScale: safeRadius * 1.45,
-        vy: 1.2,
-        opacity: 0.88,
-      },
-    ];
-    for (const cfg of fireballConfigs) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: cfg.color,
-        transparent: true,
-        opacity: cfg.opacity,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const sphere = new THREE.Mesh(this.sharedGeos.flashSphere, mat);
-      sphere.position.set(px, py + 0.35, pz);
-      this.particleGroup.add(sphere);
-      this.particles.push({
-        mesh: sphere,
-        material: mat,
-        velocity: new THREE.Vector3(0, cfg.vy, 0),
-        spin: new THREE.Vector3(0, 0, 0),
-        gravity: 0,
-        age: 0,
-        maxAge: cfg.maxAge,
-        startScale: cfg.startScale,
-        endScale: cfg.endScale,
-        baseScaleVec: new THREE.Vector3(1, 1.15, 1),
-        baseOpacity: cfg.opacity,
-        kind: "shockwave",
-      });
-    }
+    spawnFlashDome(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.35,
+      z: pos.z,
+      color: 0xff3b14,
+      opacity: 0.72,
+      maxAge: 0.58,
+      startScale: safeRadius * 0.65,
+      endScale: safeRadius * 2.1,
+      vy: 1.8,
+      scaleY: 1.15,
+    });
+    spawnFlashDome(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.35,
+      z: pos.z,
+      color: 0xffb703,
+      opacity: 0.88,
+      maxAge: 0.36,
+      startScale: safeRadius * 0.48,
+      endScale: safeRadius * 1.45,
+      vy: 1.2,
+      scaleY: 1.15,
+    });
 
-    // Towering rising fiery glow plumes
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2 + this.nextRand() * 0.4;
       const spread = (0.15 + this.nextRand() * 0.55) * safeRadius * 0.55;
-      this.emitSpriteFromPool(this.glowSpritePool, {
-        x: px + Math.cos(a) * spread,
-        y: py + 0.35 + i * 0.22,
-        z: pz + Math.sin(a) * spread,
-        vx: Math.cos(a) * (0.45 + this.nextRand() * 0.9),
-        vy: 3.4 + this.nextRand() * 3.8,
-        vz: Math.sin(a) * (0.45 + this.nextRand() * 0.9),
-        gravity: -0.9,
-        maxAge: 0.62 + this.nextRand() * 0.42,
-        startScale: safeRadius * (0.75 + this.nextRand() * 0.35),
-        endScale: safeRadius * (1.85 + this.nextRand() * 0.75),
-        colorHex: i % 3 === 0 ? 0xfde047 : i % 2 === 0 ? 0xff5a1f : 0xdc2626,
-        baseOpacity: 0.85,
-        rotationSpeed: (this.nextRand() - 0.5) * 1.4,
-      });
+      emitSpriteFromPool(
+        this.glowSpritePool,
+        {
+          x: pos.x + Math.cos(a) * spread,
+          y: pos.y + 0.35 + i * 0.22,
+          z: pos.z + Math.sin(a) * spread,
+          vx: Math.cos(a) * (0.45 + this.nextRand() * 0.9),
+          vy: 3.4 + this.nextRand() * 3.8,
+          vz: Math.sin(a) * (0.45 + this.nextRand() * 0.9),
+          gravity: -0.9,
+          maxAge: 0.62 + this.nextRand() * 0.42,
+          startScale: safeRadius * (0.75 + this.nextRand() * 0.35),
+          endScale: safeRadius * (1.85 + this.nextRand() * 0.75),
+          colorHex: i % 3 === 0 ? 0xfde047 : i % 2 === 0 ? 0xff5a1f : 0xdc2626,
+          baseOpacity: 0.85,
+          rotationSpeed: (this.nextRand() - 0.5) * 1.4,
+        },
+        this.primCtx.nextRand,
+      );
     }
 
-    // Billowing soot & fiery ash smoke plumes rising above the flames
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2 + this.nextRand() * 0.5;
-      const spread = (0.25 + this.nextRand() * 0.6) * safeRadius * 0.5;
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: px + Math.cos(a) * spread,
-        y: py + 0.5 + this.nextRand() * 0.6,
-        z: pz + Math.sin(a) * spread,
-        vx: Math.cos(a) * (0.7 + this.nextRand() * 0.9),
-        vy: 2.8 + this.nextRand() * 2.6,
-        vz: Math.sin(a) * (0.7 + this.nextRand() * 0.9),
-        gravity: -0.75,
-        maxAge: 0.95 + this.nextRand() * 0.55,
-        startScale: 1.0 + safeRadius * 0.25,
-        endScale: 3.2 + safeRadius * 0.65,
-        colorHex: i % 3 === 0 ? 0x5c2b1e : 0x2b2628,
-        baseOpacity: 0.62,
-        rotationSpeed: (this.nextRand() - 0.5) * 1.2,
-      });
-    }
+    spawnRadialSmokeBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.5,
+      z: pos.z,
+      count: 8,
+      spreadMin: 0.25 * safeRadius * 0.5,
+      spreadRange: 0.6 * safeRadius * 0.5,
+      yJitter: 0.6,
+      horizSpeedMin: 0.7,
+      horizSpeedRange: 0.9,
+      vyMin: 2.8,
+      vyRange: 2.6,
+      gravity: -0.75,
+      maxAgeMin: 0.95,
+      maxAgeRange: 0.55,
+      startScale: 1.0 + safeRadius * 0.25,
+      endScale: 3.2 + safeRadius * 0.65,
+      baseOpacity: 0.62,
+      rotSpeedRange: 1.2,
+      colorAt: (i) => (i % 3 === 0 ? 0x5c2b1e : 0x2b2628),
+    });
 
-    // Blazing ember sparks & scorched rock chips
-    for (let i = 0; i < 18; i++) {
-      const a = (i / 18) * Math.PI * 2 + this.nextRand() * 0.35;
-      const spd = 3.8 + this.nextRand() * 6.4;
-      this.emitInstanceFromPool(this.sparkPool, {
-        x: px + Math.cos(a) * 0.3,
-        y: py + 0.35,
-        z: pz + Math.sin(a) * 0.3,
-        vx: Math.cos(a) * spd,
-        vy: 4.6 + this.nextRand() * 6.5,
-        vz: Math.sin(a) * spd,
-        spinX: 9,
-        spinY: 11,
-        spinZ: 8,
-        gravity: 9.5,
-        maxAge: 0.65 + this.nextRand() * 0.55,
-        startScale: 1.45,
-        endScale: 0.12,
-        sx: 1,
-        sy: 1.3,
-        sz: 1,
-        colorHex: i % 3 === 0 ? 0xfef08a : i % 2 === 0 ? 0xff6b1a : 0xef4444,
-      });
-    }
-    for (let i = 0; i < 8; i++) {
-      const pool = i % 2 === 0 ? this.dodecaShardPool : this.tetraShardPool;
-      const a = this.nextRand() * Math.PI * 2;
-      const spd = 3.6 + this.nextRand() * 5.2;
-      this.emitInstanceFromPool(pool, {
-        x: px,
-        y: py + 0.2,
-        z: pz,
-        vx: Math.cos(a) * spd,
-        vy: 4.5 + this.nextRand() * 4.5,
-        vz: Math.sin(a) * spd,
-        spinX: (this.nextRand() - 0.5) * 15,
-        spinY: (this.nextRand() - 0.5) * 15,
-        spinZ: (this.nextRand() - 0.5) * 15,
-        gravity: 18.0,
-        maxAge: 0.72 + this.nextRand() * 0.4,
-        startScale: 0.8,
-        endScale: 0.1,
-        sx: 0.65 + this.nextRand() * 0.55,
-        sy: 0.5 + this.nextRand() * 0.55,
-        sz: 0.6 + this.nextRand() * 0.55,
-        colorHex: ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0x9a5938,
-      });
-    }
+    spawnRadialSparkBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.35,
+      z: pos.z,
+      count: 18,
+      offsetR: 0.3,
+      speedMin: 3.8,
+      speedRange: 6.4,
+      vyMin: 4.6,
+      vyRange: 6.5,
+      spin: [9, 11, 8],
+      gravity: 9.5,
+      maxAgeMin: 0.65,
+      maxAgeRange: 0.55,
+      startScale: 1.45,
+      endScale: 0.12,
+      scaleVec: [1, 1.3, 1],
+      colorAt: (i) => (i % 3 === 0 ? 0xfef08a : i % 2 === 0 ? 0xff6b1a : 0xef4444),
+    });
+
+    spawnRadialShardBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.2,
+      z: pos.z,
+      count: 8,
+      elevMin: 0.2,
+      elevRange: 0.6,
+      speedMin: 3.6,
+      speedRange: 5.2,
+      vyBoost: 4.5,
+      spinRange: 15,
+      gravity: 18.0,
+      maxAgeMin: 0.72,
+      maxAgeRange: 0.4,
+      startScale: 0.8,
+      endScale: 0.1,
+      sxMin: 0.65,
+      sxRange: 0.55,
+      syMin: 0.5,
+      syRange: 0.55,
+      szMin: 0.6,
+      szRange: 0.55,
+      poolAt: (i) => (i % 2 === 0 ? this.dodecaShardPool : this.tetraShardPool),
+      colorAt: (i) => ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0x9a5938,
+    });
   }
 
-  /**
-   * Round 2 Overdrive VFX — Thunderhead Strike:
-   * Dramatic jagged vertical lightning bolt descending from `pos.y + 26` to `pos.y`
-   * (multi-segment CylinderGeometry zigzag beams), blinding cyan-white ground flash,
-   * expanding electric shockwave ring, and crisp blue-gold sparks.
-   */
+  /** Round 2 Overdrive VFX — Thunderhead Strike jagged vertical lightning bolt. */
   public spawnLightningBolt(pos: Vec3, radius: number): void {
-    const px = Number.isFinite(pos.x) ? pos.x : 0;
-    const py = Number.isFinite(pos.y) ? pos.y : 0;
-    const pz = Number.isFinite(pos.z) ? pos.z : 0;
+    if (!isFiniteVec3(pos)) {
+      return;
+    }
     const safeRadius = Number.isFinite(radius) ? Math.max(0.8, radius) : 2.6;
+
+    this.blastLight.trigger(
+      pos.x,
+      pos.y + 1.5,
+      pos.z,
+      0x7dd3fc,
+      12.0,
+      Math.max(20, safeRadius * 7.5),
+      0.38,
+    );
 
     const boltHeight = 26;
     const segments = 9;
     const nodes = this.boltNodesScratch;
     for (let i = 0; i <= segments; i++) {
-      const frac = i / segments; // 0 = sky top (py + 26), 1 = impact ground (py)
+      const frac = i / segments;
       const jitterWeight = i === 0 || i === segments ? 0 : Math.sin(frac * Math.PI);
-      const jx = (this.nextRand() - 0.5) * 3.1 * jitterWeight;
-      const jz = (this.nextRand() - 0.5) * 3.1 * jitterWeight;
       const node = nodes[i];
       if (node) {
-        node.set(px + jx, py + boltHeight * (1 - frac), pz + jz);
+        node.set(
+          pos.x + (this.nextRand() - 0.5) * 3.1 * jitterWeight,
+          pos.y + boltHeight * (1 - frac),
+          pos.z + (this.nextRand() - 0.5) * 3.1 * jitterWeight,
+        );
       }
     }
 
@@ -1185,71 +1109,22 @@ export class VfxSystem {
       widthMult: number,
       maxAge: number,
     ): void => {
-      const delta = this.tempVec.subVectors(b, a);
-      const len = delta.length();
-      if (!Number.isFinite(len) || len < 0.05) {
-        return;
-      }
-      const dir = this.tempDir.copy(delta).divideScalar(len);
-      const quat = this.tempQuat.setFromUnitVectors(UP_Y, dir);
-      const midX = (a.x + b.x) * 0.5;
-      const midY = (a.y + b.y) * 0.5;
-      const midZ = (a.z + b.z) * 0.5;
-
-      // Outer electric cyan glow cylinder
-      const outerMat = new THREE.MeshBasicMaterial({
-        color: 0x38bdf8,
-        transparent: true,
-        opacity: 0.92,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const outerMesh = new THREE.Mesh(this.sharedGeos.energyBeam, outerMat);
-      outerMesh.position.set(midX, midY, midZ);
-      outerMesh.quaternion.copy(quat);
-      outerMesh.scale.set(1.55 * widthMult, len + 0.14, 1.55 * widthMult);
-      this.particleGroup.add(outerMesh);
-      this.particles.push({
-        mesh: outerMesh,
-        material: outerMat,
-        velocity: new THREE.Vector3(0, 0, 0),
-        spin: new THREE.Vector3(0, 0, 0),
-        gravity: 0,
-        age: 0,
-        maxAge,
-        startScale: 1.55 * widthMult,
-        endScale: 0.15 * widthMult,
-        baseScaleVec: new THREE.Vector3(1, len + 0.14, 1),
-        baseOpacity: 0.92,
-        kind: "beam",
-      });
-
-      // Blinding white-hot core cylinder
-      const coreMat = new THREE.MeshBasicMaterial({
-        color: 0xf8fafc,
-        transparent: true,
-        opacity: 0.98,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const coreMesh = new THREE.Mesh(this.sharedGeos.energyBeam, coreMat);
-      coreMesh.position.set(midX, midY, midZ);
-      coreMesh.quaternion.copy(quat);
-      coreMesh.scale.set(0.62 * widthMult, len + 0.1, 0.62 * widthMult);
-      this.particleGroup.add(coreMesh);
-      this.particles.push({
-        mesh: coreMesh,
-        material: coreMat,
-        velocity: new THREE.Vector3(0, 0, 0),
-        spin: new THREE.Vector3(0, 0, 0),
-        gravity: 0,
-        age: 0,
-        maxAge: maxAge * 0.78,
-        startScale: 0.62 * widthMult,
-        endScale: 0.08 * widthMult,
-        baseScaleVec: new THREE.Vector3(1, len + 0.1, 1),
-        baseOpacity: 0.98,
-        kind: "beam",
+      spawnEnergyBeam(this.primCtx, {
+        from: a,
+        to: b,
+        outerColor: 0x38bdf8,
+        coreColor: 0xf8fafc,
+        outerOpacity: 0.92,
+        coreOpacity: 0.98,
+        outerStartScale: 1.55 * widthMult,
+        outerEndScale: 0.15 * widthMult,
+        coreStartScale: 0.62 * widthMult,
+        coreEndScale: 0.08 * widthMult,
+        outerMaxAge: maxAge,
+        coreMaxAge: maxAge * 0.78,
+        geometry: this.sharedGeos.energyBeam,
+        outerLenPad: 0.14,
+        coreLenPad: 0.1,
       });
     };
 
@@ -1258,511 +1133,394 @@ export class VfxSystem {
       const b = nodes[i + 1];
       if (!a || !b) continue;
       addBoltSegment(a, b, 1.0, 0.42);
-      // Forked branch on 2 mid-air vertices
       if (i === 3 || i === 6) {
         this.tempForkEnd.set(
           b.x + (this.nextRand() - 0.5) * 4.5,
-          Math.max(py + 0.5, b.y - (2.4 + this.nextRand() * 2.2)),
+          Math.max(pos.y + 0.5, b.y - (2.4 + this.nextRand() * 2.2)),
           b.z + (this.nextRand() - 0.5) * 4.5,
         );
         addBoltSegment(b, this.tempForkEnd, 0.52, 0.3);
       }
     }
 
-    // Blinding cyan-white ground flash sphere + additive glow bursts
-    const flashMat = new THREE.MeshBasicMaterial({
+    spawnFlashDome(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.35,
+      z: pos.z,
       color: 0xe0f2fe,
-      transparent: true,
       opacity: 0.96,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const flashSphere = new THREE.Mesh(this.sharedGeos.flashSphere, flashMat);
-    flashSphere.position.set(px, py + 0.35, pz);
-    this.particleGroup.add(flashSphere);
-    this.particles.push({
-      mesh: flashSphere,
-      material: flashMat,
-      velocity: new THREE.Vector3(0, 0.3, 0),
-      spin: new THREE.Vector3(0, 0, 0),
-      gravity: 0,
-      age: 0,
       maxAge: 0.28,
       startScale: safeRadius * 0.85,
       endScale: safeRadius * 2.2,
-      baseScaleVec: new THREE.Vector3(1, 0.85, 1),
-      baseOpacity: 0.96,
-      kind: "shockwave",
+      vy: 0.3,
+      scaleY: 0.85,
     });
 
-    this.emitSpriteFromPool(this.glowSpritePool, {
-      x: px,
-      y: py + 0.4,
-      z: pz,
-      vx: 0,
-      vy: 0.6,
-      vz: 0,
-      gravity: 0,
-      maxAge: 0.34,
-      startScale: safeRadius * 1.6,
-      endScale: safeRadius * 4.2,
-      colorHex: 0x7dd3fc,
-      baseOpacity: 0.95,
-      rotationSpeed: 0,
-    });
-    this.emitSpriteFromPool(this.glowSpritePool, {
-      x: px,
-      y: py + boltHeight * 0.72,
-      z: pz,
-      vx: 0,
-      vy: 0,
-      vz: 0,
-      gravity: 0,
-      maxAge: 0.3,
-      startScale: 2.8,
-      endScale: 5.5,
-      colorHex: 0xbae6fd,
-      baseOpacity: 0.75,
-      rotationSpeed: 0,
-    });
-
-    // Dual expanding electric cyan & gold shockwave rings
-    const ringColors: readonly [number, number, number][] = [
-      [0x38bdf8, 0.48, safeRadius * 2.9],
-      [0xfef08a, 0.36, safeRadius * 2.1],
-    ];
-    for (const [colorHex, maxAge, endScale] of ringColors) {
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: colorHex,
-        transparent: true,
-        opacity: 0.95,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const ringMesh = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
-      ringMesh.position.set(px, py + 0.16, pz);
-      ringMesh.rotation.x = Math.PI * 0.5;
-      this.particleGroup.add(ringMesh);
-      this.particles.push({
-        mesh: ringMesh,
-        material: ringMat,
-        velocity: new THREE.Vector3(0, 0.25, 0),
-        spin: new THREE.Vector3(0, 0, 0),
+    emitSpriteFromPool(
+      this.glowSpritePool,
+      {
+        x: pos.x,
+        y: pos.y + 0.4,
+        z: pos.z,
+        vx: 0,
+        vy: 0.6,
+        vz: 0,
         gravity: 0,
-        age: 0,
-        maxAge,
-        startScale: 0.35,
-        endScale,
-        baseScaleVec: new THREE.Vector3(1, 1, 1),
+        maxAge: 0.34,
+        startScale: safeRadius * 1.6,
+        endScale: safeRadius * 4.2,
+        colorHex: 0x7dd3fc,
         baseOpacity: 0.95,
-        kind: "shockwave",
-      });
-    }
-
-    // Crisp electric blue-gold sparks bursting out from ground zero
-    for (let i = 0; i < 20; i++) {
-      const a = (i / 20) * Math.PI * 2 + this.nextRand() * 0.35;
-      const spd = 5.2 + this.nextRand() * 7.8;
-      this.emitInstanceFromPool(this.sparkPool, {
-        x: px,
-        y: py + 0.25,
-        z: pz,
-        vx: Math.cos(a) * spd,
-        vy: 3.4 + this.nextRand() * 6.0,
-        vz: Math.sin(a) * spd,
-        spinX: 12,
-        spinY: 14,
-        spinZ: 11,
-        gravity: 13.0,
-        maxAge: 0.34 + this.nextRand() * 0.28,
-        startScale: 1.4,
-        endScale: 0.1,
-        sx: 0.85,
-        sy: 1.8,
-        sz: 0.85,
-        colorHex: i % 3 === 0 ? 0xfde047 : i % 2 === 0 ? 0x38bdf8 : 0xf8fafc,
-      });
-    }
-
-    // Light ionized ozone smoke puffs
-    for (let i = 0; i < 5; i++) {
-      const a = (i / 5) * Math.PI * 2 + this.nextRand() * 0.5;
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: px + Math.cos(a) * 0.5,
-        y: py + 0.35,
-        z: pz + Math.sin(a) * 0.5,
-        vx: Math.cos(a) * 1.4,
-        vy: 1.9 + this.nextRand() * 1.4,
-        vz: Math.sin(a) * 1.4,
-        gravity: -0.45,
-        maxAge: 0.72 + this.nextRand() * 0.3,
-        startScale: 0.85,
-        endScale: 2.5,
-        colorHex: 0xcbe9ff,
-        baseOpacity: 0.45,
-        rotationSpeed: (this.nextRand() - 0.5) * 1.4,
-      });
-    }
-  }
-
-  /**
-   * Round 3 Overdrive VFX — Meteor Swarm:
-   * Diagonal flaming sky-streak beam plunging into `pos`, incandescent magma flash,
-   * chunky flying rock shards, and billowing ash smoke plumes.
-   */
-  public spawnMeteorImpact(pos: Vec3, radius: number): void {
-    const px = Number.isFinite(pos.x) ? pos.x : 0;
-    const py = Number.isFinite(pos.y) ? pos.y : 0;
-    const pz = Number.isFinite(pos.z) ? pos.z : 0;
-    const safeRadius = Number.isFinite(radius) ? Math.max(1.0, radius) : 3.2;
-
-    // Diagonal flaming sky-streak plunging from orbit straight into impact point
-    const entryAzimuth = this.nextRand() * Math.PI * 2;
-    const lateralDist = 10.5 + this.nextRand() * 4.0;
-    const skyStart = this.tempOrigin.set(
-      px + Math.cos(entryAzimuth) * lateralDist,
-      py + 24.0,
-      pz + Math.sin(entryAzimuth) * lateralDist,
+        rotationSpeed: 0,
+      },
+      this.primCtx.nextRand,
     );
-    const groundEnd = this.tempTarget.set(px, py + 0.15, pz);
-    const delta = this.tempVec.subVectors(groundEnd, skyStart);
-    const streakLen = delta.length();
-    if (Number.isFinite(streakLen) && streakLen > 0.2) {
-      const dir = this.tempDir.copy(delta).divideScalar(streakLen);
-      const quat = this.tempQuat.setFromUnitVectors(UP_Y, dir);
-      const midX = (skyStart.x + groundEnd.x) * 0.5;
-      const midY = (skyStart.y + groundEnd.y) * 0.5;
-      const midZ = (skyStart.z + groundEnd.z) * 0.5;
-
-      const outerMat = new THREE.MeshBasicMaterial({
-        color: 0xff5a1f,
-        transparent: true,
-        opacity: 0.86,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const outerBeam = new THREE.Mesh(this.sharedGeos.energyBeam, outerMat);
-      outerBeam.position.set(midX, midY, midZ);
-      outerBeam.quaternion.copy(quat);
-      outerBeam.scale.set(2.4, streakLen, 2.4);
-      this.particleGroup.add(outerBeam);
-      this.particles.push({
-        mesh: outerBeam,
-        material: outerMat,
-        velocity: new THREE.Vector3(0, 0, 0),
-        spin: new THREE.Vector3(0, 0, 0),
-        gravity: 0,
-        age: 0,
-        maxAge: 0.44,
-        startScale: 2.4,
-        endScale: 0.2,
-        baseScaleVec: new THREE.Vector3(1, streakLen, 1),
-        baseOpacity: 0.86,
-        kind: "beam",
-      });
-
-      const coreMat = new THREE.MeshBasicMaterial({
-        color: 0xfef08a,
-        transparent: true,
-        opacity: 0.96,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const coreBeam = new THREE.Mesh(this.sharedGeos.energyBeam, coreMat);
-      coreBeam.position.set(midX, midY, midZ);
-      coreBeam.quaternion.copy(quat);
-      coreBeam.scale.set(0.95, streakLen, 0.95);
-      this.particleGroup.add(coreBeam);
-      this.particles.push({
-        mesh: coreBeam,
-        material: coreMat,
-        velocity: new THREE.Vector3(0, 0, 0),
-        spin: new THREE.Vector3(0, 0, 0),
-        gravity: 0,
-        age: 0,
-        maxAge: 0.3,
-        startScale: 0.95,
-        endScale: 0.1,
-        baseScaleVec: new THREE.Vector3(1, streakLen, 1),
-        baseOpacity: 0.96,
-        kind: "beam",
-      });
-
-      // Trailing sky-entry smoke/ember puffs along lower half of the meteor path
-      for (let i = 1; i <= 4; i++) {
-        const frac = 0.45 + i * 0.12;
-        this.emitSpriteFromPool(this.smokeSpritePool, {
-          x: skyStart.x + (groundEnd.x - skyStart.x) * frac,
-          y: skyStart.y + (groundEnd.y - skyStart.y) * frac,
-          z: skyStart.z + (groundEnd.z - skyStart.z) * frac,
-          vx: (this.nextRand() - 0.5) * 0.9,
-          vy: 0.8 + this.nextRand() * 0.7,
-          vz: (this.nextRand() - 0.5) * 0.9,
-          gravity: -0.25,
-          maxAge: 0.75 + this.nextRand() * 0.3,
-          startScale: 0.95,
-          endScale: 2.6,
-          colorHex: i % 2 === 0 ? 0xff7b1a : 0x4b5563,
-          baseOpacity: 0.52,
-          rotationSpeed: (this.nextRand() - 0.5) * 1.2,
-        });
-      }
-    }
-
-    // Incandescent magma impact dome + expanding shockwave ring
-    const magmaMat = new THREE.MeshBasicMaterial({
-      color: 0xff8a1f,
-      transparent: true,
-      opacity: 0.92,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const magmaDome = new THREE.Mesh(this.sharedGeos.flashSphere, magmaMat);
-    magmaDome.position.set(px, py + 0.28, pz);
-    this.particleGroup.add(magmaDome);
-    this.particles.push({
-      mesh: magmaDome,
-      material: magmaMat,
-      velocity: new THREE.Vector3(0, 0.7, 0),
-      spin: new THREE.Vector3(0, 0, 0),
-      gravity: 0,
-      age: 0,
-      maxAge: 0.46,
-      startScale: safeRadius * 0.7,
-      endScale: safeRadius * 2.25,
-      baseScaleVec: new THREE.Vector3(1, 0.9, 1),
-      baseOpacity: 0.92,
-      kind: "shockwave",
-    });
-
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xf97316,
-      transparent: true,
-      opacity: 0.94,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const ringMesh = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
-    ringMesh.position.set(px, py + 0.16, pz);
-    ringMesh.rotation.x = Math.PI * 0.5;
-    this.particleGroup.add(ringMesh);
-    this.particles.push({
-      mesh: ringMesh,
-      material: ringMat,
-      velocity: new THREE.Vector3(0, 0.25, 0),
-      spin: new THREE.Vector3(0, 0, 0),
-      gravity: 0,
-      age: 0,
-      maxAge: 0.56,
-      startScale: 0.45,
-      endScale: safeRadius * 2.9,
-      baseScaleVec: new THREE.Vector3(1, 1, 1),
-      baseOpacity: 0.94,
-      kind: "shockwave",
-    });
-
-    this.emitSpriteFromPool(this.glowSpritePool, {
-      x: px,
-      y: py + 0.45,
-      z: pz,
-      vx: 0,
-      vy: 0.9,
-      vz: 0,
-      gravity: 0,
-      maxAge: 0.36,
-      startScale: safeRadius * 1.4,
-      endScale: safeRadius * 3.6,
-      colorHex: 0xfde047,
-      baseOpacity: 0.94,
-      rotationSpeed: 0,
-    });
-
-    // Chunky flying molten rock shards
-    for (let i = 0; i < 18; i++) {
-      const pool = i % 2 === 0 ? this.dodecaShardPool : this.tetraShardPool;
-      const theta = (i / 18) * Math.PI * 2 + this.nextRand() * 0.35;
-      const elev = 0.42 + this.nextRand() * 0.85;
-      const speed = 5.5 + this.nextRand() * 7.5;
-      this.emitInstanceFromPool(pool, {
-        x: px + Math.cos(theta) * 0.35,
-        y: py + 0.25,
-        z: pz + Math.sin(theta) * 0.35,
-        vx: Math.cos(theta) * Math.cos(elev) * speed,
-        vy: Math.sin(elev) * speed + 3.8,
-        vz: Math.sin(theta) * Math.cos(elev) * speed,
-        spinX: (this.nextRand() - 0.5) * 16,
-        spinY: (this.nextRand() - 0.5) * 16,
-        spinZ: (this.nextRand() - 0.5) * 16,
-        gravity: 18.5,
-        maxAge: 0.85 + this.nextRand() * 0.5,
-        startScale: 1.15,
-        endScale: 0.2,
-        sx: 0.75 + this.nextRand() * 0.85,
-        sy: 0.65 + this.nextRand() * 0.75,
-        sz: 0.7 + this.nextRand() * 0.8,
-        colorHex:
-          i % 4 === 0
-            ? 0xd9480f
-            : (ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0x7a7673),
-      });
-    }
-
-    // Fiery magma sparks
-    for (let i = 0; i < 14; i++) {
-      const a = (i / 14) * Math.PI * 2 + this.nextRand() * 0.4;
-      const spd = 4.6 + this.nextRand() * 6.8;
-      this.emitInstanceFromPool(this.sparkPool, {
-        x: px,
-        y: py + 0.3,
-        z: pz,
-        vx: Math.cos(a) * spd,
-        vy: 4.5 + this.nextRand() * 6.0,
-        vz: Math.sin(a) * spd,
-        spinX: 10,
-        spinY: 12,
-        spinZ: 9,
-        gravity: 13.0,
-        maxAge: 0.55 + this.nextRand() * 0.35,
-        startScale: 1.5,
-        endScale: 0.12,
-        sx: 1,
-        sy: 1,
-        sz: 1,
-        colorHex: i % 2 === 0 ? 0xfbbf24 : 0xff5a1f,
-      });
-    }
-
-    // Billowing volcanic ash smoke plumes
-    for (let i = 0; i < 9; i++) {
-      const a = (i / 9) * Math.PI * 2 + this.nextRand() * 0.45;
-      const spread = (0.3 + this.nextRand() * 0.65) * safeRadius * 0.55;
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: px + Math.cos(a) * spread,
-        y: py + 0.3 + this.nextRand() * 0.5,
-        z: pz + Math.sin(a) * spread,
-        vx: Math.cos(a) * (1.1 + this.nextRand() * 1.4),
-        vy: 2.2 + this.nextRand() * 2.4,
-        vz: Math.sin(a) * (1.1 + this.nextRand() * 1.4),
-        gravity: -0.6,
-        maxAge: 1.0 + this.nextRand() * 0.45,
-        startScale: 1.2 + safeRadius * 0.25,
-        endScale: 3.6 + safeRadius * 0.65,
-        colorHex: i % 3 === 0 ? 0x57534e : 0x374151,
-        baseOpacity: 0.64,
-        rotationSpeed: (this.nextRand() - 0.5) * 1.1,
-      });
-    }
-  }
-
-  /**
-   * Round 4 Overdrive VFX — Singularity Rift:
-   * - `isPull: true`: collapsing violet-magenta accretion vortex rings + inward-pulling energy flash & sparks.
-   * - `isPull: false`: supernova magenta-cyan blast shockwave dome + radial cosmic sparks & shards.
-   */
-  public spawnSingularityPulse(pos: Vec3, radius: number, isPull: boolean): void {
-    const px = Number.isFinite(pos.x) ? pos.x : 0;
-    const py = Number.isFinite(pos.y) ? pos.y : 0;
-    const pz = Number.isFinite(pos.z) ? pos.z : 0;
-    const safeRadius = Number.isFinite(radius) ? Math.max(1.0, radius) : 4.2;
-
-    if (isPull) {
-      // Collapsing violet-magenta horizontal & tilted accretion vortex rings
-      const vortexConfigs: ReadonlyArray<{
-        color: number;
-        rotX: number;
-        rotZ: number;
-        spinY: number;
-        startScale: number;
-        maxAge: number;
-      }> = [
-        {
-          color: 0xc084fc,
-          rotX: Math.PI * 0.5,
-          rotZ: 0,
-          spinY: 4.5,
-          startScale: safeRadius * 2.8,
-          maxAge: 0.52,
-        },
-        {
-          color: 0xe879f9,
-          rotX: Math.PI * 0.35,
-          rotZ: 0.42,
-          spinY: -5.2,
-          startScale: safeRadius * 2.2,
-          maxAge: 0.46,
-        },
-      ];
-      for (const cfg of vortexConfigs) {
-        const ringMat = new THREE.MeshBasicMaterial({
-          color: cfg.color,
-          transparent: true,
-          opacity: 0.94,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        });
-        const ringMesh = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
-        ringMesh.position.set(px, py + 0.55, pz);
-        ringMesh.rotation.set(cfg.rotX, 0, cfg.rotZ);
-        this.particleGroup.add(ringMesh);
-        this.particles.push({
-          mesh: ringMesh,
-          material: ringMat,
-          velocity: new THREE.Vector3(0, 0, 0),
-          spin: new THREE.Vector3(0, cfg.spinY, 0),
-          gravity: 0,
-          age: 0,
-          maxAge: cfg.maxAge,
-          startScale: cfg.startScale,
-          endScale: 0.22,
-          baseScaleVec: new THREE.Vector3(1, 1, 1),
-          baseOpacity: 0.94,
-          kind: "shockwave",
-        });
-      }
-
-      // Imploding cosmic gravity core sphere
-      const coreMat = new THREE.MeshBasicMaterial({
-        color: 0x9333ea,
-        transparent: true,
-        opacity: 0.86,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const coreSphere = new THREE.Mesh(this.sharedGeos.flashSphere, coreMat);
-      coreSphere.position.set(px, py + 0.65, pz);
-      this.particleGroup.add(coreSphere);
-      this.particles.push({
-        mesh: coreSphere,
-        material: coreMat,
-        velocity: new THREE.Vector3(0, 0, 0),
-        spin: new THREE.Vector3(0, 0, 0),
-        gravity: 0,
-        age: 0,
-        maxAge: 0.48,
-        startScale: safeRadius * 1.45,
-        endScale: 0.25,
-        baseScaleVec: new THREE.Vector3(1, 1, 1),
-        baseOpacity: 0.86,
-        kind: "shockwave",
-      });
-
-      this.emitSpriteFromPool(this.glowSpritePool, {
-        x: px,
-        y: py + 0.65,
-        z: pz,
+    emitSpriteFromPool(
+      this.glowSpritePool,
+      {
+        x: pos.x,
+        y: pos.y + boltHeight * 0.72,
+        z: pos.z,
         vx: 0,
         vy: 0,
         vz: 0,
         gravity: 0,
+        maxAge: 0.3,
+        startScale: 2.8,
+        endScale: 5.5,
+        colorHex: 0xbae6fd,
+        baseOpacity: 0.75,
+        rotationSpeed: 0,
+      },
+      this.primCtx.nextRand,
+    );
+
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.16,
+      z: pos.z,
+      color: 0x38bdf8,
+      opacity: 0.95,
+      vy: 0.25,
+      maxAge: 0.48,
+      startScale: 0.35,
+      endScale: safeRadius * 2.9,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.16,
+      z: pos.z,
+      color: 0xfef08a,
+      opacity: 0.95,
+      vy: 0.25,
+      maxAge: 0.36,
+      startScale: 0.35,
+      endScale: safeRadius * 2.1,
+    });
+
+    spawnRadialSparkBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.25,
+      z: pos.z,
+      count: 20,
+      speedMin: 5.2,
+      speedRange: 7.8,
+      vyMin: 3.4,
+      vyRange: 6.0,
+      spin: [12, 14, 11],
+      gravity: 13.0,
+      maxAgeMin: 0.34,
+      maxAgeRange: 0.28,
+      startScale: 1.4,
+      endScale: 0.1,
+      scaleVec: [0.85, 1.8, 0.85],
+      colorAt: (i) => (i % 3 === 0 ? 0xfde047 : i % 2 === 0 ? 0x38bdf8 : 0xf8fafc),
+    });
+
+    spawnRadialSmokeBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.35,
+      z: pos.z,
+      count: 5,
+      spreadMin: 0.5,
+      spreadRange: 0,
+      horizSpeedMin: 1.4,
+      horizSpeedRange: 0,
+      vyMin: 1.9,
+      vyRange: 1.4,
+      gravity: -0.45,
+      maxAgeMin: 0.72,
+      maxAgeRange: 0.3,
+      startScale: 0.85,
+      endScale: 2.5,
+      baseOpacity: 0.45,
+      rotSpeedRange: 1.4,
+      colorAt: () => 0xcbe9ff,
+    });
+  }
+
+  /** Round 3 Overdrive VFX — Meteor Swarm diagonal sky-streak + magma flash. */
+  public spawnMeteorImpact(pos: Vec3, radius: number): void {
+    if (!isFiniteVec3(pos)) {
+      return;
+    }
+    const safeRadius = Number.isFinite(radius) ? Math.max(1.0, radius) : 3.2;
+
+    this.blastLight.trigger(
+      pos.x,
+      pos.y + 1.2,
+      pos.z,
+      0xff7b1a,
+      11.5,
+      Math.max(20, safeRadius * 7.5),
+      0.5,
+    );
+
+    const entryAzimuth = this.nextRand() * Math.PI * 2;
+    const lateralDist = 10.5 + this.nextRand() * 4.0;
+    const skyStart = this.tempOrigin.set(
+      pos.x + Math.cos(entryAzimuth) * lateralDist,
+      pos.y + 24.0,
+      pos.z + Math.sin(entryAzimuth) * lateralDist,
+    );
+    const groundEnd = this.tempTarget.set(pos.x, pos.y + 0.15, pos.z);
+    if (
+      spawnEnergyBeam(this.primCtx, {
+        from: skyStart,
+        to: groundEnd,
+        outerColor: 0xff5a1f,
+        coreColor: 0xfef08a,
+        outerOpacity: 0.86,
+        coreOpacity: 0.96,
+        outerStartScale: 2.4,
+        outerEndScale: 0.2,
+        coreStartScale: 0.95,
+        coreEndScale: 0.1,
+        outerMaxAge: 0.44,
+        coreMaxAge: 0.3,
+        geometry: this.sharedGeos.energyBeam,
+      })
+    ) {
+      for (let i = 1; i <= 4; i++) {
+        const frac = 0.45 + i * 0.12;
+        emitSpriteFromPool(
+          this.smokeSpritePool,
+          {
+            x: skyStart.x + (groundEnd.x - skyStart.x) * frac,
+            y: skyStart.y + (groundEnd.y - skyStart.y) * frac,
+            z: skyStart.z + (groundEnd.z - skyStart.z) * frac,
+            vx: (this.nextRand() - 0.5) * 0.9,
+            vy: 0.8 + this.nextRand() * 0.7,
+            vz: (this.nextRand() - 0.5) * 0.9,
+            gravity: -0.25,
+            maxAge: 0.75 + this.nextRand() * 0.3,
+            startScale: 0.95,
+            endScale: 2.6,
+            colorHex: i % 2 === 0 ? 0xff7b1a : 0x4b5563,
+            baseOpacity: 0.52,
+            rotationSpeed: (this.nextRand() - 0.5) * 1.2,
+          },
+          this.primCtx.nextRand,
+        );
+      }
+    }
+
+    spawnFlashDome(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.28,
+      z: pos.z,
+      color: 0xff8a1f,
+      opacity: 0.92,
+      maxAge: 0.46,
+      startScale: safeRadius * 0.7,
+      endScale: safeRadius * 2.25,
+      vy: 0.7,
+      scaleY: 0.9,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.16,
+      z: pos.z,
+      color: 0xf97316,
+      opacity: 0.94,
+      vy: 0.25,
+      maxAge: 0.56,
+      startScale: 0.45,
+      endScale: safeRadius * 2.9,
+    });
+
+    emitSpriteFromPool(
+      this.glowSpritePool,
+      {
+        x: pos.x,
+        y: pos.y + 0.45,
+        z: pos.z,
+        vx: 0,
+        vy: 0.9,
+        vz: 0,
+        gravity: 0,
+        maxAge: 0.36,
+        startScale: safeRadius * 1.4,
+        endScale: safeRadius * 3.6,
+        colorHex: 0xfde047,
+        baseOpacity: 0.94,
+        rotationSpeed: 0,
+      },
+      this.primCtx.nextRand,
+    );
+
+    spawnRadialShardBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.25,
+      z: pos.z,
+      count: 18,
+      offsetR: 0.35,
+      uniformTheta: true,
+      elevMin: 0.42,
+      elevRange: 0.85,
+      speedMin: 5.5,
+      speedRange: 7.5,
+      vyBoost: 3.8,
+      spinRange: 16,
+      gravity: 18.5,
+      maxAgeMin: 0.85,
+      maxAgeRange: 0.5,
+      startScale: 1.15,
+      endScale: 0.2,
+      sxMin: 0.75,
+      sxRange: 0.85,
+      syMin: 0.65,
+      syRange: 0.75,
+      szMin: 0.7,
+      szRange: 0.8,
+      poolAt: (i) => (i % 2 === 0 ? this.dodecaShardPool : this.tetraShardPool),
+      colorAt: (i) =>
+        i % 4 === 0
+          ? 0xd9480f
+          : (ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0x7a7673),
+    });
+
+    spawnRadialSparkBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.3,
+      z: pos.z,
+      count: 14,
+      angleJitter: 0.4,
+      speedMin: 4.6,
+      speedRange: 6.8,
+      vyMin: 4.5,
+      vyRange: 6.0,
+      spin: [10, 12, 9],
+      gravity: 13.0,
+      maxAgeMin: 0.55,
+      maxAgeRange: 0.35,
+      startScale: 1.5,
+      endScale: 0.12,
+      colorAt: (i) => (i % 2 === 0 ? 0xfbbf24 : 0xff5a1f),
+    });
+
+    spawnRadialSmokeBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.3,
+      z: pos.z,
+      count: 9,
+      angleJitter: 0.45,
+      spreadMin: 0.3 * safeRadius * 0.55,
+      spreadRange: 0.65 * safeRadius * 0.55,
+      yJitter: 0.5,
+      horizSpeedMin: 1.1,
+      horizSpeedRange: 1.4,
+      vyMin: 2.2,
+      vyRange: 2.4,
+      gravity: -0.6,
+      maxAgeMin: 1.0,
+      maxAgeRange: 0.45,
+      startScale: 1.2 + safeRadius * 0.25,
+      endScale: 3.6 + safeRadius * 0.65,
+      baseOpacity: 0.64,
+      rotSpeedRange: 1.1,
+      colorAt: (i) => (i % 3 === 0 ? 0x57534e : 0x374151),
+    });
+  }
+
+  /** Round 4 Overdrive VFX — Singularity Rift (collapsing vortex pull or supernova blast). */
+  public spawnSingularityPulse(pos: Vec3, radius: number, isPull: boolean): void {
+    if (!isFiniteVec3(pos)) {
+      return;
+    }
+    const safeRadius = Number.isFinite(radius) ? Math.max(1.0, radius) : 4.2;
+
+    this.blastLight.trigger(
+      pos.x,
+      pos.y + 1.1,
+      pos.z,
+      isPull ? 0xc084fc : 0xe879f9,
+      isPull ? 8.0 : 12.5,
+      Math.max(18, safeRadius * 6.0),
+      isPull ? 0.48 : 0.6,
+    );
+
+    if (isPull) {
+      spawnShockwaveRing(this.primCtx, {
+        x: pos.x,
+        y: pos.y + 0.55,
+        z: pos.z,
+        color: 0xc084fc,
+        opacity: 0.94,
+        vy: 0,
+        rotX: Math.PI * 0.5,
+        rotZ: 0,
+        spinY: 4.5,
+        maxAge: 0.52,
+        startScale: safeRadius * 2.8,
+        endScale: 0.22,
+      });
+      spawnShockwaveRing(this.primCtx, {
+        x: pos.x,
+        y: pos.y + 0.55,
+        z: pos.z,
+        color: 0xe879f9,
+        opacity: 0.94,
+        vy: 0,
+        rotX: Math.PI * 0.35,
+        rotZ: 0.42,
+        spinY: -5.2,
+        maxAge: 0.46,
+        startScale: safeRadius * 2.2,
+        endScale: 0.22,
+      });
+      spawnFlashDome(this.primCtx, {
+        x: pos.x,
+        y: pos.y + 0.65,
+        z: pos.z,
+        color: 0x9333ea,
+        opacity: 0.86,
         maxAge: 0.48,
-        startScale: safeRadius * 2.5,
-        endScale: 0.65,
-        colorHex: 0xd946ef,
-        baseOpacity: 0.9,
-        rotationSpeed: 2.2,
+        startScale: safeRadius * 1.45,
+        endScale: 0.25,
+        vy: 0,
       });
 
-      // Perimeter cosmic sparks sucked sharply inward toward the singularity core
+      emitSpriteFromPool(
+        this.glowSpritePool,
+        {
+          x: pos.x,
+          y: pos.y + 0.65,
+          z: pos.z,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          gravity: 0,
+          maxAge: 0.48,
+          startScale: safeRadius * 2.5,
+          endScale: 0.65,
+          colorHex: 0xd946ef,
+          baseOpacity: 0.9,
+          rotationSpeed: 2.2,
+        },
+        this.primCtx.nextRand,
+      );
+
       for (let i = 0; i < 20; i++) {
         const theta = (i / 20) * Math.PI * 2 + this.nextRand() * 0.25;
         const elev = (this.nextRand() - 0.3) * 0.7;
@@ -1771,784 +1529,673 @@ export class VfxSystem {
         const sy = Math.sin(elev) * spawnR + 0.5;
         const sz = Math.sin(theta) * Math.cos(elev) * spawnR;
         const dur = 0.36 + this.nextRand() * 0.16;
-        this.emitInstanceFromPool(this.sparkPool, {
-          x: px + sx,
-          y: py + sy,
-          z: pz + sz,
-          vx: -sx / dur,
-          vy: (0.6 - sy) / dur,
-          vz: -sz / dur,
-          spinX: 11,
-          spinY: 13,
-          spinZ: 9,
-          gravity: 0,
-          maxAge: dur,
-          startScale: 1.35,
-          endScale: 0.2,
-          sx: 1,
-          sy: 1,
-          sz: 1,
-          colorHex: i % 3 === 0 ? 0x38bdf8 : i % 2 === 0 ? 0xe879f9 : 0xa855f7,
-        });
+        emitInstanceFromPool(
+          this.sparkPool,
+          {
+            x: pos.x + sx,
+            y: pos.y + sy,
+            z: pos.z + sz,
+            vx: -sx / dur,
+            vy: (0.6 - sy) / dur,
+            vz: -sz / dur,
+            spinX: 11,
+            spinY: 13,
+            spinZ: 9,
+            gravity: 0,
+            maxAge: dur,
+            startScale: 1.35,
+            endScale: 0.2,
+            sx: 1,
+            sy: 1,
+            sz: 1,
+            colorHex: i % 3 === 0 ? 0x38bdf8 : i % 2 === 0 ? 0xe879f9 : 0xa855f7,
+          },
+          this.primCtx.nextRand,
+          this.dummyObj,
+          this.scratchColor,
+        );
       }
       return;
     }
 
-    // Supernova magenta-cyan shockwave dome + white-hot core dome
-    const supernovaDomes: ReadonlyArray<{
-      color: number;
-      maxAge: number;
-      startScale: number;
-      endScale: number;
-      opacity: number;
-    }> = [
-      {
-        color: 0xd946ef,
-        maxAge: 0.62,
-        startScale: 0.6,
-        endScale: safeRadius * 2.5,
-        opacity: 0.76,
-      },
-      {
-        color: 0x38f5ff,
-        maxAge: 0.42,
-        startScale: 0.5,
-        endScale: safeRadius * 1.9,
-        opacity: 0.9,
-      },
-    ];
-    for (const cfg of supernovaDomes) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: cfg.color,
-        transparent: true,
-        opacity: cfg.opacity,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const dome = new THREE.Mesh(this.sharedGeos.flashSphere, mat);
-      dome.position.set(px, py + 0.4, pz);
-      this.particleGroup.add(dome);
-      this.particles.push({
-        mesh: dome,
-        material: mat,
-        velocity: new THREE.Vector3(0, 0.35, 0),
-        spin: new THREE.Vector3(0, 0, 0),
-        gravity: 0,
-        age: 0,
-        maxAge: cfg.maxAge,
-        startScale: cfg.startScale,
-        endScale: cfg.endScale,
-        baseScaleVec: new THREE.Vector3(1, 1, 1),
-        baseOpacity: cfg.opacity,
-        kind: "shockwave",
-      });
-    }
-
-    // Dual expanding cosmic magenta & cyan shockwave rings
-    const blastRings: ReadonlyArray<readonly [number, number, number]> = [
-      [0xe879f9, 0.6, safeRadius * 3.3],
-      [0x38bdf8, 0.5, safeRadius * 2.7],
-    ];
-    for (const [colorHex, maxAge, endScale] of blastRings) {
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: colorHex,
-        transparent: true,
-        opacity: 0.95,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const ring = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
-      ring.position.set(px, py + 0.25, pz);
-      ring.rotation.x = Math.PI * 0.5;
-      this.particleGroup.add(ring);
-      this.particles.push({
-        mesh: ring,
-        material: ringMat,
-        velocity: new THREE.Vector3(0, 0.3, 0),
-        spin: new THREE.Vector3(0, 0, 0),
-        gravity: 0,
-        age: 0,
-        maxAge,
-        startScale: 0.4,
-        endScale,
-        baseScaleVec: new THREE.Vector3(1, 1, 1),
-        baseOpacity: 0.95,
-        kind: "shockwave",
-      });
-    }
-
-    this.emitSpriteFromPool(this.glowSpritePool, {
-      x: px,
-      y: py + 0.5,
-      z: pz,
-      vx: 0,
-      vy: 0.8,
-      vz: 0,
-      gravity: 0,
-      maxAge: 0.44,
-      startScale: safeRadius * 1.5,
-      endScale: safeRadius * 4.4,
-      colorHex: 0x7ef9ff,
-      baseOpacity: 0.94,
-      rotationSpeed: 0,
+    spawnFlashDome(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.4,
+      z: pos.z,
+      color: 0xd946ef,
+      opacity: 0.76,
+      maxAge: 0.62,
+      startScale: 0.6,
+      endScale: safeRadius * 2.5,
+      vy: 0.35,
+    });
+    spawnFlashDome(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.4,
+      z: pos.z,
+      color: 0x38f5ff,
+      opacity: 0.9,
+      maxAge: 0.42,
+      startScale: 0.5,
+      endScale: safeRadius * 1.9,
+      vy: 0.35,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.25,
+      z: pos.z,
+      color: 0xe879f9,
+      opacity: 0.95,
+      vy: 0.3,
+      maxAge: 0.6,
+      startScale: 0.4,
+      endScale: safeRadius * 3.3,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.25,
+      z: pos.z,
+      color: 0x38bdf8,
+      opacity: 0.95,
+      vy: 0.3,
+      maxAge: 0.5,
+      startScale: 0.4,
+      endScale: safeRadius * 2.7,
     });
 
-    // Radial cosmic sparks & rock shards blasted outward from the supernova
-    for (let i = 0; i < 24; i++) {
-      const a = (i / 24) * Math.PI * 2 + this.nextRand() * 0.3;
-      const elev = 0.15 + this.nextRand() * 0.95;
-      const spd = 6.2 + this.nextRand() * 8.5;
-      this.emitInstanceFromPool(this.sparkPool, {
-        x: px,
-        y: py + 0.45,
-        z: pz,
-        vx: Math.cos(a) * Math.cos(elev) * spd,
-        vy: Math.sin(elev) * spd + 2.4,
-        vz: Math.sin(a) * Math.cos(elev) * spd,
-        spinX: 12,
-        spinY: 14,
-        spinZ: 10,
-        gravity: 8.5,
-        maxAge: 0.58 + this.nextRand() * 0.42,
-        startScale: 1.55,
-        endScale: 0.12,
-        sx: 1,
-        sy: 1.4,
-        sz: 1,
-        colorHex: i % 3 === 0 ? 0xf8fafc : i % 2 === 0 ? 0x38bdf8 : 0xe879f9,
-      });
-    }
-    for (let i = 0; i < 14; i++) {
-      const pool = i % 2 === 0 ? this.dodecaShardPool : this.tetraShardPool;
-      const theta = (i / 14) * Math.PI * 2 + this.nextRand() * 0.4;
-      const elev = 0.35 + this.nextRand() * 0.9;
-      const speed = 5.4 + this.nextRand() * 6.8;
-      this.emitInstanceFromPool(pool, {
-        x: px,
-        y: py + 0.3,
-        z: pz,
-        vx: Math.cos(theta) * Math.cos(elev) * speed,
-        vy: Math.sin(elev) * speed + 3.2,
-        vz: Math.sin(theta) * Math.cos(elev) * speed,
-        spinX: (this.nextRand() - 0.5) * 16,
-        spinY: (this.nextRand() - 0.5) * 16,
-        spinZ: (this.nextRand() - 0.5) * 16,
-        gravity: 17.5,
-        maxAge: 0.8 + this.nextRand() * 0.45,
-        startScale: 1.0,
-        endScale: 0.15,
-        sx: 0.65 + this.nextRand() * 0.7,
-        sy: 0.55 + this.nextRand() * 0.65,
-        sz: 0.6 + this.nextRand() * 0.7,
-        colorHex:
-          i % 3 === 0
-            ? 0xa855f7
-            : (ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0x7a7673),
-      });
-    }
-    for (let i = 0; i < 7; i++) {
-      const a = (i / 7) * Math.PI * 2 + this.nextRand() * 0.4;
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: px + Math.cos(a) * 0.6,
-        y: py + 0.4,
-        z: pz + Math.sin(a) * 0.6,
-        vx: Math.cos(a) * 1.8,
-        vy: 1.8 + this.nextRand() * 1.8,
-        vz: Math.sin(a) * 1.8,
-        gravity: -0.45,
-        maxAge: 0.88 + this.nextRand() * 0.38,
-        startScale: 1.1,
-        endScale: 3.4,
-        colorHex: i % 2 === 0 ? 0xd8b4fe : 0xa5f3fc,
-        baseOpacity: 0.5,
-        rotationSpeed: (this.nextRand() - 0.5) * 1.4,
-      });
-    }
+    emitSpriteFromPool(
+      this.glowSpritePool,
+      {
+        x: pos.x,
+        y: pos.y + 0.5,
+        z: pos.z,
+        vx: 0,
+        vy: 0.8,
+        vz: 0,
+        gravity: 0,
+        maxAge: 0.44,
+        startScale: safeRadius * 1.5,
+        endScale: safeRadius * 4.4,
+        colorHex: 0x7ef9ff,
+        baseOpacity: 0.94,
+        rotationSpeed: 0,
+      },
+      this.primCtx.nextRand,
+    );
+
+    spawnRadialSparkBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.45,
+      z: pos.z,
+      count: 24,
+      angleJitter: 0.3,
+      speedMin: 6.2,
+      speedRange: 8.5,
+      vyMin: 2.4,
+      vyRange: 0,
+      elevMin: 0.15,
+      elevRange: 0.95,
+      spin: [12, 14, 10],
+      gravity: 8.5,
+      maxAgeMin: 0.58,
+      maxAgeRange: 0.42,
+      startScale: 1.55,
+      endScale: 0.12,
+      scaleVec: [1, 1.4, 1],
+      colorAt: (i) => (i % 3 === 0 ? 0xf8fafc : i % 2 === 0 ? 0x38bdf8 : 0xe879f9),
+    });
+
+    spawnRadialShardBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.3,
+      z: pos.z,
+      count: 14,
+      uniformTheta: true,
+      angleJitter: 0.4,
+      elevMin: 0.35,
+      elevRange: 0.9,
+      speedMin: 5.4,
+      speedRange: 6.8,
+      vyBoost: 3.2,
+      spinRange: 16,
+      gravity: 17.5,
+      maxAgeMin: 0.8,
+      maxAgeRange: 0.45,
+      startScale: 1.0,
+      endScale: 0.15,
+      sxMin: 0.65,
+      sxRange: 0.7,
+      syMin: 0.55,
+      syRange: 0.65,
+      szMin: 0.6,
+      szRange: 0.7,
+      poolAt: (i) => (i % 2 === 0 ? this.dodecaShardPool : this.tetraShardPool),
+      colorAt: (i) =>
+        i % 3 === 0
+          ? 0xa855f7
+          : (ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0x7a7673),
+    });
+
+    spawnRadialSmokeBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.4,
+      z: pos.z,
+      count: 7,
+      angleJitter: 0.4,
+      spreadMin: 0.6,
+      spreadRange: 0,
+      horizSpeedMin: 1.8,
+      horizSpeedRange: 0,
+      vyMin: 1.8,
+      vyRange: 1.8,
+      gravity: -0.45,
+      maxAgeMin: 0.88,
+      maxAgeRange: 0.38,
+      startScale: 1.1,
+      endScale: 3.4,
+      baseOpacity: 0.5,
+      rotSpeedRange: 1.4,
+      colorAt: (i) => (i % 2 === 0 ? 0xd8b4fe : 0xa5f3fc),
+    });
   }
 
-  /**
-   * Round 5 Overdrive VFX — Acorn Nuke:
-   * Blinding golden-white flash sphere, towering rising mushroom cloud (luminous amber stem
-   * sprites + huge billowing crimson/amber/charcoal cap sprites rising high over the blast),
-   * dual expanding shockwave rings, and a massive shower of rock shards!
-   */
+  /** Round 5 Overdrive VFX — Acorn Nuke blinding flash, mushroom cloud & shockwaves. */
   public spawnAcornNuke(pos: Vec3, radius: number): void {
-    const px = Number.isFinite(pos.x) ? pos.x : 0;
-    const py = Number.isFinite(pos.y) ? pos.y : 0;
-    const pz = Number.isFinite(pos.z) ? pos.z : 0;
+    if (!isFiniteVec3(pos)) {
+      return;
+    }
     const safeRadius = Number.isFinite(radius) ? Math.max(1.6, radius) : 5.5;
 
-    // 1. Blinding golden-white flash sphere + blazing amber fireball dome
-    const flashConfigs: ReadonlyArray<{
-      color: number;
-      maxAge: number;
-      startScale: number;
-      endScale: number;
-      vy: number;
-      opacity: number;
-    }> = [
-      {
-        color: 0xfffbeb,
-        maxAge: 0.55,
-        startScale: safeRadius * 0.9,
-        endScale: safeRadius * 2.8,
-        vy: 1.2,
-        opacity: 0.96,
-      },
-      {
-        color: 0xf59e0b,
-        maxAge: 0.95,
-        startScale: safeRadius * 0.75,
-        endScale: safeRadius * 2.4,
-        vy: 2.6,
-        opacity: 0.78,
-      },
-    ];
-    for (const cfg of flashConfigs) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: cfg.color,
-        transparent: true,
-        opacity: cfg.opacity,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const sphere = new THREE.Mesh(this.sharedGeos.flashSphere, mat);
-      sphere.position.set(px, py + 0.5, pz);
-      this.particleGroup.add(sphere);
-      this.particles.push({
-        mesh: sphere,
-        material: mat,
-        velocity: new THREE.Vector3(0, cfg.vy, 0),
-        spin: new THREE.Vector3(0, 0, 0),
-        gravity: 0,
-        age: 0,
-        maxAge: cfg.maxAge,
-        startScale: cfg.startScale,
-        endScale: cfg.endScale,
-        baseScaleVec: new THREE.Vector3(1, 1.05, 1),
-        baseOpacity: cfg.opacity,
-        kind: "shockwave",
-      });
-    }
+    this.blastLight.trigger(
+      pos.x,
+      pos.y + 2.2,
+      pos.z,
+      0xffe066,
+      15.0,
+      Math.max(28, safeRadius * 8.0),
+      0.9,
+    );
 
-    // 2. Dual colossal expanding shockwave rings (ground Mach ring + elevated crimson fire ring)
-    const nukeRings: ReadonlyArray<{
-      color: number;
-      yOffset: number;
-      vy: number;
-      maxAge: number;
-      endScale: number;
-    }> = [
-      {
-        color: 0xfef08a,
-        yOffset: 0.22,
-        vy: 0.2,
-        maxAge: 0.92,
-        endScale: safeRadius * 3.9,
-      },
-      {
-        color: 0xff4500,
-        yOffset: 1.4,
-        vy: 2.2,
-        maxAge: 1.05,
-        endScale: safeRadius * 3.1,
-      },
-    ];
-    for (const cfg of nukeRings) {
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: cfg.color,
-        transparent: true,
-        opacity: 0.96,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const ring = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
-      ring.position.set(px, py + cfg.yOffset, pz);
-      ring.rotation.x = Math.PI * 0.5;
-      this.particleGroup.add(ring);
-      this.particles.push({
-        mesh: ring,
-        material: ringMat,
-        velocity: new THREE.Vector3(0, cfg.vy, 0),
-        spin: new THREE.Vector3(0, 0, 0),
-        gravity: 0,
-        age: 0,
-        maxAge: cfg.maxAge,
-        startScale: 0.65,
-        endScale: cfg.endScale,
-        baseScaleVec: new THREE.Vector3(1, 1, 1),
-        baseOpacity: 0.96,
-        kind: "shockwave",
-      });
-    }
-
-    // 3. Intense core flash glow billboard
-    this.emitSpriteFromPool(this.glowSpritePool, {
-      x: px,
-      y: py + 0.8,
-      z: pz,
-      vx: 0,
-      vy: 1.4,
-      vz: 0,
-      gravity: 0,
-      maxAge: 0.58,
-      startScale: safeRadius * 2.2,
-      endScale: safeRadius * 5.6,
-      colorHex: 0xfff7cc,
-      baseOpacity: 0.98,
-      rotationSpeed: 0,
+    spawnFlashDome(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.5,
+      z: pos.z,
+      color: 0xfffbeb,
+      opacity: 0.96,
+      maxAge: 0.55,
+      startScale: safeRadius * 0.9,
+      endScale: safeRadius * 2.8,
+      vy: 1.2,
+      scaleY: 1.05,
+    });
+    spawnFlashDome(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.5,
+      z: pos.z,
+      color: 0xf59e0b,
+      opacity: 0.78,
+      maxAge: 0.95,
+      startScale: safeRadius * 0.75,
+      endScale: safeRadius * 2.4,
+      vy: 2.6,
+      scaleY: 1.05,
     });
 
-    // 4. Towering Mushroom Cloud STEM (luminous amber/orange rising column sprites)
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.22,
+      z: pos.z,
+      color: 0xfef08a,
+      opacity: 0.96,
+      vy: 0.2,
+      maxAge: 0.92,
+      startScale: 0.65,
+      endScale: safeRadius * 3.9,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 1.4,
+      z: pos.z,
+      color: 0xff4500,
+      opacity: 0.96,
+      vy: 2.2,
+      maxAge: 1.05,
+      startScale: 0.65,
+      endScale: safeRadius * 3.1,
+    });
+
+    emitSpriteFromPool(
+      this.glowSpritePool,
+      {
+        x: pos.x,
+        y: pos.y + 0.8,
+        z: pos.z,
+        vx: 0,
+        vy: 1.4,
+        vz: 0,
+        gravity: 0,
+        maxAge: 0.58,
+        startScale: safeRadius * 2.2,
+        endScale: safeRadius * 5.6,
+        colorHex: 0xfff7cc,
+        baseOpacity: 0.98,
+        rotationSpeed: 0,
+      },
+      this.primCtx.nextRand,
+    );
+
+    // Towering mushroom cloud stem
     for (let i = 0; i < 8; i++) {
       const frac = i / 7;
       const jitterX = (this.nextRand() - 0.5) * 0.8;
       const jitterZ = (this.nextRand() - 0.5) * 0.8;
-      this.emitSpriteFromPool(this.glowSpritePool, {
-        x: px + jitterX,
-        y: py + 0.5 + frac * 4.8,
-        z: pz + jitterZ,
-        vx: jitterX * 0.35,
-        vy: 4.2 + frac * 2.8,
-        vz: jitterZ * 0.35,
-        gravity: -0.5,
-        maxAge: 1.55 + this.nextRand() * 0.55,
-        startScale: 1.7 + frac * 0.6,
-        endScale: 3.4 + frac * 1.1,
-        colorHex: i % 2 === 0 ? 0xff9f1c : 0xff5a1f,
-        baseOpacity: 0.84,
-        rotationSpeed: (this.nextRand() - 0.5) * 0.8,
-      });
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: px + jitterX * 1.1,
-        y: py + 0.4 + frac * 4.4,
-        z: pz + jitterZ * 1.1,
-        vx: jitterX * 0.45,
-        vy: 3.6 + frac * 2.4,
-        vz: jitterZ * 0.45,
-        gravity: -0.45,
-        maxAge: 1.85 + this.nextRand() * 0.6,
-        startScale: 1.9 + frac * 0.5,
-        endScale: 3.9 + frac * 1.2,
-        colorHex: i % 2 === 0 ? 0x92400e : 0x451a03,
-        baseOpacity: 0.66,
-        rotationSpeed: (this.nextRand() - 0.5) * 1.0,
-      });
+      emitSpriteFromPool(
+        this.glowSpritePool,
+        {
+          x: pos.x + jitterX,
+          y: pos.y + 0.5 + frac * 4.8,
+          z: pos.z + jitterZ,
+          vx: jitterX * 0.35,
+          vy: 4.2 + frac * 2.8,
+          vz: jitterZ * 0.35,
+          gravity: -0.5,
+          maxAge: 1.55 + this.nextRand() * 0.55,
+          startScale: 1.7 + frac * 0.6,
+          endScale: 3.4 + frac * 1.1,
+          colorHex: i % 2 === 0 ? 0xff9f1c : 0xff5a1f,
+          baseOpacity: 0.84,
+          rotationSpeed: (this.nextRand() - 0.5) * 0.8,
+        },
+        this.primCtx.nextRand,
+      );
+      emitSpriteFromPool(
+        this.smokeSpritePool,
+        {
+          x: pos.x + jitterX * 1.1,
+          y: pos.y + 0.4 + frac * 4.4,
+          z: pos.z + jitterZ * 1.1,
+          vx: jitterX * 0.45,
+          vy: 3.6 + frac * 2.4,
+          vz: jitterZ * 0.45,
+          gravity: -0.45,
+          maxAge: 1.85 + this.nextRand() * 0.6,
+          startScale: 1.9 + frac * 0.5,
+          endScale: 3.9 + frac * 1.2,
+          colorHex: i % 2 === 0 ? 0x92400e : 0x451a03,
+          baseOpacity: 0.66,
+          rotationSpeed: (this.nextRand() - 0.5) * 1.0,
+        },
+        this.primCtx.nextRand,
+      );
     }
 
-    // 5. Huge billowing Mushroom Cloud CAP (crimson, amber, and charcoal crown rising high)
+    // Mushroom cloud cap
     for (let i = 0; i < 14; i++) {
       const angle = (i / 14) * Math.PI * 2 + this.nextRand() * 0.3;
       const isCrownTop = i >= 10;
       const capDist = isCrownTop
-        ? (0.4 + this.nextRand() * 1.2)
-        : (1.6 + this.nextRand() * 2.2);
-      const capBaseY = py + (isCrownTop ? 6.8 : 5.2) + this.nextRand() * 1.4;
-      const capColor =
-        i % 3 === 0 ? 0xdc2626 : i % 3 === 1 ? 0xf59e0b : 0x27272a;
+        ? 0.4 + this.nextRand() * 1.2
+        : 1.6 + this.nextRand() * 2.2;
+      const capBaseY = pos.y + (isCrownTop ? 6.8 : 5.2) + this.nextRand() * 1.4;
+      const capColor = i % 3 === 0 ? 0xdc2626 : i % 3 === 1 ? 0xf59e0b : 0x27272a;
 
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: px + Math.cos(angle) * capDist,
-        y: capBaseY,
-        z: pz + Math.sin(angle) * capDist,
-        vx: Math.cos(angle) * (isCrownTop ? 0.8 : 2.1 + this.nextRand() * 1.2),
-        vy: (isCrownTop ? 5.2 : 4.1) + this.nextRand() * 1.6,
-        vz: Math.sin(angle) * (isCrownTop ? 0.8 : 2.1 + this.nextRand() * 1.2),
-        gravity: -0.4,
-        maxAge: 2.1 + this.nextRand() * 0.75,
-        startScale: 2.4 + this.nextRand() * 1.0,
-        endScale: 6.2 + this.nextRand() * 2.2,
-        colorHex: capColor,
-        baseOpacity: 0.76,
-        rotationSpeed: (this.nextRand() - 0.5) * 0.9,
-      });
+      emitSpriteFromPool(
+        this.smokeSpritePool,
+        {
+          x: pos.x + Math.cos(angle) * capDist,
+          y: capBaseY,
+          z: pos.z + Math.sin(angle) * capDist,
+          vx: Math.cos(angle) * (isCrownTop ? 0.8 : 2.1 + this.nextRand() * 1.2),
+          vy: (isCrownTop ? 5.2 : 4.1) + this.nextRand() * 1.6,
+          vz: Math.sin(angle) * (isCrownTop ? 0.8 : 2.1 + this.nextRand() * 1.2),
+          gravity: -0.4,
+          maxAge: 2.1 + this.nextRand() * 0.75,
+          startScale: 2.4 + this.nextRand() * 1.0,
+          endScale: 6.2 + this.nextRand() * 2.2,
+          colorHex: capColor,
+          baseOpacity: 0.76,
+          rotationSpeed: (this.nextRand() - 0.5) * 0.9,
+        },
+        this.primCtx.nextRand,
+      );
 
       if (i % 2 === 0) {
-        this.emitSpriteFromPool(this.glowSpritePool, {
-          x: px + Math.cos(angle) * capDist * 0.85,
-          y: capBaseY + 0.3,
-          z: pz + Math.sin(angle) * capDist * 0.85,
-          vx: Math.cos(angle) * 1.6,
-          vy: 4.5 + this.nextRand() * 1.5,
-          vz: Math.sin(angle) * 1.6,
-          gravity: -0.4,
-          maxAge: 1.55 + this.nextRand() * 0.5,
-          startScale: 2.2,
-          endScale: 5.2,
-          colorHex: i % 4 === 0 ? 0xfde047 : 0xff5a1f,
-          baseOpacity: 0.72,
-          rotationSpeed: (this.nextRand() - 0.5) * 0.7,
-        });
+        emitSpriteFromPool(
+          this.glowSpritePool,
+          {
+            x: pos.x + Math.cos(angle) * capDist * 0.85,
+            y: capBaseY + 0.3,
+            z: pos.z + Math.sin(angle) * capDist * 0.85,
+            vx: Math.cos(angle) * 1.6,
+            vy: 4.5 + this.nextRand() * 1.5,
+            vz: Math.sin(angle) * 1.6,
+            gravity: -0.4,
+            maxAge: 1.55 + this.nextRand() * 0.5,
+            startScale: 2.2,
+            endScale: 5.2,
+            colorHex: i % 4 === 0 ? 0xfde047 : 0xff5a1f,
+            baseOpacity: 0.72,
+            rotationSpeed: (this.nextRand() - 0.5) * 0.7,
+          },
+          this.primCtx.nextRand,
+        );
       }
     }
 
-    // 6. Massive shower of jagged rock shards & blazing nuclear embers
-    for (let i = 0; i < 28; i++) {
-      const pool = i % 2 === 0 ? this.dodecaShardPool : this.tetraShardPool;
-      const theta = (i / 28) * Math.PI * 2 + this.nextRand() * 0.28;
-      const elev = 0.38 + this.nextRand() * 0.9;
-      const speed = 7.2 + this.nextRand() * 9.5;
-      this.emitInstanceFromPool(pool, {
-        x: px + Math.cos(theta) * 0.55,
-        y: py + 0.35 + this.nextRand() * 0.4,
-        z: pz + Math.sin(theta) * 0.55,
-        vx: Math.cos(theta) * Math.cos(elev) * speed,
-        vy: Math.sin(elev) * speed + 5.2,
-        vz: Math.sin(theta) * Math.cos(elev) * speed,
-        spinX: (this.nextRand() - 0.5) * 18,
-        spinY: (this.nextRand() - 0.5) * 18,
-        spinZ: (this.nextRand() - 0.5) * 18,
-        gravity: 18.0,
-        maxAge: 1.05 + this.nextRand() * 0.65,
-        startScale: 1.25,
-        endScale: 0.18,
-        sx: 0.75 + this.nextRand() * 0.9,
-        sy: 0.65 + this.nextRand() * 0.85,
-        sz: 0.7 + this.nextRand() * 0.85,
-        colorHex:
-          ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0x9a5938,
-      });
-    }
+    spawnRadialShardBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.35,
+      z: pos.z,
+      count: 28,
+      offsetR: 0.55,
+      yJitter: 0.4,
+      uniformTheta: true,
+      angleJitter: 0.28,
+      elevMin: 0.38,
+      elevRange: 0.9,
+      speedMin: 7.2,
+      speedRange: 9.5,
+      vyBoost: 5.2,
+      spinRange: 18,
+      gravity: 18.0,
+      maxAgeMin: 1.05,
+      maxAgeRange: 0.65,
+      startScale: 1.25,
+      endScale: 0.18,
+      sxMin: 0.75,
+      sxRange: 0.9,
+      syMin: 0.65,
+      syRange: 0.85,
+      szMin: 0.7,
+      szRange: 0.85,
+      poolAt: (i) => (i % 2 === 0 ? this.dodecaShardPool : this.tetraShardPool),
+      colorAt: (i) => ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0x9a5938,
+    });
 
-    for (let i = 0; i < 24; i++) {
-      const a = (i / 24) * Math.PI * 2 + this.nextRand() * 0.3;
-      const spd = 6.2 + this.nextRand() * 9.8;
-      this.emitInstanceFromPool(this.sparkPool, {
-        x: px,
-        y: py + 0.45,
-        z: pz,
-        vx: Math.cos(a) * spd,
-        vy: 6.5 + this.nextRand() * 8.5,
-        vz: Math.sin(a) * spd,
-        spinX: 11,
-        spinY: 13,
-        spinZ: 9,
-        gravity: 11.0,
-        maxAge: 0.85 + this.nextRand() * 0.65,
-        startScale: 1.8,
-        endScale: 0.14,
-        sx: 1,
-        sy: 1.4,
-        sz: 1,
-        colorHex: i % 3 === 0 ? 0xfef08a : i % 2 === 0 ? 0xff6b1a : 0xef4444,
-      });
-    }
+    spawnRadialSparkBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.45,
+      z: pos.z,
+      count: 24,
+      angleJitter: 0.3,
+      speedMin: 6.2,
+      speedRange: 9.8,
+      vyMin: 6.5,
+      vyRange: 8.5,
+      spin: [11, 13, 9],
+      gravity: 11.0,
+      maxAgeMin: 0.85,
+      maxAgeRange: 0.65,
+      startScale: 1.8,
+      endScale: 0.14,
+      scaleVec: [1, 1.4, 1],
+      colorAt: (i) => (i % 3 === 0 ? 0xfef08a : i % 2 === 0 ? 0xff6b1a : 0xef4444),
+    });
   }
 
   /** Spawn a pressurized vertical Thermal Steam Geyser eruption plume & sky-cyan launch ring. */
   public spawnGeyserBurst(position: Vec3): void {
-    const ringMat = new THREE.MeshBasicMaterial({
+    if (!isFiniteVec3(position)) {
+      return;
+    }
+
+    spawnShockwaveRing(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.15,
+      z: position.z,
       color: 0x7ef9ff,
-      transparent: true,
       opacity: 0.9,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const ringMesh = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
-    ringMesh.position.set(position.x, position.y + 0.15, position.z);
-    ringMesh.rotation.x = Math.PI * 0.5;
-    this.particleGroup.add(ringMesh);
-    this.particles.push({
-      mesh: ringMesh,
-      material: ringMat,
-      velocity: new THREE.Vector3(0, 4.5, 0),
-      spin: new THREE.Vector3(0, 0, 0),
-      gravity: 0,
-      age: 0,
+      vy: 4.5,
       maxAge: 0.52,
       startScale: 0.55,
       endScale: 2.6,
-      baseScaleVec: new THREE.Vector3(1, 1, 1),
-      baseOpacity: 0.9,
-      kind: "shockwave",
     });
 
-    // Soft cyan geothermal flash at vent mouth
-    this.emitSpriteFromPool(this.glowSpritePool, {
-      x: position.x,
-      y: position.y + 0.4,
-      z: position.z,
-      vx: 0,
-      vy: 2.2,
-      vz: 0,
-      gravity: 0,
-      maxAge: 0.36,
-      startScale: 1.4,
-      endScale: 3.1,
-      colorHex: 0x6ef7ff,
-      baseOpacity: 0.72,
-      rotationSpeed: 0,
-    });
-
-    // Pooled billowing pressurized steam cloud billboards
-    for (let i = 0; i < 12; i++) {
-      const a = (i / 12) * Math.PI * 2 + this.nextRand() * 0.35;
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: position.x + Math.cos(a) * 0.25,
-        y: position.y + 0.25 + i * 0.12,
-        z: position.z + Math.sin(a) * 0.25,
-        vx: Math.cos(a) * (0.4 + this.nextRand() * 0.9),
-        vy: 7.5 + this.nextRand() * 5.5,
-        vz: Math.sin(a) * (0.4 + this.nextRand() * 0.9),
-        gravity: 2.5,
-        maxAge: 0.72 + this.nextRand() * 0.4,
-        startScale: 1.05,
+    emitSpriteFromPool(
+      this.glowSpritePool,
+      {
+        x: position.x,
+        y: position.y + 0.4,
+        z: position.z,
+        vx: 0,
+        vy: 2.2,
+        vz: 0,
+        gravity: 0,
+        maxAge: 0.36,
+        startScale: 1.4,
         endScale: 3.1,
-        colorHex: i % 3 === 0 ? 0xc2fbff : 0xf4ffff,
-        baseOpacity: 0.58,
-        rotationSpeed: (this.nextRand() - 0.5) * 1.4,
-      });
-    }
+        colorHex: 0x6ef7ff,
+        baseOpacity: 0.72,
+        rotationSpeed: 0,
+      },
+      this.primCtx.nextRand,
+    );
 
-    // Pooled sparkling geothermal spray droplets
+    spawnRadialSmokeBurst(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.25,
+      z: position.z,
+      count: 12,
+      angleJitter: 0.35,
+      spreadMin: 0.25,
+      spreadRange: 0,
+      yStep: 0.12,
+      horizSpeedMin: 0.4,
+      horizSpeedRange: 0.9,
+      vyMin: 7.5,
+      vyRange: 5.5,
+      gravity: 2.5,
+      maxAgeMin: 0.72,
+      maxAgeRange: 0.4,
+      startScale: 1.05,
+      endScale: 3.1,
+      baseOpacity: 0.58,
+      rotSpeedRange: 1.4,
+      colorAt: (i) => (i % 3 === 0 ? 0xc2fbff : 0xf4ffff),
+    });
+
     for (let i = 0; i < 10; i++) {
       const a = this.nextRand() * Math.PI * 2;
-      this.emitInstanceFromPool(this.dropletPool, {
-        x: position.x,
-        y: position.y + 0.3,
-        z: position.z,
-        vx: Math.cos(a) * (1.2 + this.nextRand() * 1.8),
-        vy: 9.5 + this.nextRand() * 5.0,
-        vz: Math.sin(a) * (1.2 + this.nextRand() * 1.8),
-        spinX: 0,
-        spinY: 0,
-        spinZ: 0,
-        gravity: 15.0,
-        maxAge: 0.75 + this.nextRand() * 0.35,
-        startScale: 1.0,
-        endScale: 0.2,
-        sx: 1,
-        sy: 1.4,
-        sz: 1,
-        colorHex: 0x76f7ff,
-      });
+      emitInstanceFromPool(
+        this.dropletPool,
+        {
+          x: position.x,
+          y: position.y + 0.3,
+          z: position.z,
+          vx: Math.cos(a) * (1.2 + this.nextRand() * 1.8),
+          vy: 9.5 + this.nextRand() * 5.0,
+          vz: Math.sin(a) * (1.2 + this.nextRand() * 1.8),
+          spinX: 0,
+          spinY: 0,
+          spinZ: 0,
+          gravity: 15.0,
+          maxAge: 0.75 + this.nextRand() * 0.35,
+          startScale: 1.0,
+          endScale: 0.2,
+          sx: 1,
+          sy: 1.4,
+          sz: 1,
+          colorHex: 0x76f7ff,
+        },
+        this.primCtx.nextRand,
+        this.dummyObj,
+        this.scratchColor,
+      );
     }
   }
 
   /** Spawn a turquoise ocean splash spray and surface foam ripple. */
   public spawnSplash(position: Vec3): void {
-    const ringMat = new THREE.MeshBasicMaterial({
+    if (!isFiniteVec3(position)) {
+      return;
+    }
+
+    spawnShockwaveRing(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.05,
+      z: position.z,
       color: 0xe6ffff,
-      transparent: true,
       opacity: 0.88,
-      depthWrite: false,
-    });
-    const ringMesh = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
-    ringMesh.position.set(position.x, position.y + 0.05, position.z);
-    ringMesh.rotation.x = Math.PI * 0.5;
-    this.particleGroup.add(ringMesh);
-    this.particles.push({
-      mesh: ringMesh,
-      material: ringMat,
-      velocity: new THREE.Vector3(0, 0.02, 0),
-      spin: new THREE.Vector3(0, 0, 0),
-      gravity: 0,
-      age: 0,
+      additive: false,
+      vy: 0.02,
       maxAge: 0.72,
       startScale: 0.4,
       endScale: 3.1,
-      baseScaleVec: new THREE.Vector3(1, 1, 1),
-      baseOpacity: 0.88,
-      kind: "shockwave",
     });
 
-    // Soft sea-spray mist burst
-    for (let i = 0; i < 4; i++) {
-      const a = (i / 4) * Math.PI * 2 + this.nextRand() * 0.5;
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: position.x + Math.cos(a) * 0.35,
-        y: position.y + 0.35,
-        z: position.z + Math.sin(a) * 0.35,
-        vx: Math.cos(a) * 1.1,
-        vy: 2.4 + this.nextRand() * 1.4,
-        vz: Math.sin(a) * 1.1,
-        gravity: 3.5,
-        maxAge: 0.58,
-        startScale: 0.9,
-        endScale: 2.35,
-        colorHex: 0xdffeff,
-        baseOpacity: 0.5,
-        rotationSpeed: (this.nextRand() - 0.5) * 0.8,
-      });
-    }
+    spawnRadialSmokeBurst(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.35,
+      z: position.z,
+      count: 4,
+      spreadMin: 0.35,
+      spreadRange: 0,
+      horizSpeedMin: 1.1,
+      horizSpeedRange: 0,
+      vyMin: 2.4,
+      vyRange: 1.4,
+      gravity: 3.5,
+      maxAgeMin: 0.58,
+      maxAgeRange: 0,
+      startScale: 0.9,
+      endScale: 2.35,
+      baseOpacity: 0.5,
+      rotSpeedRange: 0.8,
+      colorAt: () => 0xdffeff,
+    });
 
-    const dropletCount = 14;
-    for (let i = 0; i < dropletCount; i++) {
-      const angle = (i / dropletCount) * Math.PI * 2 + this.nextRand() * 0.35;
+    for (let i = 0; i < 14; i++) {
+      const angle = (i / 14) * Math.PI * 2 + this.nextRand() * 0.35;
       const radialSpeed = 1.6 + this.nextRand() * 2.6;
-      this.emitInstanceFromPool(this.dropletPool, {
-        x: position.x,
-        y: position.y + 0.08,
-        z: position.z,
-        vx: Math.cos(angle) * radialSpeed,
-        vy: 4.2 + this.nextRand() * 3.4,
-        vz: Math.sin(angle) * radialSpeed,
-        spinX: 0,
-        spinY: 0,
-        spinZ: 0,
-        gravity: 16.5,
-        maxAge: 0.65 + this.nextRand() * 0.35,
-        startScale: 1.0,
-        endScale: 0.2,
-        sx: 1,
-        sy: 1.3,
-        sz: 1,
-        colorHex: i % 2 === 0 ? 0x62f2ff : 0xe4ffff,
-      });
+      emitInstanceFromPool(
+        this.dropletPool,
+        {
+          x: position.x,
+          y: position.y + 0.08,
+          z: position.z,
+          vx: Math.cos(angle) * radialSpeed,
+          vy: 4.2 + this.nextRand() * 3.4,
+          vz: Math.sin(angle) * radialSpeed,
+          spinX: 0,
+          spinY: 0,
+          spinZ: 0,
+          gravity: 16.5,
+          maxAge: 0.65 + this.nextRand() * 0.35,
+          startScale: 1.0,
+          endScale: 0.2,
+          sx: 1,
+          sy: 1.3,
+          sz: 1,
+          colorHex: i % 2 === 0 ? 0x62f2ff : 0xe4ffff,
+        },
+        this.primCtx.nextRand,
+        this.dummyObj,
+        this.scratchColor,
+      );
     }
   }
 
   /** Spawn a glowing 3D emerald-cyan vine/rope tether beam between grapple origin and anchor. */
   public spawnGrappleBeam(from: Vec3, to: Vec3): void {
+    if (!isFiniteVec3(from) || !isFiniteVec3(to)) {
+      return;
+    }
     const start = this.tempOrigin.set(from.x, from.y + 0.55, from.z);
     const end = this.tempTarget.set(to.x, to.y + 0.45, to.z);
-    const delta = this.tempVec.subVectors(end, start);
-    const dist = delta.length();
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const dz = end.z - start.z;
+    const dist = Math.hypot(dx, dy, dz);
     if (!Number.isFinite(dist) || dist < 0.1) {
       return;
     }
 
-    const dir = this.tempDir.copy(delta).divideScalar(dist);
-    const mid = this.tempMid.copy(start).addScaledVector(delta, 0.5);
-    const quat = this.tempQuat.setFromUnitVectors(UP_Y, dir);
-
-    // Outer luminous emerald vine rope cylinder
-    const outerMat = new THREE.MeshBasicMaterial({
-      color: 0x34d399,
-      transparent: true,
-      opacity: 0.9,
-      depthWrite: false,
-    });
-    const outerMesh = new THREE.Mesh(this.sharedGeos.grappleBeam, outerMat);
-    outerMesh.position.copy(mid);
-    outerMesh.quaternion.copy(quat);
-    outerMesh.scale.set(1.25, dist, 1.25);
-    this.particleGroup.add(outerMesh);
-    this.particles.push({
-      mesh: outerMesh,
-      material: outerMat,
-      velocity: new THREE.Vector3(0, 0, 0),
-      spin: new THREE.Vector3(0, 0, 0),
-      gravity: 0,
-      age: 0,
-      maxAge: 0.68,
-      startScale: 1.25,
-      endScale: 0.2,
-      baseScaleVec: new THREE.Vector3(1, dist, 1),
-      baseOpacity: 0.9,
-      kind: "beam",
+    spawnEnergyBeam(this.primCtx, {
+      from: start,
+      to: end,
+      outerColor: 0x34d399,
+      coreColor: 0xd1fae5,
+      outerOpacity: 0.9,
+      coreOpacity: 0.95,
+      outerStartScale: 1.25,
+      outerEndScale: 0.2,
+      coreStartScale: 0.45,
+      coreEndScale: 0.08,
+      outerMaxAge: 0.68,
+      coreMaxAge: 0.54,
+      geometry: this.sharedGeos.grappleBeam,
+      additive: false,
     });
 
-    // Bright inner cyan-white energy core
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: 0xd1fae5,
-      transparent: true,
-      opacity: 0.95,
-      depthWrite: false,
-    });
-    const coreMesh = new THREE.Mesh(this.sharedGeos.grappleBeam, coreMat);
-    coreMesh.position.copy(mid);
-    coreMesh.quaternion.copy(quat);
-    coreMesh.scale.set(0.45, dist, 0.45);
-    this.particleGroup.add(coreMesh);
-    this.particles.push({
-      mesh: coreMesh,
-      material: coreMat,
-      velocity: new THREE.Vector3(0, 0, 0),
-      spin: new THREE.Vector3(0, 0, 0),
-      gravity: 0,
-      age: 0,
-      maxAge: 0.54,
-      startScale: 0.45,
-      endScale: 0.08,
-      baseScaleVec: new THREE.Vector3(1, dist, 1),
-      baseOpacity: 0.95,
-      kind: "beam",
-    });
-
-    // Glowing anchor burst rings & soft additive flash at origin & destination
     for (const pt of [start, end]) {
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: 0x6ee7b7,
-        transparent: true,
-        opacity: 0.92,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const ringMesh = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
-      ringMesh.position.copy(pt);
-      ringMesh.rotation.x = Math.PI * 0.5;
-      this.particleGroup.add(ringMesh);
-      this.particles.push({
-        mesh: ringMesh,
-        material: ringMat,
-        velocity: new THREE.Vector3(0, 0.2, 0),
-        spin: new THREE.Vector3(0, 0, 0),
-        gravity: 0,
-        age: 0,
-        maxAge: 0.45,
-        startScale: 0.35,
-        endScale: 1.45,
-        baseScaleVec: new THREE.Vector3(1, 1, 1),
-        baseOpacity: 0.92,
-        kind: "shockwave",
-      });
-
-      this.emitSpriteFromPool(this.glowSpritePool, {
+      spawnShockwaveRing(this.primCtx, {
         x: pt.x,
         y: pt.y,
         z: pt.z,
-        vx: 0,
-        vy: 0.25,
-        vz: 0,
-        gravity: 0,
-        maxAge: 0.32,
-        startScale: 0.9,
-        endScale: 1.85,
-        colorHex: 0x6ee7b7,
-        baseOpacity: 0.78,
-        rotationSpeed: 0,
+        color: 0x6ee7b7,
+        opacity: 0.92,
+        vy: 0.2,
+        maxAge: 0.45,
+        startScale: 0.35,
+        endScale: 1.45,
       });
+      emitSpriteFromPool(
+        this.glowSpritePool,
+        {
+          x: pt.x,
+          y: pt.y,
+          z: pt.z,
+          vx: 0,
+          vy: 0.25,
+          vz: 0,
+          gravity: 0,
+          maxAge: 0.32,
+          startScale: 0.9,
+          endScale: 1.85,
+          colorHex: 0x6ee7b7,
+          baseOpacity: 0.78,
+          rotationSpeed: 0,
+        },
+        this.primCtx.nextRand,
+      );
     }
 
-    // Pooled trailing emerald rope sparks spaced cleanly along the tether line
     const sparkCount = Math.min(10, Math.max(4, Math.floor(dist / 2.2)));
     for (let i = 0; i < sparkCount; i++) {
       const frac = (i + 0.5) / sparkCount;
-      this.emitInstanceFromPool(this.sparkPool, {
-        x: start.x + delta.x * frac,
-        y: start.y + delta.y * frac,
-        z: start.z + delta.z * frac,
-        vx: (this.nextRand() - 0.5) * 1.4,
-        vy: 0.6 + this.nextRand() * 1.2,
-        vz: (this.nextRand() - 0.5) * 1.4,
-        spinX: 6,
-        spinY: 7,
-        spinZ: 5,
-        gravity: 3.2,
-        maxAge: 0.45 + this.nextRand() * 0.25,
-        startScale: 1.15,
-        endScale: 0.1,
-        sx: 1,
-        sy: 1,
-        sz: 1,
-        colorHex: i % 2 === 0 ? 0x34d399 : 0x5eead4,
-      });
+      emitInstanceFromPool(
+        this.sparkPool,
+        {
+          x: start.x + dx * frac,
+          y: start.y + dy * frac,
+          z: start.z + dz * frac,
+          vx: (this.nextRand() - 0.5) * 1.4,
+          vy: 0.6 + this.nextRand() * 1.2,
+          vz: (this.nextRand() - 0.5) * 1.4,
+          spinX: 6,
+          spinY: 7,
+          spinZ: 5,
+          gravity: 3.2,
+          maxAge: 0.45 + this.nextRand() * 0.25,
+          startScale: 1.15,
+          endScale: 0.1,
+          sx: 1,
+          sy: 1,
+          sz: 1,
+          colorHex: i % 2 === 0 ? 0x34d399 : 0x5eead4,
+        },
+        this.primCtx.nextRand,
+        this.dummyObj,
+        this.scratchColor,
+      );
     }
   }
 
-  /**
-   * Maintain a live taut glowing 3D vine tether with a sculpted 3-prong grappling hook claw head
-   * anchored at `to` and oriented along `from -> to`. Pass `from = null` to release & dispose.
-   */
-  public setGrappleTether(
-    id: string,
-    from: Vec3 | null,
-    to?: Vec3,
-  ): void {
+  /** Maintain a live taut glowing 3D vine tether with sculpted 3-prong grappling hook claw head. */
+  public setGrappleTether(id: string, from: Vec3 | null, to?: Vec3): void {
     const existing = this.grappleTethers.get(id);
 
-    if (!from || !to) {
+    if (!from || !to || !isFiniteVec3(from) || !isFiniteVec3(to)) {
       if (existing) {
         this.group.remove(existing.group);
         disposeObjectMaterialsOnly(existing.group);
@@ -2568,77 +2215,8 @@ export class VfxSystem {
 
     let tether = existing;
     if (!tether) {
-      const tetherGroup = new THREE.Group();
-      tetherGroup.name = `grapple_tether_${id}`;
-      tetherGroup.userData.isGrappleTether = true;
-      const outerMesh = new THREE.Mesh(
-        this.sharedGeos.grappleBeam,
-        new THREE.MeshBasicMaterial({
-          color: 0x34d399,
-          transparent: true,
-          opacity: 0.92,
-          depthWrite: false,
-        }),
-      );
-      outerMesh.name = "tether_outer";
-      const coreMesh = new THREE.Mesh(
-        this.sharedGeos.grappleBeam,
-        new THREE.MeshBasicMaterial({
-          color: 0xd1fae5,
-          transparent: true,
-          opacity: 0.96,
-          depthWrite: false,
-        }),
-      );
-      coreMesh.name = "tether_core";
-
-      // Sculpted 3-prong metallic grappling hook claw head anchored right at `to`
-      const hookHead = new THREE.Group();
-      hookHead.name = "grapple_hook_head";
-      const ironMat = new THREE.MeshStandardMaterial({
-        color: 0x475569,
-        roughness: 0.3,
-        metalness: 0.78,
-      });
-      const brassMat = new THREE.MeshStandardMaterial({
-        color: 0xd97706,
-        roughness: 0.32,
-        metalness: 0.72,
-        emissive: 0x451a03,
-        emissiveIntensity: 0.18,
-      });
-
-      const collar = new THREE.Mesh(this.sharedGeos.hookCollar, brassMat);
-      collar.name = "grapple_hook_collar";
-      collar.position.set(0, -0.02, 0);
-      hookHead.add(collar);
-
-      const shankRing = new THREE.Mesh(this.sharedGeos.hookShankRing, ironMat);
-      shankRing.name = "grapple_hook_ring";
-      shankRing.position.set(0, -0.15, 0);
-      hookHead.add(shankRing);
-
-      for (let i = 0; i < 3; i++) {
-        const prongGroup = new THREE.Group();
-        prongGroup.name = `grapple_hook_prong_${i}`;
-        prongGroup.rotation.y = (i * Math.PI * 2) / 3;
-
-        const arm = new THREE.Mesh(this.sharedGeos.hookProngCurve, ironMat);
-        const tip = new THREE.Mesh(this.sharedGeos.hookProngTip, ironMat);
-        tip.position.set(0, -0.18, 0.19);
-        tip.rotation.x = Math.PI * 0.82;
-        prongGroup.add(arm, tip);
-        hookHead.add(prongGroup);
-      }
-
-      tetherGroup.add(outerMesh, coreMesh, hookHead);
-      this.group.add(tetherGroup);
-      tether = {
-        group: tetherGroup,
-        outer: outerMesh,
-        core: coreMesh,
-        hookHead,
-      };
+      tether = createGrappleTetherVisual(id, this.sharedGeos);
+      this.group.add(tether.group);
       this.grappleTethers.set(id, tether);
     }
 
@@ -2650,262 +2228,225 @@ export class VfxSystem {
     tether.hookHead.position.set(0, dist * 0.5, 0);
   }
 
-  /** Emit a crisp emerald/gold metallic latch spark burst + small shock ring when a grappling hook locks onto rock or an Evo Pod. */
+  /** Emit a crisp emerald/gold metallic latch spark burst + small shock ring. */
   public spawnGrappleLatchSpark(position: Vec3): void {
-    const px = Number.isFinite(position.x) ? position.x : 0;
-    const py = Number.isFinite(position.y) ? position.y : 0;
-    const pz = Number.isFinite(position.z) ? position.z : 0;
+    if (!isFiniteVec3(position)) {
+      return;
+    }
 
-    const ringMat = new THREE.MeshBasicMaterial({
+    spawnShockwaveRing(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.35,
+      z: position.z,
       color: 0x6ee7b7,
-      transparent: true,
       opacity: 0.94,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const ringMesh = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
-    ringMesh.position.set(px, py + 0.35, pz);
-    ringMesh.rotation.x = Math.PI * 0.5;
-    this.particleGroup.add(ringMesh);
-    this.particles.push({
-      mesh: ringMesh,
-      material: ringMat,
-      velocity: new THREE.Vector3(0, 0.15, 0),
-      spin: new THREE.Vector3(0, 0, 0),
-      gravity: 0,
-      age: 0,
+      vy: 0.15,
       maxAge: 0.34,
       startScale: 0.25,
       endScale: 1.38,
-      baseScaleVec: new THREE.Vector3(1, 1, 1),
-      baseOpacity: 0.94,
-      kind: "shockwave",
     });
 
-    this.emitSpriteFromPool(this.glowSpritePool, {
-      x: px,
-      y: py + 0.35,
-      z: pz,
-      vx: 0,
-      vy: 0.2,
-      vz: 0,
-      gravity: 0,
-      maxAge: 0.22,
-      startScale: 0.65,
-      endScale: 1.45,
-      colorHex: 0xfde047,
-      baseOpacity: 0.9,
-      rotationSpeed: 0,
-    });
+    emitSpriteFromPool(
+      this.glowSpritePool,
+      {
+        x: position.x,
+        y: position.y + 0.35,
+        z: position.z,
+        vx: 0,
+        vy: 0.2,
+        vz: 0,
+        gravity: 0,
+        maxAge: 0.22,
+        startScale: 0.65,
+        endScale: 1.45,
+        colorHex: 0xfde047,
+        baseOpacity: 0.9,
+        rotationSpeed: 0,
+      },
+      this.primCtx.nextRand,
+    );
 
-    for (let i = 0; i < 12; i++) {
-      const a = (i / 12) * Math.PI * 2 + this.nextRand() * 0.35;
-      const spd = 2.8 + this.nextRand() * 4.2;
-      this.emitInstanceFromPool(this.sparkPool, {
-        x: px,
-        y: py + 0.35,
-        z: pz,
-        vx: Math.cos(a) * spd,
-        vy: 2.0 + this.nextRand() * 3.4,
-        vz: Math.sin(a) * spd,
-        spinX: 9,
-        spinY: 11,
-        spinZ: 8,
-        gravity: 11.5,
-        maxAge: 0.28 + this.nextRand() * 0.2,
-        startScale: 1.15,
-        endScale: 0.1,
-        sx: 1,
-        sy: 1,
-        sz: 1,
-        colorHex: i % 3 === 0 ? 0xfde047 : i % 2 === 0 ? 0x34d399 : 0x6ee7b7,
-      });
-    }
+    spawnRadialSparkBurst(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.35,
+      z: position.z,
+      count: 12,
+      speedMin: 2.8,
+      speedRange: 4.2,
+      vyMin: 2.0,
+      vyRange: 3.4,
+      spin: [9, 11, 8],
+      gravity: 11.5,
+      maxAgeMin: 0.28,
+      maxAgeRange: 0.2,
+      startScale: 1.15,
+      endScale: 0.1,
+      colorAt: (i) => (i % 3 === 0 ? 0xfde047 : i % 2 === 0 ? 0x34d399 : 0x6ee7b7),
+    });
   }
 
   /** Spray jagged rock shards, hot orange drill sparks, and warm dust plumes backward out of a Burrow Bore tunnel. */
   public spawnBoreDebris(position: Vec3, direction: Vec3): void {
-    const px = Number.isFinite(position.x) ? position.x : 0;
-    const py = Number.isFinite(position.y) ? position.y : 0;
-    const pz = Number.isFinite(position.z) ? position.z : 0;
-
+    if (!isFiniteVec3(position)) {
+      return;
+    }
     const dir = this.resolveUnitDirection(direction, this.tempDir);
     buildOrthonormalBasis(dir, this.tempRight, this.tempUp);
 
-    // Pooled jagged rock chips ejected backward (-dir + radial spray)
     for (let i = 0; i < 7; i++) {
       const pool = i % 2 === 0 ? this.dodecaShardPool : this.tetraShardPool;
-      const colorHex =
-        ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0x9a5938;
       const angle = (i / 7) * Math.PI * 2 + this.nextRand() * 0.5;
       const radial = 0.28 + this.nextRand() * 0.58;
       const speed = 3.8 + this.nextRand() * 4.6;
       const cosA = Math.cos(angle) * radial;
       const sinA = Math.sin(angle) * radial;
-      const vx = (-dir.x + this.tempRight.x * cosA + this.tempUp.x * sinA) * speed;
-      const vy =
-        (-dir.y + this.tempRight.y * cosA + this.tempUp.y * sinA) * speed + 1.6;
-      const vz = (-dir.z + this.tempRight.z * cosA + this.tempUp.z * sinA) * speed;
-
-      this.emitInstanceFromPool(pool, {
-        x: px - dir.x * 0.25,
-        y: py - dir.y * 0.25,
-        z: pz - dir.z * 0.25,
-        vx,
-        vy,
-        vz,
-        spinX: (this.nextRand() - 0.5) * 18,
-        spinY: (this.nextRand() - 0.5) * 18,
-        spinZ: (this.nextRand() - 0.5) * 18,
-        gravity: 17.5,
-        maxAge: 0.52 + this.nextRand() * 0.34,
-        startScale: 0.72,
-        endScale: 0.1,
-        sx: 0.55 + this.nextRand() * 0.65,
-        sy: 0.45 + this.nextRand() * 0.55,
-        sz: 0.5 + this.nextRand() * 0.6,
-        colorHex,
-      });
+      emitInstanceFromPool(
+        pool,
+        {
+          x: position.x - dir.x * 0.25,
+          y: position.y - dir.y * 0.25,
+          z: position.z - dir.z * 0.25,
+          vx: (-dir.x + this.tempRight.x * cosA + this.tempUp.x * sinA) * speed,
+          vy: (-dir.y + this.tempRight.y * cosA + this.tempUp.y * sinA) * speed + 1.6,
+          vz: (-dir.z + this.tempRight.z * cosA + this.tempUp.z * sinA) * speed,
+          spinX: (this.nextRand() - 0.5) * 18,
+          spinY: (this.nextRand() - 0.5) * 18,
+          spinZ: (this.nextRand() - 0.5) * 18,
+          gravity: 17.5,
+          maxAge: 0.52 + this.nextRand() * 0.34,
+          startScale: 0.72,
+          endScale: 0.1,
+          sx: 0.55 + this.nextRand() * 0.65,
+          sy: 0.45 + this.nextRand() * 0.55,
+          sz: 0.5 + this.nextRand() * 0.6,
+          colorHex: ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0x9a5938,
+        },
+        this.primCtx.nextRand,
+        this.dummyObj,
+        this.scratchColor,
+      );
     }
 
-    // Bright hot orange/gold auger friction sparks spraying backward
     for (let i = 0; i < 9; i++) {
       const angle = this.nextRand() * Math.PI * 2;
       const radial = 0.35 + this.nextRand() * 0.72;
       const speed = 5.2 + this.nextRand() * 5.8;
       const cosA = Math.cos(angle) * radial;
       const sinA = Math.sin(angle) * radial;
-      const vx = (-dir.x + this.tempRight.x * cosA + this.tempUp.x * sinA) * speed;
-      const vy =
-        (-dir.y + this.tempRight.y * cosA + this.tempUp.y * sinA) * speed + 1.1;
-      const vz = (-dir.z + this.tempRight.z * cosA + this.tempUp.z * sinA) * speed;
-
-      this.emitInstanceFromPool(this.sparkPool, {
-        x: px - dir.x * 0.2,
-        y: py - dir.y * 0.2,
-        z: pz - dir.z * 0.2,
-        vx,
-        vy,
-        vz,
-        spinX: 12,
-        spinY: 14,
-        spinZ: 10,
-        gravity: 12.0,
-        maxAge: 0.26 + this.nextRand() * 0.22,
-        startScale: 1.15,
-        endScale: 0.1,
-        sx: 1,
-        sy: 1,
-        sz: 1,
-        colorHex: i % 3 === 0 ? 0xfde047 : 0xff7b1a,
-      });
+      emitInstanceFromPool(
+        this.sparkPool,
+        {
+          x: position.x - dir.x * 0.2,
+          y: position.y - dir.y * 0.2,
+          z: position.z - dir.z * 0.2,
+          vx: (-dir.x + this.tempRight.x * cosA + this.tempUp.x * sinA) * speed,
+          vy: (-dir.y + this.tempRight.y * cosA + this.tempUp.y * sinA) * speed + 1.1,
+          vz: (-dir.z + this.tempRight.z * cosA + this.tempUp.z * sinA) * speed,
+          spinX: 12,
+          spinY: 14,
+          spinZ: 10,
+          gravity: 12.0,
+          maxAge: 0.26 + this.nextRand() * 0.22,
+          startScale: 1.15,
+          endScale: 0.1,
+          sx: 1,
+          sy: 1,
+          sz: 1,
+          colorHex: i % 3 === 0 ? 0xfde047 : 0xff7b1a,
+        },
+        this.primCtx.nextRand,
+        this.dummyObj,
+        this.scratchColor,
+      );
     }
 
-    // Warm earthen rock-dust plumes billowing out of the bore hole
     for (let i = 0; i < 4; i++) {
       const angle = (i / 4) * Math.PI * 2 + this.nextRand() * 0.6;
       const radial = 0.35 + this.nextRand() * 0.35;
       const speed = 1.6 + this.nextRand() * 1.4;
       const cosA = Math.cos(angle) * radial;
       const sinA = Math.sin(angle) * radial;
-
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: px - dir.x * 0.35,
-        y: py - dir.y * 0.35,
-        z: pz - dir.z * 0.35,
-        vx: (-dir.x + this.tempRight.x * cosA + this.tempUp.x * sinA) * speed,
-        vy:
-          (-dir.y + this.tempRight.y * cosA + this.tempUp.y * sinA) * speed + 0.9,
-        vz: (-dir.z + this.tempRight.z * cosA + this.tempUp.z * sinA) * speed,
-        gravity: -0.35,
-        maxAge: 0.55 + this.nextRand() * 0.3,
-        startScale: 0.55,
-        endScale: 1.85,
-        colorHex: i % 2 === 0 ? 0xc7a37e : 0x9e8268,
-        baseOpacity: 0.5,
-        rotationSpeed: (this.nextRand() - 0.5) * 1.4,
-      });
+      emitSpriteFromPool(
+        this.smokeSpritePool,
+        {
+          x: position.x - dir.x * 0.35,
+          y: position.y - dir.y * 0.35,
+          z: position.z - dir.z * 0.35,
+          vx: (-dir.x + this.tempRight.x * cosA + this.tempUp.x * sinA) * speed,
+          vy: (-dir.y + this.tempRight.y * cosA + this.tempUp.y * sinA) * speed + 0.9,
+          vz: (-dir.z + this.tempRight.z * cosA + this.tempUp.z * sinA) * speed,
+          gravity: -0.35,
+          maxAge: 0.55 + this.nextRand() * 0.3,
+          startScale: 0.55,
+          endScale: 1.85,
+          colorHex: i % 2 === 0 ? 0xc7a37e : 0x9e8268,
+          baseOpacity: 0.5,
+          rotationSpeed: (this.nextRand() - 0.5) * 1.4,
+        },
+        this.primCtx.nextRand,
+      );
     }
   }
 
-  /**
-   * Spawn a directional Gale Scatter wind-shotgun blast along `direction`:
-   * 4 staggered expanding white-cyan/rose wind-gust torus rings calibrated to GALE_SCATTER_CONE_MIN_DOT,
-   * 16 high-speed diverging air-streak sparks, and 6 swirling mist/dust puffs.
-   */
+  /** Spawn a directional Gale Scatter wind-shotgun blast along `direction`. */
   public spawnWindShotgunBlast(
     origin: Vec3,
     direction: Vec3,
     reach = GALE_SCATTER_REACH,
   ): void {
-    const ox = Number.isFinite(origin.x) ? origin.x : 0;
-    const oy = Number.isFinite(origin.y) ? origin.y : 0;
-    const oz = Number.isFinite(origin.z) ? origin.z : 0;
+    if (!isFiniteVec3(origin)) {
+      return;
+    }
     const safeReach =
       Number.isFinite(reach) && reach > 0.5 ? reach : GALE_SCATTER_REACH;
-
     const dir = this.resolveUnitDirection(direction, this.tempDir);
     buildOrthonormalBasis(dir, this.tempRight, this.tempUp);
 
     const ringQuat = this.tempQuat.setFromUnitVectors(FORWARD_Z, dir);
     const ringColors: readonly number[] = [0xe0faff, 0x7ef9ff, 0xfda4af, 0xf8fafc];
 
-    // 4 staggered expanding wind-gust torus rings rushing forward across the scatter cone
     for (let i = 0; i < 4; i++) {
       const frac = i / 3;
       const maxAge = 0.22 + frac * 0.2;
       const travelDist = safeReach * (0.5 + frac * 0.5);
       const speed = travelDist / maxAge;
       const coneEndRadius = travelDist * GALE_SCATTER_CONE_TAN;
-      const ringMat = new THREE.MeshBasicMaterial({
+      spawnShockwaveRing(this.primCtx, {
+        x: origin.x + dir.x * (0.35 + frac * 0.4),
+        y: origin.y + dir.y * (0.35 + frac * 0.4),
+        z: origin.z + dir.z * (0.35 + frac * 0.4),
         color: ringColors[i] ?? 0xe0faff,
-        transparent: true,
         opacity: 0.8 - frac * 0.12,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const ringMesh = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
-      ringMesh.position.set(
-        ox + dir.x * (0.35 + frac * 0.4),
-        oy + dir.y * (0.35 + frac * 0.4),
-        oz + dir.z * (0.35 + frac * 0.4),
-      );
-      ringMesh.quaternion.copy(ringQuat);
-      this.particleGroup.add(ringMesh);
-      this.particles.push({
-        mesh: ringMesh,
-        material: ringMat,
-        velocity: new THREE.Vector3(dir.x * speed, dir.y * speed, dir.z * speed),
-        spin: new THREE.Vector3(0, 0, 0),
-        gravity: 0,
-        age: 0,
+        vx: dir.x * speed,
+        vy: dir.y * speed,
+        vz: dir.z * speed,
+        quaternion: ringQuat,
         maxAge,
         startScale: 0.38 + frac * 0.16,
         endScale: Math.max(1.25, coneEndRadius * 2.0),
-        baseScaleVec: new THREE.Vector3(1, 1, 1),
-        baseOpacity: 0.8 - frac * 0.12,
-        kind: "shockwave",
       });
     }
 
-    // Bright directional wind-muzzle flash sprite at blast mouth
-    this.emitSpriteFromPool(this.glowSpritePool, {
-      x: ox + dir.x * 0.45,
-      y: oy + dir.y * 0.45,
-      z: oz + dir.z * 0.45,
-      vx: dir.x * 2.2,
-      vy: dir.y * 2.2,
-      vz: dir.z * 2.2,
-      gravity: 0,
-      maxAge: 0.2,
-      startScale: 0.85,
-      endScale: 2.1,
-      colorHex: 0xbef8ff,
-      baseOpacity: 0.78,
-      rotationSpeed: 0,
-    });
+    emitSpriteFromPool(
+      this.glowSpritePool,
+      {
+        x: origin.x + dir.x * 0.45,
+        y: origin.y + dir.y * 0.45,
+        z: origin.z + dir.z * 0.45,
+        vx: dir.x * 2.2,
+        vy: dir.y * 2.2,
+        vz: dir.z * 2.2,
+        gravity: 0,
+        maxAge: 0.2,
+        startScale: 0.85,
+        endScale: 2.1,
+        colorHex: 0xbef8ff,
+        baseOpacity: 0.78,
+        rotationSpeed: 0,
+      },
+      this.primCtx.nextRand,
+    );
 
-    // 16 high-speed diverging air-streak sparks fanning across the forward cone
     for (let i = 0; i < 16; i++) {
       const angle = (i / 16) * Math.PI * 2 + this.nextRand() * 0.32;
       const radialMag = (0.18 + this.nextRand() * 0.82) * GALE_SCATTER_CONE_TAN;
@@ -2917,29 +2458,33 @@ export class VfxSystem {
       const norm = Math.hypot(rawX, rawY, rawZ) || 1;
       const speed = 13.5 + this.nextRand() * 11.5;
 
-      this.emitInstanceFromPool(this.sparkPool, {
-        x: ox + dir.x * 0.35,
-        y: oy + dir.y * 0.35,
-        z: oz + dir.z * 0.35,
-        vx: (rawX / norm) * speed,
-        vy: (rawY / norm) * speed,
-        vz: (rawZ / norm) * speed,
-        spinX: 6,
-        spinY: 8,
-        spinZ: 7,
-        gravity: 0.6,
-        maxAge: 0.2 + this.nextRand() * 0.18,
-        startScale: 1.2,
-        endScale: 0.14,
-        sx: 0.75,
-        sy: 0.75,
-        sz: 1.9,
-        colorHex:
-          i % 4 === 0 ? 0xfda4af : i % 2 === 0 ? 0xffffff : 0x7ef9ff,
-      });
+      emitInstanceFromPool(
+        this.sparkPool,
+        {
+          x: origin.x + dir.x * 0.35,
+          y: origin.y + dir.y * 0.35,
+          z: origin.z + dir.z * 0.35,
+          vx: (rawX / norm) * speed,
+          vy: (rawY / norm) * speed,
+          vz: (rawZ / norm) * speed,
+          spinX: 6,
+          spinY: 8,
+          spinZ: 7,
+          gravity: 0.6,
+          maxAge: 0.2 + this.nextRand() * 0.18,
+          startScale: 1.2,
+          endScale: 0.14,
+          sx: 0.75,
+          sy: 0.75,
+          sz: 1.9,
+          colorHex: i % 4 === 0 ? 0xfda4af : i % 2 === 0 ? 0xffffff : 0x7ef9ff,
+        },
+        this.primCtx.nextRand,
+        this.dummyObj,
+        this.scratchColor,
+      );
     }
 
-    // 6 swirling wind mist/dust puffs fanning across the forward cone
     for (let i = 0; i < 6; i++) {
       const angle = (i / 6) * Math.PI * 2 + this.nextRand() * 0.5;
       const radialMag = (0.25 + this.nextRand() * 0.65) * GALE_SCATTER_CONE_TAN;
@@ -2947,192 +2492,164 @@ export class VfxSystem {
       const sinA = Math.sin(angle) * radialMag;
       const speed = 6.5 + this.nextRand() * 5.2;
 
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: ox + dir.x * 0.55,
-        y: oy + dir.y * 0.55,
-        z: oz + dir.z * 0.55,
-        vx: (dir.x + this.tempRight.x * cosA + this.tempUp.x * sinA) * speed,
-        vy:
-          (dir.y + this.tempRight.y * cosA + this.tempUp.y * sinA) * speed + 0.45,
-        vz: (dir.z + this.tempRight.z * cosA + this.tempUp.z * sinA) * speed,
-        gravity: -0.4,
-        maxAge: 0.36 + this.nextRand() * 0.2,
-        startScale: 0.65,
-        endScale: 2.25,
-        colorHex: i % 3 === 0 ? 0xffe4e6 : 0xe8fcff,
-        baseOpacity: 0.44,
-        rotationSpeed: (this.nextRand() - 0.5) * 2.2,
-      });
+      emitSpriteFromPool(
+        this.smokeSpritePool,
+        {
+          x: origin.x + dir.x * 0.55,
+          y: origin.y + dir.y * 0.55,
+          z: origin.z + dir.z * 0.55,
+          vx: (dir.x + this.tempRight.x * cosA + this.tempUp.x * sinA) * speed,
+          vy: (dir.y + this.tempRight.y * cosA + this.tempUp.y * sinA) * speed + 0.45,
+          vz: (dir.z + this.tempRight.z * cosA + this.tempUp.z * sinA) * speed,
+          gravity: -0.4,
+          maxAge: 0.36 + this.nextRand() * 0.2,
+          startScale: 0.65,
+          endScale: 2.25,
+          colorHex: i % 3 === 0 ? 0xffe4e6 : 0xe8fcff,
+          baseOpacity: 0.44,
+          rotationSpeed: (this.nextRand() - 0.5) * 2.2,
+        },
+        this.primCtx.nextRand,
+      );
     }
   }
 
-  /**
-   * Spawn a crisp mid-air canister-split pop burst for the Scatter Bomb:
-   * bright amber flash, expanding amber shockwave ring, 4 dark pop smoke puffs,
-   * and 10 flying brass/amber shrapnel sparks.
-   */
+  /** Spawn a crisp mid-air canister-split pop burst for the Scatter Bomb. */
   public spawnScatterSplit(position: Vec3): void {
-    const px = Number.isFinite(position.x) ? position.x : 0;
-    const py = Number.isFinite(position.y) ? position.y : 0;
-    const pz = Number.isFinite(position.z) ? position.z : 0;
+    if (!isFiniteVec3(position)) {
+      return;
+    }
 
-    // Bright amber core flash
-    this.emitSpriteFromPool(this.glowSpritePool, {
-      x: px,
-      y: py + 0.14,
-      z: pz,
-      vx: 0,
-      vy: 0.4,
-      vz: 0,
-      gravity: 0,
-      maxAge: 0.24,
-      startScale: 1.1,
-      endScale: 2.85,
-      colorHex: 0xfbbf24,
-      baseOpacity: 0.96,
-      rotationSpeed: 0,
-    });
+    emitSpriteFromPool(
+      this.glowSpritePool,
+      {
+        x: position.x,
+        y: position.y + 0.14,
+        z: position.z,
+        vx: 0,
+        vy: 0.4,
+        vz: 0,
+        gravity: 0,
+        maxAge: 0.24,
+        startScale: 1.1,
+        endScale: 2.85,
+        colorHex: 0xfbbf24,
+        baseOpacity: 0.96,
+        rotationSpeed: 0,
+      },
+      this.primCtx.nextRand,
+    );
 
-    // Expanding crisp amber shockwave ring
-    const ringMat = new THREE.MeshBasicMaterial({
+    spawnShockwaveRing(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.12,
+      z: position.z,
       color: 0xf59e0b,
-      transparent: true,
       opacity: 0.94,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const ringMesh = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
-    ringMesh.position.set(px, py + 0.12, pz);
-    ringMesh.rotation.x = Math.PI * 0.5;
-    this.particleGroup.add(ringMesh);
-    this.particles.push({
-      mesh: ringMesh,
-      material: ringMat,
-      velocity: new THREE.Vector3(0, 0.2, 0),
-      spin: new THREE.Vector3(0, 0, 0),
-      gravity: 0,
-      age: 0,
+      vy: 0.2,
       maxAge: 0.36,
       startScale: 0.32,
       endScale: 2.4,
-      baseScaleVec: new THREE.Vector3(1, 1, 1),
-      baseOpacity: 0.94,
-      kind: "shockwave",
     });
 
-    // 4 dark pop smoke puffs from the ruptured iron canister
-    for (let i = 0; i < 4; i++) {
-      const angle = (i / 4) * Math.PI * 2 + this.nextRand() * 0.55;
-      const spd = 1.4 + this.nextRand() * 1.1;
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: px + Math.cos(angle) * 0.18,
-        y: py + 0.12 + this.nextRand() * 0.18,
-        z: pz + Math.sin(angle) * 0.18,
-        vx: Math.cos(angle) * spd,
-        vy: 1.2 + this.nextRand() * 1.1,
-        vz: Math.sin(angle) * spd,
-        gravity: -0.35,
-        maxAge: 0.58 + this.nextRand() * 0.25,
-        startScale: 0.62,
-        endScale: 1.85,
-        colorHex: i % 2 === 0 ? 0x3b4252 : 0x525a6b,
-        baseOpacity: 0.58,
-        rotationSpeed: (this.nextRand() - 0.5) * 1.5,
-      });
-    }
+    spawnRadialSmokeBurst(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.12,
+      z: position.z,
+      count: 4,
+      angleJitter: 0.55,
+      spreadMin: 0.18,
+      spreadRange: 0,
+      yJitter: 0.18,
+      horizSpeedMin: 1.4,
+      horizSpeedRange: 1.1,
+      vyMin: 1.2,
+      vyRange: 1.1,
+      gravity: -0.35,
+      maxAgeMin: 0.58,
+      maxAgeRange: 0.25,
+      startScale: 0.62,
+      endScale: 1.85,
+      baseOpacity: 0.58,
+      rotSpeedRange: 1.5,
+      colorAt: (i) => (i % 2 === 0 ? 0x3b4252 : 0x525a6b),
+    });
 
-    // 10 flying brass/amber shrapnel sparks radiating from the split point
-    for (let i = 0; i < 10; i++) {
-      const angle = (i / 10) * Math.PI * 2 + this.nextRand() * 0.35;
-      const spd = 3.8 + this.nextRand() * 4.6;
-      this.emitInstanceFromPool(this.sparkPool, {
-        x: px,
-        y: py + 0.14,
-        z: pz,
-        vx: Math.cos(angle) * spd,
-        vy: 2.6 + this.nextRand() * 3.8,
-        vz: Math.sin(angle) * spd,
-        spinX: 10,
-        spinY: 12,
-        spinZ: 9,
-        gravity: 11.5,
-        maxAge: 0.34 + this.nextRand() * 0.22,
-        startScale: 1.25,
-        endScale: 0.12,
-        sx: 1,
-        sy: 1,
-        sz: 1,
-        colorHex: i % 3 === 0 ? 0xfde047 : i % 2 === 0 ? 0xf59e0b : 0xd97706,
-      });
-    }
+    spawnRadialSparkBurst(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.14,
+      z: position.z,
+      count: 10,
+      speedMin: 3.8,
+      speedRange: 4.6,
+      vyMin: 2.6,
+      vyRange: 3.8,
+      spin: [10, 12, 9],
+      gravity: 11.5,
+      maxAgeMin: 0.34,
+      maxAgeRange: 0.22,
+      startScale: 1.25,
+      endScale: 0.12,
+      colorAt: (i) => (i % 3 === 0 ? 0xfde047 : i % 2 === 0 ? 0xf59e0b : 0xd97706),
+    });
   }
 
-  /**
-   * Spawn a metallic orange-gold bounce spark burst + light dust puffs
-   * when the Scatter Bomb iron canister skips off terrain.
-   */
+  /** Spawn a metallic orange-gold bounce spark burst + light dust puffs. */
   public spawnScatterBounceSpark(position: Vec3): void {
-    const px = Number.isFinite(position.x) ? position.x : 0;
-    const py = Number.isFinite(position.y) ? position.y : 0;
-    const pz = Number.isFinite(position.z) ? position.z : 0;
-
-    // 6 metallic orange-gold sparks spraying up from the bounce contact
-    for (let i = 0; i < 6; i++) {
-      const angle = (i / 6) * Math.PI * 2 + this.nextRand() * 0.45;
-      const spd = 2.4 + this.nextRand() * 3.2;
-      this.emitInstanceFromPool(this.sparkPool, {
-        x: px,
-        y: py + 0.1,
-        z: pz,
-        vx: Math.cos(angle) * spd,
-        vy: 2.2 + this.nextRand() * 2.6,
-        vz: Math.sin(angle) * spd,
-        spinX: 9,
-        spinY: 11,
-        spinZ: 8,
-        gravity: 12.0,
-        maxAge: 0.24 + this.nextRand() * 0.16,
-        startScale: 1.05,
-        endScale: 0.1,
-        sx: 1,
-        sy: 1,
-        sz: 1,
-        colorHex: i % 2 === 0 ? 0xfbbf24 : 0xf97316,
-      });
+    if (!isFiniteVec3(position)) {
+      return;
     }
 
-    // 2 light dust puffs kicking up at the bounce point
-    for (let i = 0; i < 2; i++) {
-      const angle = i * Math.PI + this.nextRand() * 0.8;
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: px + Math.cos(angle) * 0.14,
-        y: py + 0.12,
-        z: pz + Math.sin(angle) * 0.14,
-        vx: Math.cos(angle) * 0.9,
-        vy: 0.85 + this.nextRand() * 0.55,
-        vz: Math.sin(angle) * 0.9,
-        gravity: -0.2,
-        maxAge: 0.44 + this.nextRand() * 0.18,
-        startScale: 0.45,
-        endScale: 1.35,
-        colorHex: 0xd6c7b2,
-        baseOpacity: 0.44,
-        rotationSpeed: (this.nextRand() - 0.5) * 1.2,
-      });
-    }
+    spawnRadialSparkBurst(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.1,
+      z: position.z,
+      count: 6,
+      angleJitter: 0.45,
+      speedMin: 2.4,
+      speedRange: 3.2,
+      vyMin: 2.2,
+      vyRange: 2.6,
+      spin: [9, 11, 8],
+      gravity: 12.0,
+      maxAgeMin: 0.24,
+      maxAgeRange: 0.16,
+      startScale: 1.05,
+      endScale: 0.1,
+      colorAt: (i) => (i % 2 === 0 ? 0xfbbf24 : 0xf97316),
+    });
+
+    spawnRadialSmokeBurst(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.12,
+      z: position.z,
+      count: 2,
+      angleJitter: 0.8,
+      spreadMin: 0.14,
+      spreadRange: 0,
+      horizSpeedMin: 0.9,
+      horizSpeedRange: 0,
+      vyMin: 0.85,
+      vyRange: 0.55,
+      gravity: -0.2,
+      maxAgeMin: 0.44,
+      maxAgeRange: 0.18,
+      startScale: 0.45,
+      endScale: 1.35,
+      baseOpacity: 0.44,
+      rotSpeedRange: 1.2,
+      colorAt: () => 0xd6c7b2,
+    });
   }
 
   /** Synchronize color-coded Evo DNA, Med-Berry, and Super Gadget air-drop crates & parachutes. */
-  public syncEvoPods(
-    pods: readonly EvoPodState[],
-    elapsedSec: number,
-  ): void {
+  public syncEvoPods(pods: readonly EvoPodState[], elapsedSec: number): void {
     const activeIds = this.activeSyncIds;
     activeIds.clear();
     const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
 
     for (const pod of pods) {
-      if (pod.collected) {
+      if (pod.collected || !isFiniteVec3(pod.position)) {
         continue;
       }
       activeIds.add(pod.id);
@@ -3144,7 +2661,7 @@ export class VfxSystem {
           this.evoPodGroup.remove(visual.group);
           disposeObjectTree(visual.group);
         }
-        visual = this.createEvoPodVisual(pod.id, kind);
+        visual = createEvoPodVisual(pod.id, kind, this.glowTexture);
         this.evoPods.set(pod.id, visual);
         this.evoPodGroup.add(visual.group);
       }
@@ -3161,13 +2678,15 @@ export class VfxSystem {
         visual.parachuteGroup.rotation.z = Math.sin(t * 2.6) * 0.14;
       }
       visual.beaconMesh.visible = !pod.parachuting;
-      if (!pod.parachuting && visual.beaconMesh.material instanceof THREE.MeshBasicMaterial) {
+      if (
+        !pod.parachuting &&
+        visual.beaconMesh.material instanceof THREE.MeshBasicMaterial
+      ) {
         visual.beaconMesh.material.opacity = 0.22 + Math.sin(t * 4.0) * 0.1;
       }
       if (visual.groundPoolMesh) {
         visual.groundPoolMesh.visible = !pod.parachuting;
         if (!pod.parachuting) {
-          // Keep luminous ground light pool anchored flat at terrain height (pod.position.y + 0.06)
           visual.groundPoolMesh.position.y = -0.28 - bob;
           const poolPulse = 0.5 + 0.5 * Math.sin(t * 3.6);
           const poolScale = 0.92 + poolPulse * 0.16;
@@ -3188,20 +2707,21 @@ export class VfxSystem {
     }
   }
 
-  /**
-   * Synchronize glowing 3D crystal Prism Wall barriers (beveled extruded crystal slab +
-   * glowing cyan rim frame, NEVER BoxGeometry) and cleanly dispose expired/shattered walls.
-   */
-  public syncPrismWalls(
-    walls: readonly PrismWallState[],
-    elapsedSec: number,
-  ): void {
+  /** Synchronize glowing 3D crystal Prism Wall barriers and dispose expired/shattered walls. */
+  public syncPrismWalls(walls: readonly PrismWallState[], elapsedSec: number): void {
     const activeIds = this.activeSyncIds;
     activeIds.clear();
     const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
 
     for (const wall of walls) {
-      if (!wall.active || wall.turnsLeft <= 0) {
+      if (
+        !wall.active ||
+        wall.turnsLeft <= 0 ||
+        !isFiniteVec3(wall.position) ||
+        !isFiniteVec3(wall.normal) ||
+        !Number.isFinite(wall.width) ||
+        !Number.isFinite(wall.height)
+      ) {
         continue;
       }
       activeIds.add(wall.id);
@@ -3216,7 +2736,7 @@ export class VfxSystem {
           this.prismWallGroup.remove(visual.group);
           disposeObjectTree(visual.group);
         }
-        visual = this.createPrismWallVisual(wall);
+        visual = createPrismWallVisual(wall);
         this.prismWallVisuals.set(wall.id, visual);
         this.prismWallGroup.add(visual.group);
       }
@@ -3242,60 +2762,53 @@ export class VfxSystem {
     }
   }
 
-  /** Burst 16 shimmering cyan crystal shards and an expanding cyan shockwave ring when a Prism Wall shatters. */
+  /** Burst 16 shimmering cyan crystal shards and an expanding cyan shockwave ring. */
   public spawnPrismShatter(position: Vec3): void {
-    // Expanding cyan shockwave ring
-    const ringMat = new THREE.MeshBasicMaterial({
+    if (!isFiniteVec3(position)) {
+      return;
+    }
+
+    spawnShockwaveRing(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.4,
+      z: position.z,
       color: 0x67e8f9,
-      transparent: true,
       opacity: 0.94,
-      depthWrite: false,
-    });
-    const ringMesh = new THREE.Mesh(this.sharedGeos.shockRing, ringMat);
-    ringMesh.position.set(position.x, position.y + 0.4, position.z);
-    ringMesh.rotation.x = Math.PI * 0.5;
-    this.particleGroup.add(ringMesh);
-    this.particles.push({
-      mesh: ringMesh,
-      material: ringMat,
-      velocity: new THREE.Vector3(0, 0.25, 0),
-      spin: new THREE.Vector3(0, 0, 0),
-      gravity: 0,
-      age: 0,
+      additive: false,
+      vy: 0.25,
       maxAge: 0.52,
       startScale: 0.45,
       endScale: 3.4,
-      baseScaleVec: new THREE.Vector3(1, 1, 1),
-      baseOpacity: 0.94,
-      kind: "shockwave",
     });
 
-    // 16 shimmering cyan tetrahedral crystal shards routed through the pooled InstancedMesh
-    for (let i = 0; i < 16; i++) {
-      const theta = (i / 16) * Math.PI * 2 + this.nextRand() * 0.35;
-      const elev = 0.15 + this.nextRand() * 0.95;
-      const speed = 3.8 + this.nextRand() * 4.8;
-
-      this.emitInstanceFromPool(this.tetraShardPool, {
-        x: position.x + Math.cos(theta) * 0.45,
-        y: position.y + 0.5 + this.nextRand() * 1.1,
-        z: position.z + Math.sin(theta) * 0.45,
-        vx: Math.cos(theta) * Math.cos(elev) * speed,
-        vy: Math.sin(elev) * speed + 2.2,
-        vz: Math.sin(theta) * Math.cos(elev) * speed,
-        spinX: (this.nextRand() - 0.5) * 16,
-        spinY: (this.nextRand() - 0.5) * 16,
-        spinZ: (this.nextRand() - 0.5) * 16,
-        gravity: 16.0,
-        maxAge: 0.78 + this.nextRand() * 0.42,
-        startScale: 1.1,
-        endScale: 0.14,
-        sx: 0.55 + this.nextRand() * 0.85,
-        sy: 0.85 + this.nextRand() * 0.95,
-        sz: 0.45 + this.nextRand() * 0.7,
-        colorHex: i % 2 === 0 ? 0x67e8f9 : 0x22d3ee,
-      });
-    }
+    spawnRadialShardBurst(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.5,
+      z: position.z,
+      count: 16,
+      offsetR: 0.45,
+      yJitter: 1.1,
+      uniformTheta: true,
+      elevMin: 0.15,
+      elevRange: 0.95,
+      speedMin: 3.8,
+      speedRange: 4.8,
+      vyBoost: 2.2,
+      spinRange: 16,
+      gravity: 16.0,
+      maxAgeMin: 0.78,
+      maxAgeRange: 0.42,
+      startScale: 1.1,
+      endScale: 0.14,
+      sxMin: 0.55,
+      sxRange: 0.85,
+      syMin: 0.85,
+      syRange: 0.95,
+      szMin: 0.45,
+      szRange: 0.7,
+      poolAt: () => this.tetraShardPool,
+      colorAt: (i) => (i % 2 === 0 ? 0x67e8f9 : 0x22d3ee),
+    });
   }
 
   /** Resize atmospheric wind-ribbon and sunlit pollen bounds for Duel (60m) vs Grand (144m) worlds. */
@@ -3311,6 +2824,7 @@ export class VfxSystem {
     this.worldSpanX = safeW;
     this.worldSpanY = safeH;
     this.worldSpanZ = safeD;
+    this.lastRibbonWindX = Number.NaN;
 
     for (let i = 0; i < this.windRibbons.length; i++) {
       const ribbon = this.windRibbons[i];
@@ -3339,24 +2853,41 @@ export class VfxSystem {
         );
       }
       pollenPos.needsUpdate = true;
+      this.pollenPoints.geometry.computeBoundingSphere();
     }
   }
 
   /** Animate sunlit white wind ribbons streaming in the exact 3D wind direction and speed. */
   public updateWindRibbons(wind: Vec3, dtSec: number): void {
     const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0;
-    this.lastWind = { x: wind.x, y: wind.y, z: wind.z };
-    const speed = Math.hypot(wind.x, wind.y, wind.z);
+    const wx = isFiniteVec3(wind) ? wind.x : 0;
+    const wy = isFiniteVec3(wind) ? wind.y : 0;
+    const wz = isFiniteVec3(wind) ? wind.z : 0;
+    this.lastWind = { x: wx, y: wy, z: wz };
+
+    const windChanged =
+      wx !== this.lastRibbonWindX ||
+      wy !== this.lastRibbonWindY ||
+      wz !== this.lastRibbonWindZ;
+    if (safeDt === 0 && !windChanged) {
+      return;
+    }
+    this.lastRibbonWindX = wx;
+    this.lastRibbonWindY = wy;
+    this.lastRibbonWindZ = wz;
+
+    const speed = Math.hypot(wx, wy, wz);
     const hasWind = Number.isFinite(speed) && speed > 0.08;
 
     const dir = hasWind
-      ? this.tempVec.set(wind.x / speed, wind.y / speed, wind.z / speed)
+      ? this.tempVec.set(wx / speed, wy / speed, wz / speed)
       : this.tempVec.set(1, 0, 0);
     const quat = this.tempQuat.setFromUnitVectors(FORWARD_Z, dir);
     const driftSpeed = hasWind ? Math.max(2.0, speed * 1.45) : 0.45;
-    const targetOpacity = hasWind ? Math.min(0.28, 0.08 + speed * 0.032) : 0.04;
+    this.windRibbonMaterial.opacity = hasWind
+      ? Math.min(0.28, 0.08 + speed * 0.032)
+      : 0.04;
     const stretch = hasWind ? Math.min(2.1, 0.8 + speed * 0.16) : 0.6;
-    this.windRibbonMaterial.opacity = targetOpacity;
 
     const minY = Math.max(4.5, this.worldSpanY * 0.24);
     const maxY = this.worldSpanY * 0.88;
@@ -3364,13 +2895,15 @@ export class VfxSystem {
     for (let i = 0; i < this.windRibbons.length; i++) {
       const ribbon = this.windRibbons[i];
       if (!ribbon) continue;
-      ribbon.position.addScaledVector(
-        dir,
-        driftSpeed * ribbon.speedFactor * safeDt,
-      );
-      ribbon.position.x = wrapCoord(ribbon.position.x, -3, this.worldSpanX + 3);
-      ribbon.position.y = wrapCoord(ribbon.position.y, minY, maxY);
-      ribbon.position.z = wrapCoord(ribbon.position.z, -3, this.worldSpanZ + 3);
+      if (safeDt > 0) {
+        ribbon.position.addScaledVector(
+          dir,
+          driftSpeed * ribbon.speedFactor * safeDt,
+        );
+        ribbon.position.x = wrapCoord(ribbon.position.x, -3, this.worldSpanX + 3);
+        ribbon.position.y = wrapCoord(ribbon.position.y, minY, maxY);
+        ribbon.position.z = wrapCoord(ribbon.position.z, -3, this.worldSpanZ + 3);
+      }
 
       this.dummyObj.position.copy(ribbon.position);
       this.dummyObj.quaternion.copy(quat);
@@ -3381,10 +2914,7 @@ export class VfxSystem {
     this.windRibbonInstanced.instanceMatrix.needsUpdate = true;
   }
 
-  /**
-   * Position the active 3D projectile visual (Gale Mortar black bomb, Seeker Firefly GPS missile + lock beam,
-   * Burrow Bore spinning auger drill, Scatter Bomb iron canister, or glowing comet orb) and emit gadget-specific trails.
-   */
+  /** Position the active 3D projectile visual and emit gadget-specific trails. */
   public setProjectileVisual(
     position: Vec3 | null,
     gadgetColor?: number,
@@ -3401,6 +2931,8 @@ export class VfxSystem {
       this.trailEmitCounter = 0;
       this.drillIsBoring = false;
       this.bombRotatedThisTick = false;
+      this.bombFlameMult = 1.0;
+      this.bombSpinMult = 1.0;
       this.scatterCanisterRotatedThisTick = false;
       this.drillSpunThisTick = false;
       return;
@@ -3415,7 +2947,6 @@ export class VfxSystem {
         : 0;
     const gadgetId = options?.gadgetId;
 
-    // Infer fallback travel direction from previous position if caller omitted direction
     let fallbackDir: THREE.Vector3 | undefined;
     if (this.hasLastProjectilePos) {
       this.tempVec.set(
@@ -3448,56 +2979,60 @@ export class VfxSystem {
     ) {
       const bombScale =
         gadgetId === "acorn_nuke" ? 1.52 : gadgetId === "napalm_bomb" ? 1.24 : 1.0;
+      this.bombFlameMult =
+        gadgetId === "acorn_nuke" ? 1.55 : gadgetId === "napalm_bomb" ? 1.32 : 1.0;
+      this.bombSpinMult = gadgetId === "acorn_nuke" ? 0.72 : 1.0;
+
       this.bombGroup.visible = true;
       this.bombGroup.position.set(px, py, pz);
       this.bombGroup.scale.set(bombScale, bombScale, bombScale);
       if (safeDt > 0) {
-        const spinMult = gadgetId === "acorn_nuke" ? 0.72 : 1.0;
-        this.bombGroup.rotation.x += safeDt * 6.5 * spinMult;
-        this.bombGroup.rotation.z += safeDt * 4.2 * spinMult;
+        this.bombGroup.rotation.x += safeDt * 6.5 * this.bombSpinMult;
+        this.bombGroup.rotation.z += safeDt * 4.2 * this.bombSpinMult;
         this.flamePhase += safeDt * 24.0;
         this.bombRotatedThisTick = true;
       }
-      const flameMult =
-        gadgetId === "acorn_nuke" ? 1.55 : gadgetId === "napalm_bomb" ? 1.32 : 1.0;
-      const flicker = (0.56 + Math.sin(this.flamePhase) * 0.14) * flameMult;
+      const flicker =
+        (0.56 + Math.sin(this.flamePhase) * 0.14) * this.bombFlameMult;
       this.bombFlameSprite.scale.set(flicker, flicker * 1.12, 1);
       this.bombFlameCoreSprite.scale.set(flicker * 0.52, flicker * 0.58, 1);
 
       if (movedEnough) {
-        this.spawnBombTrail(px, py, pz);
-        if (gadgetId === "napalm_bomb") {
-          this.emitSpriteFromPool(this.glowSpritePool, {
-            x: px,
-            y: py,
-            z: pz,
-            vx: 0,
-            vy: 0.45,
-            vz: 0,
-            gravity: 0,
-            maxAge: 0.24,
-            startScale: 1.05,
-            endScale: 0.25,
-            colorHex: 0xff4500,
-            baseOpacity: 0.78,
-            rotationSpeed: 0,
-          });
-        } else if (gadgetId === "acorn_nuke") {
-          this.emitSpriteFromPool(this.glowSpritePool, {
-            x: px,
-            y: py,
-            z: pz,
-            vx: 0,
-            vy: 0.5,
-            vz: 0,
-            gravity: 0,
-            maxAge: 0.3,
-            startScale: 1.45,
-            endScale: 0.35,
-            colorHex: 0xfacc15,
-            baseOpacity: 0.88,
-            rotationSpeed: 0,
-          });
+        this.trailEmitCounter += 1;
+        this.tempVec
+          .copy(this.bombWickTipLocal)
+          .multiplyScalar(this.bombGroup.scale.x)
+          .applyEuler(this.bombGroup.rotation)
+          .add(this.tempOrigin.set(px, py, pz));
+        emitFuseTrail(
+          this.trailCtx,
+          this.tempVec,
+          this.trailEmitCounter % 2 === 0,
+          0xfde047,
+          0xff7b1a,
+          0x646b78,
+        );
+        if (gadgetId === "napalm_bomb" || gadgetId === "acorn_nuke") {
+          const isNuke = gadgetId === "acorn_nuke";
+          emitSpriteFromPool(
+            this.glowSpritePool,
+            {
+              x: px,
+              y: py,
+              z: pz,
+              vx: 0,
+              vy: isNuke ? 0.5 : 0.45,
+              vz: 0,
+              gravity: 0,
+              maxAge: isNuke ? 0.3 : 0.24,
+              startScale: isNuke ? 1.45 : 1.05,
+              endScale: isNuke ? 0.35 : 0.25,
+              colorHex: isNuke ? 0xfacc15 : 0xff4500,
+              baseOpacity: isNuke ? 0.88 : 0.78,
+              rotationSpeed: 0,
+            },
+            this.primCtx.nextRand,
+          );
         }
         this.lastProjectilePosVec.set(px, py, pz);
         this.hasLastProjectilePos = true;
@@ -3519,7 +3054,19 @@ export class VfxSystem {
       this.scatterFuseCoreSprite.scale.set(flicker * 0.5, flicker * 0.56, 1);
 
       if (movedEnough) {
-        this.spawnScatterCanisterTrail(px, py, pz);
+        this.trailEmitCounter += 1;
+        this.tempVec
+          .copy(this.scatterFuseTipLocal)
+          .applyEuler(this.scatterCanisterGroup.rotation)
+          .add(this.tempOrigin.set(px, py, pz));
+        emitFuseTrail(
+          this.trailCtx,
+          this.tempVec,
+          this.trailEmitCounter % 2 === 0,
+          0xfbbf24,
+          0xf97316,
+          0x5c6470,
+        );
         this.lastProjectilePosVec.set(px, py, pz);
         this.hasLastProjectilePos = true;
       }
@@ -3538,12 +3085,7 @@ export class VfxSystem {
       this.missileGroup.quaternion.setFromUnitVectors(UP_Y, dir);
 
       const target = options?.targetPos;
-      if (
-        target &&
-        Number.isFinite(target.x) &&
-        Number.isFinite(target.y) &&
-        Number.isFinite(target.z)
-      ) {
+      if (isFiniteVec3(target)) {
         const noseStart = this.tempOrigin.set(
           px + dir.x * 0.56,
           py + dir.y * 0.56,
@@ -3564,7 +3106,8 @@ export class VfxSystem {
       }
 
       if (movedEnough) {
-        this.spawnMissileTrail(px, py, pz, dir);
+        this.trailEmitCounter += 1;
+        emitMissileTrail(this.trailCtx, px, py, pz, dir, this.trailEmitCounter);
         this.lastProjectilePosVec.set(px, py, pz);
         this.hasLastProjectilePos = true;
       }
@@ -3583,15 +3126,23 @@ export class VfxSystem {
       this.drillGroup.position.set(px, py, pz);
       this.drillGroup.quaternion.setFromUnitVectors(UP_Y, dir);
       if (safeDt > 0) {
-        const spinRate = this.drillIsBoring ? 55 : 28;
-        this.drillSpinPivot.rotation.y += safeDt * spinRate;
+        this.drillSpinPivot.rotation.y += safeDt * (this.drillIsBoring ? 55 : 28);
         this.drillSpunThisTick = true;
       }
       const thrustScale = this.drillIsBoring ? 1.18 : 0.72;
       this.drillThrusterSprite.scale.set(thrustScale, thrustScale, 1);
 
       if (movedEnough) {
-        this.spawnDrillTrail(px, py, pz, dir, this.drillIsBoring);
+        this.trailEmitCounter += 1;
+        emitDrillTrail(
+          this.trailCtx,
+          px,
+          py,
+          pz,
+          dir,
+          this.drillIsBoring,
+          this.trailEmitCounter,
+        );
         this.lastProjectilePosVec.set(px, py, pz);
         this.hasLastProjectilePos = true;
       }
@@ -3637,39 +3188,55 @@ export class VfxSystem {
     this.projectileGroup.scale.set(cometScale, cometScale, cometScale);
 
     if (movedEnough) {
-      this.spawnProjectileSpark({ x: px, y: py, z: pz }, color);
+      this.trailEmitCounter += 1;
+      emitProjectileSparkTrail(
+        this.trailCtx,
+        px,
+        py,
+        pz,
+        color,
+        this.trailEmitCounter % 2 === 0,
+      );
       if (isOverdriveComet) {
-        this.emitSpriteFromPool(this.glowSpritePool, {
-          x: px,
-          y: py,
-          z: pz,
-          vx: (this.nextRand() - 0.5) * 0.6,
-          vy: 0.35,
-          vz: (this.nextRand() - 0.5) * 0.6,
-          gravity: 0,
-          maxAge: 0.28,
-          startScale: 1.25 * cometScale * 0.8,
-          endScale: 0.25,
-          colorHex: ringColor,
-          baseOpacity: 0.85,
-          rotationSpeed: 0,
-        });
-        if (gadgetId === "meteor_swarm") {
-          this.emitSpriteFromPool(this.smokeSpritePool, {
+        emitSpriteFromPool(
+          this.glowSpritePool,
+          {
             x: px,
             y: py,
             z: pz,
             vx: (this.nextRand() - 0.5) * 0.6,
-            vy: 0.5,
+            vy: 0.35,
             vz: (this.nextRand() - 0.5) * 0.6,
-            gravity: -0.2,
-            maxAge: 0.52,
-            startScale: 0.55,
-            endScale: 1.55,
-            colorHex: 0x4b5563,
-            baseOpacity: 0.48,
-            rotationSpeed: (this.nextRand() - 0.5) * 1.2,
-          });
+            gravity: 0,
+            maxAge: 0.28,
+            startScale: 1.25 * cometScale * 0.8,
+            endScale: 0.25,
+            colorHex: ringColor,
+            baseOpacity: 0.85,
+            rotationSpeed: 0,
+          },
+          this.primCtx.nextRand,
+        );
+        if (gadgetId === "meteor_swarm") {
+          emitSpriteFromPool(
+            this.smokeSpritePool,
+            {
+              x: px,
+              y: py,
+              z: pz,
+              vx: (this.nextRand() - 0.5) * 0.6,
+              vy: 0.5,
+              vz: (this.nextRand() - 0.5) * 0.6,
+              gravity: -0.2,
+              maxAge: 0.52,
+              startScale: 0.55,
+              endScale: 1.55,
+              colorHex: 0x4b5563,
+              baseOpacity: 0.48,
+              rotationSpeed: (this.nextRand() - 0.5) * 1.2,
+            },
+            this.primCtx.nextRand,
+          );
         }
       }
       this.lastProjectilePosVec.set(px, py, pz);
@@ -3677,10 +3244,7 @@ export class VfxSystem {
     }
   }
 
-  /**
-   * Synchronize the 5 pooled 3D iron mini-bomblets fanned out by Scatter Bomb after canister split.
-   * Shows, positions, and tumbles active entries with finite coordinates; hides null or out-of-range slots.
-   */
+  /** Synchronize the 5 pooled 3D iron mini-bomblets fanned out by Scatter Bomb after split. */
   public syncScatterBomblets(
     poses: readonly (ScatterBombletPose | null)[],
     dtSec = 0,
@@ -3691,12 +3255,7 @@ export class VfxSystem {
       const bomblet = this.scatterBomblets[i];
       if (!bomblet) continue;
       const pose = i < poses.length ? poses[i] : null;
-      if (
-        !pose ||
-        !Number.isFinite(pose.position.x) ||
-        !Number.isFinite(pose.position.y) ||
-        !Number.isFinite(pose.position.z)
-      ) {
+      if (!pose || !isFiniteVec3(pose.position)) {
         bomblet.visible = false;
         this.scatterBombletHasLastPos[i] = false;
         continue;
@@ -3728,25 +3287,31 @@ export class VfxSystem {
       if (moved) {
         this.trailEmitCounter += 1;
         if (this.trailEmitCounter % 2 === 0) {
-          this.emitInstanceFromPool(this.sparkPool, {
-            x: px + (this.nextRand() - 0.5) * 0.06,
-            y: py + 0.12 + (this.nextRand() - 0.5) * 0.06,
-            z: pz + (this.nextRand() - 0.5) * 0.06,
-            vx: (this.nextRand() - 0.5) * 1.6,
-            vy: 0.7 + this.nextRand() * 1.1,
-            vz: (this.nextRand() - 0.5) * 1.6,
-            spinX: 8,
-            spinY: 9,
-            spinZ: 7,
-            gravity: 6.0,
-            maxAge: 0.18 + this.nextRand() * 0.1,
-            startScale: 0.72,
-            endScale: 0.08,
-            sx: 1,
-            sy: 1,
-            sz: 1,
-            colorHex: this.trailEmitCounter % 4 === 0 ? 0xfde047 : 0xf97316,
-          });
+          emitInstanceFromPool(
+            this.sparkPool,
+            {
+              x: px + (this.nextRand() - 0.5) * 0.06,
+              y: py + 0.12 + (this.nextRand() - 0.5) * 0.06,
+              z: pz + (this.nextRand() - 0.5) * 0.06,
+              vx: (this.nextRand() - 0.5) * 1.6,
+              vy: 0.7 + this.nextRand() * 1.1,
+              vz: (this.nextRand() - 0.5) * 1.6,
+              spinX: 8,
+              spinY: 9,
+              spinZ: 7,
+              gravity: 6.0,
+              maxAge: 0.18 + this.nextRand() * 0.1,
+              startScale: 0.72,
+              endScale: 0.08,
+              sx: 1,
+              sy: 1,
+              sz: 1,
+              colorHex: this.trailEmitCounter % 4 === 0 ? 0xfde047 : 0xf97316,
+            },
+            this.primCtx.nextRand,
+            this.dummyObj,
+            this.scratchColor,
+          );
         }
         if (lastPos) {
           lastPos.set(px, py, pz);
@@ -3767,7 +3332,7 @@ export class VfxSystem {
     }
   }
 
-  /** Show or hide the glowing cyan Drone Recon ground target ring, or animated GPS target-lock crosshair when `lockedMode` is true. */
+  /** Show or hide the glowing cyan Drone Recon ground target ring or GPS target-lock crosshair. */
   public setDronePing(position: Vec3 | null, lockedMode?: boolean): void {
     if (!position) {
       this.dronePingGroup.visible = false;
@@ -3787,33 +3352,40 @@ export class VfxSystem {
     this.droneInnerRing.visible = !this.droneLockMode;
   }
 
-  /**
-   * Synchronize vertical 3D player light pillars and pulsing ground rings for Drone View.
-   * Local player receives an unmistakable radiant gold pillar and wider 1.35x ring; rivals
-   * and allies are color-coded with subtle pulse emphasis on the active turn holder.
-   */
+  /** Synchronize vertical 3D player light pillars and pulsing ground rings for Drone View. */
   public syncDronePlayerBeacons(
     beacons: readonly DroneBeaconInput[],
     visible: boolean,
     elapsedSec: number,
   ): void {
     this.droneBeaconGroup.visible = visible;
+
+    const seen = this.activeSyncIds;
+    seen.clear();
+
     if (!visible) {
+      // Always prune stale/removed beacon IDs & dispose their materials even when hidden
+      for (let i = 0; i < beacons.length; i++) {
+        const beacon = beacons[i];
+        if (beacon && isFiniteVec3(beacon.position)) {
+          seen.add(beacon.id);
+        }
+      }
+      for (const [id, visual] of this.droneBeacons.entries()) {
+        if (!seen.has(id)) {
+          this.droneBeaconGroup.remove(visual.group);
+          visual.pillarMat.dispose();
+          visual.ringMat.dispose();
+          this.droneBeacons.delete(id);
+        }
+      }
       return;
     }
 
     const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
-    const seen = this.activeSyncIds;
-    seen.clear();
-
     for (let i = 0; i < beacons.length; i++) {
       const beacon = beacons[i];
-      if (
-        !beacon ||
-        !Number.isFinite(beacon.position.x) ||
-        !Number.isFinite(beacon.position.y) ||
-        !Number.isFinite(beacon.position.z)
-      ) {
+      if (!beacon || !isFiniteVec3(beacon.position)) {
         continue;
       }
 
@@ -3831,10 +3403,7 @@ export class VfxSystem {
           depthWrite: false,
           side: THREE.DoubleSide,
         });
-        const pillar = new THREE.Mesh(
-          this.sharedGeos.droneBeaconPillar,
-          pillarMat,
-        );
+        const pillar = new THREE.Mesh(this.sharedGeos.droneBeaconPillar, pillarMat);
         pillar.name = "drone_beacon_pillar";
         pillar.position.y =
           DRONE_BEACON_BASE_Y_OFFSET + DRONE_BEACON_PILLAR_HEIGHT * 0.5;
@@ -3913,32 +3482,33 @@ export class VfxSystem {
     const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0;
     const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
 
-    // Gentle sunlit golden bokeh pollen motes drifting in the island breeze
-    const pollenPos = this.pollenPoints.geometry.getAttribute("position");
-    if (pollenPos instanceof THREE.BufferAttribute) {
-      const wx = this.lastWind.x * 0.22;
-      const wz = this.lastWind.z * 0.22;
-      for (let i = 0; i < POLLEN_MOTE_COUNT; i++) {
-        const phase = this.pollenPhases[i] ?? 0;
-        const spd = this.pollenSpeeds[i] ?? 0.5;
-        let x = pollenPos.getX(i) + (wx + Math.sin(t * 0.7 + phase) * 0.35) * spd * safeDt;
-        let y = pollenPos.getY(i) + Math.cos(t * 0.9 + phase * 1.3) * 0.28 * safeDt;
-        let z = pollenPos.getZ(i) + (wz + Math.cos(t * 0.65 + phase) * 0.35) * spd * safeDt;
+    if (safeDt > 0) {
+      const pollenPos = this.pollenPoints.geometry.getAttribute("position");
+      if (pollenPos instanceof THREE.BufferAttribute) {
+        const wx = this.lastWind.x * 0.22;
+        const wz = this.lastWind.z * 0.22;
+        for (let i = 0; i < POLLEN_MOTE_COUNT; i++) {
+          const phase = this.pollenPhases[i] ?? 0;
+          const spd = this.pollenSpeeds[i] ?? 0.5;
+          let x =
+            pollenPos.getX(i) + (wx + Math.sin(t * 0.7 + phase) * 0.35) * spd * safeDt;
+          let y = pollenPos.getY(i) + Math.cos(t * 0.9 + phase * 1.3) * 0.28 * safeDt;
+          let z =
+            pollenPos.getZ(i) + (wz + Math.cos(t * 0.65 + phase) * 0.35) * spd * safeDt;
 
-        x = wrapCoord(x, 3, this.worldSpanX - 3);
-        y = wrapCoord(y, 2.8, this.worldSpanY * 0.78);
-        z = wrapCoord(z, 3, this.worldSpanZ - 3);
-        pollenPos.setXYZ(i, x, y, z);
+          x = wrapCoord(x, 3, this.worldSpanX - 3);
+          y = wrapCoord(y, 2.8, this.worldSpanY * 0.78);
+          z = wrapCoord(z, 3, this.worldSpanZ - 3);
+          pollenPos.setXYZ(i, x, y, z);
+        }
+        pollenPos.needsUpdate = true;
       }
-      pollenPos.needsUpdate = true;
     }
 
-    // Advance lightweight shockwave rings & grapple beams in vfx_particles (O(1) swap-and-pop removal)
+    // Advance shockwave rings, flash domes & beams (O(1) swap-and-pop removal)
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
-      if (!p) {
-        continue;
-      }
+      if (!p) continue;
       p.age += safeDt;
       if (p.age >= p.maxAge) {
         this.disposeParticle(p);
@@ -3960,11 +3530,7 @@ export class VfxSystem {
       p.mesh.rotation.y += p.spin.y * safeDt;
       p.mesh.rotation.z += p.spin.z * safeDt;
 
-      let s = p.startScale + (p.endScale - p.startScale) * frac;
-      if (p.sharedMaterial && p.kind === "shard" && frac > 0.75) {
-        const tailFrac = (frac - 0.75) / 0.25;
-        s = s * (1 - tailFrac) + 0.05 * tailFrac;
-      }
+      const s = p.startScale + (p.endScale - p.startScale) * frac;
       if (p.kind === "beam") {
         p.mesh.scale.set(
           p.baseScaleVec.x * s,
@@ -3980,21 +3546,19 @@ export class VfxSystem {
       }
 
       if (
-        !p.sharedMaterial &&
-        (p.material instanceof THREE.MeshBasicMaterial ||
-          p.material instanceof THREE.MeshStandardMaterial)
+        p.material instanceof THREE.MeshBasicMaterial ||
+        p.material instanceof THREE.MeshStandardMaterial
       ) {
         p.material.opacity = Math.max(0, p.baseOpacity * (1 - frac));
       }
     }
 
-    // Advance pooled InstancedMesh particle buffers
-    this.updateInstancedPool(this.dodecaShardPool, safeDt);
-    this.updateInstancedPool(this.tetraShardPool, safeDt);
-    this.updateInstancedPool(this.sparkPool, safeDt);
-    this.updateInstancedPool(this.dropletPool, safeDt);
+    updateInstancedPool(this.dodecaShardPool, safeDt, this.dummyObj);
+    updateInstancedPool(this.tetraShardPool, safeDt, this.dummyObj);
+    updateInstancedPool(this.sparkPool, safeDt, this.dummyObj);
+    updateInstancedPool(this.dropletPool, safeDt, this.dummyObj);
+    this.blastLight.update(safeDt);
 
-    // Emit gentle lingering smoke wisps & glowing embers from fresh blast craters
     if (this.craterSmolders.length > 0 && safeDt > 0) {
       const windDriftX = this.lastWind.x * 0.24;
       const windDriftZ = this.lastWind.z * 0.24;
@@ -4019,45 +3583,52 @@ export class VfxSystem {
           sm.emitCooldownSec = (sm.fiery ? 0.22 : 0.34) + this.nextRand() * 0.16;
           const angle = this.nextRand() * Math.PI * 2;
           const radial = this.nextRand() * sm.radius * 0.42;
-          this.emitSpriteFromPool(this.smokeSpritePool, {
-            x: sm.x + Math.cos(angle) * radial,
-            y: sm.y + 0.12,
-            z: sm.z + Math.sin(angle) * radial,
-            vx: windDriftX + (this.nextRand() - 0.5) * 0.4,
-            vy: 0.9 + this.nextRand() * 0.65,
-            vz: windDriftZ + (this.nextRand() - 0.5) * 0.4,
-            gravity: -0.25,
-            maxAge: 1.05 + this.nextRand() * 0.45,
-            startScale: 0.48 + sm.radius * 0.12,
-            endScale: 1.85 + sm.radius * 0.28,
-            colorHex: sm.fiery ? 0x564b47 : 0x8d837c,
-            baseOpacity: (sm.fiery ? 0.38 : 0.26) * lifeFrac,
-            rotationSpeed: (this.nextRand() - 0.5) * 0.8,
-          });
+          emitSpriteFromPool(
+            this.smokeSpritePool,
+            {
+              x: sm.x + Math.cos(angle) * radial,
+              y: sm.y + 0.12,
+              z: sm.z + Math.sin(angle) * radial,
+              vx: windDriftX + (this.nextRand() - 0.5) * 0.4,
+              vy: 0.9 + this.nextRand() * 0.65,
+              vz: windDriftZ + (this.nextRand() - 0.5) * 0.4,
+              gravity: -0.25,
+              maxAge: 1.05 + this.nextRand() * 0.45,
+              startScale: 0.48 + sm.radius * 0.12,
+              endScale: 1.85 + sm.radius * 0.28,
+              colorHex: sm.fiery ? 0x564b47 : 0x8d837c,
+              baseOpacity: (sm.fiery ? 0.38 : 0.26) * lifeFrac,
+              rotationSpeed: (this.nextRand() - 0.5) * 0.8,
+            },
+            this.primCtx.nextRand,
+          );
           if (sm.fiery || this.nextRand() < 0.45) {
-            this.emitSpriteFromPool(this.glowSpritePool, {
-              x: sm.x + Math.cos(angle) * radial * 0.8,
-              y: sm.y + 0.14,
-              z: sm.z + Math.sin(angle) * radial * 0.8,
-              vx: windDriftX * 0.7 + (this.nextRand() - 0.5) * 0.75,
-              vy: 1.45 + this.nextRand() * 1.15,
-              vz: windDriftZ * 0.7 + (this.nextRand() - 0.5) * 0.75,
-              gravity: -0.1,
-              maxAge: 0.65 + this.nextRand() * 0.35,
-              startScale: 0.22 + sm.radius * 0.04,
-              endScale: 0.05,
-              colorHex: sm.fiery ? 0xff7b29 : 0xffb347,
-              baseOpacity: 0.75 * lifeFrac,
-              rotationSpeed: 0,
-            });
+            emitSpriteFromPool(
+              this.glowSpritePool,
+              {
+                x: sm.x + Math.cos(angle) * radial * 0.8,
+                y: sm.y + 0.14,
+                z: sm.z + Math.sin(angle) * radial * 0.8,
+                vx: windDriftX * 0.7 + (this.nextRand() - 0.5) * 0.75,
+                vy: 1.45 + this.nextRand() * 1.15,
+                vz: windDriftZ * 0.7 + (this.nextRand() - 0.5) * 0.75,
+                gravity: -0.1,
+                maxAge: 0.65 + this.nextRand() * 0.35,
+                startScale: 0.22 + sm.radius * 0.04,
+                endScale: 0.05,
+                colorHex: sm.fiery ? 0xff7b29 : 0xffb347,
+                baseOpacity: 0.75 * lifeFrac,
+                rotationSpeed: 0,
+              },
+              this.primCtx.nextRand,
+            );
           }
         }
       }
     }
 
-    // Advance pooled billboard glow & smoke sprites
-    this.updateSpritePool(this.glowSpritePool, safeDt);
-    this.updateSpritePool(this.smokeSpritePool, safeDt);
+    updateSpritePool(this.glowSpritePool, safeDt);
+    updateSpritePool(this.smokeSpritePool, safeDt);
 
     if (this.projectileGroup.visible) {
       this.projectileGroup.rotation.y += safeDt * 7.5;
@@ -4068,11 +3639,13 @@ export class VfxSystem {
 
     if (this.bombGroup.visible) {
       if (!this.bombRotatedThisTick) {
-        this.bombGroup.rotation.x += safeDt * 6.5;
-        this.bombGroup.rotation.z += safeDt * 4.2;
+        this.bombGroup.rotation.x += safeDt * 6.5 * this.bombSpinMult;
+        this.bombGroup.rotation.z += safeDt * 4.2 * this.bombSpinMult;
       }
       this.bombRotatedThisTick = false;
-      const flicker = 0.56 + Math.sin(t * 28.0) * 0.14 + Math.cos(t * 41.0) * 0.06;
+      const flicker =
+        (0.56 + Math.sin(t * 28.0) * 0.14 + Math.cos(t * 41.0) * 0.06) *
+        this.bombFlameMult;
       this.bombFlameSprite.scale.set(flicker, flicker * 1.15, 1);
       this.bombFlameCoreSprite.scale.set(flicker * 0.5, flicker * 0.56, 1);
     }
@@ -4101,8 +3674,7 @@ export class VfxSystem {
 
     if (this.drillGroup.visible) {
       if (!this.drillSpunThisTick) {
-        const spinRate = this.drillIsBoring ? 55 : 28;
-        this.drillSpinPivot.rotation.y += safeDt * spinRate;
+        this.drillSpinPivot.rotation.y += safeDt * (this.drillIsBoring ? 55 : 28);
       }
       this.drillSpunThisTick = false;
       const baseThrust = this.drillIsBoring ? 1.15 : 0.72;
@@ -4127,7 +3699,7 @@ export class VfxSystem {
     }
   }
 
-  /** Dispose all active particles, pools, shared textures, pollen motes, Evo Pods, Prism Walls, wind ribbons, markers, shared materials, and shared geometries. */
+  /** Dispose all active particles, InstancedMeshes, pools, textures, Evo Pods, Prism Walls, ribbons, markers, and shared geometries. */
   public dispose(): void {
     for (const p of this.particles) {
       this.disposeParticle(p);
@@ -4135,9 +3707,15 @@ export class VfxSystem {
     this.particles.length = 0;
     this.craterSmolders.length = 0;
 
-    // Dispose pooled InstancedMesh materials & pooled SpriteMaterials only (sharedGeos disposed once below)
+    // Dispose all 4 particle InstancedMesh instance buffers & pooled materials (sharedGeos disposed once below)
+    this.dodecaShardPool.mesh.dispose();
+    this.tetraShardPool.mesh.dispose();
+    this.sparkPool.mesh.dispose();
+    this.dropletPool.mesh.dispose();
     disposeObjectMaterialsOnly(this.poolGroup);
     this.poolGroup.clear();
+
+    this.blastLight.dispose();
 
     for (const tether of this.grappleTethers.values()) {
       this.group.remove(tether.group);
@@ -4156,15 +3734,15 @@ export class VfxSystem {
       disposeObjectTree(visual.group);
     }
     this.prismWallVisuals.clear();
-    this.group.remove(this.prismWallGroup);
 
+    // Dispose wind ribbon InstancedMesh instance buffer + material
+    this.windRibbonInstanced.dispose();
     this.windGroup.remove(this.windRibbonInstanced);
     this.windRibbonMaterial.dispose();
     this.windRibbons.length = 0;
 
     this.pollenPoints.geometry.dispose();
     disposeMaterial(this.pollenPoints.material);
-    this.group.remove(this.pollenPoints);
 
     this.clearScatterBomblets();
     disposeObjectTree(this.projectileGroup);
@@ -4182,7 +3760,8 @@ export class VfxSystem {
       visual.ringMat.dispose();
     }
     this.droneBeacons.clear();
-    this.group.remove(this.droneBeaconGroup);
+
+    this.group.clear();
 
     this.sharedGeos.shardDodeca.dispose();
     this.sharedGeos.shardTetra.dispose();
@@ -4200,555 +3779,14 @@ export class VfxSystem {
     this.sharedGeos.droneBeaconPillar.dispose();
     this.sharedGeos.droneBeaconRing.dispose();
 
-    this.glowTexture.dispose();
+    // Note: glowTexture is a shared singleton disposed by disposeSharedGlowTexture() on app teardown
     this.smokeTexture.dispose();
     this.bokehTexture.dispose();
   }
 
-  private emitInstanceFromPool(
-    pool: InstancedParticlePool,
-    cfg: {
-      x: number;
-      y: number;
-      z: number;
-      vx: number;
-      vy: number;
-      vz: number;
-      spinX: number;
-      spinY: number;
-      spinZ: number;
-      gravity: number;
-      maxAge: number;
-      startScale: number;
-      endScale: number;
-      sx: number;
-      sy: number;
-      sz: number;
-      colorHex: number;
-    },
-  ): void {
-    const cap = pool.slots.length;
-    if (cap === 0) return;
-
-    let chosenIdx = -1;
-    for (let step = 0; step < cap; step++) {
-      const idx = (pool.cursor + step) % cap;
-      const candidate = pool.slots[idx];
-      if (candidate && !candidate.active) {
-        chosenIdx = idx;
-        break;
-      }
-    }
-    if (chosenIdx < 0) {
-      chosenIdx = pool.cursor % cap;
-    }
-    pool.cursor = (chosenIdx + 1) % cap;
-
-    const slot = pool.slots[chosenIdx];
-    if (!slot) return;
-
-    slot.active = true;
-    slot.position.set(cfg.x, cfg.y, cfg.z);
-    slot.velocity.set(cfg.vx, cfg.vy, cfg.vz);
-    slot.rotation.set(
-      this.nextRand() * Math.PI,
-      this.nextRand() * Math.PI,
-      this.nextRand() * Math.PI,
-    );
-    slot.spin.set(cfg.spinX, cfg.spinY, cfg.spinZ);
-    slot.gravity = cfg.gravity;
-    slot.age = 0;
-    slot.maxAge = Math.max(0.05, cfg.maxAge);
-    slot.startScale = cfg.startScale;
-    slot.endScale = cfg.endScale;
-    slot.baseScaleVec.set(cfg.sx, cfg.sy, cfg.sz);
-
-    this.dummyObj.position.copy(slot.position);
-    this.dummyObj.rotation.copy(slot.rotation);
-    this.dummyObj.scale.set(
-      cfg.sx * cfg.startScale,
-      cfg.sy * cfg.startScale,
-      cfg.sz * cfg.startScale,
-    );
-    this.dummyObj.updateMatrix();
-    pool.mesh.setMatrixAt(chosenIdx, this.dummyObj.matrix);
-    this.scratchColor.setHex(cfg.colorHex);
-    pool.mesh.setColorAt(chosenIdx, this.scratchColor);
-    pool.mesh.instanceMatrix.needsUpdate = true;
-    if (pool.mesh.instanceColor) {
-      pool.mesh.instanceColor.needsUpdate = true;
-    }
-  }
-
-  private updateInstancedPool(pool: InstancedParticlePool, dtSec: number): void {
-    let dirty = false;
-    for (let i = 0; i < pool.slots.length; i++) {
-      const slot = pool.slots[i];
-      if (!slot || !slot.active) {
-        continue;
-      }
-      slot.age += dtSec;
-      if (slot.age >= slot.maxAge) {
-        slot.active = false;
-        pool.mesh.setMatrixAt(i, ZERO_MATRIX);
-        dirty = true;
-        continue;
-      }
-
-      const frac = slot.age / slot.maxAge;
-      slot.velocity.y -= slot.gravity * dtSec;
-      slot.position.addScaledVector(slot.velocity, dtSec);
-      slot.rotation.x += slot.spin.x * dtSec;
-      slot.rotation.y += slot.spin.y * dtSec;
-      slot.rotation.z += slot.spin.z * dtSec;
-
-      const s = slot.startScale + (slot.endScale - slot.startScale) * frac;
-      this.dummyObj.position.copy(slot.position);
-      this.dummyObj.rotation.copy(slot.rotation);
-      this.dummyObj.scale.set(
-        slot.baseScaleVec.x * s,
-        slot.baseScaleVec.y * s,
-        slot.baseScaleVec.z * s,
-      );
-      this.dummyObj.updateMatrix();
-      pool.mesh.setMatrixAt(i, this.dummyObj.matrix);
-      dirty = true;
-    }
-
-    if (dirty) {
-      pool.mesh.instanceMatrix.needsUpdate = true;
-    }
-  }
-
-  private emitSpriteFromPool(
-    pool: SpriteParticlePool,
-    cfg: {
-      x: number;
-      y: number;
-      z: number;
-      vx: number;
-      vy: number;
-      vz: number;
-      gravity: number;
-      maxAge: number;
-      startScale: number;
-      endScale: number;
-      colorHex: number;
-      baseOpacity: number;
-      rotationSpeed: number;
-    },
-  ): void {
-    const cap = pool.slots.length;
-    if (cap === 0) return;
-
-    let chosenIdx = -1;
-    for (let step = 0; step < cap; step++) {
-      const idx = (pool.cursor + step) % cap;
-      const candidate = pool.slots[idx];
-      if (candidate && !candidate.active) {
-        chosenIdx = idx;
-        break;
-      }
-    }
-    if (chosenIdx < 0) {
-      chosenIdx = pool.cursor % cap;
-    }
-    pool.cursor = (chosenIdx + 1) % cap;
-
-    const slot = pool.slots[chosenIdx];
-    if (!slot) return;
-
-    slot.active = true;
-    slot.velocity.set(cfg.vx, cfg.vy, cfg.vz);
-    slot.gravity = cfg.gravity;
-    slot.age = 0;
-    slot.maxAge = Math.max(0.05, cfg.maxAge);
-    slot.startScale = cfg.startScale;
-    slot.endScale = cfg.endScale;
-    slot.baseOpacity = cfg.baseOpacity;
-    slot.rotationSpeed = cfg.rotationSpeed;
-
-    slot.sprite.visible = true;
-    slot.sprite.position.set(cfg.x, cfg.y, cfg.z);
-    slot.sprite.scale.set(cfg.startScale, cfg.startScale, 1);
-    slot.sprite.material.color.setHex(cfg.colorHex);
-    slot.sprite.material.opacity = cfg.baseOpacity;
-    slot.sprite.material.rotation = this.nextRand() * Math.PI * 2;
-  }
-
-  private updateSpritePool(pool: SpriteParticlePool, dtSec: number): void {
-    for (const slot of pool.slots) {
-      if (!slot.active) {
-        continue;
-      }
-      slot.age += dtSec;
-      if (slot.age >= slot.maxAge) {
-        slot.active = false;
-        slot.sprite.visible = false;
-        slot.sprite.material.opacity = 0;
-        continue;
-      }
-
-      const frac = slot.age / slot.maxAge;
-      slot.velocity.y -= slot.gravity * dtSec;
-      slot.sprite.position.addScaledVector(slot.velocity, dtSec);
-      const s = slot.startScale + (slot.endScale - slot.startScale) * frac;
-      slot.sprite.scale.set(s, s, 1);
-      slot.sprite.material.rotation += slot.rotationSpeed * dtSec;
-      // Smooth ease-out alpha decay
-      const fade = (1.0 - frac) * (1.0 - frac * 0.35);
-      slot.sprite.material.opacity = Math.max(0, slot.baseOpacity * fade);
-    }
-  }
-
   private disposeParticle(p: DynamicParticle): void {
     this.particleGroup.remove(p.mesh);
-    if (!p.sharedMaterial) {
-      p.material.dispose();
-    }
-  }
-
-  private createPrismWallVisual(wall: PrismWallState): PrismWallVisual {
-    const group = new THREE.Group();
-    group.name = `prism_wall_${wall.id}`;
-    group.userData.wallWidth = wall.width;
-    group.userData.wallHeight = wall.height;
-
-    const hw = Math.max(0.6, wall.width * 0.5);
-    const hh = Math.max(0.6, wall.height * 0.5);
-    const bevel = 0.05;
-    const sx = Math.max(0.25, hw - bevel);
-    const sy = Math.max(0.25, hh - bevel);
-    const ch = Math.min(sx * 0.28, sy * 0.24, 0.36);
-
-    const shape = new THREE.Shape();
-    shape.moveTo(-sx + ch, -sy);
-    shape.lineTo(sx - ch, -sy);
-    shape.lineTo(sx, -sy + ch);
-    shape.lineTo(sx, sy - ch);
-    shape.lineTo(sx - ch, sy);
-    shape.lineTo(-sx + ch, sy);
-    shape.lineTo(-sx, sy - ch);
-    shape.lineTo(-sx, -sy + ch);
-    shape.closePath();
-
-    const slabGeo = new THREE.ExtrudeGeometry(shape, {
-      depth: 0.14,
-      bevelEnabled: true,
-      bevelThickness: bevel,
-      bevelSize: bevel,
-      bevelSegments: 2,
-    });
-    slabGeo.translate(0, 0, -0.07);
-
-    const mat = new THREE.MeshStandardMaterial({
-      color: 0x67e8f9,
-      emissive: 0x06b6d4,
-      emissiveIntensity: 0.72,
-      roughness: 0.16,
-      metalness: 0.22,
-      transparent: true,
-      opacity: 0.62,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const slabMesh = new THREE.Mesh(slabGeo, mat);
-    slabMesh.name = "prism_wall_slab";
-    group.add(slabMesh);
-
-    const rimMat = new THREE.MeshBasicMaterial({
-      color: 0xa5f3fc,
-      transparent: true,
-      opacity: 0.88,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-
-    const rimCurve = new THREE.CatmullRomCurve3(
-      [
-        new THREE.Vector3(-hw + ch, -hh, 0),
-        new THREE.Vector3(hw - ch, -hh, 0),
-        new THREE.Vector3(hw, -hh + ch, 0),
-        new THREE.Vector3(hw, hh - ch, 0),
-        new THREE.Vector3(hw - ch, hh, 0),
-        new THREE.Vector3(-hw + ch, hh, 0),
-        new THREE.Vector3(-hw, hh - ch, 0),
-        new THREE.Vector3(-hw, -hh + ch, 0),
-      ],
-      true,
-      "catmullrom",
-      0.08,
-    );
-    const rimMesh = new THREE.Mesh(
-      new THREE.TubeGeometry(rimCurve, 32, 0.045, 6, true),
-      rimMat,
-    );
-    rimMesh.name = "prism_wall_rim";
-    group.add(rimMesh);
-
-    const innerHexRing = new THREE.Mesh(
-      new THREE.TorusGeometry(Math.min(hw, hh) * 0.54, 0.024, 6, 6),
-      rimMat,
-    );
-    innerHexRing.name = "prism_wall_emblem";
-    group.add(innerHexRing);
-
-    for (const side of [-1, 1] as const) {
-      const pillar = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.085, 0.125, wall.height * 0.94, 6),
-        mat,
-      );
-      pillar.position.set(side * (hw - 0.08), 0, 0);
-      group.add(pillar);
-    }
-
-    return { group, mat, rimMat };
-  }
-
-  private spawnProjectileSpark(position: Vec3, color: number): void {
-    this.trailEmitCounter += 1;
-
-    // Pooled glowing comet spark shard
-    this.emitInstanceFromPool(this.sparkPool, {
-      x: position.x + (this.nextRand() - 0.5) * 0.12,
-      y: position.y + (this.nextRand() - 0.5) * 0.12,
-      z: position.z + (this.nextRand() - 0.5) * 0.12,
-      vx: (this.nextRand() - 0.5) * 0.8,
-      vy: 0.35 + this.nextRand() * 0.55,
-      vz: (this.nextRand() - 0.5) * 0.8,
-      spinX: 4,
-      spinY: 5,
-      spinZ: 3,
-      gravity: 1.5,
-      maxAge: 0.34,
-      startScale: 1.05,
-      endScale: 0.1,
-      sx: 1,
-      sy: 1,
-      sz: 1,
-      colorHex: color,
-    });
-
-    // Soft additive glowing comet trail mote
-    this.emitSpriteFromPool(this.glowSpritePool, {
-      x: position.x,
-      y: position.y,
-      z: position.z,
-      vx: (this.nextRand() - 0.5) * 0.3,
-      vy: 0.15,
-      vz: (this.nextRand() - 0.5) * 0.3,
-      gravity: 0,
-      maxAge: 0.24,
-      startScale: 0.72,
-      endScale: 0.16,
-      colorHex: color,
-      baseOpacity: 0.65,
-      rotationSpeed: 0,
-    });
-
-    // Gentle wispy smoke puff on alternating trail emissions
-    if (this.trailEmitCounter % 2 === 0) {
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: position.x,
-        y: position.y,
-        z: position.z,
-        vx: (this.nextRand() - 0.5) * 0.4,
-        vy: 0.45 + this.nextRand() * 0.35,
-        vz: (this.nextRand() - 0.5) * 0.4,
-        gravity: -0.2,
-        maxAge: 0.48,
-        startScale: 0.42,
-        endScale: 1.15,
-        colorHex: 0xf6f2ec,
-        baseOpacity: 0.34,
-        rotationSpeed: (this.nextRand() - 0.5) * 0.9,
-      });
-    }
-  }
-
-  private createEvoPodVisual(
-    id: string,
-    kind: NonNullable<EvoPodState["kind"]> = "evo_dna",
-  ): EvoPodVisual {
-    const group = new THREE.Group();
-    group.name = `evo_pod_${id}`;
-    group.userData.podKind = kind;
-
-    const palette =
-      kind === "med_berry"
-        ? {
-            core: 0x22c55e,
-            emissive: 0x10b981,
-            collar: 0xd1fae5,
-            collarEmissive: 0x34d399,
-            canopy: 0xecfdf5,
-            canopyEmissive: 0x22c55e,
-            cord: 0xa7f3d0,
-            beacon: 0x34d399,
-          }
-        : kind === "super_gadget"
-          ? {
-              core: 0xfbbf24,
-              emissive: 0xf59e0b,
-              collar: 0xfef3c7,
-              collarEmissive: 0xf59e0b,
-              canopy: 0xfffbeb,
-              canopyEmissive: 0xfbbf24,
-              cord: 0xfde68a,
-              beacon: 0xfbbf24,
-            }
-          : {
-              core: 0x38f2ff,
-              emissive: 0x10cce8,
-              collar: 0xd8faff,
-              collarEmissive: 0x26d8f8,
-              canopy: 0xf0fdff,
-              canopyEmissive: 0x38d8f0,
-              cord: 0xbff7ff,
-              beacon: 0x38f2ff,
-            };
-
-    const coreGeo =
-      kind === "med_berry"
-        ? new THREE.CylinderGeometry(0.32, 0.34, 0.44, 10)
-        : kind === "super_gadget"
-          ? new THREE.OctahedronGeometry(0.36, 0)
-          : new THREE.IcosahedronGeometry(0.32, 0);
-
-    const podCore = new THREE.Mesh(
-      coreGeo,
-      new THREE.MeshStandardMaterial({
-        color: palette.core,
-        emissive: palette.emissive,
-        emissiveIntensity: 0.95,
-        roughness: 0.22,
-        metalness: kind === "super_gadget" ? 0.45 : 0.22,
-      }),
-    );
-    podCore.castShadow = true;
-
-    const hexCollar = new THREE.Mesh(
-      kind === "super_gadget"
-        ? new THREE.TorusGeometry(0.4, 0.055, 8, 20)
-        : new THREE.CylinderGeometry(0.38, 0.38, 0.12, 6, 1, true),
-      new THREE.MeshStandardMaterial({
-        color: palette.collar,
-        emissive: palette.collarEmissive,
-        emissiveIntensity: 0.65,
-        roughness: 0.3,
-        metalness: 0.68,
-        side: THREE.DoubleSide,
-      }),
-    );
-    if (kind === "super_gadget") {
-      hexCollar.rotation.x = Math.PI * 0.5;
-    }
-    podCore.add(hexCollar);
-
-    if (kind === "med_berry") {
-      // Sculpted glowing white-mint cross emblem on Med-Berry crate (zero BoxGeometry!)
-      const crossGroup = new THREE.Group();
-      crossGroup.name = "med_berry_cross";
-      const crossMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        emissive: 0x6ee7b7,
-        emissiveIntensity: 1.15,
-        roughness: 0.2,
-        metalness: 0.05,
-      });
-      const barA = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.06, 0.06, 0.36, 8),
-        crossMat,
-      );
-      barA.position.y = 0.26;
-      barA.rotation.z = Math.PI * 0.5;
-      const barB = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.06, 0.06, 0.36, 8),
-        crossMat,
-      );
-      barB.position.y = 0.26;
-      barB.rotation.x = Math.PI * 0.5;
-      crossGroup.add(barA, barB);
-      podCore.add(crossGroup);
-    }
-
-    group.add(podCore);
-
-    // Open canopy parachute + 4 suspension cords (shared cord material) for airborne descent
-    const parachuteGroup = new THREE.Group();
-    parachuteGroup.name = "evo_pod_parachute";
-
-    const canopy = new THREE.Mesh(
-      new THREE.SphereGeometry(
-        0.78,
-        16,
-        10,
-        0,
-        Math.PI * 2,
-        0,
-        Math.PI * 0.52,
-      ),
-      new THREE.MeshStandardMaterial({
-        color: palette.canopy,
-        emissive: palette.canopyEmissive,
-        emissiveIntensity: 0.24,
-        roughness: 0.58,
-        side: THREE.DoubleSide,
-      }),
-    );
-    canopy.position.y = 1.05;
-    parachuteGroup.add(canopy);
-
-    const cordMat = new THREE.MeshBasicMaterial({ color: palette.cord });
-    for (let i = 0; i < 4; i++) {
-      const a = (i * Math.PI) / 2 + Math.PI * 0.25;
-      const cord = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.012, 0.012, 1.15, 6),
-        cordMat,
-      );
-      cord.position.set(Math.cos(a) * 0.34, 0.62, Math.sin(a) * 0.34);
-      cord.rotation.set(Math.sin(a) * 0.42, 0, -Math.cos(a) * 0.42);
-      parachuteGroup.add(cord);
-    }
-    group.add(parachuteGroup);
-
-    // Translucent landed beacon column matching crate color
-    const beaconMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.24, 0.42, 2.8, 6, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: palette.beacon,
-        transparent: true,
-        opacity: 0.26,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      }),
-    );
-    beaconMesh.name = "evo_pod_beacon";
-    beaconMesh.position.y = 1.35;
-    group.add(beaconMesh);
-
-    // Subtle luminous additive ground light pool matching crate color (evo_dna cyan, med_berry emerald, super_gadget gold)
-    const groundPoolMesh = new THREE.Mesh(
-      new THREE.CircleGeometry(1.55, 24),
-      new THREE.MeshBasicMaterial({
-        map: this.glowTexture,
-        color: palette.beacon,
-        transparent: true,
-        opacity: 0.38,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-      }),
-    );
-    groundPoolMesh.name = "evo_pod_ground_pool";
-    groundPoolMesh.rotation.x = -Math.PI * 0.5;
-    groundPoolMesh.position.y = 0.06;
-    groundPoolMesh.castShadow = false;
-    groundPoolMesh.receiveShadow = false;
-    group.add(groundPoolMesh);
-
-    return { group, podCore, parachuteGroup, beaconMesh, groundPoolMesh };
+    p.material.dispose();
   }
 
   private resolveUnitDirection(
@@ -4756,12 +3794,7 @@ export class VfxSystem {
     out: THREE.Vector3,
     fallback?: THREE.Vector3,
   ): THREE.Vector3 {
-    if (
-      direction &&
-      Number.isFinite(direction.x) &&
-      Number.isFinite(direction.y) &&
-      Number.isFinite(direction.z)
-    ) {
+    if (isFiniteVec3(direction)) {
       const len = Math.hypot(direction.x, direction.y, direction.z);
       if (len > 1e-5) {
         return out.set(direction.x / len, direction.y / len, direction.z / len);
@@ -4771,964 +3804,6 @@ export class VfxSystem {
       return out.copy(fallback).normalize();
     }
     return out.set(0, 1, 0);
-  }
-
-  private createBombVisual(): {
-    group: THREE.Group;
-    flameSprite: THREE.Sprite;
-    flameCoreSprite: THREE.Sprite;
-  } {
-    const group = new THREE.Group();
-    group.name = "vfx_projectile_bomb";
-
-    const ironBody = new THREE.Mesh(
-      new THREE.SphereGeometry(0.28, 18, 14),
-      new THREE.MeshStandardMaterial({
-        color: 0x1c1f26,
-        emissive: 0x141822,
-        emissiveIntensity: 0.28,
-        roughness: 0.42,
-        metalness: 0.55,
-      }),
-    );
-    ironBody.name = "bomb_body";
-    ironBody.castShadow = true;
-    group.add(ironBody);
-
-    const castSeam = new THREE.Mesh(
-      new THREE.TorusGeometry(0.282, 0.015, 6, 22),
-      new THREE.MeshStandardMaterial({
-        color: 0x2d3340,
-        roughness: 0.35,
-        metalness: 0.68,
-      }),
-    );
-    castSeam.rotation.x = Math.PI * 0.5;
-    group.add(castSeam);
-
-    const fuseCollar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.088, 0.108, 0.085, 12),
-      new THREE.MeshStandardMaterial({
-        color: 0xd97706,
-        emissive: 0x451a03,
-        emissiveIntensity: 0.2,
-        roughness: 0.3,
-        metalness: 0.72,
-      }),
-    );
-    fuseCollar.name = "bomb_fuse_collar";
-    fuseCollar.position.y = 0.27;
-    group.add(fuseCollar);
-
-    const wickCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 0.3, 0),
-      new THREE.Vector3(0.04, 0.4, 0.02),
-      new THREE.Vector3(0.12, 0.47, 0.05),
-      new THREE.Vector3(
-        this.bombWickTipLocal.x,
-        this.bombWickTipLocal.y,
-        this.bombWickTipLocal.z,
-      ),
-    ]);
-    const wickMesh = new THREE.Mesh(
-      new THREE.TubeGeometry(wickCurve, 12, 0.026, 6, false),
-      new THREE.MeshStandardMaterial({
-        color: 0xa38255,
-        roughness: 0.9,
-        metalness: 0.02,
-      }),
-    );
-    wickMesh.name = "bomb_wick";
-    group.add(wickMesh);
-
-    const wickEmber = new THREE.Mesh(
-      new THREE.SphereGeometry(0.032, 8, 6),
-      new THREE.MeshStandardMaterial({
-        color: 0xff6b1a,
-        emissive: 0xff4500,
-        emissiveIntensity: 1.9,
-        roughness: 0.2,
-      }),
-    );
-    wickEmber.position.copy(this.bombWickTipLocal);
-    group.add(wickEmber);
-
-    const flameSprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.glowTexture,
-        color: 0xff9922,
-        transparent: true,
-        opacity: 0.95,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    flameSprite.name = "bomb_wick_flame";
-    flameSprite.position.set(
-      this.bombWickTipLocal.x,
-      this.bombWickTipLocal.y + 0.02,
-      this.bombWickTipLocal.z,
-    );
-    flameSprite.scale.set(0.58, 0.64, 1);
-    group.add(flameSprite);
-
-    const flameCoreSprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.glowTexture,
-        color: 0xfde047,
-        transparent: true,
-        opacity: 0.98,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    flameCoreSprite.name = "bomb_wick_flame_core";
-    flameCoreSprite.position.copy(flameSprite.position);
-    flameCoreSprite.scale.set(0.3, 0.34, 1);
-    group.add(flameCoreSprite);
-
-    return { group, flameSprite, flameCoreSprite };
-  }
-
-  private createScatterCanisterVisual(): {
-    group: THREE.Group;
-    flameSprite: THREE.Sprite;
-    flameCoreSprite: THREE.Sprite;
-    fuseTipLocal: THREE.Vector3;
-  } {
-    const group = new THREE.Group();
-    group.name = "vfx_projectile_scatter_canister";
-
-    const ironMat = new THREE.MeshStandardMaterial({
-      color: 0x1e242d,
-      emissive: 0x11151d,
-      emissiveIntensity: 0.24,
-      roughness: 0.44,
-      metalness: 0.62,
-    });
-    const brassMat = new THREE.MeshStandardMaterial({
-      color: 0xd97706,
-      emissive: 0x451a03,
-      emissiveIntensity: 0.2,
-      roughness: 0.3,
-      metalness: 0.76,
-    });
-    const hazardMat = new THREE.MeshStandardMaterial({
-      color: 0xf59e0b,
-      emissive: 0xd97706,
-      emissiveIntensity: 0.68,
-      roughness: 0.28,
-      metalness: 0.45,
-    });
-
-    // Dark riveted cast-iron cylinder barrel
-    const barrel = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.18, 0.19, 0.54, 16),
-      ironMat,
-    );
-    barrel.name = "scatter_canister_barrel";
-    barrel.castShadow = true;
-    group.add(barrel);
-
-    // Heavy brass top & bottom end-caps with rim collars
-    const topCap = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.174, 0.192, 0.056, 16),
-      brassMat,
-    );
-    topCap.name = "scatter_canister_top_cap";
-    topCap.position.y = 0.276;
-    group.add(topCap);
-
-    const topRim = new THREE.Mesh(
-      new THREE.TorusGeometry(0.188, 0.02, 8, 20),
-      brassMat,
-    );
-    topRim.rotation.x = Math.PI * 0.5;
-    topRim.position.y = 0.255;
-    group.add(topRim);
-
-    const bottomCap = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.196, 0.178, 0.056, 16),
-      brassMat,
-    );
-    bottomCap.name = "scatter_canister_bottom_cap";
-    bottomCap.position.y = -0.276;
-    group.add(bottomCap);
-
-    const bottomRim = new THREE.Mesh(
-      new THREE.TorusGeometry(0.194, 0.02, 8, 20),
-      brassMat,
-    );
-    bottomRim.rotation.x = Math.PI * 0.5;
-    bottomRim.position.y = -0.255;
-    group.add(bottomRim);
-
-    // Two amber/gold hazard bands
-    const upperBand = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.188, 0.19, 0.062, 16),
-      hazardMat,
-    );
-    upperBand.name = "scatter_canister_band_upper";
-    upperBand.position.y = 0.13;
-    group.add(upperBand);
-
-    const lowerBand = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.192, 0.194, 0.062, 16),
-      hazardMat,
-    );
-    lowerBand.name = "scatter_canister_band_lower";
-    lowerBand.position.y = -0.13;
-    group.add(lowerBand);
-
-    // 4 brass pressure-vent studs around the midsection
-    const studGeo = new THREE.CylinderGeometry(0.03, 0.036, 0.055, 10);
-    for (let i = 0; i < 4; i++) {
-      const a = (i * Math.PI) / 2;
-      const nx = Math.cos(a);
-      const nz = Math.sin(a);
-      const stud = new THREE.Mesh(studGeo, brassMat);
-      stud.name = `scatter_canister_vent_${i}`;
-      stud.position.set(nx * 0.194, 0, nz * 0.194);
-      stud.quaternion.setFromUnitVectors(UP_Y, new THREE.Vector3(nx, 0, nz));
-      group.add(stud);
-    }
-
-    // Brass fuse collar
-    const fuseCollar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.068, 0.088, 0.072, 12),
-      brassMat,
-    );
-    fuseCollar.name = "scatter_canister_fuse_collar";
-    fuseCollar.position.y = 0.32;
-    group.add(fuseCollar);
-
-    // Curved rope wick + glowing orange ember tip
-    const fuseTipLocal = new THREE.Vector3(0.14, 0.45, 0.06);
-    const wickCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 0.34, 0),
-      new THREE.Vector3(0.03, 0.41, 0.015),
-      new THREE.Vector3(0.09, 0.46, 0.04),
-      fuseTipLocal.clone(),
-    ]);
-    const wickMesh = new THREE.Mesh(
-      new THREE.TubeGeometry(wickCurve, 12, 0.022, 6, false),
-      new THREE.MeshStandardMaterial({
-        color: 0xa38255,
-        roughness: 0.9,
-        metalness: 0.02,
-      }),
-    );
-    wickMesh.name = "scatter_canister_wick";
-    group.add(wickMesh);
-
-    const emberTip = new THREE.Mesh(
-      new THREE.SphereGeometry(0.03, 8, 6),
-      new THREE.MeshStandardMaterial({
-        color: 0xff6b1a,
-        emissive: 0xff4500,
-        emissiveIntensity: 1.9,
-        roughness: 0.2,
-      }),
-    );
-    emberTip.name = "scatter_canister_ember";
-    emberTip.position.copy(fuseTipLocal);
-    group.add(emberTip);
-
-    // Flickering additive outer + core flame sprites
-    const flameSprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.glowTexture,
-        color: 0xff9922,
-        transparent: true,
-        opacity: 0.95,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    flameSprite.name = "scatter_canister_flame";
-    flameSprite.position.set(
-      fuseTipLocal.x,
-      fuseTipLocal.y + 0.02,
-      fuseTipLocal.z,
-    );
-    flameSprite.scale.set(0.56, 0.62, 1);
-    group.add(flameSprite);
-
-    const flameCoreSprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.glowTexture,
-        color: 0xfde047,
-        transparent: true,
-        opacity: 0.98,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    flameCoreSprite.name = "scatter_canister_flame_core";
-    flameCoreSprite.position.copy(flameSprite.position);
-    flameCoreSprite.scale.set(0.28, 0.32, 1);
-    group.add(flameCoreSprite);
-
-    return { group, flameSprite, flameCoreSprite, fuseTipLocal };
-  }
-
-  private createScatterBombletsVisual(): {
-    group: THREE.Group;
-    bomblets: THREE.Group[];
-  } {
-    const group = new THREE.Group();
-    group.name = "vfx_scatter_bomblets";
-
-    const sphereGeo = new THREE.SphereGeometry(0.145, 12, 10);
-    const ironMat = new THREE.MeshStandardMaterial({
-      color: 0x1e242d,
-      emissive: 0x12161f,
-      emissiveIntensity: 0.26,
-      roughness: 0.42,
-      metalness: 0.62,
-    });
-    const bandGeo = new THREE.TorusGeometry(0.148, 0.018, 6, 16);
-    const bandMat = new THREE.MeshStandardMaterial({
-      color: 0xf59e0b,
-      emissive: 0xd97706,
-      emissiveIntensity: 0.85,
-      roughness: 0.26,
-      metalness: 0.48,
-    });
-    const capGeo = new THREE.CylinderGeometry(0.044, 0.056, 0.05, 10);
-    const brassMat = new THREE.MeshStandardMaterial({
-      color: 0xd97706,
-      emissive: 0x451a03,
-      emissiveIntensity: 0.22,
-      roughness: 0.3,
-      metalness: 0.75,
-    });
-    const emberGeo = new THREE.SphereGeometry(0.026, 8, 6);
-    const emberMat = new THREE.MeshStandardMaterial({
-      color: 0xff7b1a,
-      emissive: 0xff4500,
-      emissiveIntensity: 2.0,
-      roughness: 0.18,
-    });
-    const glowMat = new THREE.SpriteMaterial({
-      map: this.glowTexture,
-      color: 0xffa73b,
-      transparent: true,
-      opacity: 0.92,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-
-    const bomblets: THREE.Group[] = [];
-    for (let i = 0; i < 5; i++) {
-      const bomblet = new THREE.Group();
-      bomblet.name = `vfx_scatter_bomblet_${i}`;
-      bomblet.visible = false;
-
-      const body = new THREE.Mesh(sphereGeo, ironMat);
-      body.castShadow = true;
-      bomblet.add(body);
-
-      const band = new THREE.Mesh(bandGeo, bandMat);
-      band.rotation.x = Math.PI * 0.5;
-      bomblet.add(band);
-
-      const cap = new THREE.Mesh(capGeo, brassMat);
-      cap.position.y = 0.145;
-      bomblet.add(cap);
-
-      const ember = new THREE.Mesh(emberGeo, emberMat);
-      ember.position.y = 0.182;
-      bomblet.add(ember);
-
-      const glow = new THREE.Sprite(glowMat);
-      glow.position.y = 0.195;
-      glow.scale.set(0.38, 0.38, 1);
-      bomblet.add(glow);
-
-      group.add(bomblet);
-      bomblets.push(bomblet);
-    }
-
-    return { group, bomblets };
-  }
-
-  private createMissileVisual(): {
-    group: THREE.Group;
-    thrusterSprite: THREE.Sprite;
-  } {
-    const group = new THREE.Group();
-    group.name = "vfx_projectile_missile";
-
-    const fuselage = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.102, 0.114, 0.62, 14),
-      new THREE.MeshStandardMaterial({
-        color: 0xe2e8f0,
-        roughness: 0.26,
-        metalness: 0.42,
-      }),
-    );
-    fuselage.name = "missile_fuselage";
-    fuselage.castShadow = true;
-    group.add(fuselage);
-
-    const slateBand = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.112, 0.113, 0.095, 14),
-      new THREE.MeshStandardMaterial({
-        color: 0x334155,
-        roughness: 0.38,
-        metalness: 0.55,
-      }),
-    );
-    slateBand.position.y = -0.05;
-    group.add(slateBand);
-
-    const noseCone = new THREE.Mesh(
-      new THREE.ConeGeometry(0.102, 0.28, 14),
-      new THREE.MeshStandardMaterial({
-        color: 0xef4444,
-        emissive: 0x7f1d1d,
-        emissiveIntensity: 0.24,
-        roughness: 0.26,
-        metalness: 0.34,
-      }),
-    );
-    noseCone.name = "missile_nose";
-    noseCone.position.y = 0.45;
-    group.add(noseCone);
-
-    const seekerRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.102, 0.022, 8, 20),
-      new THREE.MeshStandardMaterial({
-        color: 0x38f5ff,
-        emissive: 0x06b6d4,
-        emissiveIntensity: 1.85,
-        roughness: 0.18,
-        metalness: 0.2,
-      }),
-    );
-    seekerRing.name = "missile_gps_ring";
-    seekerRing.rotation.x = Math.PI * 0.5;
-    seekerRing.position.y = 0.31;
-    group.add(seekerRing);
-
-    const seekerDome = new THREE.Mesh(
-      new THREE.SphereGeometry(0.048, 10, 8),
-      new THREE.MeshBasicMaterial({ color: 0x7ef9ff }),
-    );
-    seekerDome.name = "missile_gps_dome";
-    seekerDome.position.y = 0.56;
-    group.add(seekerDome);
-
-    // 4 swept aerodynamic stabilizing tail fins (ExtrudeGeometry, zero BoxGeometry)
-    const finShape = new THREE.Shape();
-    finShape.moveTo(0.09, 0.14);
-    finShape.lineTo(0.27, -0.08);
-    finShape.lineTo(0.27, -0.2);
-    finShape.lineTo(0.09, -0.16);
-    finShape.closePath();
-
-    const finGeo = new THREE.ExtrudeGeometry(finShape, {
-      depth: 0.024,
-      bevelEnabled: false,
-    });
-    finGeo.translate(0, 0, -0.012);
-    const finMat = new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      roughness: 0.38,
-      metalness: 0.55,
-    });
-    for (let i = 0; i < 4; i++) {
-      const fin = new THREE.Mesh(finGeo, finMat);
-      fin.name = `missile_fin_${i}`;
-      fin.position.y = -0.15;
-      fin.rotation.y = (i * Math.PI) / 2;
-      group.add(fin);
-    }
-
-    const nozzle = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.088, 0.064, 0.1, 12),
-      new THREE.MeshStandardMaterial({
-        color: 0x1e293b,
-        roughness: 0.42,
-        metalness: 0.68,
-      }),
-    );
-    nozzle.position.y = -0.35;
-    group.add(nozzle);
-
-    const thrusterCore = new THREE.Mesh(
-      new THREE.SphereGeometry(0.072, 10, 8),
-      new THREE.MeshBasicMaterial({ color: 0x38f5ff }),
-    );
-    thrusterCore.position.y = -0.4;
-    group.add(thrusterCore);
-
-    const thrusterSprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.glowTexture,
-        color: 0x38f5ff,
-        transparent: true,
-        opacity: 0.9,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    thrusterSprite.name = "missile_thruster_glow";
-    thrusterSprite.position.y = -0.46;
-    thrusterSprite.scale.set(0.76, 0.76, 1);
-    group.add(thrusterSprite);
-
-    return { group, thrusterSprite };
-  }
-
-  private createDrillVisual(): {
-    group: THREE.Group;
-    spinPivot: THREE.Group;
-    thrusterSprite: THREE.Sprite;
-  } {
-    const group = new THREE.Group();
-    group.name = "vfx_projectile_drill";
-
-    const spinPivot = new THREE.Group();
-    spinPivot.name = "vfx_drill_spin_pivot";
-    group.add(spinPivot);
-
-    const augerCone = new THREE.Mesh(
-      new THREE.ConeGeometry(0.18, 0.72, 16),
-      new THREE.MeshStandardMaterial({
-        color: 0x94a3b8,
-        roughness: 0.28,
-        metalness: 0.78,
-      }),
-    );
-    augerCone.name = "drill_auger_cone";
-    augerCone.position.y = 0.14;
-    augerCone.castShadow = true;
-    spinPivot.add(augerCone);
-
-    const hotTip = new THREE.Mesh(
-      new THREE.ConeGeometry(0.064, 0.18, 12),
-      new THREE.MeshStandardMaterial({
-        color: 0xf97316,
-        emissive: 0xff6b00,
-        emissiveIntensity: 1.55,
-        roughness: 0.22,
-        metalness: 0.45,
-      }),
-    );
-    hotTip.name = "drill_tip";
-    hotTip.position.y = 0.48;
-    spinPivot.add(hotTip);
-
-    // Sculpted 2.5-turn helical spiral auger flute wrapping the tapered cone
-    const helixPts: THREE.Vector3[] = [];
-    const helixSteps = 26;
-    for (let i = 0; i <= helixSteps; i++) {
-      const u = i / helixSteps;
-      const y = -0.18 + u * 0.6;
-      const radius = 0.185 * (1 - u) + 0.052 * u;
-      const theta = u * Math.PI * 5.0;
-      helixPts.push(
-        new THREE.Vector3(Math.cos(theta) * radius, y, Math.sin(theta) * radius),
-      );
-    }
-    const helixCurve = new THREE.CatmullRomCurve3(helixPts);
-    const helixFlute = new THREE.Mesh(
-      new THREE.TubeGeometry(helixCurve, 36, 0.024, 6, false),
-      new THREE.MeshStandardMaterial({
-        color: 0xcbd5e1,
-        emissive: 0xf97316,
-        emissiveIntensity: 0.45,
-        roughness: 0.26,
-        metalness: 0.8,
-      }),
-    );
-    helixFlute.name = "drill_helix_flute";
-    spinPivot.add(helixFlute);
-
-    // 3 tilted glowing auger bands reinforcing rapid rotational readability
-    const bandMat = new THREE.MeshStandardMaterial({
-      color: 0xf97316,
-      emissive: 0xea580c,
-      emissiveIntensity: 1.15,
-      roughness: 0.28,
-      metalness: 0.52,
-    });
-    const bandConfigs: ReadonlyArray<readonly [number, number]> = [
-      [-0.1, 0.175],
-      [0.08, 0.14],
-      [0.26, 0.1],
-    ];
-    for (let i = 0; i < bandConfigs.length; i++) {
-      const cfg = bandConfigs[i];
-      if (!cfg) continue;
-      const band = new THREE.Mesh(
-        new THREE.TorusGeometry(cfg[1], 0.02, 6, 18),
-        bandMat,
-      );
-      band.position.y = cfg[0];
-      band.rotation.x = Math.PI * 0.5 + 0.22;
-      band.rotation.y = (i * Math.PI) / 3;
-      spinPivot.add(band);
-    }
-
-    const rearCollar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.19, 0.175, 0.14, 14),
-      new THREE.MeshStandardMaterial({
-        color: 0x334155,
-        roughness: 0.4,
-        metalness: 0.72,
-      }),
-    );
-    rearCollar.name = "drill_collar";
-    rearCollar.position.y = -0.26;
-    spinPivot.add(rearCollar);
-
-    const tailThruster = new THREE.Mesh(
-      new THREE.ConeGeometry(0.11, 0.18, 12),
-      new THREE.MeshStandardMaterial({
-        color: 0xf97316,
-        emissive: 0xff7b1a,
-        emissiveIntensity: 1.6,
-        roughness: 0.2,
-      }),
-    );
-    tailThruster.position.y = -0.38;
-    tailThruster.rotation.x = Math.PI;
-    spinPivot.add(tailThruster);
-
-    const thrusterSprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.glowTexture,
-        color: 0xff8c24,
-        transparent: true,
-        opacity: 0.88,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    thrusterSprite.name = "drill_thruster_glow";
-    thrusterSprite.position.y = -0.46;
-    thrusterSprite.scale.set(0.75, 0.75, 1);
-    group.add(thrusterSprite);
-
-    return { group, spinPivot, thrusterSprite };
-  }
-
-  private createDroneLockReticle(): {
-    group: THREE.Group;
-    innerRing: THREE.Mesh;
-    innerMat: THREE.MeshBasicMaterial;
-  } {
-    const group = new THREE.Group();
-    group.name = "vfx_gps_lock_reticle";
-
-    const arcGeo = new THREE.TorusGeometry(1.12, 0.048, 8, 14, Math.PI * 0.34);
-    const arcMat = new THREE.MeshBasicMaterial({
-      color: 0xff3b5c,
-      transparent: true,
-      opacity: 0.92,
-      depthWrite: false,
-    });
-
-    const tickGeo = new THREE.CylinderGeometry(0.03, 0.03, 0.38, 8);
-    const tickMat = new THREE.MeshBasicMaterial({
-      color: 0x38f5ff,
-      transparent: true,
-      opacity: 0.96,
-      depthWrite: false,
-    });
-
-    for (let i = 0; i < 4; i++) {
-      const a = (i * Math.PI) / 2;
-
-      const arc = new THREE.Mesh(arcGeo, arcMat);
-      arc.name = `gps_lock_arc_${i}`;
-      arc.rotation.x = Math.PI * 0.5;
-      arc.rotation.z = a + 0.24;
-      arc.position.y = 0.14;
-      group.add(arc);
-
-      const tick = new THREE.Mesh(tickGeo, tickMat);
-      tick.name = `gps_lock_tick_${i}`;
-      tick.position.set(Math.cos(a) * 0.96, 0.16, Math.sin(a) * 0.96);
-      tick.rotation.z = Math.PI * 0.5;
-      tick.rotation.y = -a;
-      group.add(tick);
-    }
-
-    const innerMat = new THREE.MeshBasicMaterial({
-      color: 0x38f5ff,
-      transparent: true,
-      opacity: 0.94,
-      depthWrite: false,
-    });
-    const innerRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.54, 0.046, 8, 28),
-      innerMat,
-    );
-    innerRing.name = "gps_lock_inner_ring";
-    innerRing.rotation.x = Math.PI * 0.5;
-    innerRing.position.y = 0.16;
-    group.add(innerRing);
-
-    const centerPip = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.11, 0),
-      new THREE.MeshBasicMaterial({
-        color: 0xff3b5c,
-        transparent: true,
-        opacity: 0.92,
-        depthWrite: false,
-      }),
-    );
-    centerPip.name = "gps_lock_pip";
-    centerPip.position.y = 0.36;
-    group.add(centerPip);
-
-    return { group, innerRing, innerMat };
-  }
-
-  private spawnBombTrail(px: number, py: number, pz: number): void {
-    this.trailEmitCounter += 1;
-
-    // Emit burning wick ember sparks from scaled & rotated wick tip (accurate for napalm 1.24x / nuke 1.52x)
-    this.tempVec
-      .copy(this.bombWickTipLocal)
-      .multiplyScalar(this.bombGroup.scale.x)
-      .applyEuler(this.bombGroup.rotation)
-      .add(this.tempOrigin.set(px, py, pz));
-
-    for (let i = 0; i < 2; i++) {
-      this.emitInstanceFromPool(this.sparkPool, {
-        x: this.tempVec.x + (this.nextRand() - 0.5) * 0.08,
-        y: this.tempVec.y + (this.nextRand() - 0.5) * 0.08,
-        z: this.tempVec.z + (this.nextRand() - 0.5) * 0.08,
-        vx: (this.nextRand() - 0.5) * 2.2,
-        vy: 0.9 + this.nextRand() * 1.4,
-        vz: (this.nextRand() - 0.5) * 2.2,
-        spinX: 8,
-        spinY: 9,
-        spinZ: 7,
-        gravity: 5.5,
-        maxAge: 0.24 + this.nextRand() * 0.14,
-        startScale: 0.95,
-        endScale: 0.1,
-        sx: 1,
-        sy: 1,
-        sz: 1,
-        colorHex: i === 0 ? 0xfde047 : 0xff7b1a,
-      });
-    }
-
-    if (this.trailEmitCounter % 2 === 0) {
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: this.tempVec.x,
-        y: this.tempVec.y,
-        z: this.tempVec.z,
-        vx: (this.nextRand() - 0.5) * 0.45,
-        vy: 0.6 + this.nextRand() * 0.35,
-        vz: (this.nextRand() - 0.5) * 0.45,
-        gravity: -0.25,
-        maxAge: 0.46,
-        startScale: 0.36,
-        endScale: 1.05,
-        colorHex: 0x646b78,
-        baseOpacity: 0.36,
-        rotationSpeed: (this.nextRand() - 0.5) * 1.2,
-      });
-    }
-  }
-
-  private spawnScatterCanisterTrail(px: number, py: number, pz: number): void {
-    this.trailEmitCounter += 1;
-
-    // Emit artillery fuse ember sparks from rotated canister fuse tip
-    this.tempVec
-      .copy(this.scatterFuseTipLocal)
-      .applyEuler(this.scatterCanisterGroup.rotation)
-      .add(this.tempOrigin.set(px, py, pz));
-
-    for (let i = 0; i < 2; i++) {
-      this.emitInstanceFromPool(this.sparkPool, {
-        x: this.tempVec.x + (this.nextRand() - 0.5) * 0.08,
-        y: this.tempVec.y + (this.nextRand() - 0.5) * 0.08,
-        z: this.tempVec.z + (this.nextRand() - 0.5) * 0.08,
-        vx: (this.nextRand() - 0.5) * 2.4,
-        vy: 0.8 + this.nextRand() * 1.4,
-        vz: (this.nextRand() - 0.5) * 2.4,
-        spinX: 9,
-        spinY: 10,
-        spinZ: 8,
-        gravity: 5.8,
-        maxAge: 0.24 + this.nextRand() * 0.14,
-        startScale: 0.95,
-        endScale: 0.1,
-        sx: 1,
-        sy: 1,
-        sz: 1,
-        colorHex: i === 0 ? 0xfbbf24 : 0xf97316,
-      });
-    }
-
-    if (this.trailEmitCounter % 2 === 0) {
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: this.tempVec.x,
-        y: this.tempVec.y,
-        z: this.tempVec.z,
-        vx: (this.nextRand() - 0.5) * 0.45,
-        vy: 0.55 + this.nextRand() * 0.35,
-        vz: (this.nextRand() - 0.5) * 0.45,
-        gravity: -0.22,
-        maxAge: 0.48,
-        startScale: 0.38,
-        endScale: 1.12,
-        colorHex: 0x5c6470,
-        baseOpacity: 0.38,
-        rotationSpeed: (this.nextRand() - 0.5) * 1.2,
-      });
-    }
-  }
-
-  private spawnMissileTrail(
-    px: number,
-    py: number,
-    pz: number,
-    dir: THREE.Vector3,
-  ): void {
-    this.trailEmitCounter += 1;
-    const tx = px - dir.x * 0.44;
-    const ty = py - dir.y * 0.44;
-    const tz = pz - dir.z * 0.44;
-
-    // Bright cyan/orange thruster sparks shooting behind the tail nozzle
-    this.emitInstanceFromPool(this.sparkPool, {
-      x: tx,
-      y: ty,
-      z: tz,
-      vx: -dir.x * 2.4 + (this.nextRand() - 0.5) * 0.9,
-      vy: -dir.y * 2.4 + (this.nextRand() - 0.5) * 0.9,
-      vz: -dir.z * 2.4 + (this.nextRand() - 0.5) * 0.9,
-      spinX: 6,
-      spinY: 7,
-      spinZ: 6,
-      gravity: 0.5,
-      maxAge: 0.24,
-      startScale: 1.05,
-      endScale: 0.1,
-      sx: 1,
-      sy: 1,
-      sz: 1,
-      colorHex: this.trailEmitCounter % 2 === 0 ? 0x38f5ff : 0xff9922,
-    });
-
-    this.emitSpriteFromPool(this.glowSpritePool, {
-      x: tx,
-      y: ty,
-      z: tz,
-      vx: -dir.x * 0.8,
-      vy: -dir.y * 0.8,
-      vz: -dir.z * 0.8,
-      gravity: 0,
-      maxAge: 0.18,
-      startScale: 0.58,
-      endScale: 0.14,
-      colorHex: 0x38f5ff,
-      baseOpacity: 0.72,
-      rotationSpeed: 0,
-    });
-
-    // Crisp billowing white smoke contrail puffs tracing the curved homing arc
-    this.emitSpriteFromPool(this.smokeSpritePool, {
-      x: tx,
-      y: ty,
-      z: tz,
-      vx: (this.nextRand() - 0.5) * 0.35,
-      vy: 0.25 + this.nextRand() * 0.25,
-      vz: (this.nextRand() - 0.5) * 0.35,
-      gravity: -0.18,
-      maxAge: 0.65,
-      startScale: 0.42,
-      endScale: 1.45,
-      colorHex: 0xf8fafc,
-      baseOpacity: 0.52,
-      rotationSpeed: (this.nextRand() - 0.5) * 1.0,
-    });
-  }
-
-  private spawnDrillTrail(
-    px: number,
-    py: number,
-    pz: number,
-    dir: THREE.Vector3,
-    boring: boolean,
-  ): void {
-    this.trailEmitCounter += 1;
-    const tx = px - dir.x * 0.42;
-    const ty = py - dir.y * 0.42;
-    const tz = pz - dir.z * 0.42;
-
-    if (boring) {
-      // Intense orange friction sparks + warm earthen rock-dust plumes while chewing through rock
-      for (let i = 0; i < 3; i++) {
-        this.emitInstanceFromPool(this.sparkPool, {
-          x: px + (this.nextRand() - 0.5) * 0.16,
-          y: py + (this.nextRand() - 0.5) * 0.16,
-          z: pz + (this.nextRand() - 0.5) * 0.16,
-          vx: -dir.x * 3.8 + (this.nextRand() - 0.5) * 3.2,
-          vy: -dir.y * 3.8 + 1.2 + this.nextRand() * 2.2,
-          vz: -dir.z * 3.8 + (this.nextRand() - 0.5) * 3.2,
-          spinX: 12,
-          spinY: 14,
-          spinZ: 10,
-          gravity: 11.5,
-          maxAge: 0.28 + this.nextRand() * 0.16,
-          startScale: 1.15,
-          endScale: 0.1,
-          sx: 1,
-          sy: 1,
-          sz: 1,
-          colorHex: i === 0 ? 0xfde047 : 0xf97316,
-        });
-      }
-
-      this.emitSpriteFromPool(this.smokeSpritePool, {
-        x: tx,
-        y: ty,
-        z: tz,
-        vx: -dir.x * 1.4 + (this.nextRand() - 0.5) * 1.1,
-        vy: -dir.y * 1.4 + 0.75 + this.nextRand() * 0.55,
-        vz: -dir.z * 1.4 + (this.nextRand() - 0.5) * 1.1,
-        gravity: -0.25,
-        maxAge: 0.52,
-        startScale: 0.52,
-        endScale: 1.65,
-        colorHex: this.trailEmitCounter % 2 === 0 ? 0xc7a37e : 0x9e8268,
-        baseOpacity: 0.48,
-        rotationSpeed: (this.nextRand() - 0.5) * 1.5,
-      });
-      return;
-    }
-
-    this.emitInstanceFromPool(this.sparkPool, {
-      x: tx,
-      y: ty,
-      z: tz,
-      vx: -dir.x * 1.8 + (this.nextRand() - 0.5) * 0.7,
-      vy: -dir.y * 1.8 + 0.2,
-      vz: -dir.z * 1.8 + (this.nextRand() - 0.5) * 0.7,
-      spinX: 8,
-      spinY: 9,
-      spinZ: 7,
-      gravity: 1.8,
-      maxAge: 0.24,
-      startScale: 0.95,
-      endScale: 0.1,
-      sx: 1,
-      sy: 1,
-      sz: 1,
-      colorHex: 0xf97316,
-    });
   }
 
   private nextRand(): number {

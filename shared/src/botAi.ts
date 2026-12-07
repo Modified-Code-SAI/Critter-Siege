@@ -1,19 +1,32 @@
-import { clamp, distToHorizontalSegmentScalars } from "./math.js";
+import { solveBallisticAim as solveSharedBallisticAim } from "./ballisticSolver.js";
 import {
   DEFAULT_STARTING_COINS,
   GADGET_CATALOG,
   MAX_LOADOUT_SLOTS,
   MUTATION_CATALOG,
   computeApexSynergy,
+  computeCritterStats,
+  isEnemyCritter,
   validateAndBuildStartingLoadout,
 } from "./catalog.js";
 import {
+  GEYSER_LAUNCH_HEIGHT,
+  GRAND_GEYSER_LAUNCH_HEIGHT,
+} from "./hazards.js";
+import {
+  clamp,
+  directionFromYawPitch,
+  distToHorizontalSegmentScalars,
+} from "./math.js";
+import {
   GALE_SCATTER_REACH,
+  GRAND_CARVE_MULTIPLIER,
   GRAVITY,
   computeLaunchSpeed,
+  computePreviewBlastRadius,
   getGravityScale,
-  powerFromLaunchSpeed,
   safeNormalizeVec3,
+  settleCritterPosition,
   simulateAimLandingPoint,
 } from "./physics.js";
 import type { SdfWorld } from "./sdf.js";
@@ -237,28 +250,34 @@ const MIN_BOT_POWER = 0.25;
 const MAX_BOT_POWER = 1.0;
 const FALLBACK_DIR: Vec3 = { x: 0.7071, y: 0.7071, z: 0 };
 
-function getSelfBlastSafeRadius(gadgetId: GadgetId, isGrand: boolean): number {
-  const mapCarveScale = isGrand ? 1.35 : 1.0;
-  if (gadgetId === "acorn_nuke") {
-    return (isGrand ? 18.5 : 14.5) + 1.5;
+function getSelfBlastSafeRadius(
+  gadgetId: GadgetId,
+  world: SdfWorld,
+  carveMultiplier: number,
+): number {
+  const { visualRadius, damageRadius } = computePreviewBlastRadius(
+    gadgetId,
+    world.mapScale,
+    carveMultiplier,
+  );
+  if (gadgetId === "acorn_nuke" || gadgetId === "singularity_rift") {
+    return damageRadius + 1.0;
   }
-  if (gadgetId === "singularity_rift") {
-    return 11.5 + 1.5;
+  if (
+    gadgetId === "thunder_barrage" ||
+    gadgetId === "meteor_swarm" ||
+    gadgetId === "napalm_bomb"
+  ) {
+    return damageRadius + 0.5;
   }
-  if (gadgetId === "napalm_bomb") {
-    return 2.5 + 1.0;
-  }
-  if (gadgetId === "thunder_barrage" || gadgetId === "meteor_swarm") {
-    return 4.5 + 1.5;
-  }
-  const baseCarve = GADGET_CATALOG[gadgetId].carveRadius * mapCarveScale;
-  return baseCarve + 1.5;
+  return Math.max(visualRadius + 1.0, damageRadius * 0.9);
 }
 
-function isShotSafeFromSelfBlast(
+function isShotSafeForBot(
   world: SdfWorld,
   state: MatchState,
-  botId: string,
+  bot: CritterState,
+  carveMultiplier: number,
   botPos: Vec3,
   origin: Vec3,
   gadgetId: GadgetId,
@@ -278,7 +297,7 @@ function isShotSafeFromSelfBlast(
     },
     state.wind,
     state.prismWalls,
-    botId,
+    bot.id,
     state.waterLevel,
   );
   const landingDist = Math.hypot(
@@ -286,34 +305,90 @@ function isShotSafeFromSelfBlast(
     landing.y - botPos.y,
     landing.z - botPos.z,
   );
-  const safeRadius = getSelfBlastSafeRadius(gadgetId, world.mapScale === "grand");
-  return landingDist > safeRadius;
+  const safeRadius = getSelfBlastSafeRadius(gadgetId, world, carveMultiplier);
+  if (landingDist <= safeRadius) {
+    return false;
+  }
+
+  // 2v2 teammate friendly-fire guard: never drop blasts/Overdrives onto an alive ally
+  if (state.mode === "2v2" && bot.team !== null) {
+    const allyBlastRadius =
+      computePreviewBlastRadius(gadgetId, world.mapScale, carveMultiplier)
+        .damageRadius + 0.5;
+    for (const c of state.critters) {
+      if (!c.alive || c.id === bot.id || c.team !== bot.team) {
+        continue;
+      }
+      const allyDist = Math.hypot(
+        landing.x - c.position.x,
+        landing.y - c.position.y,
+        landing.z - c.position.z,
+      );
+      if (allyDist <= allyBlastRadius) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+function simulateBurrowEntryAndDir(
+  world: SdfWorld,
+  origin: Vec3,
+  direction: Vec3,
+  power: number,
+  waterLevel: number,
+): { entryPos: Vec3; impactDir: Vec3 } {
+  const normDir = safeNormalizeVec3(direction) ?? FALLBACK_DIR;
+  const speed = computeLaunchSpeed("burrow_bore", power, world.mapScale);
+  const dt = 0.025;
+  const maxSteps = world.mapScale === "grand" ? 340 : 220;
+  const ay = -GRAVITY * getGravityScale("burrow_bore");
+  const pos: Vec3 = { ...origin };
+  const vel: Vec3 = {
+    x: normDir.x * speed,
+    y: normDir.y * speed,
+    z: normDir.z * speed,
+  };
+
+  for (let step = 0; step < maxSteps; step++) {
+    vel.y += ay * dt;
+    pos.x += vel.x * dt;
+    pos.y += vel.y * dt;
+    pos.z += vel.z * dt;
+    if (world.isSolid(pos.x, pos.y, pos.z) || pos.y <= waterLevel) {
+      return {
+        entryPos: { ...pos },
+        impactDir: safeNormalizeVec3(vel) ?? normDir,
+      };
+    }
+  }
+  return {
+    entryPos: { ...pos },
+    impactDir: safeNormalizeVec3(vel) ?? normDir,
+  };
 }
 
 function canBurrowBoreDrillThrough(
   world: SdfWorld,
   state: MatchState,
-  botId: string,
   origin: Vec3,
   targetAimPos: Vec3,
   direction: Vec3,
   power: number,
+  carveMultiplier: number,
 ): boolean {
-  const mapCarveScale = world.mapScale === "grand" ? 1.35 : 1.0;
+  const mapCarveScale =
+    world.mapScale === "grand" ? GRAND_CARVE_MULTIPLIER : 1.0;
   const maxDrillDepth = 3.6 * mapCarveScale;
-  const blastReach = 3.1 * mapCarveScale * 1.5;
-  const entryPos = simulateAimLandingPoint(
+  const blastReach =
+    GADGET_CATALOG.burrow_bore.carveRadius * carveMultiplier * mapCarveScale * 1.5;
+  const { entryPos, impactDir } = simulateBurrowEntryAndDir(
     world,
-    {
-      gadgetId: "burrow_bore",
-      origin,
-      direction,
-      power,
-      waterLevel: state.waterLevel,
-    },
-    state.wind,
-    state.prismWalls,
-    botId,
+    origin,
+    direction,
+    power,
     state.waterLevel,
   );
   if (
@@ -326,64 +401,42 @@ function canBurrowBoreDrillThrough(
   ) {
     return true;
   }
-  const drillDir =
-    safeNormalizeVec3({
-      x: targetAimPos.x - entryPos.x,
-      y: targetAimPos.y - entryPos.y,
-      z: targetAimPos.z - entryPos.z,
-    }) ?? direction;
-  let sawSolid = false;
+
+  let sawSolid = world.isSolid(entryPos.x, entryPos.y, entryPos.z);
+  let lastX = entryPos.x;
+  let lastY = entryPos.y;
+  let lastZ = entryPos.z;
   for (let d = 0.45; d <= maxDrillDepth + 0.05; d += 0.45) {
-    const px = entryPos.x + drillDir.x * d;
-    const py = entryPos.y + drillDir.y * d;
-    const pz = entryPos.z + drillDir.z * d;
+    const px = entryPos.x + impactDir.x * d;
+    const py = entryPos.y + impactDir.y * d;
+    const pz = entryPos.z + impactDir.z * d;
+    if (py <= state.waterLevel + 0.1) {
+      break;
+    }
+    lastX = px;
+    lastY = py;
+    lastZ = pz;
     if (world.isSolid(px, py, pz)) {
       sawSolid = true;
-    } else if (sawSolid) {
+    } else if (sawSolid && d >= 0.5) {
       // Drilled cleanly out the far side of the blocking wall within drill range
-      return true;
+      return (
+        Math.hypot(
+          px - targetAimPos.x,
+          py - targetAimPos.y,
+          pz - targetAimPos.z,
+        ) <=
+        blastReach + 3.0
+      );
     }
   }
-  const endX = entryPos.x + drillDir.x * maxDrillDepth;
-  const endY = entryPos.y + drillDir.y * maxDrillDepth;
-  const endZ = entryPos.z + drillDir.z * maxDrillDepth;
   return (
     Math.hypot(
-      endX - targetAimPos.x,
-      endY - targetAimPos.y,
-      endZ - targetAimPos.z,
+      lastX - targetAimPos.x,
+      lastY - targetAimPos.y,
+      lastZ - targetAimPos.z,
     ) <= blastReach
   );
-}
-
-function checkArcClearsObstacles(
-  world: SdfWorld,
-  origin: Vec3,
-  dir: Vec3,
-  speed: number,
-  wind: Vec3,
-  windAffected: boolean,
-  gravityScale: number,
-  flightTime: number,
-): boolean {
-  const wx = windAffected ? wind.x : 0;
-  const wy = windAffected ? wind.y : 0;
-  const wz = windAffected ? wind.z : 0;
-  const effG = GRAVITY * gravityScale;
-  const steps = Math.max(8, Math.ceil(flightTime / 0.12));
-  // Check the middle 80% of the trajectory to verify it vaults cleanly over dividing walls
-  const maxCheck = Math.max(1, Math.floor(steps * 0.82));
-  for (let i = 1; i <= maxCheck; i++) {
-    const t = (flightTime * i) / steps;
-    const halfT2 = 0.5 * t * (t + 0.025);
-    const px = origin.x + dir.x * speed * t + wx * halfT2;
-    const py = origin.y + dir.y * speed * t + (wy - effG) * halfT2;
-    const pz = origin.z + dir.z * speed * t + wz * halfT2;
-    if (world.isSolid(px, py, pz)) {
-      return false;
-    }
-  }
-  return true;
 }
 
 /** Deterministic yaw & power dispersion offsets applied to bot ranged ballistic shots. */
@@ -476,86 +529,32 @@ function applyBotAimDispersion(
   return { direction: rotatedDir, power };
 }
 
-function solveBallisticAim(
+function solveBotBallisticShot(
   world: SdfWorld,
+  state: MatchState,
+  botId: string,
   origin: Vec3,
   target: Vec3,
-  wind: Vec3,
-  windAffected: boolean,
-  gravityScale: number,
+  perceivedWind: Vec3,
   gadgetId: GadgetId,
   preferHighArc: boolean,
 ): { direction: Vec3; power: number } {
-  const dx = target.x - origin.x;
-  const dy = target.y - origin.y;
-  const dz = target.z - origin.z;
-  const dist = Math.hypot(dx, dy, dz);
-
-  const wx = windAffected ? wind.x : 0;
-  const wy = windAffected ? wind.y : 0;
-  const wz = windAffected ? wind.z : 0;
-  const effGravity = GRAVITY * gravityScale;
-
-  const isGrand = world.mapScale === "grand";
-  const maxTime = isGrand ? 5.2 : 3.6;
-  const baseT = clamp(dist / (isGrand ? 21.0 : 16.5), 0.35, maxTime * 0.65);
-
-  const candidates = preferHighArc
-    ? [
-        clamp(baseT * 1.45, 0.55, maxTime),
-        clamp(baseT * 1.85, 0.7, maxTime),
-        clamp(baseT * 2.25, 0.85, maxTime),
-        clamp(baseT * 1.15, 0.45, maxTime),
-        baseT,
-      ]
-    : [
-        baseT,
-        clamp(baseT * 1.28, 0.45, maxTime),
-        clamp(baseT * 0.78, 0.3, maxTime),
-        clamp(baseT * 1.65, 0.6, maxTime),
-      ];
-
-  let bestDir: Vec3 = FALLBACK_DIR;
-  let bestPower = 0.7;
-  let bestScore = Infinity;
-
-  for (const t of candidates) {
-    const halfT2 = 0.5 * t * (t + 0.025);
-    const vx = (dx - wx * halfT2) / t;
-    const vy = (dy + (effGravity - wy) * halfT2) / t;
-    const vz = (dz - wz * halfT2) / t;
-    const speed = Math.hypot(vx, vy, vz);
-    const dir = safeNormalizeVec3({ x: vx, y: vy, z: vz });
-    if (!dir) continue;
-
-    const rawPower = powerFromLaunchSpeed(gadgetId, speed, world.mapScale);
-    const clampedPower = clamp(rawPower, MIN_BOT_POWER, MAX_BOT_POWER);
-    const actualSpeed = computeLaunchSpeed(
-      gadgetId,
-      clampedPower,
-      world.mapScale,
-    );
-    const speedError = Math.abs(rawPower - clampedPower);
-    const clearsWalls = checkArcClearsObstacles(
-      world,
-      origin,
-      dir,
-      actualSpeed,
-      wind,
-      windAffected,
-      gravityScale,
-      t,
-    );
-    const wallPenalty = clearsWalls ? 0.0 : preferHighArc ? 2.5 : 0.8;
-    const score = speedError * 3.0 + wallPenalty;
-    if (score < bestScore) {
-      bestScore = score;
-      bestDir = dir;
-      bestPower = Number(clampedPower.toFixed(4));
-    }
-  }
-
-  return { direction: bestDir, power: bestPower };
+  const res = solveSharedBallisticAim(world, {
+    origin,
+    target,
+    gadgetId,
+    wind: perceivedWind,
+    arcMode: preferHighArc ? "lob" : "direct",
+    waterLevel: state.waterLevel,
+    ...(state.prismWalls ? { prismWalls: state.prismWalls } : {}),
+    shooterId: botId,
+    allowFallbackArcMode: true,
+  });
+  const dir = safeNormalizeVec3(directionFromYawPitch(res.yaw, res.pitch)) ?? FALLBACK_DIR;
+  return {
+    direction: dir,
+    power: Number(clamp(res.power, MIN_BOT_POWER, MAX_BOT_POWER).toFixed(4)),
+  };
 }
 
 function isNearDangerousHazard(
@@ -716,20 +715,19 @@ function chooseMoveTarget(
     }
   }
 
-  // 2. Retreat inward/uphill if near rising water, Round-5 Warning Tide, or sudden-death crumble zone (Cycle 9+)
-  const radialFromCenter = Math.hypot(
-    bot.position.x - world.centerX,
-    bot.position.z - world.centerZ,
-  );
+  // 2. Climb to high elevation (y > waterLevel + 5m) during Warning Tide, Sudden Death Flood, or low shoreline
   const suddenDeathWarnTurn = Math.max(1, state.critters.length) * 8;
-  const safeInnerRadius = isGrand ? 56.0 : 22.5;
   const roundDuration =
     state.roundDurationSec > 0 ? state.roundDurationSec : 120;
   const warningTideActive =
     state.round >= state.maxRounds &&
     state.roundTimeRemainingSec <= Math.min(60, roundDuration * 0.5);
+  const floodUrgent = warningTideActive || state.turnNumber >= suddenDeathWarnTurn;
 
-  if (warningTideActive && bot.position.y < state.waterLevel + 5.0) {
+  if (
+    (floodUrgent && bot.position.y <= state.waterLevel + 5.0) ||
+    bot.position.y < state.waterLevel + 2.2
+  ) {
     let bestHighPos: Vec3 = { ...bot.position };
     const inwardCandidate = findSafeWalkStep(
       world,
@@ -761,28 +759,12 @@ function chooseMoveTarget(
     if (bestHighPos.y > bot.position.y + 0.25) {
       return bestHighPos;
     }
-  }
-
-  if (
-    bot.position.y < state.waterLevel + 2.2 ||
-    (state.turnNumber >= suddenDeathWarnTurn &&
-      radialFromCenter > safeInnerRadius)
-  ) {
-    const safeInward = findSafeWalkStep(
-      world,
-      bot.position,
-      world.centerX,
-      world.centerZ,
-      walkReach,
-      state.waterLevel,
-      hazards,
-    );
-    if (safeInward.y >= bot.position.y - 0.5) {
-      return safeInward;
+    if (inwardCandidate.y >= bot.position.y - 0.5) {
+      return inwardCandidate;
     }
   }
 
-  // 3. When lacking direct line of sight, consider stepping toward a nearby Steam Geyser or flanking pass
+  // 3. When lacking direct line of sight, consider stepping onto a nearby Steam Geyser whose settled landing is dry
   if (primaryEnemy) {
     const obstructed = !world.hasDirectLineOfSight(
       bot.position,
@@ -790,6 +772,9 @@ function chooseMoveTarget(
       1.1,
     );
     if (obstructed) {
+      const geyserLaunchH = isGrand
+        ? GRAND_GEYSER_LAUNCH_HEIGHT
+        : GEYSER_LAUNCH_HEIGHT;
       let bestGeyser: HazardState | null = null;
       let bestGeyserDist = isGrand ? 24.0 : 14.0;
       for (const h of hazards) {
@@ -800,8 +785,19 @@ function chooseMoveTarget(
           h.position.z - bot.position.z,
         );
         if (d > 1.8 && d < bestGeyserDist) {
-          bestGeyserDist = d;
-          bestGeyser = h;
+          // Verify settled geyser landing stays dry above waterLevel
+          const topY = Math.min(world.worldHeight - 2.0, h.position.y + geyserLaunchH);
+          const settled = settleCritterPosition(
+            world,
+            [],
+            { x: h.position.x, y: topY, z: h.position.z },
+            { x: Math.sin(bot.yaw) * 2.6, y: isGrand ? 4.5 : 3.5, z: Math.cos(bot.yaw) * 2.6 },
+            state.waterLevel,
+          );
+          if (!settled.drowned && settled.position.y > state.waterLevel + 1.5) {
+            bestGeyserDist = d;
+            bestGeyser = h;
+          }
         }
       }
       if (bestGeyser) {
@@ -971,13 +967,9 @@ export function planBotTurn(
     };
   }
 
-  const enemies = state.critters.filter((c) => {
-    if (!c.alive || c.id === bot.id) return false;
-    if (state.mode === "2v2" && bot.team !== null && c.team === bot.team) {
-      return false;
-    }
-    return true;
-  });
+  const enemies = state.critters.filter(
+    (c) => c.alive && isEnemyCritter(bot, c, state.mode),
+  );
 
   if (enemies.length === 0) {
     return {
@@ -1112,6 +1104,19 @@ export function planBotTurn(
 
   const isGrand = world.mapScale === "grand";
   const hasVisor = bot.equipped.crest === "optic_visor";
+  const botStats = computeCritterStats(bot.species, bot.equipped);
+  const botCarveMult = botStats.carveMultiplier;
+
+  // Match human wind-reading skill curve consistently across all wind-affected weapons
+  const hash =
+    ((state.turnNumber * 37 + bot.seatIndex * 13 + state.round * 7) % 11) - 5;
+  const windReadFactor = hasVisor ? 0.98 : 0.86 + hash * 0.025;
+  const perceivedWind: Vec3 = {
+    x: state.wind.x * windReadFactor,
+    y: state.wind.y * windReadFactor,
+    z: state.wind.z * windReadFactor,
+  };
+
   const aimDispersion = computeBotAimDispersion(
     state.turnNumber,
     bot.seatIndex,
@@ -1121,7 +1126,7 @@ export function planBotTurn(
     isGrand,
   );
 
-  // 0. Prioritize active Final-Minute Overdrive super-weapon when charged & outside weapon-specific self-blast radius
+  // 0. Prioritize active Final-Minute Overdrive super-weapon when charged & outside self/ally blast radius
   const overdriveId = bot.overdriveGadget;
   if (overdriveId && (bot.gadgetCharges[overdriveId] ?? 0) > 0) {
     const minOverdriveDist =
@@ -1133,25 +1138,24 @@ export function planBotTurn(
           ? 12.0
           : 0;
     if (dist >= minOverdriveDist) {
-      const overdriveDef = GADGET_CATALOG[overdriveId];
-      const gravScale = getGravityScale(overdriveId);
       let solved = applyBotAimDispersion(
-        solveBallisticAim(
+        solveBotBallisticShot(
           world,
+          state,
+          bot.id,
           origin,
           targetAimPos,
-          state.wind,
-          overdriveDef.windAffected,
-          gravScale,
+          perceivedWind,
           overdriveId,
           obstructed,
         ),
         aimDispersion,
       );
-      let safeToFire = isShotSafeFromSelfBlast(
+      let safeToFire = isShotSafeForBot(
         world,
         state,
-        bot.id,
+        bot,
+        botCarveMult,
         moveTarget,
         origin,
         overdriveId,
@@ -1159,25 +1163,25 @@ export function planBotTurn(
         solved.power,
       );
       if (!safeToFire && !obstructed) {
-        // Retry with high lob to clear immediate intervening obstacles/walls
         const highSolved = applyBotAimDispersion(
-          solveBallisticAim(
+          solveBotBallisticShot(
             world,
+            state,
+            bot.id,
             origin,
             targetAimPos,
-            state.wind,
-            overdriveDef.windAffected,
-            gravScale,
+            perceivedWind,
             overdriveId,
             true,
           ),
           aimDispersion,
         );
         if (
-          isShotSafeFromSelfBlast(
+          isShotSafeForBot(
             world,
             state,
-            bot.id,
+            bot,
+            botCarveMult,
             moveTarget,
             origin,
             overdriveId,
@@ -1247,23 +1251,24 @@ export function planBotTurn(
         isGrand,
       );
       const solvedBarrel = applyBotAimDispersion(
-        solveBallisticAim(
+        solveBotBallisticShot(
           world,
+          state,
+          bot.id,
           origin,
           barrelTarget,
-          state.wind,
-          true,
-          1.0,
+          perceivedWind,
           "gale_mortar",
           false,
         ),
         barrelDispersion,
       );
       if (
-        isShotSafeFromSelfBlast(
+        isShotSafeForBot(
           world,
           state,
-          bot.id,
+          bot,
+          botCarveMult,
           moveTarget,
           origin,
           "gale_mortar",
@@ -1286,23 +1291,24 @@ export function planBotTurn(
   const boreRange = isGrand ? 72.0 : 34.0;
   if (obstructed && hasCharge("burrow_bore") && dist <= boreRange) {
     const solved = applyBotAimDispersion(
-      solveBallisticAim(
+      solveBotBallisticShot(
         world,
+        state,
+        bot.id,
         origin,
         targetAimPos,
-        state.wind,
-        false,
-        0.25,
+        perceivedWind,
         "burrow_bore",
         false,
       ),
       aimDispersion,
     );
     if (
-      isShotSafeFromSelfBlast(
+      isShotSafeForBot(
         world,
         state,
-        bot.id,
+        bot,
+        botCarveMult,
         moveTarget,
         origin,
         "burrow_bore",
@@ -1312,11 +1318,11 @@ export function planBotTurn(
       canBurrowBoreDrillThrough(
         world,
         state,
-        bot.id,
         origin,
         targetAimPos,
         solved.direction,
         solved.power,
+        botCarveMult,
       )
     ) {
       return {
@@ -1338,10 +1344,11 @@ export function planBotTurn(
         z: targetAimPos.z - origin.z,
       }) ?? FALLBACK_DIR;
     if (
-      isShotSafeFromSelfBlast(
+      isShotSafeForBot(
         world,
         state,
-        bot.id,
+        bot,
+        botCarveMult,
         moveTarget,
         origin,
         "seeker_firefly",
@@ -1375,23 +1382,24 @@ export function planBotTurn(
       dist <= (isGrand ? 62 : 30)
     ) {
       const solved = applyBotAimDispersion(
-        solveBallisticAim(
+        solveBotBallisticShot(
           world,
+          state,
+          bot.id,
           origin,
           targetAimPos,
-          state.wind,
-          false,
-          1.0,
+          perceivedWind,
           "shock_magnet",
           false,
         ),
         aimDispersion,
       );
       if (
-        isShotSafeFromSelfBlast(
+        isShotSafeForBot(
           world,
           state,
-          bot.id,
+          bot,
+          botCarveMult,
           moveTarget,
           origin,
           "shock_magnet",
@@ -1415,23 +1423,24 @@ export function planBotTurn(
       dist <= (isGrand ? 66 : 32)
     ) {
       const solved = applyBotAimDispersion(
-        solveBallisticAim(
+        solveBotBallisticShot(
           world,
+          state,
+          bot.id,
           origin,
           targetAimPos,
-          state.wind,
-          true,
-          1.0,
+          perceivedWind,
           "gravity_mine",
           obstructed,
         ),
         aimDispersion,
       );
       if (
-        isShotSafeFromSelfBlast(
+        isShotSafeForBot(
           world,
           state,
-          bot.id,
+          bot,
+          botCarveMult,
           moveTarget,
           origin,
           "gravity_mine",
@@ -1454,35 +1463,27 @@ export function planBotTurn(
   const gadgetId: GadgetId =
     dist >= 10.0 && hasCharge("spore_burst") ? "spore_burst" : "gale_mortar";
 
-  // Match human wind-reading skill curve: bots without Optic Visor have modest deterministic wind-estimate variance
-  const hash = ((state.turnNumber * 37 + bot.seatIndex * 13 + state.round * 7) % 11) - 5;
-  const windReadFactor = hasVisor ? 0.98 : 0.86 + hash * 0.025;
-  const perceivedWind: Vec3 = {
-    x: state.wind.x * windReadFactor,
-    y: state.wind.y * windReadFactor,
-    z: state.wind.z * windReadFactor,
-  };
-
   let solved = applyBotAimDispersion(
-    solveBallisticAim(
+    solveBotBallisticShot(
       world,
+      state,
+      bot.id,
       origin,
       targetAimPos,
       perceivedWind,
-      true,
-      1.0,
       gadgetId,
       obstructed,
     ),
     aimDispersion,
   );
 
-  // Verify the planned mortar/cluster shell does not detonate right in front of the bot on a wall/prism barrier
+  // Verify the planned mortar/cluster shell does not self-blast or hit a 2v2 ally
   if (
-    !isShotSafeFromSelfBlast(
+    !isShotSafeForBot(
       world,
       state,
-      bot.id,
+      bot,
+      botCarveMult,
       moveTarget,
       origin,
       gadgetId,
@@ -1491,23 +1492,24 @@ export function planBotTurn(
     )
   ) {
     const highLob = applyBotAimDispersion(
-      solveBallisticAim(
+      solveBotBallisticShot(
         world,
+        state,
+        bot.id,
         origin,
         targetAimPos,
         perceivedWind,
-        true,
-        1.0,
         gadgetId,
         true,
       ),
       aimDispersion,
     );
     if (
-      isShotSafeFromSelfBlast(
+      isShotSafeForBot(
         world,
         state,
-        bot.id,
+        bot,
+        botCarveMult,
         moveTarget,
         origin,
         gadgetId,

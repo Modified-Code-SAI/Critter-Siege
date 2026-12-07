@@ -96,6 +96,7 @@ export class CameraRig {
   private spectatorOverride = false;
   private shotCamActive = false;
   private prevPhase: TurnPhase | null = null;
+  private lastLocalAlive = true;
   private initialized = false;
 
   private droneYaw = Math.PI * 0.25;
@@ -136,6 +137,31 @@ export class CameraRig {
     );
     this.camera.position.copy(this.currentPos);
     this.camera.lookAt(this.currentLookAt);
+  }
+
+  /** Reset transient match camera state so Match 2+ snaps cleanly onto the new island instead of swooping from Match 1 coordinates. */
+  public resetForNewMatch(): void {
+    this.initialized = false;
+    this.lastUpdatedMode = null;
+    this.firstPersonRequested = false;
+    this.droneReconRequested = false;
+    this.spectatorOverride = false;
+    this.shotCamActive = false;
+    this.prevPhase = null;
+    this.lastLocalAlive = true;
+    this.hasLastShotPos = false;
+    this.shakeIntensity = 0;
+    this.shakeDurationSec = 0;
+    this.shakeElapsedSec = 0;
+    this.fovKickDelta = 0;
+    this.fovKickDurationSec = 0;
+    this.fovKickElapsedSec = 0;
+    this.mode = "over_shoulder";
+    this.currentFov = DEFAULT_FOV;
+    if (Math.abs(this.camera.fov - DEFAULT_FOV) > 0.01) {
+      this.camera.fov = DEFAULT_FOV;
+      this.camera.updateProjectionMatrix();
+    }
   }
 
   /** Return the currently active camera mode. */
@@ -302,6 +328,7 @@ export class CameraRig {
       this.hasLastShotPos = false;
     }
     this.prevPhase = ctx.phase;
+    this.lastLocalAlive = ctx.localAlive;
 
     const prevMode = this.lastUpdatedMode ?? this.mode;
     this.mode = this.resolveMode(ctx);
@@ -325,7 +352,8 @@ export class CameraRig {
       targetFov = FIRST_PERSON_FOV;
       this.computeFirstPersonPose(targetX, targetY, targetZ, safeYaw, safePitch);
     } else {
-      dampRate = 12.0;
+      // Fast smooth pullback when exiting Optic Visor instead of a jarring hard pop
+      dampRate = prevMode === "first_person" ? 22.0 : 12.0;
       obstructPulledIn = this.computeOverShoulderPose(
         targetX,
         targetY,
@@ -336,7 +364,7 @@ export class CameraRig {
       );
     }
 
-    if (snapImmediate || prevMode === "first_person") {
+    if (snapImmediate) {
       this.currentPos.copy(this.desiredPos);
       this.currentLookAt.copy(this.desiredLookAt);
       this.initialized = true;
@@ -535,7 +563,10 @@ export class CameraRig {
       this.mode = "flood_cam";
     } else if (this.shotCamActive) {
       this.mode = "shot_cam";
-    } else if (this.spectatorOverride) {
+    } else if (
+      (!this.lastLocalAlive && this.prevPhase !== null && this.prevPhase !== "LOBBY") ||
+      this.spectatorOverride
+    ) {
       this.mode = "spectator_drone";
     } else if (this.droneReconRequested) {
       this.mode = "drone_recon";
@@ -544,13 +575,10 @@ export class CameraRig {
     } else {
       this.mode = "over_shoulder";
     }
-
-    const baseFov =
-      this.mode === "first_person" ? FIRST_PERSON_FOV : DEFAULT_FOV;
-    const immediateFov = clamp(baseFov + this.getFovKickOffset(), 42, 84);
-    this.currentFov = baseFov;
-    if (Math.abs(this.camera.fov - immediateFov) > 0.01) {
-      this.camera.fov = immediateFov;
+    // Preserve any active FOV kick immediately while leaving base FOV interpolation to update().
+    const effectiveFov = this.currentFov + this.getFovKickOffset();
+    if (Math.abs(this.camera.fov - effectiveFov) > 0.01) {
+      this.camera.fov = effectiveFov;
       this.camera.updateProjectionMatrix();
     }
   }
@@ -621,6 +649,7 @@ export class CameraRig {
       const uz = rayDz / rayLen;
 
       // March along the shoulder arm ray AND straight-back spine to catch cliff walls
+      // Single world.sample() check suffices since isSolid(p) === (sample(p) < 0) and clearance > 0
       for (let dist = PULLBACK_STEP; dist <= rayLen; dist += PULLBACK_STEP) {
         const px = pivotX + ux * dist;
         const py = pivotY + uy * dist;
@@ -631,9 +660,7 @@ export class CameraRig {
         const sy = pivotY + (idealY - pivotY) * (dist / rayLen);
         const sz = pivotZ - horizForwardZ * spineDist;
 
-        const hitArm =
-          world.isSolid(px, py, pz) ||
-          world.sample(px, py, pz) < PULLBACK_SDF_CLEARANCE;
+        const hitArm = world.sample(px, py, pz) < PULLBACK_SDF_CLEARANCE;
         const hitSpine = world.isSolid(sx, sy, sz);
 
         if (hitArm || hitSpine) {
@@ -730,6 +757,16 @@ export class CameraRig {
     this.desiredLookAt.set(world.centerX, lookY, world.centerZ);
   }
 
+  private isClearVantage(
+    world: SdfWorld,
+    x: number,
+    y: number,
+    z: number,
+    clearance: number,
+  ): boolean {
+    return world.sample(x, y, z) >= Math.max(0, clearance);
+  }
+
   private computeShotCamPose(shotPos: Vec3 | null, world: SdfWorld): void {
     if (shotPos !== null) {
       const sx = finiteOr(shotPos.x, this.lastShotPos.x);
@@ -758,13 +795,6 @@ export class CameraRig {
     const idealZ =
       this.lastShotPos.z - this.shotTravelDir.z * 5.2 + sideZ * 1.6;
 
-    const isClearVantage = (
-      x: number,
-      y: number,
-      z: number,
-      clearance: number,
-    ): boolean => !world.isSolid(x, y, z) && world.sample(x, y, z) >= clearance;
-
     this.desiredLookAt.copy(this.lastShotPos);
 
     const shotInsideRock = world.isSolid(
@@ -792,10 +822,7 @@ export class CameraRig {
           const px = this.lastShotPos.x + ux * dist;
           const py = this.lastShotPos.y + uy * dist;
           const pz = this.lastShotPos.z + uz * dist;
-          if (
-            world.isSolid(px, py, pz) ||
-            world.sample(px, py, pz) < SHOT_CAM_SDF_CLEARANCE
-          ) {
+          if (world.sample(px, py, pz) < SHOT_CAM_SDF_CLEARANCE) {
             obstructedDist = dist;
             break;
           }
@@ -804,7 +831,7 @@ export class CameraRig {
 
       if (
         obstructedDist === null &&
-        isClearVantage(idealX, idealY, idealZ, SHOT_CAM_SDF_CLEARANCE)
+        this.isClearVantage(world, idealX, idealY, idealZ, SHOT_CAM_SDF_CLEARANCE)
       ) {
         this.desiredPos.set(idealX, idealY, idealZ);
         return;
@@ -817,7 +844,7 @@ export class CameraRig {
           const cx = this.lastShotPos.x + rayDx * frac;
           const cy = this.lastShotPos.y + rayDy * frac;
           const cz = this.lastShotPos.z + rayDz * frac;
-          if (isClearVantage(cx, cy, cz, SHOT_CAM_SDF_CLEARANCE)) {
+          if (this.isClearVantage(world, cx, cy, cz, SHOT_CAM_SDF_CLEARANCE)) {
             this.desiredPos.set(cx, cy, cz);
             return;
           }
@@ -866,7 +893,7 @@ export class CameraRig {
     clearance: number,
   ): boolean {
     const isClear = (x: number, y: number, z: number): boolean =>
-      !world.isSolid(x, y, z) && world.sample(x, y, z) >= clearance;
+      this.isClearVantage(world, x, y, z, clearance);
 
     // 1. Back out along reverse travel direction + upward lift (outside tunnel entrance)
     for (const d of SHOT_VANTAGE_BACK_DISTANCES) {

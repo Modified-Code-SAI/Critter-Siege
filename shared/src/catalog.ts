@@ -2,8 +2,10 @@ import type {
   ApexDefinition,
   ApexId,
   ComputedCritterStats,
+  CritterState,
   GadgetDefinition,
   GadgetId,
+  GameMode,
   HardpointSlot,
   MapScale,
   MutationDefinition,
@@ -874,4 +876,34 @@ export function validateAndBuildStartingLoadout(
     remainingCoins,
     gadgetCharges: createRoundLoadoutCharges(loadout),
   };
+}
+
+/** Returns true when `b` is a valid enemy target of `a` under the given match mode (`ffa` or `2v2`). */
+export function isEnemyCritter(
+  a: Pick<CritterState, "id" | "team">,
+  b: Pick<CritterState, "id" | "team">,
+  mode: GameMode,
+): boolean {
+  if (a.id === b.id) {
+    return false;
+  }
+  if (mode === "2v2" && a.team !== null && b.team !== null && a.team === b.team) {
+    return false;
+  }
+  return true;
+}
+
+/** Computes effective Vine Grapple reach in meters for a given map scale and species passive bonus. */
+export function computeGrappleReach(
+  mapScale: MapScale,
+  species: SpeciesId,
+): number {
+  const baseReach = mapScale === "grand" ? 26.0 : 18.0;
+  return baseReach * SPECIES_CATALOG[species].grappleReachBonus;
+}
+
+/** Returns true when a gadget is a non-turn-ending utility tool (e.g. Vine Grapple, Prism Wall, Mend Brew). */
+export function isUtilityGadget(gadgetId: GadgetId): boolean {
+  const def = GADGET_CATALOG[gadgetId];
+  return def !== undefined && !def.turnEnding;
 }

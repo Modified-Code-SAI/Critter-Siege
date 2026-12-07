@@ -1,4 +1,4 @@
-import { clamp } from "@critter/shared";
+import { clamp, isUtilityGadget } from "@critter/shared";
 import * as THREE from "three";
 import type { GadgetId, Vec3 } from "@critter/shared";
 
@@ -13,6 +13,7 @@ export interface InputCallbacks {
   onToggleDrone: () => void;
   onFirstPersonChange: (active: boolean) => void;
   onToggleArcMode?: () => void;
+  onChargeStart?: (gadgetId: GadgetId) => void;
 }
 
 /** Per-frame polled movement, aim, backflip, charge, and visor-zoom snapshot. */
@@ -154,14 +155,6 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-function isUtilityGadget(gadgetId: GadgetId): boolean {
-  return (
-    gadgetId === "vine_grapple" ||
-    gadgetId === "prism_wall" ||
-    gadgetId === "mend_brew"
-  );
-}
-
 /** Returns true for gadgets that trigger immediately without distance dialing (utilities + Gale Scatter). */
 export function isInstantFireGadget(gadgetId: GadgetId): boolean {
   return isUtilityGadget(gadgetId) || gadgetId === "quake_club";
@@ -243,7 +236,6 @@ export class InputController {
   private lastEffectiveFirstPerson = false;
 
   private mmbHeld = false;
-  private unlockedOrbitActive = false;
   private pointerLastX = 0;
   private pointerLastY = 0;
   private pointerDownX = 0;
@@ -320,6 +312,7 @@ export class InputController {
       this.globalTarget.addEventListener("blur", this.onWindowBlurBound);
     } else {
       this.canvas.addEventListener("mousemove", this.onPointerMoveBound);
+      this.canvas.addEventListener("mouseup", this.onWindowMouseUpBound);
     }
 
     if (this.docTarget) {
@@ -355,6 +348,11 @@ export class InputController {
         // Safe cleanup if browser already released lock
       }
     }
+  }
+
+  /** Pure read-only snapshot of current aim angles without consuming queued jump/backflip or mutating charge state. */
+  public getAim(): { yaw: number; pitch: number } {
+    return { yaw: this.yaw, pitch: this.pitch };
   }
 
   /** Return the current persisted aim distance power in [MIN_AIM_POWER, MAX_AIM_POWER]. */
@@ -409,18 +407,7 @@ export class InputController {
 
   /** Stop any active launch charge or RMB visor zoom cleanly while leaving dialed aimPower intact. */
   public cancelCharge(): void {
-    this.clearChargeState();
-    this.lmbHeld = false;
-    this.lmbStartedLocked = false;
-    this.lmbHoldSec = 0;
-    this.lmbChargeCancelled = false;
-    this.lmbActionConsumed = false;
-    this.rmbHeld = false;
-    this.unlockedOrbitActive = false;
-    if (this.rmbZoomActive) {
-      this.rmbZoomActive = false;
-      this.syncEffectiveFirstPerson(true);
-    }
+    this.resetPointerAndChargeState(true);
   }
 
   /** Enable or suspend gameplay keyboard/hotkey handling (e.g. false in Lobby, Pause, Armory, Draft, MatchOver). */
@@ -753,6 +740,7 @@ export class InputController {
       this.globalTarget.removeEventListener("blur", this.onWindowBlurBound);
     } else {
       this.canvas.removeEventListener("mousemove", this.onPointerMoveBound);
+      this.canvas.removeEventListener("mouseup", this.onWindowMouseUpBound);
     }
 
     if (this.docTarget) {
@@ -768,6 +756,16 @@ export class InputController {
 
     this.keysHeld.clear();
     this.raycastTargets = [];
+    this.resetPointerAndChargeState(false);
+    this.mmbHeld = false;
+    this.jumpQueued = false;
+    this.backflipQueued = false;
+    this.spaceTapCooldownSec = 0;
+    this.wheelAdjustDir = 0;
+    this.wheelAdjustTimerSec = 0;
+  }
+
+  private resetPointerAndChargeState(emitFirstPersonSync: boolean): void {
     this.clearChargeState();
     this.lmbHeld = false;
     this.lmbStartedLocked = false;
@@ -775,14 +773,12 @@ export class InputController {
     this.lmbChargeCancelled = false;
     this.lmbActionConsumed = false;
     this.rmbHeld = false;
-    this.rmbZoomActive = false;
-    this.mmbHeld = false;
-    this.unlockedOrbitActive = false;
-    this.jumpQueued = false;
-    this.backflipQueued = false;
-    this.spaceTapCooldownSec = 0;
-    this.wheelAdjustDir = 0;
-    this.wheelAdjustTimerSec = 0;
+    if (this.rmbZoomActive) {
+      this.rmbZoomActive = false;
+      if (emitFirstPersonSync) {
+        this.syncEffectiveFirstPerson(true);
+      }
+    }
   }
 
   private beginCharge(
@@ -794,6 +790,9 @@ export class InputController {
     this.chargeKeyCode = keyCode;
     this.chargePower = MIN_AIM_POWER;
     this.chargeDir = 1;
+    if (!this.disposed) {
+      this.callbacks.onChargeStart?.(this.selectedGadget);
+    }
   }
 
   private clearChargeState(): void {
@@ -908,8 +907,22 @@ export class InputController {
     if (this.disposed) {
       return;
     }
-    // Dropping Pointer Lock NEVER resets aimPower and NEVER breaks aiming.
-    this.unlockedOrbitActive = false;
+    const locked = this.isPointerLocked();
+    if (!locked) {
+      // Exiting Pointer Lock (e.g. via Escape, which browsers intercept before keydown)
+      // cancels an active locked LMB charge cleanly while leaving dialed aimPower intact.
+      if (this.chargeActive && this.chargeSource === "lmb" && this.lmbStartedLocked) {
+        this.clearChargeState();
+        if (this.lmbHeld) {
+          this.lmbChargeCancelled = true;
+        }
+      }
+      return;
+    }
+
+    // Keep lmbStartedLocked = false when Pointer Lock resolves mid-press so dragging across
+    // acquisition still counts as an orbit drag (never misfiring on mouseup); stationary holds
+    // still promote smoothly into Charge-to-Notch after UNLOCKED_CHARGE_HOLD_SEC.
   }
 
   private handleContextMenu(event: Event): void {
@@ -917,7 +930,7 @@ export class InputController {
   }
 
   private handleCanvasMouseDown(event: Event): void {
-    if (this.disposed) {
+    if (this.disposed || !this.gameplayActive) {
       return;
     }
     const mouse = event as MouseEvent;
@@ -930,7 +943,6 @@ export class InputController {
     this.pointerDownX = cx;
     this.pointerDownY = cy;
     this.pointerDragDist = 0;
-    this.unlockedOrbitActive = false;
     const startedLocked = this.isPointerLocked();
 
     if (
@@ -979,6 +991,12 @@ export class InputController {
     if (button === 1) {
       this.mmbHeld = true;
       if (this.canFire) {
+        if (this.chargeActive) {
+          this.clearChargeState();
+          if (this.lmbHeld) {
+            this.lmbChargeCancelled = true;
+          }
+        }
         this.callbacks.onToggleArcMode?.();
       }
       return;
@@ -1007,7 +1025,7 @@ export class InputController {
   }
 
   private handlePointerMove(event: Event): void {
-    if (this.disposed) {
+    if (this.disposed || !this.gameplayActive) {
       return;
     }
     const mouse = event as MouseEvent;
@@ -1034,7 +1052,7 @@ export class InputController {
     ) {
       dx = clamp(mouse.movementX, -MAX_LOCKED_DELTA_PX, MAX_LOCKED_DELTA_PX);
       dy = clamp(mouse.movementY, -MAX_LOCKED_DELTA_PX, MAX_LOCKED_DELTA_PX);
-      if (dragging) {
+      if (dragging && !this.lmbStartedLocked) {
         this.pointerDragDist += Math.hypot(dx, dy);
       }
     } else if (
@@ -1065,8 +1083,9 @@ export class InputController {
       return;
     }
 
-    if (!locked) {
-      this.unlockedOrbitActive = true;
+    // Freeze unlocked drag-orbit while actively sweeping a launch charge so aim doesn't drift off target
+    if (!locked && this.chargeActive) {
+      return;
     }
 
     const sens =
@@ -1089,17 +1108,11 @@ export class InputController {
         this.rmbZoomActive = false;
         this.syncEffectiveFirstPerson(true);
       }
-      if (!this.lmbHeld && !this.mmbHeld) {
-        this.unlockedOrbitActive = false;
-      }
       return;
     }
 
     if (button === 1) {
       this.mmbHeld = false;
-      if (!this.lmbHeld && !this.rmbHeld) {
-        this.unlockedOrbitActive = false;
-      }
       return;
     }
 
@@ -1117,10 +1130,6 @@ export class InputController {
     this.lmbChargeCancelled = false;
     this.lmbActionConsumed = false;
 
-    if (!this.rmbHeld && !this.mmbHeld) {
-      this.unlockedOrbitActive = false;
-    }
-
     const cx =
       typeof mouse.clientX === "number" ? mouse.clientX : this.pointerDownX;
     const cy =
@@ -1134,13 +1143,13 @@ export class InputController {
       if (wasChargingLmb) {
         this.clearChargeState();
       }
-      if (totalMove < DRAG_THRESHOLD_PX) {
+      if (this.gameplayActive && totalMove < DRAG_THRESHOLD_PX) {
         this.tryDronePingRaycast(cx, cy);
       }
       return;
     }
 
-    if (!this.canFire || wasConsumed || wasCancelled) {
+    if (!this.gameplayActive || !this.canFire || wasConsumed || wasCancelled) {
       if (wasChargingLmb) {
         this.clearChargeState();
       }
@@ -1162,7 +1171,7 @@ export class InputController {
   }
 
   private handleCanvasWheel(event: Event): void {
-    if (this.disposed) {
+    if (this.disposed || !this.gameplayActive) {
       return;
     }
     const wheel = event as WheelEvent;
@@ -1179,22 +1188,20 @@ export class InputController {
       return;
     }
 
-    if (
-      this.canFire &&
-      !isInstantFireGadget(this.selectedGadget) &&
-      !this.chargeActive
-    ) {
+    if (this.canFire && !isInstantFireGadget(this.selectedGadget)) {
       if (typeof wheel.preventDefault === "function") {
         wheel.preventDefault();
       }
-      const dir: -1 | 1 = deltaY < 0 ? 1 : -1;
-      this.aimPower = clamp(
-        this.aimPower + dir * WHEEL_POWER_STEP,
-        MIN_AIM_POWER,
-        MAX_AIM_POWER,
-      );
-      this.wheelAdjustDir = dir;
-      this.wheelAdjustTimerSec = WHEEL_FEEDBACK_DURATION_SEC;
+      if (!this.chargeActive) {
+        const dir: -1 | 1 = deltaY < 0 ? 1 : -1;
+        this.aimPower = clamp(
+          this.aimPower + dir * WHEEL_POWER_STEP,
+          MIN_AIM_POWER,
+          MAX_AIM_POWER,
+        );
+        this.wheelAdjustDir = dir;
+        this.wheelAdjustTimerSec = WHEEL_FEEDBACK_DURATION_SEC;
+      }
     }
   }
 
@@ -1303,12 +1310,21 @@ export class InputController {
 
     if (code === "KeyC") {
       if (this.canFire) {
+        if (this.chargeActive) {
+          this.clearChargeState();
+          if (this.lmbHeld) {
+            this.lmbChargeCancelled = true;
+          }
+        }
         this.callbacks.onToggleArcMode?.();
       }
       return;
     }
 
     if (code === "KeyV") {
+      if (this.isDroneMode) {
+        return;
+      }
       this.firstPersonToggled = !this.firstPersonToggled;
       if (!this.firstPersonToggled) {
         this.rmbZoomActive = false;
@@ -1341,6 +1357,12 @@ export class InputController {
 
     if (code === "KeyG") {
       if (this.canFire) {
+        if (this.chargeActive) {
+          this.clearChargeState();
+          if (this.lmbHeld) {
+            this.lmbChargeCancelled = true;
+          }
+        }
         this.callbacks.onUtility();
       }
     }
@@ -1368,20 +1390,9 @@ export class InputController {
   }
 
   private handleWindowBlur(): void {
-    this.clearChargeState();
     this.keysHeld.clear();
-    this.lmbHeld = false;
-    this.lmbStartedLocked = false;
-    this.lmbHoldSec = 0;
-    this.lmbChargeCancelled = false;
-    this.lmbActionConsumed = false;
-    this.rmbHeld = false;
-    if (this.rmbZoomActive) {
-      this.rmbZoomActive = false;
-      this.syncEffectiveFirstPerson(true);
-    }
+    this.resetPointerAndChargeState(true);
     this.mmbHeld = false;
-    this.unlockedOrbitActive = false;
     this.jumpQueued = false;
     this.backflipQueued = false;
     this.spaceTapCooldownSec = 0;

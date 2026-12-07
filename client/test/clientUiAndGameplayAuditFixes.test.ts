@@ -1141,20 +1141,26 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       dom.restore();
     }
 
-    // 3. client/index.html CSS cleanup checks
-    const indexHtml = readFileSync(
-      resolve(process.cwd(), "client/index.html"),
-      "utf8",
-    );
-    expect(indexHtml).not.toMatch(/^\s*\.cs-dot\s*\{/m);
-    expect(indexHtml).not.toContain(".cs-scoreboard td .cs-dot");
+    // 3. Modular client/src/styles/*.css & client/index.html CSS cleanup checks
+    const cssBundle = [
+      "client/index.html",
+      "client/src/styles/base.css",
+      "client/src/styles/lobby.css",
+      "client/src/styles/hud.css",
+      "client/src/styles/modals.css",
+      "client/src/styles/responsive.css",
+    ]
+      .map((rel) => readFileSync(resolve(process.cwd(), rel), "utf8"))
+      .join("\n");
+    expect(cssBundle).not.toMatch(/^\s*\.cs-dot\s*\{/m);
+    expect(cssBundle).not.toContain(".cs-scoreboard td .cs-dot");
     expect(
-      (indexHtml.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)/g) ?? [])
+      (cssBundle.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)/g) ?? [])
         .length,
     ).toBe(1);
-    expect((indexHtml.match(/^\s*\.cs-visor-reticle\s*\{/gm) ?? []).length).toBe(1);
-    expect((indexHtml.match(/^\s*\.cs-draft-footer\s*\{/gm) ?? []).length).toBe(1);
-    expect((indexHtml.match(/^\s*\.cs-scoreboard th\s*\{/gm) ?? []).length).toBe(1);
-    expect((indexHtml.match(/^\s*\.cs-loadout-toggle\s*\{/gm) ?? []).length).toBe(1);
+    expect((cssBundle.match(/^\s*\.cs-visor-reticle\s*\{/gm) ?? []).length).toBe(1);
+    expect((cssBundle.match(/^\s*\.cs-draft-footer\s*\{/gm) ?? []).length).toBe(1);
+    expect((cssBundle.match(/^\s*\.cs-scoreboard th\s*\{/gm) ?? []).length).toBe(1);
+    expect((cssBundle.match(/^\s*\.cs-loadout-toggle\s*\{/gm) ?? []).length).toBe(1);
   });
 });

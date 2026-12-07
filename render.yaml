@@ -3,9 +3,13 @@ services:
     name: critter-siege-server
     runtime: node
     plan: free
-    buildCommand: npm ci && npm run build -w shared && npm run build -w server
+    buildCommand: npm ci --include=dev && npm run build -w @critter/shared && npm run build -w @critter/server
     startCommand: node server/dist/index.js
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV
         value: production
+      - key: TRUST_PROXY
+        value: "true"
+      - key: TRUST_PROXY_HOPS
+        value: "1"

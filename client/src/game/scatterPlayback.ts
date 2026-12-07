@@ -33,7 +33,11 @@ export function buildScatterPlaybackState(
   }
 
   const minSubTime = Math.min(...subImpacts.map((imp) => imp.time));
-  const splitSec = Math.max(0.08, minSubTime - SCATTER_BOMB_SPLIT_BASE_SEC);
+  const rawSplitSec = Math.max(0.08, minSubTime - SCATTER_BOMB_SPLIT_BASE_SEC);
+  const splitSec =
+    minSubTime > 0.12
+      ? Math.min(rawSplitSec, minSubTime - 0.04)
+      : Math.max(0.01, minSubTime * 0.5);
   const lastPathPt = path[path.length - 1];
   const splitOrigin: Vec3 = lastPathPt
     ? { ...lastPathPt }

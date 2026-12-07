@@ -84,7 +84,11 @@ export interface AnnouncerCaption {
 
 /** Injectable audio clip player contract for pre-rendered neural announcer MP3 playback. */
 export interface AnnouncerAudioPlayer {
-  play(url: string, onFallback?: () => void): void;
+  play(
+    url: string,
+    onFallback?: () => void,
+    onStarted?: (actualDurationSec: number) => void,
+  ): void;
   stop(): void;
   preload?(urls: readonly string[]): void;
   dispose?(): void;
@@ -1156,6 +1160,19 @@ export class SarcasticAnnouncer {
       return null;
     }
 
+    // Prevent caption/audio desync: when audio is unmuted and a previous clip is still playing,
+    // skip emitting a silent mismatched non-high caption while the booth is still mid-sentence.
+    if (
+      priority !== "high" &&
+      !this.muted &&
+      !this.masterMuted &&
+      this.audioPlayer &&
+      typeof this.audioPlayer.isPlaying === "function" &&
+      this.audioPlayer.isPlaying()
+    ) {
+      return null;
+    }
+
     const { poolKey, pool } = this.resolveLinePool(kind, context?.gadgetId);
     const line = this.pickNonRepeatingLine(poolKey, pool);
     const text = formatTemplate(line.caption, context);
@@ -1286,6 +1303,19 @@ export class SarcasticAnnouncer {
 
       const url = getAnnouncerClipUrl(line.clipId);
       let fellBack = false;
+      let speechStartNotified = false;
+      const onClipStarted = (actualDurationSec: number): void => {
+        if (speechStartNotified || this.disposed || this.muted || this.masterMuted) {
+          return;
+        }
+        speechStartNotified = true;
+        const safeDurSec =
+          Number.isFinite(actualDurationSec) && actualDurationSec > 0
+            ? actualDurationSec
+            : durationMs / 1000;
+        this.activeSpeechUntilMs = this.now() + safeDurSec * 1000;
+        this.onSpeechStart?.(safeDurSec);
+      };
       const fallbackToTts = (): void => {
         if (fellBack || this.disposed || this.muted || this.masterMuted) {
           return;
@@ -1293,15 +1323,20 @@ export class SarcasticAnnouncer {
         fellBack = true;
         this.activeSpeechUntilMs = Number.NEGATIVE_INFINITY;
         this.activeSpeechPriority = null;
-        this.speakWithTts(text, tone, priority, this.now(), durationMs, false);
+        this.speakWithTts(text, tone, priority, this.now(), durationMs, !speechStartNotified);
       };
 
       this.activeSpeechUntilMs = nowMs + durationMs;
       this.activeSpeechPriority = priority;
-      this.onSpeechStart?.(durationMs / 1000);
+      // Legacy 2-argument players (e.g. unit-test mocks) don't invoke onStarted, so fire ducking immediately for them
+      const playerSupportsOnStarted = this.audioPlayer.play.length >= 3;
+      if (!playerSupportsOnStarted) {
+        speechStartNotified = true;
+        this.onSpeechStart?.(durationMs / 1000);
+      }
 
       try {
-        this.audioPlayer.play(url, fallbackToTts);
+        this.audioPlayer.play(url, fallbackToTts, onClipStarted);
       } catch {
         fallbackToTts();
       }

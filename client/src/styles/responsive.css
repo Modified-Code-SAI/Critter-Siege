@@ -1,0 +1,141 @@
+/* Critter Siege — Responsive Breakpoints (Descending Cascade) & Motion Queries */
+
+@media (max-width: 1180px) {
+  .cs-tutorial-banner {
+    width: min(560px, calc(100vw - 24px));
+    top: 64px;
+    padding: 10px 13px;
+  }
+
+  .cs-tutorial-banner.cs-tut-compact {
+    max-width: calc(100vw - 24px);
+    border-radius: 16px;
+  }
+
+  .cs-tut-compact-row {
+    flex-wrap: wrap;
+  }
+
+  .cs-tutorial-btn span {
+    display: none;
+  }
+
+  .cs-top-bar {
+    gap: 8px;
+    padding: 8px 10px;
+  }
+}
+
+@media (max-width: 900px) {
+  .cs-standings-panel {
+    width: 196px;
+    top: 62px;
+    right: 10px;
+  }
+  .cs-broadcast-ticker {
+    bottom: 174px;
+    padding: 7px 10px;
+    gap: 8px;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .cs-bt-text {
+    font-size: 11.5px;
+  }
+  .cs-power-bar-label {
+    display: none;
+  }
+  .cs-cam-pill span,
+  .cs-cam-pill kbd {
+    display: none;
+  }
+  .cs-quickstart-pill {
+    display: none;
+  }
+  .cs-hero-stage-badge {
+    display: none;
+  }
+  .cs-hold-fire-btn {
+    min-width: 112px;
+    padding: 0 12px;
+    font-size: 11.5px;
+  }
+  .cs-armory-pill-btn {
+    padding: 0 10px;
+    font-size: 11px;
+  }
+  .cs-loadout-drawer {
+    width: min(340px, calc(100vw - 44px));
+  }
+}
+
+@media (max-width: 760px) {
+  .cs-lobby-layer {
+    align-items: flex-start;
+    padding: 12px;
+    overflow-y: auto;
+  }
+
+  .cs-dock-wrap {
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+    max-height: none;
+  }
+
+  .cs-left-dock {
+    width: 100%;
+    max-height: none;
+  }
+
+  .cs-drawer,
+  .cs-shop-drawer,
+  .cs-loadout-drawer {
+    width: 100%;
+    max-height: 46vh;
+  }
+
+  .cs-power-bar-wrap {
+    width: calc(100vw - 20px);
+    padding: 6px 10px 7px;
+  }
+}
+
+@media (max-width: 640px) {
+  .cs-top-bar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .cs-hotbar-slot {
+    width: 44px;
+    height: 44px;
+  }
+
+  .cs-hold-fire-btn {
+    min-width: 96px;
+    padding: 0 10px;
+    font-size: 11px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cs-timer-warn {
+    will-change: transform, opacity;
+  }
+  .cs-flood-alert,
+  .cs-tut-spotlight {
+    will-change: transform, opacity;
+  }
+}
+
+/* Respect OS reduced-motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

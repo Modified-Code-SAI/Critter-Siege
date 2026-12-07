@@ -184,22 +184,38 @@ describe("Audit Fixes #2 — MatchEngine, Hazards & Protocol (Section A)", () =>
     expect(geyser).toBeDefined();
     if (!geyser) return;
 
-    // Walk p1 onto the geyser across turns
+    // Walk p1 over terrain surface onto the geyser across turns
     let hitGeyser = false;
     for (let i = 0; i < 20 && !hitGeyser; i++) {
       if (engine.getActivePlayerId() !== "p1") {
         engine.tick(30);
         continue;
       }
-      const evs = engine.applyMove("p1", { ...geyser.position }, 0, 0);
-      if (
-        evs.some(
-          (e) =>
-            e.type === "HAZARD_TRIGGERED" && e.hazardType === "steam_geyser",
-        )
-      ) {
-        hitGeyser = true;
-      } else {
+      for (let sub = 0; sub < 12 && !hitGeyser; sub++) {
+        const me = engine.getCritter("p1");
+        if (!me || !me.alive || me.moveStamina <= 0) break;
+        const dx = geyser.position.x - me.position.x;
+        const dz = geyser.position.z - me.position.z;
+        const dist = Math.hypot(dx, dz);
+        const step = Math.min(dist, 2.0);
+        const nx = dist <= step ? geyser.position.x : me.position.x + (dx / dist) * step;
+        const nz = dist <= step ? geyser.position.z : me.position.z + (dz / dist) * step;
+        const surfY = engine.world.getSurfaceY(nx, nz);
+        const ny = dist <= step ? geyser.position.y : (surfY ?? me.position.y) + 0.1;
+        if (ny > me.position.y + 1.2) {
+          engine.applyMove("p1", { x: me.position.x, y: ny + 0.25, z: me.position.z }, 0, 0);
+        }
+        const evs = engine.applyMove("p1", { x: nx, y: ny, z: nz }, 0, 0);
+        if (
+          evs.some(
+            (e) =>
+              e.type === "HAZARD_TRIGGERED" && e.hazardType === "steam_geyser",
+          )
+        ) {
+          hitGeyser = true;
+        }
+      }
+      if (!hitGeyser) {
         engine.tick(30);
       }
     }

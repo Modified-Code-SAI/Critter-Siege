@@ -1,8 +1,10 @@
 import * as THREE from "three";
 import {
   clamp,
+  isEnemyCritter,
   SPECIES_CATALOG,
   type CritterState,
+  type GameMode,
   type TeamId,
   type Vec3,
 } from "@critter/shared";
@@ -18,6 +20,7 @@ const DRONE_TERRAIN_SNAP_RADIUS_M = 2.6;
 const DRONE_RAY_TIE_EPSILON = 1e-4;
 
 const _projVec = new THREE.Vector3();
+const _viewVec = new THREE.Vector3();
 
 export interface DronePlayerMarkerData {
   readonly id: string;
@@ -103,26 +106,38 @@ export function projectDroneMarkers(
         ? null
         : Math.round(Math.hypot(pos.x - localPos.x, pos.z - localPos.z));
 
-    _projVec
-      .set(pos.x, pos.y + MARKER_HEAD_OFFSET_Y, pos.z)
-      .project(camera);
+    const worldHeadY = pos.y + MARKER_HEAD_OFFSET_Y;
+    _viewVec.set(pos.x, worldHeadY, pos.z).applyMatrix4(camera.matrixWorldInverse);
+    _projVec.set(pos.x, worldHeadY, pos.z).project(camera);
 
     const validNdc =
       Number.isFinite(_projVec.x) &&
       Number.isFinite(_projVec.y) &&
       Number.isFinite(_projVec.z);
 
+    // In Three.js camera view space, points in front of the camera have z < 0.
+    // Using view space avoids Infinity/NaN collapse when a target lies near the focal plane (w ≈ 0).
+    const behindOrOnPlane = !validNdc || _viewVec.z >= -1e-4 || _projVec.z > 1;
+
     let ndcX = validNdc ? _projVec.x : 0;
     let ndcY = validNdc ? _projVec.y : -2;
-    const behindCamera = !validNdc || _projVec.z > 1;
 
-    if (behindCamera && validNdc) {
-      ndcX = -ndcX;
-      ndcY = -ndcY;
+    if (behindOrOnPlane) {
+      const viewLen = Math.hypot(_viewVec.x, _viewVec.y);
+      if (Number.isFinite(viewLen) && viewLen > 1e-5) {
+        ndcX = _viewVec.x / viewLen;
+        ndcY = _viewVec.y / viewLen;
+      } else if (validNdc) {
+        ndcX = -ndcX;
+        ndcY = -ndcY;
+      } else {
+        ndcX = 0;
+        ndcY = -1;
+      }
     }
 
     const outsideNdc =
-      behindCamera ||
+      behindOrOnPlane ||
       _projVec.z < -1 ||
       ndcX < -1 ||
       ndcX > 1 ||
@@ -201,6 +216,7 @@ export interface DronePingResolution {
 /**
  * Resolve a Drone Recon click into either a dead-center GPS snap-lock onto an alive
  * rival critter (via oblique ray proximity or nearby terrain hit) or a plain terrain ping.
+ * Automatically excludes the local critter and any 2v2 allied teammate.
  */
 export function resolveDronePingTarget(
   terrainHit: Vec3 | null,
@@ -209,6 +225,7 @@ export function resolveDronePingTarget(
   critters: readonly CritterState[],
   localPlayerId: string | null,
   livePositions?: ReadonlyMap<string, Vec3>,
+  mode?: GameMode,
 ): DronePingResolution | null {
   const dirLen = Math.hypot(rayDir.x, rayDir.y, rayDir.z);
   const hasValidRay =
@@ -221,6 +238,13 @@ export function resolveDronePingTarget(
   const ny = hasValidRay ? rayDir.y / dirLen : 0;
   const nz = hasValidRay ? rayDir.z / dirLen : 0;
 
+  const localCritter =
+    localPlayerId !== null
+      ? (critters.find((c) => c.id === localPlayerId) ?? null)
+      : null;
+  const effectiveMode: GameMode =
+    mode ?? (localCritter?.team !== null && localCritter?.team !== undefined ? "2v2" : "ffa");
+
   let bestRayCritter: { id: string; name: string; pos: Vec3 } | null = null;
   let bestRayPerp = Number.POSITIVE_INFINITY;
   let bestRayT = Number.POSITIVE_INFINITY;
@@ -231,6 +255,9 @@ export function resolveDronePingTarget(
   for (let i = 0; i < critters.length; i++) {
     const c = critters[i];
     if (!c || !c.alive || c.id === localPlayerId) {
+      continue;
+    }
+    if (localCritter && !isEnemyCritter(localCritter, c, effectiveMode)) {
       continue;
     }
 

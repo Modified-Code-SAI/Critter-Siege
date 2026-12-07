@@ -12,24 +12,30 @@ RUN npm ci
 COPY shared/src ./shared/src
 COPY server/src ./server/src
 
-RUN npm run build -w shared && npm run build -w server
+RUN npm run build -w @critter/shared && npm run build -w @critter/server
 
 FROM node:22-slim
 
 WORKDIR /app
 
 ENV NODE_ENV=production
+ENV PORT=8080
 
-COPY package.json package-lock.json ./
-COPY shared/package.json ./shared/
-COPY server/package.json ./server/
-COPY client/package.json ./client/
+COPY --chown=node:node package.json package-lock.json ./
+COPY --chown=node:node shared/package.json ./shared/
+COPY --chown=node:node server/package.json ./server/
+COPY --chown=node:node client/package.json ./client/
 
-RUN npm ci --omit=dev --workspace=shared --workspace=server
+RUN npm ci --omit=dev --workspace=shared --workspace=server && chown -R node:node /app
 
-COPY --from=builder /app/shared/dist ./shared/dist
-COPY --from=builder /app/server/dist ./server/dist
+COPY --from=builder --chown=node:node /app/shared/dist ./shared/dist
+COPY --from=builder --chown=node:node /app/server/dist ./server/dist
+
+USER node
 
 EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
 CMD ["node", "server/dist/index.js"]

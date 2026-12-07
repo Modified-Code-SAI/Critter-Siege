@@ -8,6 +8,44 @@ const REUSABLE_CORNERS = new Float64Array(8);
 const REUSABLE_RGB = new Float64Array(3);
 const REUSABLE_NORMAL: Vec3 = { x: 0, y: 1, z: 0 };
 
+// Growable reusable typed scratch buffers eliminating boxed number[] GC spikes per chunk build
+let scratchPositions = new Float32Array(4096 * 3);
+let scratchNormals = new Float32Array(4096 * 3);
+let scratchColors = new Float32Array(4096 * 3);
+let scratchIndices = new Uint32Array(8192 * 3);
+
+function ensureVertexScratchCapacity(neededFloats: number): void {
+  if (neededFloats <= scratchPositions.length) {
+    return;
+  }
+  let nextCap = scratchPositions.length;
+  while (nextCap < neededFloats) {
+    nextCap *= 2;
+  }
+  const nextPos = new Float32Array(nextCap);
+  nextPos.set(scratchPositions);
+  scratchPositions = nextPos;
+  const nextNorm = new Float32Array(nextCap);
+  nextNorm.set(scratchNormals);
+  scratchNormals = nextNorm;
+  const nextCol = new Float32Array(nextCap);
+  nextCol.set(scratchColors);
+  scratchColors = nextCol;
+}
+
+function ensureIndexScratchCapacity(neededIndices: number): void {
+  if (neededIndices <= scratchIndices.length) {
+    return;
+  }
+  let nextCap = scratchIndices.length;
+  while (nextCap < neededIndices) {
+    nextCap *= 2;
+  }
+  const nextIdx = new Uint32Array(nextCap);
+  nextIdx.set(scratchIndices);
+  scratchIndices = nextIdx;
+}
+
 /** Indexed smooth triangle mesh buffers produced for a single terrain chunk. */
 export interface ChunkMeshData {
   positions: Float32Array;
@@ -16,36 +54,41 @@ export interface ChunkMeshData {
   indices: Uint32Array;
 }
 
-const CORNER_OFFSETS: ReadonlyArray<readonly [number, number, number]> = [
-  [0, 0, 0],
-  [1, 0, 0],
-  [0, 1, 0],
-  [1, 1, 0],
-  [0, 0, 1],
-  [1, 0, 1],
-  [0, 1, 1],
-  [1, 1, 1],
-];
+const CORNER_X = new Uint8Array([0, 1, 0, 1, 0, 1, 0, 1]);
+const CORNER_Y = new Uint8Array([0, 0, 1, 1, 0, 0, 1, 1]);
+const CORNER_Z = new Uint8Array([0, 0, 0, 0, 1, 1, 1, 1]);
 
-const CUBE_EDGES: ReadonlyArray<readonly [number, number]> = [
+const EDGE_C0 = new Uint8Array([
   // X-aligned edges
-  [0, 1],
-  [2, 3],
-  [4, 5],
-  [6, 7],
+  0, 2, 4, 6,
   // Y-aligned edges
-  [0, 2],
-  [1, 3],
-  [4, 6],
-  [5, 7],
+  0, 1, 4, 5,
   // Z-aligned edges
-  [0, 4],
-  [1, 5],
-  [2, 6],
-  [3, 7],
-];
+  0, 1, 2, 3,
+]);
 
+const EDGE_C1 = new Uint8Array([
+  // X-aligned edges
+  1, 3, 5, 7,
+  // Y-aligned edges
+  2, 3, 6, 7,
+  // Z-aligned edges
+  4, 5, 6, 7,
+]);
 
+/** Precomputed 12-bit mask of sign-changing cube edges for each 8-corner occupancy mask. */
+const CELL_EDGE_MASK = new Uint16Array(256);
+for (let m = 1; m < 255; m++) {
+  let bits = 0;
+  for (let e = 0; e < 12; e++) {
+    const a = EDGE_C0[e] ?? 0;
+    const b = EDGE_C1[e] ?? 0;
+    if (((m >> a) & 1) !== ((m >> b) & 1)) {
+      bits |= 1 << e;
+    }
+  }
+  CELL_EDGE_MASK[m] = bits;
+}
 
 function sampleCreviceOcclusionTap(
   world: SdfWorld,
@@ -60,7 +103,6 @@ function sampleCreviceOcclusionTap(
   minIz: number,
   maxIz: number,
 ): number {
-  // Taps outside the interior voxel bounds enter the forced air border -> zero occlusion
   if (
     x <= minIx ||
     x >= maxIx ||
@@ -315,14 +357,15 @@ function pickTerrainColorInto(
 }
 
 function emitQuad(
-  indices: number[],
-  positions: number[],
+  indexOffset: number,
+  positions: Float32Array,
   a: number,
   b: number,
   c: number,
   d: number,
   flipWinding: boolean,
-): void {
+): number {
+  ensureIndexScratchCapacity(indexOffset + 6);
   const ax = positions[a * 3] ?? 0;
   const ay = positions[a * 3 + 1] ?? 0;
   const az = positions[a * 3 + 2] ?? 0;
@@ -341,15 +384,36 @@ function emitQuad(
 
   if (diagAC <= diagBD) {
     if (!flipWinding) {
-      indices.push(a, b, c, a, c, d);
+      scratchIndices[indexOffset] = a;
+      scratchIndices[indexOffset + 1] = b;
+      scratchIndices[indexOffset + 2] = c;
+      scratchIndices[indexOffset + 3] = a;
+      scratchIndices[indexOffset + 4] = c;
+      scratchIndices[indexOffset + 5] = d;
     } else {
-      indices.push(a, c, b, a, d, c);
+      scratchIndices[indexOffset] = a;
+      scratchIndices[indexOffset + 1] = c;
+      scratchIndices[indexOffset + 2] = b;
+      scratchIndices[indexOffset + 3] = a;
+      scratchIndices[indexOffset + 4] = d;
+      scratchIndices[indexOffset + 5] = c;
     }
   } else if (!flipWinding) {
-    indices.push(a, b, d, b, c, d);
+    scratchIndices[indexOffset] = a;
+    scratchIndices[indexOffset + 1] = b;
+    scratchIndices[indexOffset + 2] = d;
+    scratchIndices[indexOffset + 3] = b;
+    scratchIndices[indexOffset + 4] = c;
+    scratchIndices[indexOffset + 5] = d;
   } else {
-    indices.push(a, d, b, b, d, c);
+    scratchIndices[indexOffset] = a;
+    scratchIndices[indexOffset + 1] = d;
+    scratchIndices[indexOffset + 2] = b;
+    scratchIndices[indexOffset + 3] = b;
+    scratchIndices[indexOffset + 4] = d;
+    scratchIndices[indexOffset + 5] = c;
   }
+  return indexOffset + 6;
 }
 
 /**
@@ -440,19 +504,6 @@ export function meshChunkSurfaceNets(
       : new Int32Array(totalCells);
   cellToVert.fill(-1, 0, totalCells);
 
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const colors: number[] = [];
-  const indices: number[] = [];
-
-  const corners = REUSABLE_CORNERS;
-  const minIx = vs * 2.0;
-  const maxIx = (nx - 3.0) * vs;
-  const minIy = vs * 2.0;
-  const maxIy = (ny - 3.0) * vs;
-  const minIz = vs * 2.0;
-  const maxIz = (nz - 3.0) * vs;
-
   const allCarves = world.getCarveLogReadonly();
   const nearbyCarves =
     allCarves.length > 0
@@ -465,10 +516,128 @@ export function meshChunkSurfaceNets(
           startZ * vs,
           (maxCellZ + 1) * vs,
         )
-      : [];
-  const hasNearbyCarves = nearbyCarves.length > 0;
+      : EMPTY_CARVES;
 
-  // Pass 1: Place one smooth dual vertex inside every sign-changing cell reading directly from slab[]
+  const vertCount = extractSurfaceVertices(
+    world,
+    slab,
+    cellToVert,
+    startX,
+    startY,
+    startZ,
+    sizeX,
+    sizeY,
+    sizeZ,
+    slabW,
+    slabWH,
+    vs,
+    vs * 2.0,
+    (nx - 3.0) * vs,
+    vs * 2.0,
+    (ny - 3.0) * vs,
+    vs * 2.0,
+    (nz - 3.0) * vs,
+    nearbyCarves,
+  );
+
+  const indexCount = emitSurfaceQuads(
+    slab,
+    cellToVert,
+    sizeX,
+    sizeY,
+    sizeZ,
+    slabW,
+    slabWH,
+    ownedEndX - startX,
+    ownedEndY - startY,
+    ownedEndZ - startZ,
+  );
+
+  const floatLen = vertCount * 3;
+  return {
+    positions: scratchPositions.slice(0, floatLen),
+    normals: scratchNormals.slice(0, floatLen),
+    colors: scratchColors.slice(0, floatLen),
+    indices: scratchIndices.slice(0, indexCount),
+  };
+}
+
+const EMPTY_CARVES: readonly CarveOp[] = [];
+
+function applyCarveScorchInto(
+  nearbyCarves: readonly CarveOp[],
+  wx: number,
+  wy: number,
+  wz: number,
+  outRgb: Float64Array,
+): void {
+  let bestAbsDist = Number.POSITIVE_INFINITY;
+  let bestSignedDist = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < nearbyCarves.length; i++) {
+    const op = nearbyCarves[i];
+    if (!op) {
+      continue;
+    }
+    const d = signedDistanceToCarveSurface(wx, wy, wz, op);
+    const ad = Math.abs(d);
+    if (ad < bestAbsDist) {
+      bestAbsDist = ad;
+      bestSignedDist = d;
+    }
+  }
+
+  let r = outRgb[0] ?? 0.5;
+  let g = outRgb[1] ?? 0.5;
+  let b = outRgb[2] ?? 0.5;
+
+  if (bestAbsDist < 1.15) {
+    const charWeight = (1.0 - smoothstep(0.32, 1.15, bestAbsDist)) * 0.86;
+    r += (0.19 - r) * charWeight;
+    g += (0.17 - g) * charWeight;
+    b += (0.16 - b) * charWeight;
+  }
+  if (bestSignedDist > 0.85 && bestSignedDist < 1.95) {
+    const rimWeight =
+      smoothstep(0.85, 1.18, bestSignedDist) *
+      (1.0 - smoothstep(1.38, 1.95, bestSignedDist)) *
+      0.46;
+    r += (0.42 - r) * rimWeight;
+    g += (0.34 - g) * rimWeight;
+    b += (0.27 - b) * rimWeight;
+  }
+
+  outRgb[0] = r;
+  outRgb[1] = g;
+  outRgb[2] = b;
+}
+
+function extractSurfaceVertices(
+  world: SdfWorld,
+  slab: Float32Array,
+  cellToVert: Int32Array,
+  startX: number,
+  startY: number,
+  startZ: number,
+  sizeX: number,
+  sizeY: number,
+  sizeZ: number,
+  slabW: number,
+  slabWH: number,
+  vs: number,
+  minIx: number,
+  maxIx: number,
+  minIy: number,
+  maxIy: number,
+  minIz: number,
+  maxIz: number,
+  nearbyCarves: readonly CarveOp[],
+): number {
+  const corners = REUSABLE_CORNERS;
+  const hasNearbyCarves = nearbyCarves.length > 0;
+  const theme = world.theme;
+  const worldHeight = world.worldHeight;
+  let vertCount = 0;
+
   for (let lz = 0; lz < sizeZ; lz++) {
     const z = startZ + lz;
     const slabZ0 = lz * slabWH;
@@ -516,30 +685,27 @@ export function meshChunkSurfaceNets(
         let sumY = 0;
         let sumZ = 0;
         let edgeCount = 0;
+        let edgeBits = CELL_EDGE_MASK[mask] ?? 0;
 
-        for (let e = 0; e < 12; e++) {
-          const edge = CUBE_EDGES[e];
-          if (!edge) {
-            continue;
-          }
-          const idx0 = edge[0];
-          const idx1 = edge[1];
+        while (edgeBits !== 0) {
+          const lsb = edgeBits & -edgeBits;
+          const e = 31 - Math.clz32(lsb);
+          edgeBits ^= lsb;
+
+          const idx0 = EDGE_C0[e] ?? 0;
+          const idx1 = EDGE_C1[e] ?? 0;
           const v0 = corners[idx0] ?? 2.0;
           const v1 = corners[idx1] ?? 2.0;
-          if ((v0 < 0) === (v1 < 0)) {
-            continue;
-          }
           const denom = v0 - v1;
           const rawT = Math.abs(denom) > 1e-6 ? v0 / denom : 0.5;
           const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT === rawT ? rawT : 0.5;
-          const p0 = CORNER_OFFSETS[idx0];
-          const p1 = CORNER_OFFSETS[idx1];
-          if (!p0 || !p1) {
-            continue;
-          }
-          sumX += p0[0] + (p1[0] - p0[0]) * t;
-          sumY += p0[1] + (p1[1] - p0[1]) * t;
-          sumZ += p0[2] + (p1[2] - p0[2]) * t;
+
+          const p0x = CORNER_X[idx0] ?? 0;
+          const p0y = CORNER_Y[idx0] ?? 0;
+          const p0z = CORNER_Z[idx0] ?? 0;
+          sumX += p0x + ((CORNER_X[idx1] ?? 0) - p0x) * t;
+          sumY += p0y + ((CORNER_Y[idx1] ?? 0) - p0y) * t;
+          sumZ += p0z + ((CORNER_Z[idx1] ?? 0) - p0z) * t;
           edgeCount += 1;
         }
 
@@ -564,41 +730,13 @@ export function meshChunkSurfaceNets(
           wy,
           wz,
           normal.y,
-          world.theme,
-          world.worldHeight,
+          theme,
+          worldHeight,
           REUSABLE_RGB,
         );
-        let r = REUSABLE_RGB[0] ?? 0.5;
-        let g = REUSABLE_RGB[1] ?? 0.5;
-        let b = REUSABLE_RGB[2] ?? 0.5;
 
         if (hasNearbyCarves) {
-          let bestAbsDist = Number.POSITIVE_INFINITY;
-          let bestSignedDist = Number.POSITIVE_INFINITY;
-          for (const op of nearbyCarves) {
-            const d = signedDistanceToCarveSurface(wx, wy, wz, op);
-            const ad = Math.abs(d);
-            if (ad < bestAbsDist) {
-              bestAbsDist = ad;
-              bestSignedDist = d;
-            }
-          }
-
-          if (bestAbsDist < 1.15) {
-            const charWeight = (1.0 - smoothstep(0.32, 1.15, bestAbsDist)) * 0.86;
-            r += (0.19 - r) * charWeight;
-            g += (0.17 - g) * charWeight;
-            b += (0.16 - b) * charWeight;
-          }
-          if (bestSignedDist > 0.85 && bestSignedDist < 1.95) {
-            const rimWeight =
-              smoothstep(0.85, 1.18, bestSignedDist) *
-              (1.0 - smoothstep(1.38, 1.95, bestSignedDist)) *
-              0.46;
-            r += (0.42 - r) * rimWeight;
-            g += (0.34 - g) * rimWeight;
-            b += (0.27 - b) * rimWeight;
-          }
+          applyCarveScorchInto(nearbyCarves, wx, wy, wz, REUSABLE_RGB);
         }
 
         const ao = computeSdfCreviceAo(
@@ -618,25 +756,48 @@ export function meshChunkSurfaceNets(
           maxIz,
         );
         const shadowAmt = 1.0 - ao;
-        r = clamp01(r * ao * (1.0 - shadowAmt * 0.1));
-        g = clamp01(g * ao * (1.0 - shadowAmt * 0.03));
-        b = clamp01(b * Math.min(1.0, ao * (1.0 + shadowAmt * 0.14)));
+        const r = clamp01((REUSABLE_RGB[0] ?? 0.5) * ao * (1.0 - shadowAmt * 0.1));
+        const g = clamp01((REUSABLE_RGB[1] ?? 0.5) * ao * (1.0 - shadowAmt * 0.03));
+        const b = clamp01(
+          (REUSABLE_RGB[2] ?? 0.5) * Math.min(1.0, ao * (1.0 + shadowAmt * 0.14)),
+        );
 
-        const vertIdx = positions.length / 3;
-        positions.push(wx, wy, wz);
-        normals.push(normal.x, normal.y, normal.z);
-        colors.push(r, g, b);
+        const vertIdx = vertCount;
+        const floatOff = vertCount * 3;
+        ensureVertexScratchCapacity(floatOff + 3);
+        scratchPositions[floatOff] = wx;
+        scratchPositions[floatOff + 1] = wy;
+        scratchPositions[floatOff + 2] = wz;
+        scratchNormals[floatOff] = normal.x;
+        scratchNormals[floatOff + 1] = normal.y;
+        scratchNormals[floatOff + 2] = normal.z;
+        scratchColors[floatOff] = r;
+        scratchColors[floatOff + 1] = g;
+        scratchColors[floatOff + 2] = b;
+        vertCount += 1;
 
         cellToVert[lx + rowOffset] = vertIdx;
       }
     }
   }
 
-  // Pass 2: Emit outward-facing quads across sign-changing interior +X, +Y, +Z edges using slab[]
-  const ownedCountX = ownedEndX - startX;
-  const ownedCountY = ownedEndY - startY;
-  const ownedCountZ = ownedEndZ - startZ;
+  return vertCount;
+}
+
+function emitSurfaceQuads(
+  slab: Float32Array,
+  cellToVert: Int32Array,
+  sizeX: number,
+  sizeY: number,
+  sizeZ: number,
+  slabW: number,
+  slabWH: number,
+  ownedCountX: number,
+  ownedCountY: number,
+  ownedCountZ: number,
+): number {
   const cellStrideZ = sizeX * sizeY;
+  let indexCount = 0;
 
   for (let lz = 0; lz < ownedCountZ; lz++) {
     const slabZ0 = lz * slabWH;
@@ -661,7 +822,7 @@ export function meshChunkSurfaceNets(
             const c = cellToVert[cellY0 + cellStrideZ + sizeX + lx] ?? -1;
             const d = cellToVert[cellY0 + cellStrideZ + lx] ?? -1;
             if (b >= 0 && c >= 0 && d >= 0) {
-              emitQuad(indices, positions, a, b, c, d, v0 >= 0);
+              indexCount = emitQuad(indexCount, scratchPositions, a, b, c, d, v0 >= 0);
             }
           }
         }
@@ -675,7 +836,7 @@ export function meshChunkSurfaceNets(
             const c = cellToVert[cellY0 + cellStrideZ + lx + 1] ?? -1;
             const d = cellToVert[cellY0 + lx + 1] ?? -1;
             if (b >= 0 && c >= 0 && d >= 0) {
-              emitQuad(indices, positions, a, b, c, d, v0 >= 0);
+              indexCount = emitQuad(indexCount, scratchPositions, a, b, c, d, v0 >= 0);
             }
           }
         }
@@ -689,7 +850,7 @@ export function meshChunkSurfaceNets(
             const c = cellToVert[cellY0 + sizeX + lx + 1] ?? -1;
             const d = cellToVert[cellY0 + sizeX + lx] ?? -1;
             if (b >= 0 && c >= 0 && d >= 0) {
-              emitQuad(indices, positions, a, b, c, d, v0 >= 0);
+              indexCount = emitQuad(indexCount, scratchPositions, a, b, c, d, v0 >= 0);
             }
           }
         }
@@ -697,10 +858,5 @@ export function meshChunkSurfaceNets(
     }
   }
 
-  return {
-    positions: new Float32Array(positions),
-    normals: new Float32Array(normals),
-    colors: new Float32Array(colors),
-    indices: new Uint32Array(indices),
-  };
+  return indexCount;
 }

@@ -3,10 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "main": "./dist/server/src/index.js",
+  "main": "./dist/index.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json && node -e \"const fs=require('node:fs');fs.mkdirSync('dist/server/src',{recursive:true});fs.writeFileSync('dist/server/src/index.js','export * from \\\"../../index.js\\\";\\n');\"",
-    "start": "node dist/server/src/index.js"
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js"
   },
   "dependencies": {
     "@critter/shared": "0.1.0",

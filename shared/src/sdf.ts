@@ -1,3 +1,4 @@
+import { compactCarveLog } from "./carveCompactor.js";
 import { distToSegment3DScalars, isFiniteVec3 } from "./math.js";
 import type {
   CarveOp,
@@ -255,13 +256,6 @@ function createValueNoise3D(seed: number): (x: number, y: number, z: number) => 
     perm[j] = tmp;
   }
 
-  const hash = (ix: number, iy: number, iz: number): number => {
-    const hx = perm[ix & 255] ?? 0;
-    const hy = perm[(hx + iy) & 255] ?? 0;
-    const hz = perm[(hy + iz) & 255] ?? 0;
-    return vals[hz] ?? 0;
-  };
-
   return (x: number, y: number, z: number): number => {
     const x0 = Math.floor(x);
     const y0 = Math.floor(y);
@@ -273,14 +267,28 @@ function createValueNoise3D(seed: number): (x: number, y: number, z: number) => 
     const uy = fy * fy * (3 - 2 * fy);
     const uz = fz * fz * (3 - 2 * fz);
 
-    const c000 = hash(x0, y0, z0);
-    const c100 = hash(x0 + 1, y0, z0);
-    const c010 = hash(x0, y0 + 1, z0);
-    const c110 = hash(x0 + 1, y0 + 1, z0);
-    const c001 = hash(x0, y0, z0 + 1);
-    const c101 = hash(x0 + 1, y0, z0 + 1);
-    const c011 = hash(x0, y0 + 1, z0 + 1);
-    const c111 = hash(x0 + 1, y0 + 1, z0 + 1);
+    const xi0 = x0 & 255;
+    const xi1 = (x0 + 1) & 255;
+    const yi0 = y0 & 255;
+    const yi1 = (y0 + 1) & 255;
+    const zi0 = z0 & 255;
+    const zi1 = (z0 + 1) & 255;
+
+    const hx0 = perm[xi0] ?? 0;
+    const hx1 = perm[xi1] ?? 0;
+    const hy00 = perm[(hx0 + yi0) & 255] ?? 0;
+    const hy10 = perm[(hx1 + yi0) & 255] ?? 0;
+    const hy01 = perm[(hx0 + yi1) & 255] ?? 0;
+    const hy11 = perm[(hx1 + yi1) & 255] ?? 0;
+
+    const c000 = vals[perm[(hy00 + zi0) & 255] ?? 0] ?? 0;
+    const c100 = vals[perm[(hy10 + zi0) & 255] ?? 0] ?? 0;
+    const c010 = vals[perm[(hy01 + zi0) & 255] ?? 0] ?? 0;
+    const c110 = vals[perm[(hy11 + zi0) & 255] ?? 0] ?? 0;
+    const c001 = vals[perm[(hy00 + zi1) & 255] ?? 0] ?? 0;
+    const c101 = vals[perm[(hy10 + zi1) & 255] ?? 0] ?? 0;
+    const c011 = vals[perm[(hy01 + zi1) & 255] ?? 0] ?? 0;
+    const c111 = vals[perm[(hy11 + zi1) & 255] ?? 0] ?? 0;
 
     const x00 = c000 + (c100 - c000) * ux;
     const x10 = c010 + (c110 - c010) * ux;
@@ -435,15 +443,12 @@ function evalGatePlugs(
   return best;
 }
 
-function evaluateThemeSdf(
+function createThemeEvaluator(
   theme: ThemeId,
-  x: number,
-  y: number,
-  z: number,
   ctx: ThemeLayoutContext,
   j: ThemeJitter,
   noise: (nx: number, ny: number, nz: number) => number,
-): number {
+): (x: number, y: number, z: number) => number {
   const {
     cx,
     cz,
@@ -471,1256 +476,888 @@ function evaluateThemeSdf(
     wz,
   } = ctx;
 
-  // Normalized radial coordinates u, v in ~[-1..1] across the playable island
-  const u = (x - cx) * invHalfSpan;
-  const v = (z - cz) * invHalfSpan;
-  const yNorm = y * invHScale;
-
-  const n1 = noise(u * 3.4, yNorm * 0.15, v * 3.4);
-  const n2 = noise(u * 7.6 + 17.3, yNorm * 0.29 + 5.1, v * 7.6 - 11.7);
-  const organicNoise = (n1 * 0.72 + n2 * 0.28) * noiseAmp;
-
   if (theme === "emerald_spire") {
-    // 1. 4 sheltered quadrant emerald fort basins (NE, SW, NW, SE)
     const basinBotR = 0.22 * halfSpan;
     const basinTopR = 0.35 * halfSpan;
-    const nwBasin = sdTaperedPlateau(
-      x,
-      y,
-      z,
-      wx(-0.6 + j.northShift * 0.03),
-      wz(-0.6),
-      bottomY,
-      spawnTopY + j.westHeight * 0.45,
-      basinBotR,
-      basinTopR,
-      bevel,
-    );
-    const neBasin = sdTaperedPlateau(
-      x,
-      y,
-      z,
-      wx(0.6 + j.southShift * 0.03),
-      wz(-0.6),
-      bottomY,
-      spawnTopY + 0.25 + j.eastHeight * 0.45,
-      basinBotR,
-      basinTopR,
-      bevel,
-    );
-    const swBasin = sdTaperedPlateau(
-      x,
-      y,
-      z,
-      wx(-0.6 - j.southShift * 0.025),
-      wz(0.6),
-      bottomY,
-      spawnTopY + 0.15 + j.eastHeight * 0.35,
-      basinBotR,
-      basinTopR,
-      bevel,
-    );
-    const seBasin = sdTaperedPlateau(
-      x,
-      y,
-      z,
-      wx(0.6 - j.northShift * 0.025),
-      wz(0.6),
-      bottomY,
-      spawnTopY + 0.35 + j.westHeight * 0.35,
-      basinBotR,
-      basinTopR,
-      bevel,
-    );
+    const basinMaxR = Math.max(basinBotR, basinTopR * 1.12) + 0.25;
+    const nwX = wx(-0.6 + j.northShift * 0.03);
+    const nwZ = wz(-0.6);
+    const nwTopY = spawnTopY + j.westHeight * 0.45;
+    const neX = wx(0.6 + j.southShift * 0.03);
+    const neZ = wz(-0.6);
+    const neTopY = spawnTopY + 0.25 + j.eastHeight * 0.45;
+    const swX = wx(-0.6 - j.southShift * 0.025);
+    const swZ = wz(0.6);
+    const swTopY = spawnTopY + 0.15 + j.eastHeight * 0.35;
+    const seX = wx(0.6 - j.northShift * 0.025);
+    const seZ = wz(0.6);
+    const seTopY = spawnTopY + 0.35 + j.westHeight * 0.35;
 
-    // 2. Stepped inner terraces & coastal sandy coves near waterline for flanking paths
     const coveTop = Math.max(bottomY + 1.3, worldHeight * 0.13);
     const terraceTop = worldHeight * 0.24;
-    const nwCove = sdTaperedPlateau(
-      x,
-      y,
-      z,
-      wx(-0.34),
-      wz(-0.34),
-      bottomY - 0.15,
-      coveTop,
-      0.15 * halfSpan,
-      0.2 * halfSpan,
-      bevel * 0.7,
-    );
-    const seCove = sdTaperedPlateau(
-      x,
-      y,
-      z,
-      wx(0.34),
-      wz(0.34),
-      bottomY - 0.15,
-      coveTop,
-      0.15 * halfSpan,
-      0.2 * halfSpan,
-      bevel * 0.7,
-    );
-    const neTerrace = sdTaperedPlateau(
-      x,
-      y,
-      z,
-      wx(0.35),
-      wz(-0.35),
-      bottomY,
-      terraceTop,
-      0.14 * halfSpan,
-      0.2 * halfSpan,
-      bevel * 0.8,
-    );
-    const swTerrace = sdTaperedPlateau(
-      x,
-      y,
-      z,
-      wx(-0.35),
-      wz(0.35),
-      bottomY,
-      terraceTop,
-      0.14 * halfSpan,
-      0.2 * halfSpan,
-      bevel * 0.8,
-    );
+    const coveBotY = bottomY - 0.15;
+    const coveBotR = 0.15 * halfSpan;
+    const coveTopR = 0.2 * halfSpan;
+    const coveMaxR = Math.max(coveBotR, coveTopR * 1.12) + 0.25;
+    const coveBevel = bevel * 0.7;
+    const nwCoveX = wx(-0.34);
+    const nwCoveZ = wz(-0.34);
+    const seCoveX = wx(0.34);
+    const seCoveZ = wz(0.34);
 
-    // 3. Massive Central Emerald Citadel Spire (65-68% of worldHeight) + beach apron
-    const centralSpire = sdTaperedPlateau(
-      x,
-      y,
-      z,
-      cx,
-      cz,
-      bottomY,
-      centralPeakY + j.archBoost * 0.35,
-      0.175 * halfSpan,
-      0.2 * halfSpan,
-      bevel,
-    );
-    const spireApron = sdTaperedPlateau(
-      x,
-      y,
-      z,
-      cx,
-      cz,
-      bottomY - 0.15,
-      coveTop,
-      0.22 * halfSpan,
-      0.27 * halfSpan,
-      bevel * 0.65,
-    );
+    const terBotR = 0.14 * halfSpan;
+    const terTopR = 0.2 * halfSpan;
+    const terMaxR = Math.max(terBotR, terTopR * 1.12) + 0.25;
+    const terBevel = bevel * 0.8;
+    const neTerX = wx(0.35);
+    const neTerZ = wz(-0.35);
+    const swTerX = wx(-0.35);
+    const swTerZ = wz(0.35);
 
-    // 4. 4 tall full-width radiating destructible bastion walls directly dividing NW/NE/SW/SE basins
-    //    Extended past the outer shoreline into sheer coastal cliffs (zero coastal walk-around)
-    const northWall = sdBastionWall(
-      x,
-      y,
-      z,
-      cx,
-      wz(-0.08),
-      cx,
-      wz(-1.07),
-      wallBottomY,
-      wallTopY + j.westHeight * 0.25,
-      wallBaseThick,
-      wallTopThick,
-      wallBevel,
-    );
-    const southWall = sdBastionWall(
-      x,
-      y,
-      z,
-      cx,
-      wz(0.08),
-      cx,
-      wz(1.07),
-      wallBottomY,
-      wallTopY + j.eastHeight * 0.25,
-      wallBaseThick,
-      wallTopThick,
-      wallBevel,
-    );
-    const westWall = sdBastionWall(
-      x,
-      y,
-      z,
-      wx(-0.08),
-      cz,
-      wx(-1.07),
-      cz,
-      wallBottomY,
-      wallTopY + j.eastHeight * 0.2,
-      wallBaseThick,
-      wallTopThick,
-      wallBevel,
-    );
-    const eastWall = sdBastionWall(
-      x,
-      y,
-      z,
-      wx(0.08),
-      cz,
-      wx(1.07),
-      cz,
-      wallBottomY,
-      wallTopY + j.westHeight * 0.2,
-      wallBaseThick,
-      wallTopThick,
-      wallBevel,
-    );
+    const spireTopY = centralPeakY + j.archBoost * 0.35;
+    const spireBotR = 0.175 * halfSpan;
+    const spireTopR = 0.2 * halfSpan;
+    const spireMaxR = Math.max(spireBotR, spireTopR * 1.12) + 0.25;
+    const apronBotR = 0.22 * halfSpan;
+    const apronTopR = 0.27 * halfSpan;
+    const apronMaxR = Math.max(apronBotR, apronTopR * 1.12) + 0.25;
+    const apronBevel = bevel * 0.65;
 
-    // 5. Two narrow curved diagonal stone arches crossing over the terraces via central spire
+    const wallMaxT = Math.max(wallBaseThick, wallTopThick) + 0.5;
+    const nWallZ0 = wz(-0.08);
+    const nWallZ1 = wz(-1.07);
+    const nWallTopY = wallTopY + j.westHeight * 0.25;
+    const sWallZ0 = wz(0.08);
+    const sWallZ1 = wz(1.07);
+    const sWallTopY = wallTopY + j.eastHeight * 0.25;
+    const wWallX0 = wx(-0.08);
+    const wWallX1 = wx(-1.07);
+    const wWallTopY = wallTopY + j.eastHeight * 0.2;
+    const eWallX0 = wx(0.08);
+    const eWallX1 = wx(1.07);
+    const eWallTopY = wallTopY + j.westHeight * 0.2;
+
     const archWidth = isGrand ? 3.8 : 2.05;
     const archThick = isGrand ? 2.2 : 1.3;
-    const diagArchA = sdStoneArch(
-      x,
-      y,
-      z,
-      wx(-0.54),
-      wz(-0.54),
-      wx(0.54),
-      wz(0.54),
-      spawnTopY + 1.0,
-      centralPeakY - 0.5,
-      archWidth,
-      archThick,
-    );
-    const diagArchB = sdStoneArch(
-      x,
-      y,
-      z,
-      wx(-0.54),
-      wz(0.54),
-      wx(0.54),
-      wz(-0.54),
-      spawnTopY + 1.0,
-      centralPeakY - 0.7,
-      archWidth,
-      archThick,
-    );
+    const archLip = Math.max(archWidth, archThick) / Math.min(archWidth, archThick);
+    const archMinX = wx(-0.54) - archWidth;
+    const archMaxX = wx(0.54) + archWidth;
+    const archMinZ = wz(-0.54) - archWidth;
+    const archMaxZ = wz(0.54) + archWidth;
+    const archAx = wx(-0.54);
+    const archBx = wx(0.54);
+    const archAz = wz(-0.54);
+    const archBz = wz(0.54);
+    const archBaseY = spawnTopY + 1.0;
+    const archApexA = centralPeakY - 0.5;
+    const archApexB = centralPeakY - 0.7;
 
-    let d = smin(nwBasin, neBasin, unionK);
-    d = smin(d, swBasin, unionK);
-    d = smin(d, seBasin, unionK);
-    d = smin(d, nwCove, unionK * 0.75);
-    d = smin(d, seCove, unionK * 0.75);
-    d = smin(d, neTerrace, unionK * 0.8);
-    d = smin(d, swTerrace, unionK * 0.8);
-    d = smin(d, centralSpire, unionK * 0.9);
-    d = smin(d, spireApron, unionK * 0.65);
-    d = smin(d, northWall, unionK * 0.7);
-    d = smin(d, southWall, unionK * 0.7);
-    d = smin(d, westWall, unionK * 0.7);
-    d = smin(d, eastWall, unionK * 0.7);
-    d = smin(d, diagArchA, unionK * 0.55);
-    d = smin(d, diagArchB, unionK * 0.55);
-
-    // 6. Carved pass-through cave tunnel straight through the central pinnacle's base
+    const kCove = unionK * 0.75;
+    const kTer = unionK * 0.8;
+    const kSpire = unionK * 0.9;
+    const kApron = unionK * 0.65;
+    const kWall = unionK * 0.7;
+    const kArch = unionK * 0.55;
     const spireTunnelR = isGrand ? 3.8 : 2.3;
-    const spireTunnel =
-      distToSegment3DScalars(
-        x,
-        y,
-        z,
-        wx(-0.34),
-        tunnelY,
-        cz,
-        wx(0.34),
-        tunnelY,
-        cz,
-      ) - spireTunnelR;
-    d = smax(d, -spireTunnel, isGrand ? 1.1 : 0.65);
+    const spireTunX0 = wx(-0.34);
+    const spireTunX1 = wx(0.34);
+    const spireTunK = isGrand ? 1.1 : 0.65;
+    const passX0 = wx(-0.2);
+    const passX1 = wx(0.2);
+    const passZ0 = wz(-0.2);
+    const passZ1 = wz(0.2);
+    const nPassZ = wz(-0.58);
+    const sPassZ = wz(0.58);
+    const wPassX = wx(-0.58);
+    const ePassX = wx(0.58);
+    const plugK = isGrand ? 0.5 : 0.35;
 
-    // 7. Carved lower arched passes through the 4 radiating walls, sealed by thin destructible rock gate plugs
-    const nPass =
-      distToSegment3DScalars(
-        x,
-        y,
-        z,
-        wx(-0.2),
-        passY,
-        wz(-0.58),
-        wx(0.2),
-        passY,
-        wz(-0.58),
-      ) - passRadius;
-    const sPass =
-      distToSegment3DScalars(
-        x,
-        y,
-        z,
-        wx(-0.2),
-        passY,
-        wz(0.58),
-        wx(0.2),
-        passY,
-        wz(0.58),
-      ) - passRadius;
-    const wPass =
-      distToSegment3DScalars(
-        x,
-        y,
-        z,
-        wx(-0.58),
-        passY,
-        wz(-0.2),
-        wx(-0.58),
-        passY,
-        wz(0.2),
-      ) - passRadius;
-    const ePass =
-      distToSegment3DScalars(
-        x,
-        y,
-        z,
-        wx(0.58),
-        passY,
-        wz(-0.2),
-        wx(0.58),
-        passY,
-        wz(0.2),
-      ) - passRadius;
+    return (x: number, y: number, z: number): number => {
+      const u = (x - cx) * invHalfSpan;
+      const v = (z - cz) * invHalfSpan;
+      const yNorm = y * invHScale;
+      const organicNoise =
+        (noise(u * 3.4, yNorm * 0.15, v * 3.4) * 0.72 +
+          noise(u * 7.6 + 17.3, yNorm * 0.29 + 5.1, v * 7.6 - 11.7) * 0.28) *
+        noiseAmp;
 
-    d = smax(d, -nPass, 0.65);
-    d = smax(d, -sPass, 0.65);
-    d = smax(d, -wPass, 0.65);
-    d = smax(d, -ePass, 0.65);
-    d = smin(d, evalGatePlugs(x, y, z, ctx, 0.58), isGrand ? 0.5 : 0.35);
+      let d = smin(
+        sdTaperedPlateau(x, y, z, nwX, nwZ, bottomY, nwTopY, basinBotR, basinTopR, bevel),
+        sdTaperedPlateau(x, y, z, neX, neZ, bottomY, neTopY, basinBotR, basinTopR, bevel),
+        unionK,
+      );
+      {
+        const m = d + unionK > 0 ? d + unionK : 0;
+        if (
+          Math.abs(x - swX) <= basinMaxR + m &&
+          Math.abs(z - swZ) <= basinMaxR + m &&
+          y >= bottomY - 0.25 - m &&
+          y <= swTopY + 0.25 + m
+        ) {
+          d = smin(d, sdTaperedPlateau(x, y, z, swX, swZ, bottomY, swTopY, basinBotR, basinTopR, bevel), unionK);
+        }
+      }
+      {
+        const m = d + unionK > 0 ? d + unionK : 0;
+        if (
+          Math.abs(x - seX) <= basinMaxR + m &&
+          Math.abs(z - seZ) <= basinMaxR + m &&
+          y >= bottomY - 0.25 - m &&
+          y <= seTopY + 0.25 + m
+        ) {
+          d = smin(d, sdTaperedPlateau(x, y, z, seX, seZ, bottomY, seTopY, basinBotR, basinTopR, bevel), unionK);
+        }
+      }
+      {
+        const m = d + kCove > 0 ? d + kCove : 0;
+        if (y >= coveBotY - 0.25 - m && y <= coveTop + 0.25 + m) {
+          if (Math.abs(x - nwCoveX) <= coveMaxR + m && Math.abs(z - nwCoveZ) <= coveMaxR + m) {
+            d = smin(d, sdTaperedPlateau(x, y, z, nwCoveX, nwCoveZ, coveBotY, coveTop, coveBotR, coveTopR, coveBevel), kCove);
+          }
+          const m2 = d + kCove > 0 ? d + kCove : 0;
+          if (Math.abs(x - seCoveX) <= coveMaxR + m2 && Math.abs(z - seCoveZ) <= coveMaxR + m2) {
+            d = smin(d, sdTaperedPlateau(x, y, z, seCoveX, seCoveZ, coveBotY, coveTop, coveBotR, coveTopR, coveBevel), kCove);
+          }
+        }
+      }
+      {
+        const m = d + kTer > 0 ? d + kTer : 0;
+        if (y >= bottomY - 0.25 - m && y <= terraceTop + 0.25 + m) {
+          if (Math.abs(x - neTerX) <= terMaxR + m && Math.abs(z - neTerZ) <= terMaxR + m) {
+            d = smin(d, sdTaperedPlateau(x, y, z, neTerX, neTerZ, bottomY, terraceTop, terBotR, terTopR, terBevel), kTer);
+          }
+          const m2 = d + kTer > 0 ? d + kTer : 0;
+          if (Math.abs(x - swTerX) <= terMaxR + m2 && Math.abs(z - swTerZ) <= terMaxR + m2) {
+            d = smin(d, sdTaperedPlateau(x, y, z, swTerX, swTerZ, bottomY, terraceTop, terBotR, terTopR, terBevel), kTer);
+          }
+        }
+      }
+      {
+        const m = d + kSpire > 0 ? d + kSpire : 0;
+        if (
+          Math.abs(x - cx) <= spireMaxR + m &&
+          Math.abs(z - cz) <= spireMaxR + m &&
+          y >= bottomY - 0.25 - m &&
+          y <= spireTopY + 0.25 + m
+        ) {
+          d = smin(d, sdTaperedPlateau(x, y, z, cx, cz, bottomY, spireTopY, spireBotR, spireTopR, bevel), kSpire);
+        }
+      }
+      {
+        const m = d + kApron > 0 ? d + kApron : 0;
+        if (
+          Math.abs(x - cx) <= apronMaxR + m &&
+          Math.abs(z - cz) <= apronMaxR + m &&
+          y >= coveBotY - 0.25 - m &&
+          y <= coveTop + 0.25 + m
+        ) {
+          d = smin(d, sdTaperedPlateau(x, y, z, cx, cz, coveBotY, coveTop, apronBotR, apronTopR, apronBevel), kApron);
+        }
+      }
+      {
+        const m = d + kWall > 0 ? d + kWall : 0;
+        if (Math.abs(x - cx) <= wallMaxT + m && z >= nWallZ1 - wallMaxT - m && z <= nWallZ0 + wallMaxT + m && y >= wallBottomY - 0.5 - m && y <= nWallTopY + 0.5 + m) {
+          d = smin(d, sdBastionWall(x, y, z, cx, nWallZ0, cx, nWallZ1, wallBottomY, nWallTopY, wallBaseThick, wallTopThick, wallBevel), kWall);
+        }
+      }
+      {
+        const m = d + kWall > 0 ? d + kWall : 0;
+        if (Math.abs(x - cx) <= wallMaxT + m && z >= sWallZ0 - wallMaxT - m && z <= sWallZ1 + wallMaxT + m && y >= wallBottomY - 0.5 - m && y <= sWallTopY + 0.5 + m) {
+          d = smin(d, sdBastionWall(x, y, z, cx, sWallZ0, cx, sWallZ1, wallBottomY, sWallTopY, wallBaseThick, wallTopThick, wallBevel), kWall);
+        }
+      }
+      {
+        const m = d + kWall > 0 ? d + kWall : 0;
+        if (Math.abs(z - cz) <= wallMaxT + m && x >= wWallX1 - wallMaxT - m && x <= wWallX0 + wallMaxT + m && y >= wallBottomY - 0.5 - m && y <= wWallTopY + 0.5 + m) {
+          d = smin(d, sdBastionWall(x, y, z, wWallX0, cz, wWallX1, cz, wallBottomY, wWallTopY, wallBaseThick, wallTopThick, wallBevel), kWall);
+        }
+      }
+      {
+        const m = d + kWall > 0 ? d + kWall : 0;
+        if (Math.abs(z - cz) <= wallMaxT + m && x >= eWallX0 - wallMaxT - m && x <= eWallX1 + wallMaxT + m && y >= wallBottomY - 0.5 - m && y <= eWallTopY + 0.5 + m) {
+          d = smin(d, sdBastionWall(x, y, z, eWallX0, cz, eWallX1, cz, wallBottomY, eWallTopY, wallBaseThick, wallTopThick, wallBevel), kWall);
+        }
+      }
+      {
+        const m = (d + kArch > 0 ? d + kArch : 0) * archLip;
+        if (
+          x >= archMinX - m &&
+          x <= archMaxX + m &&
+          z >= archMinZ - m &&
+          z <= archMaxZ + m &&
+          y >= archBaseY - archThick - m &&
+          y <= archApexA + archThick + m
+        ) {
+          d = smin(d, sdStoneArch(x, y, z, archAx, archAz, archBx, archBz, archBaseY, archApexA, archWidth, archThick), kArch);
+          const m2 = (d + kArch > 0 ? d + kArch : 0) * archLip;
+          if (y <= archApexB + archThick + m2) {
+            d = smin(d, sdStoneArch(x, y, z, archAx, archBz, archBx, archAz, archBaseY, archApexB, archWidth, archThick), kArch);
+          }
+        }
+      }
+      {
+        const cm = spireTunK - d > 0 ? spireTunK - d : 0;
+        const pad = spireTunnelR + cm;
+        if (
+          Math.abs(y - tunnelY) <= pad &&
+          Math.abs(z - cz) <= pad &&
+          x >= spireTunX0 - pad &&
+          x <= spireTunX1 + pad
+        ) {
+          const spireTunnel =
+            distToSegment3DScalars(x, y, z, spireTunX0, tunnelY, cz, spireTunX1, tunnelY, cz) -
+            spireTunnelR;
+          d = smax(d, -spireTunnel, spireTunK);
+        }
+      }
+      {
+        const cm = 0.65 - d > 0 ? 0.65 - d : 0;
+        const pad = passRadius + cm;
+        if (Math.abs(y - passY) <= pad) {
+          if (Math.abs(z - nPassZ) <= pad && x >= passX0 - pad && x <= passX1 + pad) {
+            d = smax(d, -(distToSegment3DScalars(x, y, z, passX0, passY, nPassZ, passX1, passY, nPassZ) - passRadius), 0.65);
+          }
+          const cm2 = 0.65 - d > 0 ? 0.65 - d : 0;
+          const pad2 = passRadius + cm2;
+          if (Math.abs(z - sPassZ) <= pad2 && x >= passX0 - pad2 && x <= passX1 + pad2) {
+            d = smax(d, -(distToSegment3DScalars(x, y, z, passX0, passY, sPassZ, passX1, passY, sPassZ) - passRadius), 0.65);
+          }
+          const cm3 = 0.65 - d > 0 ? 0.65 - d : 0;
+          const pad3 = passRadius + cm3;
+          if (Math.abs(x - wPassX) <= pad3 && z >= passZ0 - pad3 && z <= passZ1 + pad3) {
+            d = smax(d, -(distToSegment3DScalars(x, y, z, wPassX, passY, passZ0, wPassX, passY, passZ1) - passRadius), 0.65);
+          }
+          const cm4 = 0.65 - d > 0 ? 0.65 - d : 0;
+          const pad4 = passRadius + cm4;
+          if (Math.abs(x - ePassX) <= pad4 && z >= passZ0 - pad4 && z <= passZ1 + pad4) {
+            d = smax(d, -(distToSegment3DScalars(x, y, z, ePassX, passY, passZ0, ePassX, passY, passZ1) - passRadius), 0.65);
+          }
+        }
+      }
+      d = smin(d, evalGatePlugs(x, y, z, ctx, 0.58), plugK);
 
-    // Subtle floating-island skirt taper near outer archipelago rim (preserving sheer coastal bastion walls)
-    const radialNorm = Math.sqrt(u * u + v * v);
-    const wallAxisRelief = Math.max(
-      0,
-      1 - Math.min(Math.abs(u), Math.abs(v)) / 0.18,
-    );
-    const skirtStart = 0.94 + wallAxisRelief * 0.14;
-    const skirtCut =
-      wallBottomY - y + Math.max(0, radialNorm - skirtStart) * halfSpan * 0.28;
-    d = smax(d, skirtCut, 0.85);
-    return d + organicNoise;
+      const radialNorm = Math.sqrt(u * u + v * v);
+      const wallAxisRelief = Math.max(
+        0,
+        1 - Math.min(Math.abs(u), Math.abs(v)) / 0.18,
+      );
+      const skirtStart = 0.94 + wallAxisRelief * 0.14;
+      const skirtCut =
+        wallBottomY - y + Math.max(0, radialNorm - skirtStart) * halfSpan * 0.28;
+      d = smax(d, skirtCut, 0.85);
+      return d + organicNoise;
+    };
   }
 
   if (theme === "canyon_arch") {
-    // Grand Split Redrock Gorge: massive deep S-curved canyon slicing North-to-South
-    // between towering opposing tiered sandstone rim mesas, bridged by 2 soaring open
-    // natural stone arches with shadowed cliffside alcoves and Monument Valley rim buttes.
-    const canyonU = 0.22 * Math.sin(v * Math.PI * 0.95);
-    const canyonSlope = 0.22 * Math.PI * 0.95 * Math.cos(v * Math.PI * 0.95);
-    const canyonDistNorm =
-      Math.abs(u - canyonU) / Math.sqrt(1.0 + canyonSlope * canyonSlope);
-    const canyonDist = canyonDistNorm * halfSpan;
-
     const mesaBaseTop = worldHeight * 0.475;
-    const rawSide = (u - canyonU) * 5.0;
-    const sideBlend = rawSide / (1.0 + Math.abs(rawSide));
-    const eastWeight = 0.5 + 0.5 * sideBlend;
-    const mesaTopY =
-      mesaBaseTop +
-      sideBlend * 0.38 * hScale +
-      ((1 - eastWeight) * j.westHeight + eastWeight * j.eastHeight) *
-        0.32 *
-        hScale;
-
-    // Broad sculpted opposing sandstone mesa body + 4 outer headland promontories
-    const mainMesa = sdRoundedSlab(
-      x,
-      y,
-      z,
-      cx,
-      cz,
-      bottomY,
-      mesaTopY,
-      0.94 * halfSpan,
-      0.95 * halfSpan,
-      bevel,
-      0.16,
-    );
+    const mainRx = 0.94 * halfSpan;
+    const mainRz = 0.95 * halfSpan;
     const headRx = 0.33 * halfSpan;
     const headRz = 0.31 * halfSpan;
-    const nwHead = sdRoundedSlab(
-      x,
-      y,
-      z,
-      wx(-0.66),
-      wz(-0.62),
-      bottomY,
-      mesaBaseTop - 0.35 * hScale + j.westHeight * 0.3 * hScale,
-      headRx,
-      headRz,
-      bevel * 0.9,
-      0.18,
-    );
-    const neHead = sdRoundedSlab(
-      x,
-      y,
-      z,
-      wx(0.66),
-      wz(-0.62),
-      bottomY,
-      mesaBaseTop + 0.35 * hScale + j.eastHeight * 0.3 * hScale,
-      headRx,
-      headRz,
-      bevel * 0.9,
-      0.18,
-    );
-    const swHead = sdRoundedSlab(
-      x,
-      y,
-      z,
-      wx(-0.66),
-      wz(0.62),
-      bottomY,
-      mesaBaseTop - 0.25 * hScale + j.eastHeight * 0.25 * hScale,
-      headRx,
-      headRz,
-      bevel * 0.9,
-      0.18,
-    );
-    const seHead = sdRoundedSlab(
-      x,
-      y,
-      z,
-      wx(0.66),
-      wz(0.62),
-      bottomY,
-      mesaBaseTop + 0.3 * hScale + j.westHeight * 0.25 * hScale,
-      headRx,
-      headRz,
-      bevel * 0.9,
-      0.18,
-    );
+    const headBevel = bevel * 0.9;
+    const nwHeadX = wx(-0.66);
+    const nwHeadZ = wz(-0.62);
+    const nwHeadTop = mesaBaseTop - 0.35 * hScale + j.westHeight * 0.3 * hScale;
+    const neHeadX = wx(0.66);
+    const neHeadZ = wz(-0.62);
+    const neHeadTop = mesaBaseTop + 0.35 * hScale + j.eastHeight * 0.3 * hScale;
+    const swHeadX = wx(-0.66);
+    const swHeadZ = wz(0.62);
+    const swHeadTop = mesaBaseTop - 0.25 * hScale + j.eastHeight * 0.25 * hScale;
+    const seHeadX = wx(0.66);
+    const seHeadZ = wz(0.62);
+    const seHeadTop = mesaBaseTop + 0.3 * hScale + j.westHeight * 0.25 * hScale;
+    const headK = unionK * 0.85;
 
-    let d = smin(mainMesa, nwHead, unionK * 0.85);
-    d = smin(d, neHead, unionK * 0.85);
-    d = smin(d, swHead, unionK * 0.85);
-    d = smin(d, seHead, unionK * 0.85);
-
-    // Carve massive S-curved canyon gorge with stepped inner sandstone balconies
     const balconyY = worldHeight * 0.3;
+    const invUpperSpan = 1 / (worldHeight * 0.12);
     const floorY = bottomY + 1.15;
-    const upperT = Math.max(
-      0,
-      Math.min(1, (y - balconyY) / (worldHeight * 0.12)),
-    );
-    const upperSmooth = upperT * upperT * (3 - 2 * upperT);
-    const lowerT = Math.max(
-      0,
-      Math.min(1, (y - floorY) / Math.max(0.5, balconyY - floorY)),
-    );
-    const lowerSmooth = lowerT * lowerT * (3 - 2 * lowerT);
-    const gorgeHalfW =
-      (0.15 + 0.045 * lowerSmooth + 0.075 * upperSmooth) * halfSpan;
-    const gorgeCut = Math.min(gorgeHalfW - canyonDist, y - floorY);
-    d = smax(d, gorgeCut, isGrand ? 1.15 : 0.7);
+    const invLowerSpan = 1 / Math.max(0.5, balconyY - floorY);
+    const gorgeK = isGrand ? 1.15 : 0.7;
+    const abyssK = isGrand ? 0.9 : 0.55;
+    const abyssW = 0.078 * halfSpan;
 
-    // Narrow sinuous river abyss channel carved right down the center of the gorge floor
-    const riverAbyssCut = 0.078 * halfSpan - canyonDist;
-    d = smax(d, riverAbyssCut, isGrand ? 0.9 : 0.55);
-
-    // Hollowed shadowed alcoves carved into the steep opposing gorge faces
     const alcoveRX = 0.11 * halfSpan;
     const alcoveRY = 0.085 * worldHeight;
     const alcoveRZ = 0.13 * halfSpan;
-    const westAlcove = sdEllipsoid(
-      x,
-      y,
-      z,
-      wx(CANYON_WEST_ALCOVE_U),
-      worldHeight * 0.25,
-      wz(0.14),
-      alcoveRX,
-      alcoveRY,
-      alcoveRZ,
-    );
-    const eastAlcove = sdEllipsoid(
-      x,
-      y,
-      z,
-      wx(CANYON_EAST_ALCOVE_U),
-      worldHeight * 0.25,
-      wz(-0.14),
-      alcoveRX,
-      alcoveRY,
-      alcoveRZ,
-    );
-    d = smax(d, -westAlcove, isGrand ? 1.0 : 0.65);
-    d = smax(d, -eastAlcove, isGrand ? 1.0 : 0.65);
+    const alcoveY = worldHeight * 0.25;
+    const wAlcX = wx(CANYON_WEST_ALCOVE_U);
+    const wAlcZ = wz(0.14);
+    const eAlcX = wx(CANYON_EAST_ALCOVE_U);
+    const eAlcZ = wz(-0.14);
+    const alcoveK = isGrand ? 1.0 : 0.65;
+    const alcoveLip =
+      Math.max(alcoveRX, alcoveRY, alcoveRZ) / Math.min(alcoveRX, alcoveRY, alcoveRZ);
 
-    // Towering Monument Valley redrock butte outcrops on West & East rims (natural sightline cover)
-    const westButte = sdTaperedPlateau(
-      x,
-      y,
-      z,
-      wx(-0.62),
-      wz(0.02),
-      bottomY,
-      worldHeight * 0.68 + j.westHeight * 0.25 * hScale,
-      0.24 * halfSpan,
-      0.21 * halfSpan,
-      bevel * 0.85,
-    );
-    const westCoastSpur = sdTaperedPlateau(
-      x,
-      y,
-      z,
-      wx(-0.88),
-      wz(0.0),
-      bottomY,
-      worldHeight * 0.61 + j.westHeight * 0.2 * hScale,
-      0.16 * halfSpan,
-      0.14 * halfSpan,
-      bevel * 0.75,
-    );
-    const westBendShoulder = sdTaperedPlateau(
-      x,
-      y,
-      z,
-      wx(-0.34),
-      wz(0.24),
-      mesaBaseTop - 1.4 * hScale,
-      worldHeight * 0.62 + j.eastHeight * 0.2 * hScale,
-      0.15 * halfSpan,
-      0.13 * halfSpan,
-      bevel * 0.75,
-    );
+    const butteBotR = 0.24 * halfSpan;
+    const butteTopR = 0.21 * halfSpan;
+    const butteMaxR = Math.max(butteBotR, butteTopR * 1.12) + 0.25;
+    const butteBevel = bevel * 0.85;
+    const wButteX = wx(-0.62);
+    const wButteZ = wz(0.02);
+    const wButteTop = worldHeight * 0.68 + j.westHeight * 0.25 * hScale;
+    const eButteX = wx(0.62);
+    const eButteZ = wz(-0.02);
+    const eButteTop = worldHeight * 0.7 + j.eastHeight * 0.25 * hScale;
 
-    const eastButte = sdTaperedPlateau(
-      x,
-      y,
-      z,
-      wx(0.62),
-      wz(-0.02),
-      bottomY,
-      worldHeight * 0.7 + j.eastHeight * 0.25 * hScale,
-      0.24 * halfSpan,
-      0.21 * halfSpan,
-      bevel * 0.85,
-    );
-    const eastCoastSpur = sdTaperedPlateau(
-      x,
-      y,
-      z,
-      wx(0.88),
-      wz(0.0),
-      bottomY,
-      worldHeight * 0.62 + j.eastHeight * 0.2 * hScale,
-      0.16 * halfSpan,
-      0.14 * halfSpan,
-      bevel * 0.75,
-    );
-    const eastBendShoulder = sdTaperedPlateau(
-      x,
-      y,
-      z,
-      wx(0.34),
-      wz(-0.24),
-      mesaBaseTop - 1.4 * hScale,
-      worldHeight * 0.63 + j.westHeight * 0.2 * hScale,
-      0.15 * halfSpan,
-      0.13 * halfSpan,
-      bevel * 0.75,
-    );
+    const spurBotR = 0.16 * halfSpan;
+    const spurTopR = 0.14 * halfSpan;
+    const spurMaxR = Math.max(spurBotR, spurTopR * 1.12) + 0.25;
+    const spurBevel = bevel * 0.75;
+    const wSpurX = wx(-0.88);
+    const wSpurZ = wz(0.0);
+    const wSpurTop = worldHeight * 0.61 + j.westHeight * 0.2 * hScale;
+    const eSpurX = wx(0.88);
+    const eSpurZ = wz(0.0);
+    const eSpurTop = worldHeight * 0.62 + j.eastHeight * 0.2 * hScale;
 
-    // Sculpted sandstone rim crag fins framing the inner canyon lips of all 4 mesas
+    const shBotY = mesaBaseTop - 1.4 * hScale;
+    const shBotR = 0.15 * halfSpan;
+    const shTopR = 0.13 * halfSpan;
+    const shMaxR = Math.max(shBotR, shTopR * 1.12) + 0.25;
+    const wShX = wx(-0.34);
+    const wShZ = wz(0.24);
+    const wShTop = worldHeight * 0.62 + j.eastHeight * 0.2 * hScale;
+    const eShX = wx(0.34);
+    const eShZ = wz(-0.24);
+    const eShTop = worldHeight * 0.63 + j.westHeight * 0.2 * hScale;
+
     const cragBaseT = isGrand ? 4.3 : 2.15;
     const cragTopT = isGrand ? 2.5 : 1.3;
+    const cragMaxT = Math.max(cragBaseT, cragTopT) + 0.5;
     const cragBottomY = mesaBaseTop - 1.8 * hScale;
     const cragTopY = worldHeight * 0.62;
-    const nwRimCrag = sdBastionWall(
-      x,
-      y,
-      z,
-      wx(-0.5),
-      wz(-0.84),
-      wx(-0.48),
-      wz(-0.42),
-      cragBottomY,
-      cragTopY + j.westHeight * 0.2 * hScale,
-      cragBaseT,
-      cragTopT,
-      wallBevel * 0.8,
-      0.08,
-    );
-    const neRimCrag = sdBastionWall(
-      x,
-      y,
-      z,
-      wx(0.38),
-      wz(-0.84),
-      wx(0.36),
-      wz(-0.46),
-      cragBottomY,
-      cragTopY + 0.3 * hScale + j.eastHeight * 0.2 * hScale,
-      cragBaseT,
-      cragTopT,
-      wallBevel * 0.8,
-      0.08,
-    );
-    const swRimCrag = sdBastionWall(
-      x,
-      y,
-      z,
-      wx(-0.38),
-      wz(0.84),
-      wx(-0.36),
-      wz(0.46),
-      cragBottomY,
-      cragTopY + j.eastHeight * 0.2 * hScale,
-      cragBaseT,
-      cragTopT,
-      wallBevel * 0.8,
-      0.08,
-    );
-    const seRimCrag = sdBastionWall(
-      x,
-      y,
-      z,
-      wx(0.5),
-      wz(0.84),
-      wx(0.48),
-      wz(0.42),
-      cragBottomY,
-      cragTopY + 0.25 * hScale + j.westHeight * 0.2 * hScale,
-      cragBaseT,
-      cragTopT,
-      wallBevel * 0.8,
-      0.08,
-    );
+    const cragBevel = wallBevel * 0.8;
+    const nwCragAx = wx(-0.5), nwCragAz = wz(-0.84), nwCragBx = wx(-0.48), nwCragBz = wz(-0.42);
+    const nwCragTop = cragTopY + j.westHeight * 0.2 * hScale;
+    const neCragAx = wx(0.38), neCragAz = wz(-0.84), neCragBx = wx(0.36), neCragBz = wz(-0.46);
+    const neCragTop = cragTopY + 0.3 * hScale + j.eastHeight * 0.2 * hScale;
+    const swCragAx = wx(-0.38), swCragAz = wz(0.84), swCragBx = wx(-0.36), swCragBz = wz(0.46);
+    const swCragTop = cragTopY + j.eastHeight * 0.2 * hScale;
+    const seCragAx = wx(0.5), seCragAz = wz(0.84), seCragBx = wx(0.48), seCragBz = wz(0.42);
+    const seCragTop = cragTopY + 0.25 * hScale + j.westHeight * 0.2 * hScale;
 
-    d = smin(d, westButte, unionK * 0.75);
-    d = smin(d, westCoastSpur, unionK * 0.65);
-    d = smin(d, westBendShoulder, unionK * 0.65);
-    d = smin(d, eastButte, unionK * 0.75);
-    d = smin(d, eastCoastSpur, unionK * 0.65);
-    d = smin(d, eastBendShoulder, unionK * 0.65);
-    d = smin(d, nwRimCrag, unionK * 0.55);
-    d = smin(d, neRimCrag, unionK * 0.55);
-    d = smin(d, swRimCrag, unionK * 0.55);
-    d = smin(d, seRimCrag, unionK * 0.55);
+    const kButte = unionK * 0.75;
+    const kSpur = unionK * 0.65;
+    const kCrag = unionK * 0.55;
+    const kArch = unionK * 0.5;
 
-    // 2 Soaring Natural Stone Arches bridging high above the open canyon gorge
     const archW = isGrand ? 4.3 : 2.15;
     const archT = isGrand ? 2.1 : 1.25;
-    const northArch = sdStoneArch(
-      x,
-      y,
-      z,
-      wx(-0.52),
-      wz(-0.38),
-      wx(0.18),
-      wz(-0.38),
-      mesaBaseTop - 0.35 * hScale,
-      worldHeight * 0.6 + j.archBoost * 0.22 * hScale,
-      archW,
-      archT,
-    );
-    const southArch = sdStoneArch(
-      x,
-      y,
-      z,
-      wx(-0.18),
-      wz(0.38),
-      wx(0.52),
-      wz(0.38),
-      mesaBaseTop - 0.35 * hScale,
-      worldHeight * 0.61 - j.archBoost * 0.22 * hScale,
-      archW,
-      archT,
-    );
-    d = smin(d, northArch, unionK * 0.5);
-    d = smin(d, southArch, unionK * 0.5);
+    const archLip = Math.max(archW, archT) / Math.min(archW, archT);
+    const nArchAx = wx(-0.52), nArchBx = wx(0.18), nArchZ = wz(-0.38);
+    const sArchAx = wx(-0.18), sArchBx = wx(0.52), sArchZ = wz(0.38);
+    const archBaseY = mesaBaseTop - 0.35 * hScale;
+    const nArchApex = worldHeight * 0.6 + j.archBoost * 0.22 * hScale;
+    const sArchApex = worldHeight * 0.61 - j.archBoost * 0.22 * hScale;
 
-    // Subtle floating-island cliff skirt taper near outer shoreline
-    const radialNorm = Math.sqrt(u * u + v * v);
-    const skirtCut =
-      wallBottomY - y + Math.max(0, radialNorm - 0.96) * halfSpan * 0.34;
-    d = smax(d, skirtCut, 0.85);
+    return (x: number, y: number, z: number): number => {
+      const u = (x - cx) * invHalfSpan;
+      const v = (z - cz) * invHalfSpan;
+      const yNorm = y * invHScale;
+      const organicNoise =
+        (noise(u * 3.4, yNorm * 0.15, v * 3.4) * 0.72 +
+          noise(u * 7.6 + 17.3, yNorm * 0.29 + 5.1, v * 7.6 - 11.7) * 0.28) *
+        noiseAmp;
 
-    return d + organicNoise;
+      const vAngle = v * Math.PI * 0.95;
+      const canyonU = 0.22 * Math.sin(vAngle);
+      const canyonSlope = 0.22 * Math.PI * 0.95 * Math.cos(vAngle);
+      const canyonDist =
+        (Math.abs(u - canyonU) / Math.sqrt(1.0 + canyonSlope * canyonSlope)) *
+        halfSpan;
+
+      const rawSide = (u - canyonU) * 5.0;
+      const sideBlend = rawSide / (1.0 + Math.abs(rawSide));
+      const eastWeight = 0.5 + 0.5 * sideBlend;
+      const mesaTopY =
+        mesaBaseTop +
+        sideBlend * 0.38 * hScale +
+        ((1 - eastWeight) * j.westHeight + eastWeight * j.eastHeight) *
+          0.32 *
+          hScale;
+
+      let d = sdRoundedSlab(x, y, z, cx, cz, bottomY, mesaTopY, mainRx, mainRz, bevel, 0.16);
+      d = smin(d, sdRoundedSlab(x, y, z, nwHeadX, nwHeadZ, bottomY, nwHeadTop, headRx, headRz, headBevel, 0.18), headK);
+      d = smin(d, sdRoundedSlab(x, y, z, neHeadX, neHeadZ, bottomY, neHeadTop, headRx, headRz, headBevel, 0.18), headK);
+      d = smin(d, sdRoundedSlab(x, y, z, swHeadX, swHeadZ, bottomY, swHeadTop, headRx, headRz, headBevel, 0.18), headK);
+      d = smin(d, sdRoundedSlab(x, y, z, seHeadX, seHeadZ, bottomY, seHeadTop, headRx, headRz, headBevel, 0.18), headK);
+
+      const upperT = Math.max(0, Math.min(1, (y - balconyY) * invUpperSpan));
+      const upperSmooth = upperT * upperT * (3 - 2 * upperT);
+      const lowerT = Math.max(0, Math.min(1, (y - floorY) * invLowerSpan));
+      const lowerSmooth = lowerT * lowerT * (3 - 2 * lowerT);
+      const gorgeHalfW = (0.15 + 0.045 * lowerSmooth + 0.075 * upperSmooth) * halfSpan;
+      d = smax(d, Math.min(gorgeHalfW - canyonDist, y - floorY), gorgeK);
+      d = smax(d, abyssW - canyonDist, abyssK);
+
+      {
+        const cm = (alcoveK - d > 0 ? alcoveK - d : 0) * alcoveLip;
+        if (Math.abs(y - alcoveY) <= alcoveRY + cm) {
+          if (Math.abs(x - wAlcX) <= alcoveRX + cm && Math.abs(z - wAlcZ) <= alcoveRZ + cm) {
+            d = smax(d, -sdEllipsoid(x, y, z, wAlcX, alcoveY, wAlcZ, alcoveRX, alcoveRY, alcoveRZ), alcoveK);
+          }
+          const cm2 = (alcoveK - d > 0 ? alcoveK - d : 0) * alcoveLip;
+          if (Math.abs(x - eAlcX) <= alcoveRX + cm2 && Math.abs(z - eAlcZ) <= alcoveRZ + cm2) {
+            d = smax(d, -sdEllipsoid(x, y, z, eAlcX, alcoveY, eAlcZ, alcoveRX, alcoveRY, alcoveRZ), alcoveK);
+          }
+        }
+      }
+
+      {
+        const m = d + kButte > 0 ? d + kButte : 0;
+        if (Math.abs(x - wButteX) <= butteMaxR + m && Math.abs(z - wButteZ) <= butteMaxR + m && y >= bottomY - 0.25 - m && y <= wButteTop + 0.25 + m) {
+          d = smin(d, sdTaperedPlateau(x, y, z, wButteX, wButteZ, bottomY, wButteTop, butteBotR, butteTopR, butteBevel), kButte);
+        }
+      }
+      {
+        const m = d + kSpur > 0 ? d + kSpur : 0;
+        if (Math.abs(x - wSpurX) <= spurMaxR + m && Math.abs(z - wSpurZ) <= spurMaxR + m && y >= bottomY - 0.25 - m && y <= wSpurTop + 0.25 + m) {
+          d = smin(d, sdTaperedPlateau(x, y, z, wSpurX, wSpurZ, bottomY, wSpurTop, spurBotR, spurTopR, spurBevel), kSpur);
+        }
+      }
+      {
+        const m = d + kSpur > 0 ? d + kSpur : 0;
+        if (Math.abs(x - wShX) <= shMaxR + m && Math.abs(z - wShZ) <= shMaxR + m && y >= shBotY - 0.25 - m && y <= wShTop + 0.25 + m) {
+          d = smin(d, sdTaperedPlateau(x, y, z, wShX, wShZ, shBotY, wShTop, shBotR, shTopR, spurBevel), kSpur);
+        }
+      }
+      {
+        const m = d + kButte > 0 ? d + kButte : 0;
+        if (Math.abs(x - eButteX) <= butteMaxR + m && Math.abs(z - eButteZ) <= butteMaxR + m && y >= bottomY - 0.25 - m && y <= eButteTop + 0.25 + m) {
+          d = smin(d, sdTaperedPlateau(x, y, z, eButteX, eButteZ, bottomY, eButteTop, butteBotR, butteTopR, butteBevel), kButte);
+        }
+      }
+      {
+        const m = d + kSpur > 0 ? d + kSpur : 0;
+        if (Math.abs(x - eSpurX) <= spurMaxR + m && Math.abs(z - eSpurZ) <= spurMaxR + m && y >= bottomY - 0.25 - m && y <= eSpurTop + 0.25 + m) {
+          d = smin(d, sdTaperedPlateau(x, y, z, eSpurX, eSpurZ, bottomY, eSpurTop, spurBotR, spurTopR, spurBevel), kSpur);
+        }
+      }
+      {
+        const m = d + kSpur > 0 ? d + kSpur : 0;
+        if (Math.abs(x - eShX) <= shMaxR + m && Math.abs(z - eShZ) <= shMaxR + m && y >= shBotY - 0.25 - m && y <= eShTop + 0.25 + m) {
+          d = smin(d, sdTaperedPlateau(x, y, z, eShX, eShZ, shBotY, eShTop, shBotR, shTopR, spurBevel), kSpur);
+        }
+      }
+      {
+        const m = d + kCrag > 0 ? d + kCrag : 0;
+        if (y >= cragBottomY - 0.5 - m && y <= Math.max(nwCragTop, neCragTop, swCragTop, seCragTop) + 0.5 + m) {
+          if (x >= nwCragAx - cragMaxT - m && x <= nwCragBx + cragMaxT + m && z >= nwCragAz - cragMaxT - m && z <= nwCragBz + cragMaxT + m) {
+            d = smin(d, sdBastionWall(x, y, z, nwCragAx, nwCragAz, nwCragBx, nwCragBz, cragBottomY, nwCragTop, cragBaseT, cragTopT, cragBevel, 0.08), kCrag);
+          }
+          const m2 = d + kCrag > 0 ? d + kCrag : 0;
+          if (x >= neCragBx - cragMaxT - m2 && x <= neCragAx + cragMaxT + m2 && z >= neCragAz - cragMaxT - m2 && z <= neCragBz + cragMaxT + m2) {
+            d = smin(d, sdBastionWall(x, y, z, neCragAx, neCragAz, neCragBx, neCragBz, cragBottomY, neCragTop, cragBaseT, cragTopT, cragBevel, 0.08), kCrag);
+          }
+          const m3 = d + kCrag > 0 ? d + kCrag : 0;
+          if (x >= swCragAx - cragMaxT - m3 && x <= swCragBx + cragMaxT + m3 && z >= swCragBz - cragMaxT - m3 && z <= swCragAz + cragMaxT + m3) {
+            d = smin(d, sdBastionWall(x, y, z, swCragAx, swCragAz, swCragBx, swCragBz, cragBottomY, swCragTop, cragBaseT, cragTopT, cragBevel, 0.08), kCrag);
+          }
+          const m4 = d + kCrag > 0 ? d + kCrag : 0;
+          if (x >= seCragBx - cragMaxT - m4 && x <= seCragAx + cragMaxT + m4 && z >= seCragBz - cragMaxT - m4 && z <= seCragAz + cragMaxT + m4) {
+            d = smin(d, sdBastionWall(x, y, z, seCragAx, seCragAz, seCragBx, seCragBz, cragBottomY, seCragTop, cragBaseT, cragTopT, cragBevel, 0.08), kCrag);
+          }
+        }
+      }
+      {
+        const m = (d + kArch > 0 ? d + kArch : 0) * archLip;
+        if (Math.abs(z - nArchZ) <= archW + m && x >= nArchAx - archW - m && x <= nArchBx + archW + m && y >= archBaseY - archT - m && y <= nArchApex + archT + m) {
+          d = smin(d, sdStoneArch(x, y, z, nArchAx, nArchZ, nArchBx, nArchZ, archBaseY, nArchApex, archW, archT), kArch);
+        }
+      }
+      {
+        const m = (d + kArch > 0 ? d + kArch : 0) * archLip;
+        if (Math.abs(z - sArchZ) <= archW + m && x >= sArchAx - archW - m && x <= sArchBx + archW + m && y >= archBaseY - archT - m && y <= sArchApex + archT + m) {
+          d = smin(d, sdStoneArch(x, y, z, sArchAx, sArchZ, sArchBx, sArchZ, archBaseY, sArchApex, archW, archT), kArch);
+        }
+      }
+
+      const radialNorm = Math.sqrt(u * u + v * v);
+      const skirtCut =
+        wallBottomY - y + Math.max(0, radialNorm - 0.96) * halfSpan * 0.34;
+      d = smax(d, skirtCut, 0.85);
+      return d + organicNoise;
+    };
   }
 
   if (theme === "mountain_spine") {
-    // Dragon's Backbone Ridge: dramatic diagonal S-curved alpine spine sweeping SW-to-NE
-    // over open ocean, crowned by 5 jagged serrated vertebrae crags, 4 staggered cantilevered
-    // cliffside rib-terraces overhanging the sea, and 3 deep pass-through rib-tunnels.
-    const along = (u - v) * Math.SQRT1_2;
-    const rawCross = (u + v) * Math.SQRT1_2;
-    const spineAngle = along * Math.PI * 1.05;
-    const spineCurve = 0.14 * Math.sin(spineAngle);
-    const cross = rawCross - spineCurve;
-    const spineSlope = 0.14 * Math.PI * 1.05 * Math.cos(spineAngle);
-    const crossDist =
-      (Math.abs(cross) / Math.sqrt(1.0 + spineSlope * spineSlope)) * halfSpan;
-
-    // Continuous steep diagonal alpine mountain mass along |along| <= 1.0
-    const spineTopY = worldHeight * (0.49 - 0.11 * Math.min(1.0, along * along));
-    const spineH = Math.max(1.0, spineTopY - bottomY);
-    const spineT = Math.max(0, Math.min(1, (y - bottomY) / spineH));
-    const spineSmoothT = spineT * spineT * (3 - 2 * spineT);
-    const spineHalfW = (0.31 - 0.16 * spineSmoothT) * halfSpan;
-    const spineAlongTrim = (Math.abs(along) - 1.0) * halfSpan;
-    const spineHoriz = Math.max(crossDist - spineHalfW, spineAlongTrim);
-    const spineMidY = (bottomY + spineTopY) * 0.5;
-    const spineVert = Math.abs(y - spineMidY) - spineH * 0.5;
-    const spineOutX = Math.max(spineHoriz, 0);
-    const spineOutY = Math.max(spineVert, 0);
-    const spineCore =
-      Math.sqrt(spineOutX * spineOutX + spineOutY * spineOutY) +
-      Math.min(Math.max(spineHoriz, spineVert), 0);
-
-    // 5 Jagged Serrated "Vertebrae" Crag Peaks along the dragon's crest (zero per-voxel alloc)
     const peakCeiling = worldHeight - 2.6 * hScale;
     const peakBevel = bevel * 0.8;
     const peakK = unionK * 0.72;
-    let d = spineCore;
-    for (let i = 0; i < SPINE_PEAKS.length; i++) {
-      const pk = SPINE_PEAKS[i];
-      if (!pk) continue;
+    const prePeaks = SPINE_PEAKS.map((pk) => {
       const jitterVal =
         pk.jitterKind === 0
           ? j.westHeight
           : pk.jitterKind === 1
             ? j.eastHeight
             : j.archBoost;
-      const peak = sdTaperedPlateau(
-        x,
-        y,
-        z,
-        wx(pk.u),
-        wz(pk.v),
-        bottomY,
-        Math.min(peakCeiling, worldHeight * pk.heightFrac + jitterVal * 0.25 * hScale),
-        pk.botR * halfSpan,
-        pk.topR * halfSpan,
-        peakBevel,
-      );
-      d = smin(d, peak, peakK);
-    }
+      const botR = pk.botR * halfSpan;
+      const topR = pk.topR * halfSpan;
+      return {
+        x: wx(pk.u),
+        z: wz(pk.v),
+        topY: Math.min(peakCeiling, worldHeight * pk.heightFrac + jitterVal * 0.25 * hScale),
+        botR,
+        topR,
+        maxR: Math.max(botR, topR * 1.12) + 0.25,
+      };
+    });
 
-    // 4 Staggered Cantilevered Cliffside "Rib" Terraces overhanging open ocean in all 4 quadrants
     const nwTerraceTop = worldHeight * 0.34 + j.westHeight * 0.28 * hScale;
     const seTerraceTop = worldHeight * 0.37 + j.eastHeight * 0.28 * hScale;
     const swTerraceTop = worldHeight * 0.31 + j.eastHeight * 0.25 * hScale;
     const neTerraceTop = worldHeight * 0.41 + j.westHeight * 0.25 * hScale;
+    const nwRibX = wx(-0.52), nwRibZ = wz(-0.5), nwRibBot = worldHeight * 0.13;
+    const seRibX = wx(0.52), seRibZ = wz(0.5), seRibBot = worldHeight * 0.14;
+    const swRibX = wx(-0.64), swRibZ = wz(0.46);
+    const neRibX = wx(0.64), neRibZ = wz(-0.46);
+    const ribRx1 = 0.27 * halfSpan, ribRz1 = 0.26 * halfSpan;
+    const ribRx2 = 0.26 * halfSpan, ribRz2 = 0.27 * halfSpan;
 
-    const nwRib = sdRoundedSlab(
-      x,
-      y,
-      z,
-      wx(-0.52),
-      wz(-0.5),
-      worldHeight * 0.13,
-      nwTerraceTop,
-      0.27 * halfSpan,
-      0.26 * halfSpan,
-      peakBevel,
-      0.28,
-    );
-    const seRib = sdRoundedSlab(
-      x,
-      y,
-      z,
-      wx(0.52),
-      wz(0.5),
-      worldHeight * 0.14,
-      seTerraceTop,
-      0.27 * halfSpan,
-      0.26 * halfSpan,
-      peakBevel,
-      0.28,
-    );
-    const swRib = sdRoundedSlab(
-      x,
-      y,
-      z,
-      wx(-0.64),
-      wz(0.46),
-      bottomY,
-      swTerraceTop,
-      0.26 * halfSpan,
-      0.27 * halfSpan,
-      peakBevel,
-      0.22,
-    );
-    const neRib = sdRoundedSlab(
-      x,
-      y,
-      z,
-      wx(0.64),
-      wz(-0.46),
-      bottomY,
-      neTerraceTop,
-      0.26 * halfSpan,
-      0.27 * halfSpan,
-      peakBevel,
-      0.22,
-    );
+    const nwRootAx = wx(SPINE_NW_ROOT[0]), nwRootAz = wz(SPINE_NW_ROOT[1]), nwRootAy = worldHeight * 0.22;
+    const nwRootBx = wx(-0.5), nwRootBz = wz(-0.48), nwRootBy = nwTerraceTop - 1.2 * hScale;
+    const seRootAx = wx(SPINE_SE_ROOT[0]), seRootAz = wz(SPINE_SE_ROOT[1]), seRootAy = worldHeight * 0.23;
+    const seRootBx = wx(0.5), seRootBz = wz(0.48), seRootBy = seTerraceTop - 1.2 * hScale;
+    const rootW = 0.16 * halfSpan, rootT = worldHeight * 0.11;
 
-    // Solid cliff rib-buttresses anchoring the cantilevered NW & SE terraces into the dragon spine
-    const nwRoot = sdRampArch(
-      x,
-      y,
-      z,
-      wx(SPINE_NW_ROOT[0]),
-      worldHeight * 0.22,
-      wz(SPINE_NW_ROOT[1]),
-      wx(-0.5),
-      nwTerraceTop - 1.2 * hScale,
-      wz(-0.48),
-      0.16 * halfSpan,
-      worldHeight * 0.11,
-      0.0,
-    );
-    const seRoot = sdRampArch(
-      x,
-      y,
-      z,
-      wx(SPINE_SE_ROOT[0]),
-      worldHeight * 0.23,
-      wz(SPINE_SE_ROOT[1]),
-      wx(0.5),
-      seTerraceTop - 1.2 * hScale,
-      wz(0.48),
-      0.16 * halfSpan,
-      worldHeight * 0.11,
-      0.0,
-    );
+    const nwSpurAx = wx(SPINE_NW_SPUR_BASE[0]), nwSpurAz = wz(SPINE_NW_SPUR_BASE[1]);
+    const nwSpurBx = wx(-0.74), nwSpurBz = wz(-0.02);
+    const nwSpurTop = worldHeight * 0.56 + j.westHeight * 0.2 * hScale;
+    const seSpurAx = wx(SPINE_SE_SPUR_BASE[0]), seSpurAz = wz(SPINE_SE_SPUR_BASE[1]);
+    const seSpurBx = wx(0.74), seSpurBz = wz(0.02);
+    const seSpurTop = worldHeight * 0.58 + j.eastHeight * 0.2 * hScale;
+    const spurBaseT = isGrand ? 4.8 : 2.5;
+    const spurTopT = isGrand ? 2.7 : 1.45;
+    const spurMaxT = Math.max(spurBaseT, spurTopT) + 0.5;
+    const spurBevel = wallBevel * 0.85;
 
-    // Sculpted alpine flank rib-spurs jutting off Peaks 1 & 3 (natural Turn-1 LOS cover between NW<->SW and SE<->NE)
-    const nwSpur = sdBastionWall(
-      x,
-      y,
-      z,
-      wx(SPINE_NW_SPUR_BASE[0]),
-      wz(SPINE_NW_SPUR_BASE[1]),
-      wx(-0.74),
-      wz(-0.02),
-      bottomY,
-      worldHeight * 0.56 + j.westHeight * 0.2 * hScale,
-      isGrand ? 4.8 : 2.5,
-      isGrand ? 2.7 : 1.45,
-      wallBevel * 0.85,
-      0.12,
-    );
-    const seSpur = sdBastionWall(
-      x,
-      y,
-      z,
-      wx(SPINE_SE_SPUR_BASE[0]),
-      wz(SPINE_SE_SPUR_BASE[1]),
-      wx(0.74),
-      wz(0.02),
-      bottomY,
-      worldHeight * 0.58 + j.eastHeight * 0.2 * hScale,
-      isGrand ? 4.8 : 2.5,
-      isGrand ? 2.7 : 1.45,
-      wallBevel * 0.85,
-      0.12,
-    );
-
-    // Narrow curved stone flank ridge arches linking adjacent rib-terraces over the ocean coves
     const flankW = isGrand ? 3.5 : 1.9;
     const flankT = isGrand ? 1.9 : 1.15;
-    const nwSwArch = sdRampArch(
-      x,
-      y,
-      z,
-      wx(-0.56),
-      nwTerraceTop - 0.5 * hScale,
-      wz(-0.38),
-      wx(-0.62),
-      swTerraceTop - 0.4 * hScale,
-      wz(0.34),
-      flankW,
-      flankT,
-      1.6 * hScale,
-    );
-    const seNeArch = sdRampArch(
-      x,
-      y,
-      z,
-      wx(0.56),
-      seTerraceTop - 0.5 * hScale,
-      wz(0.38),
-      wx(0.62),
-      neTerraceTop - 0.4 * hScale,
-      wz(-0.34),
-      flankW,
-      flankT,
-      1.6 * hScale,
-    );
+    const flankLift = 1.6 * hScale;
+    const flankLip = Math.max(flankW, flankT) / Math.min(flankW, flankT);
+    const nwSwAx = wx(-0.56), nwSwAz = wz(-0.38), nwSwAy = nwTerraceTop - 0.5 * hScale;
+    const nwSwBx = wx(-0.62), nwSwBz = wz(0.34), nwSwBy = swTerraceTop - 0.4 * hScale;
+    const seNeAx = wx(0.56), seNeAz = wz(0.38), seNeAy = seTerraceTop - 0.5 * hScale;
+    const seNeBx = wx(0.62), seNeBz = wz(-0.34), seNeBy = neTerraceTop - 0.4 * hScale;
 
-    d = smin(d, nwRib, unionK * 0.8);
-    d = smin(d, seRib, unionK * 0.8);
-    d = smin(d, swRib, unionK * 0.8);
-    d = smin(d, neRib, unionK * 0.8);
-    d = smin(d, nwRoot, unionK * 0.7);
-    d = smin(d, seRoot, unionK * 0.7);
-    d = smin(d, nwSpur, unionK * 0.65);
-    d = smin(d, seSpur, unionK * 0.65);
-    d = smin(d, nwSwArch, unionK * 0.45);
-    d = smin(d, seNeArch, unionK * 0.45);
+    const kRib = unionK * 0.8;
+    const kRoot = unionK * 0.7;
+    const kSpur = unionK * 0.65;
+    const kFlank = unionK * 0.45;
 
-    // 3 Deep Carved Rib-Tunnels piercing straight through the backbone (leaving solid jagged peaks overhead!)
-    const swTunY = worldHeight * 0.2;
-    const swTunR = isGrand ? 3.4 : 2.1;
-    const swTunnel =
-      distToSegment3DScalars(
-        x,
-        y,
-        z,
-        wx(SPINE_SW_TUN_A[0]),
-        swTunY,
-        wz(SPINE_SW_TUN_A[1]),
-        wx(SPINE_SW_TUN_B[0]),
-        swTunY,
-        wz(SPINE_SW_TUN_B[1]),
-      ) - swTunR;
+    const swTunY = worldHeight * 0.2, swTunR = isGrand ? 3.4 : 2.1, swTunK = isGrand ? 0.9 : 0.55;
+    const swTunAx = wx(SPINE_SW_TUN_A[0]), swTunAz = wz(SPINE_SW_TUN_A[1]);
+    const swTunBx = wx(SPINE_SW_TUN_B[0]), swTunBz = wz(SPINE_SW_TUN_B[1]);
 
-    const midTunY = worldHeight * 0.23;
-    const midTunR = isGrand ? 3.7 : 2.25;
-    const midTunnel =
-      distToSegment3DScalars(
-        x,
-        y,
-        z,
-        wx(SPINE_MID_TUN_A[0]),
-        midTunY,
-        wz(SPINE_MID_TUN_A[1]),
-        wx(SPINE_MID_TUN_B[0]),
-        midTunY,
-        wz(SPINE_MID_TUN_B[1]),
-      ) - midTunR;
+    const midTunY = worldHeight * 0.23, midTunR = isGrand ? 3.7 : 2.25, midTunK = isGrand ? 0.95 : 0.6;
+    const midTunAx = wx(SPINE_MID_TUN_A[0]), midTunAz = wz(SPINE_MID_TUN_A[1]);
+    const midTunBx = wx(SPINE_MID_TUN_B[0]), midTunBz = wz(SPINE_MID_TUN_B[1]);
 
-    const neTunY = worldHeight * 0.27;
-    const neTunR = isGrand ? 3.25 : 2.0;
-    const neTunnel =
-      distToSegment3DScalars(
-        x,
-        y,
-        z,
-        wx(SPINE_NE_TUN_A[0]),
-        neTunY,
-        wz(SPINE_NE_TUN_A[1]),
-        wx(SPINE_NE_TUN_B[0]),
-        neTunY,
-        wz(SPINE_NE_TUN_B[1]),
-      ) - neTunR;
+    const neTunY = worldHeight * 0.27, neTunR = isGrand ? 3.25 : 2.0, neTunK = isGrand ? 0.85 : 0.55;
+    const neTunAx = wx(SPINE_NE_TUN_A[0]), neTunAz = wz(SPINE_NE_TUN_A[1]);
+    const neTunBx = wx(SPINE_NE_TUN_B[0]), neTunBz = wz(SPINE_NE_TUN_B[1]);
 
-    d = smax(d, -swTunnel, isGrand ? 0.9 : 0.55);
-    d = smax(d, -midTunnel, isGrand ? 0.95 : 0.6);
-    d = smax(d, -neTunnel, isGrand ? 0.85 : 0.55);
+    return (x: number, y: number, z: number): number => {
+      const u = (x - cx) * invHalfSpan;
+      const v = (z - cz) * invHalfSpan;
+      const yNorm = y * invHScale;
+      const organicNoise =
+        (noise(u * 3.4, yNorm * 0.15, v * 3.4) * 0.72 +
+          noise(u * 7.6 + 17.3, yNorm * 0.29 + 5.1, v * 7.6 - 11.7) * 0.28) *
+        noiseAmp;
 
-    // Sheer ocean drop-offs outside the island perimeter
-    const radialNorm = Math.sqrt(u * u + v * v);
-    const skirtCut =
-      wallBottomY - y + Math.max(0, radialNorm - 0.96) * halfSpan * 0.36;
-    d = smax(d, skirtCut, 0.8);
+      const along = (u - v) * Math.SQRT1_2;
+      const rawCross = (u + v) * Math.SQRT1_2;
+      const spineAngle = along * Math.PI * 1.05;
+      const cross = rawCross - 0.14 * Math.sin(spineAngle);
+      const spineSlope = 0.14 * Math.PI * 1.05 * Math.cos(spineAngle);
+      const crossDist =
+        (Math.abs(cross) / Math.sqrt(1.0 + spineSlope * spineSlope)) * halfSpan;
 
-    return d + organicNoise;
+      const spineTopY = worldHeight * (0.49 - 0.11 * Math.min(1.0, along * along));
+      const spineH = Math.max(1.0, spineTopY - bottomY);
+      const spineT = Math.max(0, Math.min(1, (y - bottomY) / spineH));
+      const spineSmoothT = spineT * spineT * (3 - 2 * spineT);
+      const spineHalfW = (0.31 - 0.16 * spineSmoothT) * halfSpan;
+      const spineAlongTrim = (Math.abs(along) - 1.0) * halfSpan;
+      const spineHoriz = Math.max(crossDist - spineHalfW, spineAlongTrim);
+      const spineMidY = (bottomY + spineTopY) * 0.5;
+      const spineVert = Math.abs(y - spineMidY) - spineH * 0.5;
+      const spineOutX = Math.max(spineHoriz, 0);
+      const spineOutY = Math.max(spineVert, 0);
+      let d =
+        Math.sqrt(spineOutX * spineOutX + spineOutY * spineOutY) +
+        Math.min(Math.max(spineHoriz, spineVert), 0);
+
+      for (let i = 0; i < prePeaks.length; i++) {
+        const pk = prePeaks[i];
+        if (!pk) continue;
+        const m = d + peakK > 0 ? d + peakK : 0;
+        if (
+          Math.abs(x - pk.x) <= pk.maxR + m &&
+          Math.abs(z - pk.z) <= pk.maxR + m &&
+          y >= bottomY - 0.25 - m &&
+          y <= pk.topY + 0.25 + m
+        ) {
+          d = smin(d, sdTaperedPlateau(x, y, z, pk.x, pk.z, bottomY, pk.topY, pk.botR, pk.topR, peakBevel), peakK);
+        }
+      }
+
+      d = smin(d, sdRoundedSlab(x, y, z, nwRibX, nwRibZ, nwRibBot, nwTerraceTop, ribRx1, ribRz1, peakBevel, 0.28), kRib);
+      d = smin(d, sdRoundedSlab(x, y, z, seRibX, seRibZ, seRibBot, seTerraceTop, ribRx1, ribRz1, peakBevel, 0.28), kRib);
+      d = smin(d, sdRoundedSlab(x, y, z, swRibX, swRibZ, bottomY, swTerraceTop, ribRx2, ribRz2, peakBevel, 0.22), kRib);
+      d = smin(d, sdRoundedSlab(x, y, z, neRibX, neRibZ, bottomY, neTerraceTop, ribRx2, ribRz2, peakBevel, 0.22), kRib);
+      d = smin(d, sdRampArch(x, y, z, nwRootAx, nwRootAy, nwRootAz, nwRootBx, nwRootBy, nwRootBz, rootW, rootT, 0.0), kRoot);
+      d = smin(d, sdRampArch(x, y, z, seRootAx, seRootAy, seRootAz, seRootBx, seRootBy, seRootBz, rootW, rootT, 0.0), kRoot);
+
+      {
+        const m = d + kSpur > 0 ? d + kSpur : 0;
+        if (
+          x >= Math.min(nwSpurAx, nwSpurBx) - spurMaxT - m &&
+          x <= Math.max(nwSpurAx, nwSpurBx) + spurMaxT + m &&
+          z >= Math.min(nwSpurAz, nwSpurBz) - spurMaxT - m &&
+          z <= Math.max(nwSpurAz, nwSpurBz) + spurMaxT + m &&
+          y >= bottomY - 0.5 - m &&
+          y <= nwSpurTop + 0.5 + m
+        ) {
+          d = smin(d, sdBastionWall(x, y, z, nwSpurAx, nwSpurAz, nwSpurBx, nwSpurBz, bottomY, nwSpurTop, spurBaseT, spurTopT, spurBevel, 0.12), kSpur);
+        }
+      }
+      {
+        const m = d + kSpur > 0 ? d + kSpur : 0;
+        if (
+          x >= Math.min(seSpurAx, seSpurBx) - spurMaxT - m &&
+          x <= Math.max(seSpurAx, seSpurBx) + spurMaxT + m &&
+          z >= Math.min(seSpurAz, seSpurBz) - spurMaxT - m &&
+          z <= Math.max(seSpurAz, seSpurBz) + spurMaxT + m &&
+          y >= bottomY - 0.5 - m &&
+          y <= seSpurTop + 0.5 + m
+        ) {
+          d = smin(d, sdBastionWall(x, y, z, seSpurAx, seSpurAz, seSpurBx, seSpurBz, bottomY, seSpurTop, spurBaseT, spurTopT, spurBevel, 0.12), kSpur);
+        }
+      }
+      {
+        const m = (d + kFlank > 0 ? d + kFlank : 0) * flankLip;
+        if (x >= nwSwBx - flankW - m && x <= nwSwAx + flankW + m && z >= nwSwAz - flankW - m && z <= nwSwBz + flankW + m) {
+          d = smin(d, sdRampArch(x, y, z, nwSwAx, nwSwAy, nwSwAz, nwSwBx, nwSwBy, nwSwBz, flankW, flankT, flankLift), kFlank);
+        }
+      }
+      {
+        const m = (d + kFlank > 0 ? d + kFlank : 0) * flankLip;
+        if (x >= seNeAx - flankW - m && x <= seNeBx + flankW + m && z >= seNeBz - flankW - m && z <= seNeAz + flankW + m) {
+          d = smin(d, sdRampArch(x, y, z, seNeAx, seNeAy, seNeAz, seNeBx, seNeBy, seNeBz, flankW, flankT, flankLift), kFlank);
+        }
+      }
+
+      {
+        const pad = swTunR + (swTunK - d > 0 ? swTunK - d : 0);
+        if (Math.abs(y - swTunY) <= pad) {
+          const swTunnel = distToSegment3DScalars(x, y, z, swTunAx, swTunY, swTunAz, swTunBx, swTunY, swTunBz) - swTunR;
+          d = smax(d, -swTunnel, swTunK);
+        }
+      }
+      {
+        const pad = midTunR + (midTunK - d > 0 ? midTunK - d : 0);
+        if (Math.abs(y - midTunY) <= pad) {
+          const midTunnel = distToSegment3DScalars(x, y, z, midTunAx, midTunY, midTunAz, midTunBx, midTunY, midTunBz) - midTunR;
+          d = smax(d, -midTunnel, midTunK);
+        }
+      }
+      {
+        const pad = neTunR + (neTunK - d > 0 ? neTunK - d : 0);
+        if (Math.abs(y - neTunY) <= pad) {
+          const neTunnel = distToSegment3DScalars(x, y, z, neTunAx, neTunY, neTunAz, neTunBx, neTunY, neTunBz) - neTunR;
+          d = smax(d, -neTunnel, neTunK);
+        }
+      }
+
+      const radialNorm = Math.sqrt(u * u + v * v);
+      const skirtCut =
+        wallBottomY - y + Math.max(0, radialNorm - 0.96) * halfSpan * 0.36;
+      d = smax(d, skirtCut, 0.8);
+      return d + organicNoise;
+    };
   }
 
-  // 'twin_pillars' (Two-Story Pillared Sky-Citadel):
-  // Story 1 sunlit lower sea-level plaza & 4 outer coastal wings with open ocean moon-wells,
-  // 8 towering tapered support pillars + 2 tall central sentinel obelisks,
-  // Story 2 twin elevated sky-deck citadels overhead joined by a soaring central sky-bridge
-  // and 2 curved outer stone climb ramps connecting Story 1 to Story 2.
+  // 'twin_pillars'
   const deck1TopY = worldHeight * 0.21;
   const deck2BottomY = worldHeight * 0.49;
   const deck2TopY = worldHeight * 0.6;
-
-  // Story 1: Central sunlit lower temple plaza + 4 outer coastal wings
-  const lowerPlaza = sdRoundedSlab(
-    x,
-    y,
-    z,
-    cx,
-    cz,
-    bottomY,
-    deck1TopY,
-    0.66 * halfSpan,
-    0.44 * halfSpan,
-    bevel * 0.85,
-    0.18,
-  );
+  const plazaRx = 0.66 * halfSpan;
+  const plazaRz = 0.44 * halfSpan;
+  const plazaBevel = bevel * 0.85;
   const wingRx = 0.31 * halfSpan;
   const wingRz = 0.28 * halfSpan;
-  const nwWing = sdRoundedSlab(
-    x,
-    y,
-    z,
-    wx(-0.62),
-    wz(-0.58),
-    bottomY,
-    deck1TopY + 0.25 * hScale + j.westHeight * 0.2 * hScale,
-    wingRx,
-    wingRz,
-    bevel * 0.8,
-    0.2,
-  );
-  const neWing = sdRoundedSlab(
-    x,
-    y,
-    z,
-    wx(0.62),
-    wz(-0.58),
-    bottomY,
-    deck1TopY + 0.35 * hScale + j.eastHeight * 0.2 * hScale,
-    wingRx,
-    wingRz,
-    bevel * 0.8,
-    0.2,
-  );
-  const swWing = sdRoundedSlab(
-    x,
-    y,
-    z,
-    wx(-0.62),
-    wz(0.58),
-    bottomY,
-    deck1TopY + 0.2 * hScale + j.eastHeight * 0.2 * hScale,
-    wingRx,
-    wingRz,
-    bevel * 0.8,
-    0.2,
-  );
-  const seWing = sdRoundedSlab(
-    x,
-    y,
-    z,
-    wx(0.62),
-    wz(0.58),
-    bottomY,
-    deck1TopY + 0.3 * hScale + j.westHeight * 0.2 * hScale,
-    wingRx,
-    wingRz,
-    bevel * 0.8,
-    0.2,
-  );
+  const wingBevel = bevel * 0.8;
+  const nwWingX = wx(-0.62), nwWingZ = wz(-0.58), nwWingTop = deck1TopY + 0.25 * hScale + j.westHeight * 0.2 * hScale;
+  const neWingX = wx(0.62), neWingZ = wz(-0.58), neWingTop = deck1TopY + 0.35 * hScale + j.eastHeight * 0.2 * hScale;
+  const swWingX = wx(-0.62), swWingZ = wz(0.58), swWingTop = deck1TopY + 0.2 * hScale + j.eastHeight * 0.2 * hScale;
+  const seWingX = wx(0.62), seWingZ = wz(0.58), seWingTop = deck1TopY + 0.3 * hScale + j.westHeight * 0.2 * hScale;
+  const kWing = unionK * 0.75;
 
-  let d = smin(lowerPlaza, nwWing, unionK * 0.75);
-  d = smin(d, neWing, unionK * 0.75);
-  d = smin(d, swWing, unionK * 0.75);
-  d = smin(d, seWing, unionK * 0.75);
+  const northWellZ = wz(-0.58);
+  const southWellZ = wz(0.58);
+  const outerWellR = 0.23 * halfSpan;
+  const centerWellR = 0.1 * halfSpan;
+  const outerWellK = isGrand ? 0.9 : 0.55;
+  const centerWellK = isGrand ? 0.75 : 0.45;
 
-  // Carve dramatic open ocean drop shafts / moon-wells through Story 1
-  const dxWell = x - cx;
-  const dzNorthWell = z - wz(-0.58);
-  const dzSouthWell = z - wz(0.58);
-  const dzCenterWell = z - cz;
-  const northWell =
-    Math.sqrt(dxWell * dxWell + dzNorthWell * dzNorthWell) - 0.23 * halfSpan;
-  const southWell =
-    Math.sqrt(dxWell * dxWell + dzSouthWell * dzSouthWell) - 0.23 * halfSpan;
-  const centerWell =
-    Math.sqrt(dxWell * dxWell + dzCenterWell * dzCenterWell) - 0.1 * halfSpan;
-  d = smax(d, -northWell, isGrand ? 0.9 : 0.55);
-  d = smax(d, -southWell, isGrand ? 0.9 : 0.55);
-  d = smax(d, -centerWell, isGrand ? 0.75 : 0.45);
-
-  // 8 Towering Tapered Sculpted Stone Support Pillars rising from bottomY through Story 1 into Story 2
   const pillarR = 0.092 * halfSpan;
+  const pillarMaxR = pillarR * 1.3 + 0.25;
   const pillarBevel = isGrand ? 0.75 : 0.48;
   const pillarTopY = deck2BottomY + 0.9 * hScale;
   const pillarK = unionK * 0.55;
-  for (let i = 0; i < TWIN_SUPPORT_PILLARS.length; i++) {
-    const pair = TWIN_SUPPORT_PILLARS[i];
-    if (!pair) continue;
-    const col = sdCylinderPillar(
-      x,
-      y,
-      z,
-      wx(pair[0]),
-      wz(pair[1]),
-      bottomY,
-      pillarTopY,
-      pillarR,
-      pillarBevel,
-      0.14,
-    );
-    d = smin(d, col, pillarK);
-  }
+  const prePillars = TWIN_SUPPORT_PILLARS.map(([pu, pv]) => ({ x: wx(pu), z: wz(pv) }));
 
-  // 2 Tall Sentinel Monolith Obelisks framing the central sea-colonnade (blocking lower cross-plaza LOS)
   const obeliskR = 0.095 * halfSpan;
+  const obeliskMaxR = obeliskR * 1.3 + 0.25;
   const obeliskTopY = worldHeight * 0.72 + j.archBoost * 0.2 * hScale;
-  const obeliskA = sdCylinderPillar(
-    x,
-    y,
-    z,
-    wx(0.16),
-    wz(-0.15),
-    bottomY,
-    obeliskTopY,
-    obeliskR,
-    pillarBevel,
-    0.18,
-  );
-  const obeliskB = sdCylinderPillar(
-    x,
-    y,
-    z,
-    wx(-0.16),
-    wz(0.15),
-    bottomY,
-    obeliskTopY,
-    obeliskR,
-    pillarBevel,
-    0.18,
-  );
-  d = smin(d, obeliskA, unionK * 0.5);
-  d = smin(d, obeliskB, unionK * 0.5);
+  const obAx = wx(0.16), obAz = wz(-0.15);
+  const obBx = wx(-0.16), obBz = wz(0.15);
+  const obK = unionK * 0.5;
 
-  // Story 2: Twin Elevated Sky-Deck Citadels overhead (~28% worldHeight open-air colonnade gap!)
   const westDeckTopY = deck2TopY + j.westHeight * 0.22 * hScale;
   const eastDeckTopY = deck2TopY + j.eastHeight * 0.22 * hScale;
-  const westSkyDeck = sdRoundedSlab(
-    x,
-    y,
-    z,
-    wx(-0.44),
-    wz(-0.04),
-    deck2BottomY,
-    westDeckTopY,
-    0.29 * halfSpan,
-    0.36 * halfSpan,
-    bevel * 0.65,
-    0.2,
-  );
-  const eastSkyDeck = sdRoundedSlab(
-    x,
-    y,
-    z,
-    wx(0.44),
-    wz(0.04),
-    deck2BottomY,
-    eastDeckTopY,
-    0.29 * halfSpan,
-    0.36 * halfSpan,
-    bevel * 0.65,
-    0.2,
-  );
-  d = smin(d, westSkyDeck, unionK * 0.6);
-  d = smin(d, eastSkyDeck, unionK * 0.6);
+  const wDeckX = wx(-0.44), wDeckZ = wz(-0.04);
+  const eDeckX = wx(0.44), eDeckZ = wz(0.04);
+  const deckRx = 0.29 * halfSpan, deckRz = 0.36 * halfSpan, deckBevel = bevel * 0.65;
+  const deckK = unionK * 0.6;
 
-  // Sculpted stone temple parapet crags along inner corners of both Sky-Decks (natural Story 2 cover)
   const parapetH = worldHeight * 0.73;
+  const parapetBot = deck2BottomY + 0.4 * hScale;
   const parapetBaseT = isGrand ? 3.2 : 1.7;
   const parapetTopT = isGrand ? 2.1 : 1.15;
-  const westParapet = sdBastionWall(
-    x,
-    y,
-    z,
-    wx(-0.24),
-    wz(-0.36),
-    wx(-0.24),
-    wz(-0.14),
-    deck2BottomY + 0.4 * hScale,
-    parapetH,
-    parapetBaseT,
-    parapetTopT,
-    wallBevel * 0.65,
-    0.06,
-  );
-  const eastParapet = sdBastionWall(
-    x,
-    y,
-    z,
-    wx(0.24),
-    wz(0.14),
-    wx(0.24),
-    wz(0.36),
-    deck2BottomY + 0.4 * hScale,
-    parapetH,
-    parapetBaseT,
-    parapetTopT,
-    wallBevel * 0.65,
-    0.06,
-  );
-  d = smin(d, westParapet, unionK * 0.4);
-  d = smin(d, eastParapet, unionK * 0.4);
+  const parapetMaxT = Math.max(parapetBaseT, parapetTopT) + 0.5;
+  const parapetBevel = wallBevel * 0.65;
+  const wParaX = wx(-0.24), wParaZ0 = wz(-0.36), wParaZ1 = wz(-0.14);
+  const eParaX = wx(0.24), eParaZ0 = wz(0.14), eParaZ1 = wz(0.36);
+  const paraK = unionK * 0.4;
 
-  // Coastal temple gate obelisks flanking the NE & SW lower climb ramp entrances
   const gateColR = 0.085 * halfSpan;
-  const neGateCol = sdCylinderPillar(
-    x,
-    y,
-    z,
-    wx(0.42),
-    wz(-0.48),
-    bottomY,
-    worldHeight * 0.52,
-    gateColR,
-    pillarBevel,
-    0.15,
-  );
-  const swGateCol = sdCylinderPillar(
-    x,
-    y,
-    z,
-    wx(-0.42),
-    wz(0.48),
-    bottomY,
-    worldHeight * 0.52,
-    gateColR,
-    pillarBevel,
-    0.15,
-  );
-  d = smin(d, neGateCol, unionK * 0.45);
-  d = smin(d, swGateCol, unionK * 0.45);
+  const gateColMaxR = gateColR * 1.3 + 0.25;
+  const gateColTop = worldHeight * 0.52;
+  const neGateX = wx(0.42), neGateZ = wz(-0.48);
+  const swGateX = wx(-0.42), swGateZ = wz(0.48);
+  const gateK = unionK * 0.45;
 
-  // Soaring Central Sky-Bridge Arch linking West Sky-Deck <-> East Sky-Deck across open air
-  const skyBridge = sdStoneArch(
-    x,
-    y,
-    z,
-    wx(-0.26),
-    wz(-0.02),
-    wx(0.26),
-    wz(0.02),
-    deck2TopY - 0.4 * hScale,
-    worldHeight * 0.69 + j.archBoost * 0.18 * hScale,
-    isGrand ? 4.2 : 2.2,
-    isGrand ? 2.1 : 1.35,
-  );
-  d = smin(d, skyBridge, unionK * 0.45);
+  const bridgeAx = wx(-0.26), bridgeAz = wz(-0.02), bridgeBx = wx(0.26), bridgeBz = wz(0.02);
+  const bridgeBaseY = deck2TopY - 0.4 * hScale;
+  const bridgeApexY = worldHeight * 0.69 + j.archBoost * 0.18 * hScale;
+  const bridgeW = isGrand ? 4.2 : 2.2;
+  const bridgeT = isGrand ? 2.1 : 1.35;
+  const bridgeLip = Math.max(bridgeW, bridgeT) / Math.min(bridgeW, bridgeT);
 
-  // 2 Curved Outer Stone Climb Ramps connecting Story 1 coastal wings up onto Story 2 Sky-Decks
   const rampW = isGrand ? 3.8 : 2.05;
   const rampT = isGrand ? 2.0 : 1.2;
-  const northRamp = sdRampArch(
-    x,
-    y,
-    z,
-    wx(0.62),
-    deck1TopY - 0.1 * hScale,
-    wz(-0.56),
-    wx(0.56),
-    eastDeckTopY - 0.35 * hScale,
-    wz(-0.14),
-    rampW,
-    rampT,
-    1.1 * hScale,
-  );
-  const southRamp = sdRampArch(
-    x,
-    y,
-    z,
-    wx(-0.62),
-    deck1TopY - 0.1 * hScale,
-    wz(0.56),
-    wx(-0.56),
-    westDeckTopY - 0.35 * hScale,
-    wz(0.14),
-    rampW,
-    rampT,
-    1.1 * hScale,
-  );
-  d = smin(d, northRamp, unionK * 0.5);
-  d = smin(d, southRamp, unionK * 0.5);
+  const rampLift = 1.1 * hScale;
+  const rampLip = Math.max(rampW, rampT) / Math.min(rampW, rampT);
+  const nRampAx = wx(0.62), nRampAy = deck1TopY - 0.1 * hScale, nRampAz = wz(-0.56);
+  const nRampBx = wx(0.56), nRampBy = eastDeckTopY - 0.35 * hScale, nRampBz = wz(-0.14);
+  const sRampAx = wx(-0.62), sRampAy = deck1TopY - 0.1 * hScale, sRampAz = wz(0.56);
+  const sRampBx = wx(-0.56), sRampBy = westDeckTopY - 0.35 * hScale, sRampBz = wz(0.14);
+  const rampK = unionK * 0.5;
 
-  return d + organicNoise;
+  return (x: number, y: number, z: number): number => {
+    const u = (x - cx) * invHalfSpan;
+    const v = (z - cz) * invHalfSpan;
+    const yNorm = y * invHScale;
+    const organicNoise =
+      (noise(u * 3.4, yNorm * 0.15, v * 3.4) * 0.72 +
+        noise(u * 7.6 + 17.3, yNorm * 0.29 + 5.1, v * 7.6 - 11.7) * 0.28) *
+      noiseAmp;
+
+    let d = sdRoundedSlab(x, y, z, cx, cz, bottomY, deck1TopY, plazaRx, plazaRz, plazaBevel, 0.18);
+    d = smin(d, sdRoundedSlab(x, y, z, nwWingX, nwWingZ, bottomY, nwWingTop, wingRx, wingRz, wingBevel, 0.2), kWing);
+    d = smin(d, sdRoundedSlab(x, y, z, neWingX, neWingZ, bottomY, neWingTop, wingRx, wingRz, wingBevel, 0.2), kWing);
+    d = smin(d, sdRoundedSlab(x, y, z, swWingX, swWingZ, bottomY, swWingTop, wingRx, wingRz, wingBevel, 0.2), kWing);
+    d = smin(d, sdRoundedSlab(x, y, z, seWingX, seWingZ, bottomY, seWingTop, wingRx, wingRz, wingBevel, 0.2), kWing);
+
+    const dxWell = x - cx;
+    const dzNorthWell = z - northWellZ;
+    const dzSouthWell = z - southWellZ;
+    const dzCenterWell = z - cz;
+    const dxWell2 = dxWell * dxWell;
+    d = smax(d, -(Math.sqrt(dxWell2 + dzNorthWell * dzNorthWell) - outerWellR), outerWellK);
+    d = smax(d, -(Math.sqrt(dxWell2 + dzSouthWell * dzSouthWell) - outerWellR), outerWellK);
+    d = smax(d, -(Math.sqrt(dxWell2 + dzCenterWell * dzCenterWell) - centerWellR), centerWellK);
+
+    for (let i = 0; i < prePillars.length; i++) {
+      const p = prePillars[i];
+      if (!p) continue;
+      const m = d + pillarK > 0 ? d + pillarK : 0;
+      if (
+        Math.abs(x - p.x) <= pillarMaxR + m &&
+        Math.abs(z - p.z) <= pillarMaxR + m &&
+        y >= bottomY - 0.25 - m &&
+        y <= pillarTopY + 0.25 + m
+      ) {
+        d = smin(d, sdCylinderPillar(x, y, z, p.x, p.z, bottomY, pillarTopY, pillarR, pillarBevel, 0.14), pillarK);
+      }
+    }
+
+    {
+      const m = d + obK > 0 ? d + obK : 0;
+      if (Math.abs(x - obAx) <= obeliskMaxR + m && Math.abs(z - obAz) <= obeliskMaxR + m && y >= bottomY - 0.25 - m && y <= obeliskTopY + 0.25 + m) {
+        d = smin(d, sdCylinderPillar(x, y, z, obAx, obAz, bottomY, obeliskTopY, obeliskR, pillarBevel, 0.18), obK);
+      }
+    }
+    {
+      const m = d + obK > 0 ? d + obK : 0;
+      if (Math.abs(x - obBx) <= obeliskMaxR + m && Math.abs(z - obBz) <= obeliskMaxR + m && y >= bottomY - 0.25 - m && y <= obeliskTopY + 0.25 + m) {
+        d = smin(d, sdCylinderPillar(x, y, z, obBx, obBz, bottomY, obeliskTopY, obeliskR, pillarBevel, 0.18), obK);
+      }
+    }
+
+    d = smin(d, sdRoundedSlab(x, y, z, wDeckX, wDeckZ, deck2BottomY, westDeckTopY, deckRx, deckRz, deckBevel, 0.2), deckK);
+    d = smin(d, sdRoundedSlab(x, y, z, eDeckX, eDeckZ, deck2BottomY, eastDeckTopY, deckRx, deckRz, deckBevel, 0.2), deckK);
+
+    {
+      const m = d + paraK > 0 ? d + paraK : 0;
+      if (y >= parapetBot - 0.5 - m && y <= parapetH + 0.5 + m) {
+        if (Math.abs(x - wParaX) <= parapetMaxT + m && z >= wParaZ0 - parapetMaxT - m && z <= wParaZ1 + parapetMaxT + m) {
+          d = smin(d, sdBastionWall(x, y, z, wParaX, wParaZ0, wParaX, wParaZ1, parapetBot, parapetH, parapetBaseT, parapetTopT, parapetBevel, 0.06), paraK);
+        }
+        const m2 = d + paraK > 0 ? d + paraK : 0;
+        if (Math.abs(x - eParaX) <= parapetMaxT + m2 && z >= eParaZ0 - parapetMaxT - m2 && z <= eParaZ1 + parapetMaxT + m2) {
+          d = smin(d, sdBastionWall(x, y, z, eParaX, eParaZ0, eParaX, eParaZ1, parapetBot, parapetH, parapetBaseT, parapetTopT, parapetBevel, 0.06), paraK);
+        }
+      }
+    }
+    {
+      const m = d + gateK > 0 ? d + gateK : 0;
+      if (Math.abs(x - neGateX) <= gateColMaxR + m && Math.abs(z - neGateZ) <= gateColMaxR + m && y >= bottomY - 0.25 - m && y <= gateColTop + 0.25 + m) {
+        d = smin(d, sdCylinderPillar(x, y, z, neGateX, neGateZ, bottomY, gateColTop, gateColR, pillarBevel, 0.15), gateK);
+      }
+    }
+    {
+      const m = d + gateK > 0 ? d + gateK : 0;
+      if (Math.abs(x - swGateX) <= gateColMaxR + m && Math.abs(z - swGateZ) <= gateColMaxR + m && y >= bottomY - 0.25 - m && y <= gateColTop + 0.25 + m) {
+        d = smin(d, sdCylinderPillar(x, y, z, swGateX, swGateZ, bottomY, gateColTop, gateColR, pillarBevel, 0.15), gateK);
+      }
+    }
+    {
+      const m = (d + gateK > 0 ? d + gateK : 0) * bridgeLip;
+      if (x >= bridgeAx - bridgeW - m && x <= bridgeBx + bridgeW + m && z >= bridgeAz - bridgeW - m && z <= bridgeBz + bridgeW + m && y >= bridgeBaseY - bridgeT - m && y <= bridgeApexY + bridgeT + m) {
+        d = smin(d, sdStoneArch(x, y, z, bridgeAx, bridgeAz, bridgeBx, bridgeBz, bridgeBaseY, bridgeApexY, bridgeW, bridgeT), gateK);
+      }
+    }
+    {
+      const m = (d + rampK > 0 ? d + rampK : 0) * rampLip;
+      if (x >= nRampBx - rampW - m && x <= nRampAx + rampW + m && z >= nRampAz - rampW - m && z <= nRampBz + rampW + m) {
+        d = smin(d, sdRampArch(x, y, z, nRampAx, nRampAy, nRampAz, nRampBx, nRampBy, nRampBz, rampW, rampT, rampLift), rampK);
+      }
+    }
+    {
+      const m = (d + rampK > 0 ? d + rampK : 0) * rampLip;
+      if (x >= sRampAx - rampW - m && x <= sRampBx + rampW + m && z >= sRampBz - rampW - m && z <= sRampAz + rampW + m) {
+        d = smin(d, sdRampArch(x, y, z, sRampAx, sRampAy, sRampAz, sRampBx, sRampBy, sRampBz, rampW, rampT, rampLift), rampK);
+      }
+    }
+
+    return d + organicNoise;
+  };
 }
 
 const CANYON_WEST_ALCOVE_U = 0.22 * Math.sin(0.14 * Math.PI * 0.95) - 0.25;
@@ -1931,6 +1568,12 @@ export class SdfWorld {
   private readonly chunksZ: number;
   private readonly values: Float32Array;
   private readonly carveLog: CarveOp[] = [];
+  private _carveRev = 0;
+
+  /** Monotonic revision counter incremented whenever a carve mutates solid SDF terrain. */
+  public get carveRev(): number {
+    return this._carveRev;
+  }
 
   public constructor(
     seed: number,
@@ -2229,8 +1872,65 @@ export class SdfWorld {
       return [];
     }
 
-    const dirtyChunks = new Set<string>();
     const isCapsule = op.shape === "capsule" && endPoint !== undefined;
+
+    // Pre-scan the tight carve volume to verify at least one solid voxel (oldVal < 0) is carved.
+    // Rejects open-air explosions inside grid bounds so air SDF gradients & carveLog stay unpolluted.
+    const solidPad = op.radius;
+    const sMinIx = Math.max(1, Math.floor((Math.min(op.center.x, bx) - solidPad) / vs));
+    const sMaxIx = Math.min(nx - 2, Math.ceil((Math.max(op.center.x, bx) + solidPad) / vs));
+    const sMinIy = Math.max(1, Math.floor((Math.min(op.center.y, by) - solidPad) / vs));
+    const sMaxIy = Math.min(ny - 2, Math.ceil((Math.max(op.center.y, by) + solidPad) / vs));
+    const sMinIz = Math.max(1, Math.floor((Math.min(op.center.z, bz) - solidPad) / vs));
+    const sMaxIz = Math.min(nz - 2, Math.ceil((Math.max(op.center.z, bz) + solidPad) / vs));
+
+    let touchedSolid = false;
+    const radiusSq = op.radius * op.radius;
+    outerSolidCheck: for (let iz = sMinIz; iz <= sMaxIz; iz++) {
+      const wz = iz * vs;
+      const dz = wz - op.center.z;
+      for (let iy = sMinIy; iy <= sMaxIy; iy++) {
+        const wy = iy * vs;
+        const dy = wy - op.center.y;
+        const rowBase = nx * (iy + ny * iz);
+        for (let ix = sMinIx; ix <= sMaxIx; ix++) {
+          const oldVal = this.values[ix + rowBase] ?? OUTSIDE_AIR_VALUE;
+          if (oldVal >= 0) {
+            continue;
+          }
+          const wx = ix * vs;
+          if (isCapsule) {
+            const dist = distToSegment3DScalars(
+              wx,
+              wy,
+              wz,
+              op.center.x,
+              op.center.y,
+              op.center.z,
+              bx,
+              by,
+              bz,
+            );
+            if (dist < op.radius) {
+              touchedSolid = true;
+              break outerSolidCheck;
+            }
+          } else {
+            const dx = wx - op.center.x;
+            if (dx * dx + dy * dy + dz * dz < radiusSq) {
+              touchedSolid = true;
+              break outerSolidCheck;
+            }
+          }
+        }
+      }
+    }
+
+    if (!touchedSolid) {
+      return [];
+    }
+
+    const dirtyChunks = new Set<string>();
     let modifiedAnyVoxel = false;
 
     for (let iz = minIz; iz <= maxIz; iz++) {
@@ -2272,7 +1972,15 @@ export class SdfWorld {
     }
 
     if (modifiedAnyVoxel) {
+      this._carveRev += 1;
       this.carveLog.push(recorded);
+      if (this.carveLog.length > 1 && recorded.shape === "sphere") {
+        const compacted = compactCarveLog(this.carveLog);
+        if (compacted.length < this.carveLog.length) {
+          this.carveLog.length = 0;
+          this.carveLog.push(...compacted);
+        }
+      }
     }
 
     return Array.from(dirtyChunks);
@@ -2569,7 +2277,6 @@ export class SdfWorld {
 
         for (const cand of searchPool) {
           let minDist = Infinity;
-          let blocksAllLos = true;
           for (const existing of picked) {
             const d = Math.hypot(
               cand.pos.x - existing.x,
@@ -2579,24 +2286,31 @@ export class SdfWorld {
             if (d < minDist) {
               minDist = d;
             }
-            if (blocksAllLos && this.hasDirectLineOfSight(cand.pos, existing, 1.1)) {
-              blocksAllLos = false;
-            }
           }
           if (minDist < 0.01) {
             continue;
           }
-          const losBonus = blocksAllLos ? 500.0 : 0.0;
           const meetsSeparation = minDist >= minSep ? 120.0 : 0.0;
           const basinBonus = cand.inBasin ? 60.0 : 0.0;
           const safeInnerRing = cand.radial <= maxSafeRadial ? 25.0 : 0.0;
-          const metric =
-            losBonus +
+          const baseMetric =
             meetsSeparation +
             basinBonus +
             safeInnerRing +
             Math.min(minDist, minSep * 1.45) +
             cand.score * 0.35;
+          // Exact lossless upper-bound prune: skip expensive LOS raycasts when even +500 cannot beat bestMetric
+          if (baseMetric + 500.0 <= bestMetric) {
+            continue;
+          }
+          let blocksAllLos = true;
+          for (const existing of picked) {
+            if (this.hasDirectLineOfSight(cand.pos, existing, 1.1)) {
+              blocksAllLos = false;
+              break;
+            }
+          }
+          const metric = (blocksAllLos ? 500.0 : 0.0) + baseMetric;
           if (metric > bestMetric) {
             bestMetric = metric;
             bestCandidate = cand;
@@ -3098,8 +2812,11 @@ export class SdfWorld {
       radius: number,
       count: number,
       minSpacing: number,
+      preserveOrder = false,
     ): void => {
-      const sorted = [...pool].sort((a, b) => b.jitter - a.jitter);
+      const sorted = preserveOrder
+        ? pool
+        : [...pool].sort((a, b) => b.jitter - a.jitter);
       let added = 0;
       for (const cand of sorted) {
         if (added >= count) break;
@@ -3174,6 +2891,9 @@ export class SdfWorld {
 
     // Add chain-detonation partner barrels on Grand (2 extra -> 6 total barrels)
     const barrelPool = candidates.filter((c) => c.isWallSeam);
+    const jitterSortedCandidates = [...candidates].sort(
+      (a, b) => b.jitter - a.jitter,
+    );
     const partnerCount = isGrand ? 2 : 0;
     const primaryBarrels = placed.filter((h) => h.type === "blast_barrel");
     for (let pIdx = 0; pIdx < partnerCount; pIdx++) {
@@ -3182,7 +2902,7 @@ export class SdfWorld {
         pickFromPool(barrelPool, "blast_barrel", 1.4, 1, 5.5 * spacingMult);
         continue;
       }
-      const partner = candidates.find((c) => {
+      const partner = jitterSortedCandidates.find((c) => {
         const dAnchor = Math.hypot(
           c.pos.x - anchorBarrel.position.x,
           c.pos.y - anchorBarrel.position.y,
@@ -3231,6 +2951,7 @@ export class SdfWorld {
       1.7,
       isGrand ? 4 : 2,
       6.2 * spacingMult,
+      true,
     );
 
     // 4. Bramble Thorn Patches (radius 1.9) in canyon shortcuts & flanking routes
@@ -3338,23 +3059,26 @@ export class SdfWorld {
       wz: (nv: number): number => cz + nv * halfSpan,
     };
 
+    const evalTheme = createThemeEvaluator(this.theme, layout, jitter, noise);
+    const values = this.values;
+
     for (let iz = 0; iz < nz; iz++) {
       const wz = iz * vs;
       const zBorder = iz <= 1 || iz >= nz - 2;
       for (let iy = 0; iy < ny; iy++) {
         const wy = iy * vs;
-        const yBorder = iy <= 1 || iy >= ny - 2;
         const rowBase = nx * (iy + ny * iz);
-        for (let ix = 0; ix < nx; ix++) {
-          const xBorder = ix <= 1 || ix >= nx - 2;
-          const idx = ix + rowBase;
-          if (xBorder || yBorder || zBorder) {
-            this.values[idx] = BORDER_AIR_MIN;
-            continue;
-          }
-          const wx = ix * vs;
-          const d = evaluateThemeSdf(this.theme, wx, wy, wz, layout, jitter, noise);
-          this.values[idx] = Number.isFinite(d) ? d : BORDER_AIR_MIN;
+        if (zBorder || iy <= 1 || iy >= ny - 2) {
+          values.fill(BORDER_AIR_MIN, rowBase, rowBase + nx);
+          continue;
+        }
+        values[rowBase] = BORDER_AIR_MIN;
+        values[rowBase + 1] = BORDER_AIR_MIN;
+        values[rowBase + nx - 2] = BORDER_AIR_MIN;
+        values[rowBase + nx - 1] = BORDER_AIR_MIN;
+        for (let ix = 2; ix < nx - 2; ix++) {
+          const d = evalTheme(ix * vs, wy, wz);
+          values[ix + rowBase] = Number.isFinite(d) ? d : BORDER_AIR_MIN;
         }
       }
     }

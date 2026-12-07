@@ -21,12 +21,16 @@ export function isCarveSubsumedBySphere(
     }
     return dist + inner.radius <= outer.radius - CONTAINMENT_EPSILON;
   }
-  if (inner.shape === "capsule" && inner.end) {
+  if (inner.shape === "capsule") {
+    const innerEnd = inner.end ?? inner.center;
+    const dStart = vec3Distance(outer.center, inner.center);
+    if (!inner.end && dStart <= 1e-6 && inner.radius <= outer.radius) {
+      return true;
+    }
+    const dEnd = inner.end ? vec3Distance(outer.center, innerEnd) : dStart;
     return (
-      vec3Distance(outer.center, inner.center) + inner.radius <=
-        outer.radius - CONTAINMENT_EPSILON &&
-      vec3Distance(outer.center, inner.end) + inner.radius <=
-        outer.radius - CONTAINMENT_EPSILON
+      dStart + inner.radius <= outer.radius - CONTAINMENT_EPSILON &&
+      dEnd + inner.radius <= outer.radius - CONTAINMENT_EPSILON
     );
   }
   return false;

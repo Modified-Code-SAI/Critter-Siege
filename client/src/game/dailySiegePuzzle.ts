@@ -65,9 +65,19 @@ export function buildDailySiegePuzzle(
   const seed = hashUtcDateKey(`critter-siege-daily:${utcDateKey}`);
   const rng = createSeededRng(seed);
 
-  const playerSpecies = pickFrom(SPECIES_IDS, rng, "mole");
-  const bot1Species = pickFrom(SPECIES_IDS, rng, "badger");
-  const bot2Species = pickFrom(SPECIES_IDS, rng, "hedgehog");
+  const speciesPool: SpeciesId[] = [...SPECIES_IDS];
+  const takeUniqueSpecies = (fallback: SpeciesId): SpeciesId => {
+    if (speciesPool.length === 0) {
+      return fallback;
+    }
+    const idx = Math.floor(rng() * speciesPool.length) % speciesPool.length;
+    const picked = speciesPool[idx] ?? fallback;
+    speciesPool.splice(idx, 1);
+    return picked;
+  };
+  const playerSpecies = takeUniqueSpecies("mole");
+  const bot1Species = takeUniqueSpecies("badger");
+  const bot2Species = takeUniqueSpecies("hedgehog");
   const theme = pickFrom(THEME_IDS, rng, "emerald_spire");
   const adj = pickFrom(PUZZLE_ADJECTIVES, rng, "Crosswind");
   const noun = pickFrom(PUZZLE_NOUNS, rng, "Bastion");

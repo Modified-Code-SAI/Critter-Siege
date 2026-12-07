@@ -62,7 +62,8 @@ describe("Milestone 2 server audit fixes: security, HTTP Range, BotWorkerPool & 
     } as Parameters<typeof resolveClientIp>[0];
 
     expect(resolveClientIp(fakeReq, false)).toBe("127.0.0.1");
-    expect(resolveClientIp(fakeReq, true)).toBe("203.0.113.9");
+    expect(resolveClientIp(fakeReq, true)).toBe("10.0.0.1");
+    expect(resolveClientIp(fakeReq, true, 2)).toBe("203.0.113.9");
 
     // Server without trustProxy ignores spoofed XFF and enforces maxConnectionsPerIp on real socket IP
     const strictServer = await startServer(0, {

@@ -57,6 +57,18 @@ export function normalizeServerWsUrl(raw: string): string {
   return parsed.toString();
 }
 
+/** Return true when hostname refers to a local loopback interface (localhost / 127.x / ::1). */
+export function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    lower === "localhost" ||
+    lower === "127.0.0.1" ||
+    lower === "::1" ||
+    lower === "0.0.0.0" ||
+    lower.startsWith("127.")
+  );
+}
+
 /** Return true when an insecure `ws://` URL would be blocked as mixed content on an `https:` page. */
 export function isMixedContentWsUrl(
   wsUrl: string,
@@ -70,6 +82,9 @@ export function isMixedContentWsUrl(
   }
   try {
     const parsed = new URL(wsUrl);
+    if (isLoopbackHost(parsed.hostname)) {
+      return false;
+    }
     return parsed.protocol === "ws:";
   } catch {
     return false;
@@ -79,6 +94,28 @@ export function isMixedContentWsUrl(
 export function isStaticGithubPagesHost(hostname: string): boolean {
   const lower = hostname.trim().toLowerCase();
   return lower === "github.io" || lower.endsWith(".github.io");
+}
+
+/**
+ * Return the raw invalid `?server=` query value when a non-empty `?server=` override
+ * was explicitly provided in the URL but failed URL normalization; otherwise `null`.
+ */
+export function getInvalidServerParam(search?: string): string | null {
+  const rawSearch =
+    search ?? (typeof window !== "undefined" ? window.location.search : "");
+  try {
+    const params = new URLSearchParams(rawSearch);
+    if (!params.has("server")) {
+      return null;
+    }
+    const trimmed = (params.get("server") ?? "").trim();
+    if (trimmed.length === 0) {
+      return null;
+    }
+    return normalizeServerWsUrl(trimmed) ? null : trimmed;
+  } catch {
+    return null;
+  }
 }
 
 function readBrowserStorage(): Pick<
@@ -122,6 +159,9 @@ export function resolveCustomServerUrl(opts?: ResolveWsUrlOptions): string {
         } catch {
           // Ignore storage remove errors
         }
+      } else {
+        // Explicit invalid ?server= override must NOT silently fall back to stale sessionStorage
+        return "";
       }
     }
   } catch {
@@ -200,7 +240,7 @@ export function readRoomCodeFromUrl(): string {
   try {
     const params = new URLSearchParams(window.location.search);
     const raw = params.get("room")?.trim().toUpperCase() ?? "";
-    return /^[A-Z]{4}$/.test(raw) ? raw : "";
+    return /^[ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/.test(raw) ? raw : "";
   } catch {
     return "";
   }

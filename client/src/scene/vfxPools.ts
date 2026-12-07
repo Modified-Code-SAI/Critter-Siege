@@ -1,0 +1,389 @@
+import * as THREE from "three";
+import type {
+  InstancedParticlePool,
+  PooledInstanceSlot,
+  PooledSpriteSlot,
+  SpriteParticlePool,
+} from "./vfxShared.js";
+
+export const INSTANCE_POOL_CAPACITY_HW = 256;
+export const INSTANCE_POOL_CAPACITY_SW = 128;
+export const GLOW_SPRITE_POOL_CAPACITY_HW = 80;
+export const GLOW_SPRITE_POOL_CAPACITY_SW = 40;
+export const SMOKE_SPRITE_POOL_CAPACITY_HW = 96;
+export const SMOKE_SPRITE_POOL_CAPACITY_SW = 48;
+
+const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
+const WHITE_COLOR = new THREE.Color(0xffffff);
+
+export interface InstanceEmitConfig {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  spinX: number;
+  spinY: number;
+  spinZ: number;
+  gravity: number;
+  maxAge: number;
+  startScale: number;
+  endScale: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  colorHex: number;
+}
+
+export interface SpriteEmitConfig {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  gravity: number;
+  maxAge: number;
+  startScale: number;
+  endScale: number;
+  colorHex: number;
+  baseOpacity: number;
+  rotationSpeed: number;
+}
+
+export function createInstancedPool(
+  geometry: THREE.BufferGeometry,
+  material: THREE.Material,
+  capacity: number,
+  name: string,
+  castShadow: boolean,
+): InstancedParticlePool {
+  const mesh = new THREE.InstancedMesh(geometry, material, capacity);
+  mesh.name = name;
+  mesh.castShadow = castShadow;
+  mesh.receiveShadow = false;
+  mesh.frustumCulled = false;
+
+  const slots: PooledInstanceSlot[] = [];
+  for (let i = 0; i < capacity; i++) {
+    mesh.setMatrixAt(i, ZERO_MATRIX);
+    mesh.setColorAt(i, WHITE_COLOR);
+    slots.push({
+      active: false,
+      position: new THREE.Vector3(),
+      velocity: new THREE.Vector3(),
+      rotation: new THREE.Euler(),
+      spin: new THREE.Vector3(),
+      gravity: 0,
+      age: 0,
+      maxAge: 1,
+      startScale: 1,
+      endScale: 0.1,
+      baseScaleVec: new THREE.Vector3(1, 1, 1),
+    });
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) {
+    mesh.instanceColor.needsUpdate = true;
+  }
+
+  return { mesh, slots, cursor: 0 };
+}
+
+export function emitInstanceFromPool(
+  pool: InstancedParticlePool,
+  cfg: InstanceEmitConfig,
+  nextRand: () => number,
+  dummyObj: THREE.Object3D,
+  scratchColor: THREE.Color,
+): void {
+  const cap = pool.slots.length;
+  if (cap === 0) return;
+
+  let chosenIdx = -1;
+  for (let step = 0; step < cap; step++) {
+    const idx = (pool.cursor + step) % cap;
+    const candidate = pool.slots[idx];
+    if (candidate && !candidate.active) {
+      chosenIdx = idx;
+      break;
+    }
+  }
+  if (chosenIdx < 0) {
+    chosenIdx = pool.cursor % cap;
+  }
+  pool.cursor = (chosenIdx + 1) % cap;
+
+  const slot = pool.slots[chosenIdx];
+  if (!slot) return;
+
+  slot.active = true;
+  slot.position.set(cfg.x, cfg.y, cfg.z);
+  slot.velocity.set(cfg.vx, cfg.vy, cfg.vz);
+  slot.rotation.set(
+    nextRand() * Math.PI,
+    nextRand() * Math.PI,
+    nextRand() * Math.PI,
+  );
+  slot.spin.set(cfg.spinX, cfg.spinY, cfg.spinZ);
+  slot.gravity = cfg.gravity;
+  slot.age = 0;
+  slot.maxAge = Math.max(0.05, cfg.maxAge);
+  slot.startScale = cfg.startScale;
+  slot.endScale = cfg.endScale;
+  slot.baseScaleVec.set(cfg.sx, cfg.sy, cfg.sz);
+
+  dummyObj.position.copy(slot.position);
+  dummyObj.rotation.copy(slot.rotation);
+  dummyObj.scale.set(
+    cfg.sx * cfg.startScale,
+    cfg.sy * cfg.startScale,
+    cfg.sz * cfg.startScale,
+  );
+  dummyObj.updateMatrix();
+  pool.mesh.setMatrixAt(chosenIdx, dummyObj.matrix);
+  scratchColor.setHex(cfg.colorHex);
+  pool.mesh.setColorAt(chosenIdx, scratchColor);
+  pool.mesh.instanceMatrix.needsUpdate = true;
+  if (pool.mesh.instanceColor) {
+    pool.mesh.instanceColor.needsUpdate = true;
+  }
+}
+
+export function updateInstancedPool(
+  pool: InstancedParticlePool,
+  dtSec: number,
+  dummyObj: THREE.Object3D,
+): void {
+  if (dtSec <= 0) return;
+  let dirty = false;
+  for (let i = 0; i < pool.slots.length; i++) {
+    const slot = pool.slots[i];
+    if (!slot || !slot.active) {
+      continue;
+    }
+    slot.age += dtSec;
+    if (slot.age >= slot.maxAge) {
+      slot.active = false;
+      pool.mesh.setMatrixAt(i, ZERO_MATRIX);
+      dirty = true;
+      continue;
+    }
+
+    const frac = slot.age / slot.maxAge;
+    slot.velocity.y -= slot.gravity * dtSec;
+    slot.position.addScaledVector(slot.velocity, dtSec);
+    slot.rotation.x += slot.spin.x * dtSec;
+    slot.rotation.y += slot.spin.y * dtSec;
+    slot.rotation.z += slot.spin.z * dtSec;
+
+    const s = slot.startScale + (slot.endScale - slot.startScale) * frac;
+    dummyObj.position.copy(slot.position);
+    dummyObj.rotation.copy(slot.rotation);
+    dummyObj.scale.set(
+      slot.baseScaleVec.x * s,
+      slot.baseScaleVec.y * s,
+      slot.baseScaleVec.z * s,
+    );
+    dummyObj.updateMatrix();
+    pool.mesh.setMatrixAt(i, dummyObj.matrix);
+    dirty = true;
+  }
+
+  if (dirty) {
+    pool.mesh.instanceMatrix.needsUpdate = true;
+  }
+}
+
+export function clearInstancedPool(pool: InstancedParticlePool): void {
+  let dirty = false;
+  for (let i = 0; i < pool.slots.length; i++) {
+    const slot = pool.slots[i];
+    if (slot && slot.active) {
+      slot.active = false;
+      slot.age = 0;
+      pool.mesh.setMatrixAt(i, ZERO_MATRIX);
+      dirty = true;
+    }
+  }
+  pool.cursor = 0;
+  if (dirty) {
+    pool.mesh.instanceMatrix.needsUpdate = true;
+  }
+}
+
+export function createSpritePool(
+  texture: THREE.Texture,
+  capacity: number,
+  additive: boolean,
+  parent: THREE.Group,
+): SpriteParticlePool {
+  const slots: PooledSpriteSlot[] = [];
+  for (let i = 0; i < capacity; i++) {
+    const mat = new THREE.SpriteMaterial({
+      map: texture,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      ...(additive ? { blending: THREE.AdditiveBlending } : {}),
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.visible = false;
+    sprite.frustumCulled = false;
+    parent.add(sprite);
+    slots.push({
+      active: false,
+      sprite,
+      velocity: new THREE.Vector3(),
+      gravity: 0,
+      age: 0,
+      maxAge: 1,
+      startScale: 1,
+      endScale: 1,
+      baseOpacity: 1,
+      rotationSpeed: 0,
+    });
+  }
+  return { slots, cursor: 0 };
+}
+
+export function emitSpriteFromPool(
+  pool: SpriteParticlePool,
+  cfg: SpriteEmitConfig,
+  nextRand: () => number,
+): void {
+  const cap = pool.slots.length;
+  if (cap === 0) return;
+
+  let chosenIdx = -1;
+  for (let step = 0; step < cap; step++) {
+    const idx = (pool.cursor + step) % cap;
+    const candidate = pool.slots[idx];
+    if (candidate && !candidate.active) {
+      chosenIdx = idx;
+      break;
+    }
+  }
+  if (chosenIdx < 0) {
+    chosenIdx = pool.cursor % cap;
+  }
+  pool.cursor = (chosenIdx + 1) % cap;
+
+  const slot = pool.slots[chosenIdx];
+  if (!slot) return;
+
+  slot.active = true;
+  slot.velocity.set(cfg.vx, cfg.vy, cfg.vz);
+  slot.gravity = cfg.gravity;
+  slot.age = 0;
+  slot.maxAge = Math.max(0.05, cfg.maxAge);
+  slot.startScale = cfg.startScale;
+  slot.endScale = cfg.endScale;
+  slot.baseOpacity = cfg.baseOpacity;
+  slot.rotationSpeed = cfg.rotationSpeed;
+
+  slot.sprite.visible = true;
+  slot.sprite.position.set(cfg.x, cfg.y, cfg.z);
+  slot.sprite.scale.set(cfg.startScale, cfg.startScale, 1);
+  slot.sprite.material.color.setHex(cfg.colorHex);
+  slot.sprite.material.opacity = cfg.baseOpacity;
+  slot.sprite.material.rotation = nextRand() * Math.PI * 2;
+}
+
+export function updateSpritePool(pool: SpriteParticlePool, dtSec: number): void {
+  if (dtSec <= 0) return;
+  for (const slot of pool.slots) {
+    if (!slot.active) {
+      continue;
+    }
+    slot.age += dtSec;
+    if (slot.age >= slot.maxAge) {
+      slot.active = false;
+      slot.sprite.visible = false;
+      slot.sprite.material.opacity = 0;
+      continue;
+    }
+
+    const frac = slot.age / slot.maxAge;
+    slot.velocity.y -= slot.gravity * dtSec;
+    slot.sprite.position.addScaledVector(slot.velocity, dtSec);
+    const s = slot.startScale + (slot.endScale - slot.startScale) * frac;
+    slot.sprite.scale.set(s, s, 1);
+    slot.sprite.material.rotation += slot.rotationSpeed * dtSec;
+    const fade = (1.0 - frac) * (1.0 - frac * 0.35);
+    slot.sprite.material.opacity = Math.max(0, slot.baseOpacity * fade);
+  }
+}
+
+export function clearSpritePool(pool: SpriteParticlePool): void {
+  for (const slot of pool.slots) {
+    if (slot.active) {
+      slot.active = false;
+      slot.age = 0;
+      slot.sprite.visible = false;
+      slot.sprite.material.opacity = 0;
+    }
+  }
+  pool.cursor = 0;
+}
+
+/** Single pooled transient PointLight for dynamic crater illumination during explosions. */
+export class TransientBlastLight {
+  public readonly light: THREE.PointLight;
+  private remainingSec = 0;
+  private durationSec = 0.45;
+  private peakIntensity = 0;
+
+  public constructor() {
+    this.light = new THREE.PointLight(0xff9b38, 0, 18, 2);
+    this.light.name = "vfx_blast_point_light";
+    this.light.visible = false;
+  }
+
+  public trigger(
+    x: number,
+    y: number,
+    z: number,
+    colorHex: number,
+    peakIntensity: number,
+    distance: number,
+    durationSec: number,
+  ): void {
+    this.light.position.set(x, y, z);
+    this.light.color.setHex(colorHex);
+    this.light.distance = Math.max(4, distance);
+    this.peakIntensity = Math.max(0.5, peakIntensity);
+    this.durationSec = Math.max(0.08, durationSec);
+    this.remainingSec = this.durationSec;
+    this.light.intensity = this.peakIntensity;
+    this.light.visible = true;
+  }
+
+  public update(dtSec: number): void {
+    if (this.remainingSec <= 0 || dtSec <= 0) {
+      return;
+    }
+    this.remainingSec = Math.max(0, this.remainingSec - dtSec);
+    const frac = this.remainingSec / this.durationSec;
+    const intensity = this.peakIntensity * frac * frac;
+    if (intensity <= 0.01) {
+      this.reset();
+    } else {
+      this.light.intensity = intensity;
+    }
+  }
+
+  public reset(): void {
+    this.remainingSec = 0;
+    this.peakIntensity = 0;
+    this.light.intensity = 0;
+    this.light.visible = false;
+  }
+
+  public dispose(): void {
+    this.reset();
+    this.light.dispose();
+  }
+}

@@ -1,7 +1,11 @@
 import { clamp } from "@critter/shared";
 import type { ThemeId } from "@critter/shared";
 import { AmbienceEngine } from "./ambienceEngine.js";
-import { getSafeCurrentTime, safeClamp } from "./audioUtils.js";
+import {
+  getAudioContextCtor,
+  getSafeCurrentTime,
+  safeClamp,
+} from "./audioUtils.js";
 import { createStudioAudioBus, type StudioAudioBus } from "./musicEffects.js";
 import { AcousticVoiceBank } from "./musicInstruments.js";
 import {
@@ -19,11 +23,6 @@ import type {
 } from "./musicTypes.js";
 
 export type { MusicGameplayContext, MusicMood, MusicStingerKind };
-
-interface WebkitAudioGlobal {
-  AudioContext?: typeof AudioContext;
-  webkitAudioContext?: typeof AudioContext;
-}
 
 const LOOKAHEAD_MS = 25;
 const SCHEDULE_AHEAD_SEC = 0.12;
@@ -55,11 +54,6 @@ const IMMEDIATE_TRANSITION_MOODS: ReadonlySet<MusicMood> = new Set<MusicMood>([
   "victory",
   "defeat",
 ]);
-
-function getAudioContextCtor(): (typeof AudioContext) | null {
-  const scope = globalThis as unknown as WebkitAudioGlobal;
-  return scope.AudioContext ?? scope.webkitAudioContext ?? null;
-}
 
 function isValidMood(mood: MusicMood | undefined): mood is MusicMood {
   return mood !== undefined && VALID_MOODS.has(mood);
@@ -379,8 +373,8 @@ export class MusicEngine {
     }
 
     const currentChord = getChordForBar(
-      this.context.theme,
-      this.context.mood,
+      this.activeTheme,
+      this.activeMood,
       this.currentBar,
     );
     const now = getSafeCurrentTime(bus.ctx);
@@ -544,6 +538,7 @@ export class MusicEngine {
       this.activeMood = this.context.mood;
       this.activeTheme = this.context.theme;
       this.prevFluteMidi = null;
+      this.voices.fadeOutActivePads(0.25);
       this.forcePadOnNextStep = true;
     }
 
@@ -557,14 +552,14 @@ export class MusicEngine {
     const chord = getChordForBar(this.activeTheme, this.activeMood, barIndex);
     const targets = this.mixTargets;
 
-    // 1. Lush 2-bar bowed string / harmonic pad bed
-    const isPadBoundary = stepInBar === 0 && barIndex % 2 === 0;
+    // 1. Lush 1-bar bowed string / harmonic pad bed aligned to chord changes (prevents odd-bar clashes)
+    const isPadBoundary = stepInBar === 0;
     if (targets.pad > 0.01 && (isPadBoundary || this.forcePadOnNextStep)) {
       const remainingSteps =
         this.forcePadOnNextStep && stepInBar > 0
           ? STEPS_PER_BAR - stepInBar
-          : STEPS_PER_BAR * 2;
-      const padDur = clamp(remainingSteps * stepSec, 0.5, 12.0);
+          : STEPS_PER_BAR;
+      const padDur = clamp(remainingSteps * stepSec, 0.5, 8.0);
       const padGain = clamp(targets.pad * 0.24, 0, 1);
       this.voices.playPadChord(bus, chord.padNotes, time, padDur, padGain);
       this.forcePadOnNextStep = false;

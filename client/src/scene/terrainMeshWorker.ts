@@ -27,18 +27,6 @@ export type TerrainWorkerRequest =
       epoch: number;
       requestId: number;
       ops: CarveOp[];
-    }
-  | {
-      type: "CRUMBLE_RING";
-      epoch: number;
-      requestId: number;
-      radiusFromCenter: number;
-    }
-  | {
-      type: "MESH_CHUNKS";
-      epoch: number;
-      requestId: number;
-      chunks: Array<{ key: string; cx: number; cy: number; cz: number }>;
     };
 
 export interface SerializedChunkMesh {
@@ -76,14 +64,32 @@ export function parseChunkKey(
   return { key, cx, cy, cz };
 }
 
-function meshChunkList(
+interface DedicatedWorkerGlobalLike {
+  onmessage: ((ev: MessageEvent<TerrainWorkerRequest>) => void) | null;
+  postMessage: (message: TerrainWorkerResponse, transfer: Transferable[]) => void;
+}
+
+const workerSelf = globalThis as unknown as DedicatedWorkerGlobalLike;
+
+function meshAndPostKeys(
   world: SdfWorld,
-  specs: ReadonlyArray<{ key: string; cx: number; cy: number; cz: number }>,
-): { results: SerializedChunkMesh[]; transfer: Transferable[] } {
+  epoch: number,
+  requestId: number,
+  dirtyKeys: Iterable<string>,
+): void {
   const results: SerializedChunkMesh[] = [];
   const transfer: Transferable[] = [];
+  const seen = new Set<string>();
 
-  for (const spec of specs) {
+  for (const rawKey of dirtyKeys) {
+    if (seen.has(rawKey)) {
+      continue;
+    }
+    seen.add(rawKey);
+    const spec = parseChunkKey(rawKey);
+    if (!spec) {
+      continue;
+    }
     const mesh = meshChunkSurfaceNets(world, spec.cx, spec.cy, spec.cz);
     results.push({
       key: spec.key,
@@ -99,15 +105,17 @@ function meshChunkList(
       mesh.indices.buffer,
     );
   }
-  return { results, transfer };
-}
 
-interface DedicatedWorkerGlobalLike {
-  onmessage: ((ev: MessageEvent<TerrainWorkerRequest>) => void) | null;
-  postMessage: (message: TerrainWorkerResponse, transfer: Transferable[]) => void;
+  workerSelf.postMessage(
+    {
+      type: "CHUNKS_MESHED",
+      epoch,
+      requestId,
+      chunks: results,
+    },
+    transfer,
+  );
 }
-
-const workerSelf = globalThis as unknown as DedicatedWorkerGlobalLike;
 
 if (typeof workerSelf.postMessage === "function" && !("document" in globalThis)) {
   workerSelf.onmessage = (event: MessageEvent<TerrainWorkerRequest>): void => {
@@ -128,72 +136,16 @@ if (typeof workerSelf.postMessage === "function" && !("document" in globalThis))
 
     if (msg.type === "APPLY_CARVE") {
       const dirtyKeys = activeWorld.applyCarve(msg.op);
-      const specs = dirtyKeys
-        .map(parseChunkKey)
-        .filter((item): item is NonNullable<typeof item> => item !== null);
-      const { results, transfer } = meshChunkList(activeWorld, specs);
-      workerSelf.postMessage(
-        {
-          type: "CHUNKS_MESHED",
-          epoch: msg.epoch,
-          requestId: msg.requestId,
-          chunks: results,
-        },
-        transfer,
-      );
+      meshAndPostKeys(activeWorld, msg.epoch, msg.requestId, dirtyKeys);
       return;
     }
 
-    if (msg.type === "APPLY_CARVES") {
-      const dirtySet = new Set<string>();
-      for (const op of msg.ops) {
-        for (const key of activeWorld.applyCarve(op)) {
-          dirtySet.add(key);
-        }
+    const dirtySet = new Set<string>();
+    for (const op of msg.ops) {
+      for (const key of activeWorld.applyCarve(op)) {
+        dirtySet.add(key);
       }
-      const specs = Array.from(dirtySet)
-        .map(parseChunkKey)
-        .filter((item): item is NonNullable<typeof item> => item !== null);
-      const { results, transfer } = meshChunkList(activeWorld, specs);
-      workerSelf.postMessage(
-        {
-          type: "CHUNKS_MESHED",
-          epoch: msg.epoch,
-          requestId: msg.requestId,
-          chunks: results,
-        },
-        transfer,
-      );
-      return;
     }
-
-    if (msg.type === "CRUMBLE_RING") {
-      const dirtyKeys = activeWorld.crumbleOuterRing(msg.radiusFromCenter);
-      const specs = dirtyKeys
-        .map(parseChunkKey)
-        .filter((item): item is NonNullable<typeof item> => item !== null);
-      const { results, transfer } = meshChunkList(activeWorld, specs);
-      workerSelf.postMessage(
-        {
-          type: "CHUNKS_MESHED",
-          epoch: msg.epoch,
-          requestId: msg.requestId,
-          chunks: results,
-        },
-        transfer,
-      );
-      return;
-    }
-
-    const { results, transfer } = meshChunkList(activeWorld, msg.chunks);
-    workerSelf.postMessage(
-      {
-        type: "CHUNKS_MESHED",
-        epoch: msg.epoch,
-        requestId: msg.requestId,
-        chunks: results,
-      },
-      transfer,
-    );
+    meshAndPostKeys(activeWorld, msg.epoch, msg.requestId, dirtySet);
   };
 }

@@ -121,6 +121,8 @@ export interface CritterHitResult {
   critterId: string;
   damage: number;
   shieldAbsorbed: boolean;
+  /** Number of Aegis Crest shield charges consumed by this shot (may exceed 1 on multi-hit blasts). */
+  shieldHitsAbsorbed?: number;
   /** True when Turn-1 Opening Guard mitigated incoming damage and knockback on an unacted critter. */
   openingGuarded?: boolean;
   /** Defender critter ID responsible when this hit represents reflected melee thorns damage. */
@@ -355,6 +357,7 @@ export interface LobbyConfigMessage {
   roundClock?: RoundClockChoice;
   species?: SpeciesId;
   team?: TeamId;
+  color?: string;
   bonusGadget?: GadgetId | null;
   startingLoadout?: GadgetId[];
 }
@@ -365,6 +368,7 @@ export interface LobbyPlayer {
   name: string;
   species: SpeciesId;
   team: TeamId;
+  color?: string;
   isBot: boolean;
   connected: boolean;
   bonusGadget?: GadgetId | null;

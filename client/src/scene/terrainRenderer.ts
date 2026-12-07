@@ -13,8 +13,14 @@ import { drawTiledCanvas as drawTiled } from "./vfxShared.js";
 
 const UV_SCALE = 0.24;
 const PAINT_TEX_SIZE = 512;
+const SW_PAINT_TEX_SIZE = 256;
 const HEADLESS_TEX_SIZE = 64;
 const STRATA_BAND_COUNT = 8;
+
+export interface TerrainRendererOptions {
+  readonly isSoftwareGl?: boolean;
+  readonly maxAnisotropy?: number;
+}
 
 /** Deterministic seamless 2D periodic micro-noise in [0, 1] for crisp tileable terrain textures. */
 function samplePeriodicDetail(u: number, v: number, seedOffset: number): number {
@@ -526,17 +532,24 @@ function paintCliffAndReliefCanvases(
   roughCtx.globalAlpha = 1.0;
 }
 
-function createProceduralDetailTextures(): {
+function createProceduralDetailTextures(
+  options?: TerrainRendererOptions,
+): {
   grassPaintTexture: THREE.Texture;
   cliffPaintTexture: THREE.Texture;
-  bumpTexture: THREE.Texture;
-  roughnessTexture: THREE.Texture;
+  reliefTexture: THREE.Texture;
 } {
+  const isSw = options?.isSoftwareGl === true;
+  const targetAnisotropy = isSw
+    ? 1
+    : Math.min(4, Math.max(1, Math.floor(options?.maxAnisotropy ?? 4)));
+  const texSize = isSw ? SW_PAINT_TEX_SIZE : PAINT_TEX_SIZE;
+
   const configure = (tex: THREE.Texture, isSrgb: boolean): THREE.Texture => {
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(1, 1);
-    tex.anisotropy = 4;
+    tex.anisotropy = targetAnisotropy;
     if (isSrgb) {
       tex.colorSpace = THREE.SRGBColorSpace;
     }
@@ -546,36 +559,71 @@ function createProceduralDetailTextures(): {
 
   if (typeof document !== "undefined") {
     const grassCanvas = document.createElement("canvas");
-    grassCanvas.width = PAINT_TEX_SIZE;
-    grassCanvas.height = PAINT_TEX_SIZE;
+    grassCanvas.width = texSize;
+    grassCanvas.height = texSize;
 
     const cliffCanvas = document.createElement("canvas");
-    cliffCanvas.width = PAINT_TEX_SIZE;
-    cliffCanvas.height = PAINT_TEX_SIZE;
+    cliffCanvas.width = texSize;
+    cliffCanvas.height = texSize;
 
     const bumpCanvas = document.createElement("canvas");
-    bumpCanvas.width = PAINT_TEX_SIZE;
-    bumpCanvas.height = PAINT_TEX_SIZE;
+    bumpCanvas.width = texSize;
+    bumpCanvas.height = texSize;
 
     const roughCanvas = document.createElement("canvas");
-    roughCanvas.width = PAINT_TEX_SIZE;
-    roughCanvas.height = PAINT_TEX_SIZE;
+    roughCanvas.width = texSize;
+    roughCanvas.height = texSize;
 
-    const has2d =
-      grassCanvas.getContext("2d") !== null &&
-      cliffCanvas.getContext("2d") !== null &&
-      bumpCanvas.getContext("2d") !== null &&
-      roughCanvas.getContext("2d") !== null;
+    const grassCtx = grassCanvas.getContext("2d");
+    const cliffCtx = cliffCanvas.getContext("2d");
+    const bumpCtx = bumpCanvas.getContext("2d");
+    const roughCtx = roughCanvas.getContext("2d");
 
-    if (has2d) {
+    if (grassCtx && cliffCtx && bumpCtx && roughCtx) {
       paintGrassCanvas(grassCanvas);
       paintCliffAndReliefCanvases(cliffCanvas, bumpCanvas, roughCanvas);
 
+      // Pack bump height (R) and roughness (G) into a single dual-channel texture (50% VRAM, 10->7 triplanar fetches)
+      const packedData = new Uint8Array(texSize * texSize * 4);
+      const bumpImg =
+        typeof bumpCtx.getImageData === "function"
+          ? bumpCtx.getImageData(0, 0, texSize, texSize)
+          : null;
+      const roughImg =
+        typeof roughCtx.getImageData === "function"
+          ? roughCtx.getImageData(0, 0, texSize, texSize)
+          : null;
+
+      if (bumpImg && roughImg) {
+        const bData = bumpImg.data;
+        const rData = roughImg.data;
+        for (let i = 0; i < packedData.length; i += 4) {
+          packedData[i] = bData[i] ?? 128;
+          packedData[i + 1] = rData[i + 1] ?? 204;
+          packedData[i + 2] = 255;
+          packedData[i + 3] = 255;
+        }
+        const packedTex = new THREE.DataTexture(
+          packedData,
+          texSize,
+          texSize,
+          THREE.RGBAFormat,
+        );
+        packedTex.magFilter = THREE.LinearFilter;
+        packedTex.minFilter = THREE.LinearMipmapLinearFilter;
+        packedTex.generateMipmaps = true;
+        return {
+          grassPaintTexture: configure(new THREE.CanvasTexture(grassCanvas), true),
+          cliffPaintTexture: configure(new THREE.CanvasTexture(cliffCanvas), true),
+          reliefTexture: configure(packedTex, false),
+        };
+      }
+
+      // Fallback when mocked 2D context lacks getImageData
       return {
         grassPaintTexture: configure(new THREE.CanvasTexture(grassCanvas), true),
         cliffPaintTexture: configure(new THREE.CanvasTexture(cliffCanvas), true),
-        bumpTexture: configure(new THREE.CanvasTexture(bumpCanvas), false),
-        roughnessTexture: configure(new THREE.CanvasTexture(roughCanvas), false),
+        reliefTexture: configure(new THREE.CanvasTexture(bumpCanvas), false),
       };
     }
   }
@@ -584,8 +632,7 @@ function createProceduralDetailTextures(): {
   const size = HEADLESS_TEX_SIZE;
   const grassData = new Uint8Array(size * size * 4);
   const cliffData = new Uint8Array(size * size * 4);
-  const bumpData = new Uint8Array(size * size * 4);
-  const roughData = new Uint8Array(size * size * 4);
+  const reliefData = new Uint8Array(size * size * 4);
 
   for (let py = 0; py < size; py++) {
     const v = py / size;
@@ -611,18 +658,14 @@ function createProceduralDetailTextures(): {
       const h = samplePeriodicDetail(u, v, 1.3);
       const bumpVal = isSeam ? 0.12 : 0.5 + h * 0.42;
       const bumpByte = Math.round(bumpVal * 255);
-      bumpData[idx] = bumpByte;
-      bumpData[idx + 1] = bumpByte;
-      bumpData[idx + 2] = bumpByte;
-      bumpData[idx + 3] = 255;
-
       const roughByte = Math.round(
         (0.68 + samplePeriodicDetail(u, v, 9.7) * 0.28) * 255,
       );
-      roughData[idx] = roughByte;
-      roughData[idx + 1] = roughByte;
-      roughData[idx + 2] = roughByte;
-      roughData[idx + 3] = 255;
+      // Dual-channel packed relief: R = bump height, G = roughness
+      reliefData[idx] = bumpByte;
+      reliefData[idx + 1] = roughByte;
+      reliefData[idx + 2] = 255;
+      reliefData[idx + 3] = 255;
     }
   }
 
@@ -635,11 +678,7 @@ function createProceduralDetailTextures(): {
       new THREE.DataTexture(cliffData, size, size),
       true,
     ),
-    bumpTexture: configure(new THREE.DataTexture(bumpData, size, size), false),
-    roughnessTexture: configure(
-      new THREE.DataTexture(roughData, size, size),
-      false,
-    ),
+    reliefTexture: configure(new THREE.DataTexture(reliefData, size, size), false),
   };
 }
 
@@ -692,8 +731,7 @@ export class TerrainRenderer {
 
   private readonly grassPaintTexture: THREE.Texture;
   private readonly cliffPaintTexture: THREE.Texture;
-  private readonly bumpTexture: THREE.Texture;
-  private readonly roughnessTexture: THREE.Texture;
+  private readonly reliefTexture: THREE.Texture;
   private readonly grassPaintUniform: { value: THREE.Texture };
   private readonly cliffPaintUniform: { value: THREE.Texture };
   private readonly waterLevelUniform: { value: number } = {
@@ -704,25 +742,26 @@ export class TerrainRenderer {
   };
   private readonly material: THREE.MeshStandardMaterial;
   private readonly chunkMeshes: Map<string, THREE.Mesh> = new Map();
+  private readonly chunkGenerations: Map<string, number> = new Map();
+  private nextChunkGen = 1;
   private readonly meshWorker = new TerrainMeshWorkerClient();
 
-  public constructor(world: SdfWorld) {
+  public constructor(world: SdfWorld, options?: TerrainRendererOptions) {
     this.group = new THREE.Group();
     this.group.name = "terrain_chunks";
 
-    const textures = createProceduralDetailTextures();
+    const textures = createProceduralDetailTextures(options);
     this.grassPaintTexture = textures.grassPaintTexture;
     this.cliffPaintTexture = textures.cliffPaintTexture;
-    this.bumpTexture = textures.bumpTexture;
-    this.roughnessTexture = textures.roughnessTexture;
+    this.reliefTexture = textures.reliefTexture;
     this.grassPaintUniform = { value: this.grassPaintTexture };
     this.cliffPaintUniform = { value: this.cliffPaintTexture };
 
     this.material = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.92,
-      roughnessMap: this.roughnessTexture,
-      bumpMap: this.bumpTexture,
+      roughnessMap: this.reliefTexture,
+      bumpMap: this.reliefTexture,
       bumpScale: 0.22,
       metalness: 0.04,
       envMapIntensity: 0.42,
@@ -773,12 +812,14 @@ vec2 triUvY = vTerrainWorldPos.xz * triScale;
 vec2 triUvZ = vTerrainWorldPos.xy * triScale;
 
 #ifdef USE_BUMPMAP
-  float triH_X = texture2D( bumpMap, triUvX ).x;
-  float triH_Y = texture2D( bumpMap, triUvY ).x;
-  float triH_Z = texture2D( bumpMap, triUvZ ).x;
-  float triHeight = triH_X * triW.x + triH_Y * triW.y + triH_Z * triW.z;
+  vec2 triBR_X = texture2D( bumpMap, triUvX ).rg;
+  vec2 triBR_Y = texture2D( bumpMap, triUvY ).rg;
+  vec2 triBR_Z = texture2D( bumpMap, triUvZ ).rg;
+  float triHeight = triBR_X.r * triW.x + triBR_Y.r * triW.y + triBR_Z.r * triW.z;
+  float triRough = triBR_X.g * triW.x + triBR_Y.g * triW.y + triBR_Z.g * triW.z;
 #else
   float triHeight = 0.5;
+  float triRough = 0.85;
 #endif
 
 // Hand-painted storybook gouache grass & triplanar carved sandstone cliff textures
@@ -867,14 +908,6 @@ diffuseColor.rgb *= mix( 1.0, 0.78, wetness );`,
         .replace(
           "#include <roughnessmap_fragment>",
           `float roughnessFactor = roughness;
-#ifdef USE_ROUGHNESSMAP
-  float triR_X = texture2D( roughnessMap, triUvX ).g;
-  float triR_Y = texture2D( roughnessMap, triUvY ).g;
-  float triR_Z = texture2D( roughnessMap, triUvZ ).g;
-  float triRough = triR_X * triW.x + triR_Y * triW.y + triR_Z * triW.z;
-#else
-  float triRough = 0.85;
-#endif
 float biomeRough = mix( 0.76 + triRough * 0.14, 0.90 + ( triRough - 0.5 ) * 0.06, grassMask );
 biomeRough = mix( biomeRough, 0.62 + triRough * 0.10, snowMask );
 roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
@@ -922,6 +955,7 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
       if (!coord) {
         continue;
       }
+      this.chunkGenerations.set(key, ++this.nextChunkGen);
       this.rebuildSingleChunk(world, coord.cx, coord.cy, coord.cz);
     }
   }
@@ -935,11 +969,21 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
     dirtyKeysHint?: readonly string[],
   ): Promise<void> {
     const gen = this.worldGeneration;
-    const chunks = await this.meshWorker.applyCarveAsync(op, world, dirtyKeysHint);
+    const dispatchChunkGen = ++this.nextChunkGen;
+    const chunks = await this.meshWorker.applyCarveAsync(
+      op,
+      world,
+      dirtyKeysHint,
+      true,
+    );
     if (gen !== this.worldGeneration) {
       return;
     }
     for (const item of chunks) {
+      if ((this.chunkGenerations.get(item.key) ?? 0) > dispatchChunkGen) {
+        continue;
+      }
+      this.chunkGenerations.set(item.key, dispatchChunkGen);
       this.applyChunkMeshData(item.key, item.mesh);
     }
   }
@@ -954,15 +998,21 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
       return;
     }
     const gen = this.worldGeneration;
+    const dispatchChunkGen = ++this.nextChunkGen;
     const chunks = await this.meshWorker.applyCarvesAsync(
       ops,
       world,
       dirtyKeysHint,
+      true,
     );
     if (gen !== this.worldGeneration) {
       return;
     }
     for (const item of chunks) {
+      if ((this.chunkGenerations.get(item.key) ?? 0) > dispatchChunkGen) {
+        continue;
+      }
+      this.chunkGenerations.set(item.key, dispatchChunkGen);
       this.applyChunkMeshData(item.key, item.mesh);
     }
   }
@@ -970,6 +1020,8 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
   /** Dispose all existing chunk geometries and mesh every chunk of the SDF world. */
   public rebuildAll(world: SdfWorld): void {
     this.worldGeneration += 1;
+    this.chunkGenerations.clear();
+    this.nextChunkGen += 1;
     this.meshWorker.initWorld(
       world.seed,
       world.theme,
@@ -985,12 +1037,12 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
   /** Dispose all chunk geometries, procedural textures, and the shared terrain material. */
   public dispose(): void {
     this.worldGeneration += 1;
+    this.chunkGenerations.clear();
     this.meshWorker.dispose();
     this.clearAllChunks();
     this.grassPaintTexture.dispose();
     this.cliffPaintTexture.dispose();
-    this.bumpTexture.dispose();
-    this.roughnessTexture.dispose();
+    this.reliefTexture.dispose();
     this.material.dispose();
   }
 

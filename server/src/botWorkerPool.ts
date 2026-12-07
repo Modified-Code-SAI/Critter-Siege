@@ -11,6 +11,7 @@ interface BotPlanTaskRequest {
   taskId: number;
   match: MatchState;
   botCritterId: string;
+  carveRev?: number;
 }
 
 interface BotPlanTaskResponse {
@@ -24,11 +25,14 @@ export const DEFAULT_WORKER_WORLD_CACHE_SIZE = 4;
 /** Default maximum queued bot-planning tasks before falling back immediately. */
 export const DEFAULT_MAX_BOT_QUEUE_SIZE = 32;
 
-/** Default per-task timeout in ms before terminating a hung worker and falling back. */
+/** Default per-task execution timeout in ms before terminating a hung worker and falling back. */
 export const DEFAULT_BOT_TASK_TIMEOUT_MS = 15_000;
 
-/** Default maximum number of replacement worker respawns per pool instance. */
+/** Default maximum number of replacement worker respawns within the sliding restart window. */
 export const DEFAULT_MAX_WORKER_RESTARTS = 6;
+
+/** Default sliding-window duration (10 minutes) for bounding worker crash restarts. */
+export const DEFAULT_WORKER_RESTART_WINDOW_MS = 10 * 60_000;
 
 /** Default delay in ms before spawning a replacement worker after a crash. */
 export const DEFAULT_WORKER_RESPAWN_DELAY_MS = 150;
@@ -37,6 +41,7 @@ export const DEFAULT_WORKER_RESPAWN_DELAY_MS = 150;
 export interface CachedWorkerWorldEntry {
   world: SdfWorld;
   appliedCarveCount: number;
+  appliedCarveRev?: number;
 }
 
 /** Cached SDF island state maintained inside a bot worker thread across turns (LRU up to 4 worlds). */
@@ -44,6 +49,7 @@ export interface CachedWorkerWorldState {
   worldKey: string | null;
   world: SdfWorld | null;
   appliedCarveCount: number;
+  appliedCarveRev?: number;
   entries?: Map<string, CachedWorkerWorldEntry>;
   maxEntries?: number;
 }
@@ -52,17 +58,21 @@ export interface CachedWorkerWorldState {
 export interface BotWorkerPoolOptions {
   maxQueueSize?: number;
   taskTimeoutMs?: number;
+  queueTimeoutMs?: number;
   maxWorkerRestarts?: number;
+  restartWindowMs?: number;
   respawnDelayMs?: number;
 }
 
 /**
  * Reuse a cached `SdfWorld` across turns of active matches (4-world LRU) and apply only newly
  * appended `carveLog` entries, avoiding regenerating 716,800 SDF voxels on every bot turn.
+ * Tracks monotonic `carveRev` so compacted carve logs trigger a clean rebuild instead of silent drift.
  */
 export function syncCachedWorkerWorld(
   cache: CachedWorkerWorldState,
   match: Pick<MatchState, "matchId" | "seed" | "theme" | "mapScale" | "carveLog">,
+  carveRev?: number,
 ): SdfWorld {
   const maxEntries = Math.max(
     1,
@@ -72,7 +82,25 @@ export function syncCachedWorkerWorld(
   const nextKey = `${match.matchId}:${match.seed}:${match.theme}:${match.mapScale}`;
 
   const existing = entries.get(nextKey);
-  if (existing && match.carveLog.length >= existing.appliedCarveCount) {
+  const canApplyIncrementally = (() => {
+    if (!existing) {
+      return false;
+    }
+    if (carveRev !== undefined) {
+      if (existing.appliedCarveRev === undefined) {
+        return false;
+      }
+      if (carveRev < existing.appliedCarveRev) {
+        return false;
+      }
+      const revDelta = carveRev - existing.appliedCarveRev;
+      // If carveLog was compacted, log length delta will not match revDelta -> rebuild cleanly
+      return match.carveLog.length === existing.appliedCarveCount + revDelta;
+    }
+    return match.carveLog.length >= existing.appliedCarveCount;
+  })();
+
+  if (existing && canApplyIncrementally) {
     for (let i = existing.appliedCarveCount; i < match.carveLog.length; i++) {
       const op = match.carveLog[i];
       if (op) {
@@ -80,12 +108,18 @@ export function syncCachedWorkerWorld(
       }
     }
     existing.appliedCarveCount = match.carveLog.length;
+    if (carveRev !== undefined) {
+      existing.appliedCarveRev = carveRev;
+    }
     // Refresh LRU recency
     entries.delete(nextKey);
     entries.set(nextKey, existing);
     cache.worldKey = nextKey;
     cache.world = existing.world;
     cache.appliedCarveCount = existing.appliedCarveCount;
+    if (carveRev !== undefined) {
+      cache.appliedCarveRev = carveRev;
+    }
     return existing.world;
   }
 
@@ -96,6 +130,7 @@ export function syncCachedWorkerWorld(
   const freshEntry: CachedWorkerWorldEntry = {
     world: freshWorld,
     appliedCarveCount: match.carveLog.length,
+    ...(carveRev !== undefined ? { appliedCarveRev: carveRev } : {}),
   };
   entries.delete(nextKey);
   entries.set(nextKey, freshEntry);
@@ -110,6 +145,9 @@ export function syncCachedWorkerWorld(
   cache.worldKey = nextKey;
   cache.world = freshWorld;
   cache.appliedCarveCount = match.carveLog.length;
+  if (carveRev !== undefined) {
+    cache.appliedCarveRev = carveRev;
+  }
   return freshWorld;
 }
 
@@ -138,17 +176,19 @@ if (!isMainThread && parentPort) {
   };
   port.on("message", (msg: BotPlanTaskRequest) => {
     try {
-      const world = syncCachedWorkerWorld(workerCache, msg.match);
+      const world = syncCachedWorkerWorld(workerCache, msg.match, msg.carveRev);
       const plan = planBotTurn(msg.match, world, msg.botCritterId);
       const response: BotPlanTaskResponse = {
         taskId: msg.taskId,
         plan,
       };
       port.postMessage(response);
-    } catch {
+    } catch (err: unknown) {
+      console.error("[BotWorker] Failed to plan bot turn:", err);
       workerCache.worldKey = null;
       workerCache.world = null;
       workerCache.appliedCarveCount = 0;
+      delete workerCache.appliedCarveRev;
       workerCache.entries?.clear();
       port.postMessage({
         taskId: msg.taskId,
@@ -191,11 +231,13 @@ export class BotWorkerPool {
   private readonly targetPoolSize: number;
   private readonly maxQueueSize: number;
   private readonly taskTimeoutMs: number;
+  private readonly queueTimeoutMs: number;
   private readonly maxWorkerRestarts: number;
+  private readonly restartWindowMs: number;
   private readonly respawnDelayMs: number;
   private readonly workerFactory?: () => BotWorkerLike;
   private readonly workerUrl: URL;
-  private workerRestarts = 0;
+  private readonly restartTimestamps: number[] = [];
   private nextTaskId = 1;
   private disposed = false;
   private workerAvailable = false;
@@ -214,9 +256,17 @@ export class BotWorkerPool {
       20,
       options?.taskTimeoutMs ?? DEFAULT_BOT_TASK_TIMEOUT_MS,
     );
+    this.queueTimeoutMs = Math.max(
+      20,
+      options?.queueTimeoutMs ?? Math.max(this.taskTimeoutMs * 2, 30_000),
+    );
     this.maxWorkerRestarts = Math.max(
       0,
       options?.maxWorkerRestarts ?? DEFAULT_MAX_WORKER_RESTARTS,
+    );
+    this.restartWindowMs = Math.max(
+      100,
+      options?.restartWindowMs ?? DEFAULT_WORKER_RESTART_WINDOW_MS,
     );
     this.respawnDelayMs = Math.max(
       0,
@@ -242,7 +292,14 @@ export class BotWorkerPool {
       }
       this.workerAvailable = this.workers.length > 0;
     } catch {
-      this.dispose();
+      // Terminate any partially spawned workers and degrade to synchronous planBotTurn fallback
+      // without setting disposed=true (which would force buildDisposedFallbackPlan).
+      for (const worker of this.workers) {
+        this.terminateWorkerSafe(worker);
+      }
+      this.workers.length = 0;
+      this.idleWorkers.length = 0;
+      this.workerAvailable = false;
     }
   }
 
@@ -271,7 +328,12 @@ export class BotWorkerPool {
     const taskId = this.nextTaskId++;
     return new Promise<BotPlan>((resolve) => {
       const task: PendingTask = {
-        request: { taskId, match, botCritterId },
+        request: {
+          taskId,
+          match,
+          botCritterId,
+          carveRev: fallbackWorld.carveRev,
+        },
         settled: false,
         timeout: null,
         resolve: (plan) => {
@@ -295,14 +357,13 @@ export class BotWorkerPool {
         },
       };
 
-      task.timeout = setTimeout(() => {
-        this.handleTaskTimeout(task);
-      }, this.taskTimeoutMs);
-      task.timeout.unref?.();
-
       if (idleWorker) {
         this.dispatchToWorker(idleWorker, task);
       } else {
+        task.timeout = setTimeout(() => {
+          this.handleTaskTimeout(task);
+        }, this.queueTimeoutMs);
+        task.timeout.unref?.();
         this.queue.push(task);
       }
     });
@@ -363,12 +424,22 @@ export class BotWorkerPool {
   private scheduleWorkerRespawn(): void {
     if (
       this.disposed ||
-      this.workerRestarts >= this.maxWorkerRestarts ||
       this.workers.length + this.respawnTimers.size >= this.targetPoolSize
     ) {
       return;
     }
-    this.workerRestarts += 1;
+    const now = Date.now();
+    const cutoff = now - this.restartWindowMs;
+    while (
+      this.restartTimestamps.length > 0 &&
+      (this.restartTimestamps[0] ?? 0) < cutoff
+    ) {
+      this.restartTimestamps.shift();
+    }
+    if (this.restartTimestamps.length >= this.maxWorkerRestarts) {
+      return;
+    }
+    this.restartTimestamps.push(now);
     const timer = setTimeout(() => {
       this.respawnTimers.delete(timer);
       if (this.disposed || this.workers.length >= this.targetPoolSize) {
@@ -416,6 +487,15 @@ export class BotWorkerPool {
   }
 
   private dispatchToWorker(worker: BotWorkerLike, task: PendingTask): void {
+    if (task.timeout !== null) {
+      clearTimeout(task.timeout);
+      task.timeout = null;
+    }
+    task.timeout = setTimeout(() => {
+      this.handleTaskTimeout(task);
+    }, this.taskTimeoutMs);
+    task.timeout.unref?.();
+
     this.inflight.set(task.request.taskId, task);
     this.workerToTaskId.set(worker, task.request.taskId);
     try {
@@ -439,9 +519,11 @@ export class BotWorkerPool {
     worker: BotWorkerLike,
     res: BotPlanTaskResponse,
   ): void {
-    if (this.workerToTaskId.get(worker) === res.taskId) {
-      this.workerToTaskId.delete(worker);
+    const expectedTaskId = this.workerToTaskId.get(worker);
+    if (expectedTaskId === undefined || res.taskId !== expectedTaskId) {
+      return;
     }
+    this.workerToTaskId.delete(worker);
     const pending = this.inflight.get(res.taskId);
     if (pending) {
       this.inflight.delete(res.taskId);
@@ -453,9 +535,29 @@ export class BotWorkerPool {
     const next = this.queue.shift();
     if (next) {
       this.dispatchToWorker(worker, next);
-    } else {
+    } else if (!this.idleWorkers.includes(worker)) {
       this.idleWorkers.push(worker);
     }
+  }
+
+  private resolveStrandedStaggered(tasks: PendingTask[]): void {
+    if (tasks.length === 0) {
+      return;
+    }
+    let idx = 0;
+    const step = (): void => {
+      const task = tasks[idx];
+      idx += 1;
+      if (task) {
+        task.resolve(null);
+      }
+      if (idx < tasks.length) {
+        const handle = setImmediate(step);
+        handle.unref?.();
+      }
+    };
+    const handle = setImmediate(step);
+    handle.unref?.();
   }
 
   private removeBrokenWorker(worker: BotWorkerLike): void {
@@ -466,12 +568,13 @@ export class BotWorkerPool {
     this.terminateWorkerSafe(worker);
 
     const activeTaskId = this.workerToTaskId.get(worker);
+    let brokenActiveTask: PendingTask | null = null;
     if (activeTaskId !== undefined) {
       this.workerToTaskId.delete(worker);
       const pending = this.inflight.get(activeTaskId);
       if (pending) {
         this.inflight.delete(activeTaskId);
-        pending.resolve(null);
+        brokenActiveTask = pending;
       }
     }
 
@@ -487,15 +590,23 @@ export class BotWorkerPool {
     if (this.workers.length === 0) {
       this.workerAvailable = false;
       this.workerToTaskId.clear();
+      const stranded: PendingTask[] = [];
+      if (brokenActiveTask) {
+        stranded.push(brokenActiveTask);
+      }
       for (const [, pending] of this.inflight) {
-        pending.resolve(null);
+        stranded.push(pending);
       }
       this.inflight.clear();
       for (const queued of this.queue) {
-        queued.resolve(null);
+        stranded.push(queued);
       }
       this.queue.length = 0;
+      this.resolveStrandedStaggered(stranded);
     } else {
+      if (brokenActiveTask) {
+        brokenActiveTask.resolve(null);
+      }
       this.drainQueue();
     }
 

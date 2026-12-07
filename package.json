@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "workspaces": [
     "shared",
     "server",
@@ -11,12 +14,12 @@
   "scripts": {
     "verify": "npm run typecheck && npm run lint && npm test && npm run build",
     "typecheck": "tsc -p shared/tsconfig.json --emitDeclarationOnly && tsc -p server/tsconfig.json --noEmit && tsc -p client/tsconfig.json --noEmit",
-    "lint": "eslint shared/src shared/test server/src server/test client/src client/test",
+    "lint": "eslint shared/src shared/test server/src server/test client/src client/test server.ts",
     "test": "vitest run",
     "build": "npm run build -w @critter/shared && npm run build -w @critter/server && npm run build -w @critter/client",
     "dev": "tsc -p shared/tsconfig.json && tsx server.ts --dev",
     "start": "node server.ts",
-    "dev:server": "tsx watch server/src/index.ts",
+    "dev:server": "PORT=3001 tsx watch server/src/index.ts",
     "dev:client": "vite --config client/vite.config.ts"
   },
   "devDependencies": {

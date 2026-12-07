@@ -2,6 +2,10 @@ import { clamp } from "@critter/shared";
 import type { GadgetId, ImpactKind, ThemeId } from "@critter/shared";
 import type { AnnouncerAudioPlayer } from "./announcer.js";
 import {
+  createWhiteNoiseBuffer,
+  getAudioContextCtor,
+} from "./audioUtils.js";
+import {
   MusicEngine,
   type MusicGameplayContext,
   type MusicMood,
@@ -9,17 +13,6 @@ import {
 } from "./musicEngine.js";
 
 export type { MusicGameplayContext, MusicMood, MusicStingerKind };
-
-interface WebkitAudioGlobal {
-  AudioContext?: typeof AudioContext;
-  webkitAudioContext?: typeof AudioContext;
-}
-
-
-function getAudioContextCtor(): (typeof AudioContext) | null {
-  const scope = globalThis as unknown as WebkitAudioGlobal;
-  return scope.AudioContext ?? scope.webkitAudioContext ?? null;
-}
 
 /**
  * Zero-asset procedural WebAudio synthesizer for Critter Siege sound effects and adaptive music.
@@ -32,6 +25,7 @@ export class SynthAudio {
   private sharedSafetyLimiter: DynamicsCompressorNode | null = null;
   private outputBus: AudioNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private noiseOffsetSec = 0;
   private muted = false;
   private disposed = false;
   private musicAutoStarted = false;
@@ -75,18 +69,33 @@ export class SynthAudio {
     return this.muted;
   }
 
-  /** Lazily unlock the shared AudioContext and start the adaptive music & ambience engine. */
-  public unlockAndStartMusic(): void {
+  /**
+   * Lazily unlock the shared AudioContext and start the adaptive music & ambience engine.
+   * Resolves to `true` once the AudioContext is actually running (or `false` if still suspended
+   * so the caller can keep gesture unlock listeners armed).
+   */
+  public async unlockAndStartMusic(): Promise<boolean> {
     if (this.disposed) {
-      return;
+      return false;
     }
     this.unlockedByGesture = true;
     const ctx = this.ensureContext();
     if (!ctx) {
-      return;
+      return false;
     }
-    this.musicAutoStarted = true;
-    this.music.start();
+    if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+      try {
+        await ctx.resume();
+      } catch {
+        // Autoplay policy still blocking resume on this event type
+      }
+    }
+    const isRunning = ctx.state !== "suspended";
+    if (isRunning && !this.disposed) {
+      this.musicAutoStarted = true;
+      this.music.start();
+    }
+    return isRunning;
   }
 
   /** Switch adaptive background music mood. */
@@ -159,6 +168,8 @@ export class SynthAudio {
     const rawBuffers = new Map<string, ArrayBuffer>();
     const inflightRawFetches = new Map<string, Promise<ArrayBuffer>>();
     const inflightLoads = new Map<string, Promise<AudioBuffer>>();
+    const abortController =
+      typeof AbortController === "function" ? new AbortController() : null;
     let activeSource: AudioBufferSourceNode | null = null;
     let activeGain: GainNode | null = null;
     let playSeq = 0;
@@ -189,6 +200,9 @@ export class SynthAudio {
       }
     };
 
+    const fetchWithSignal = (url: string): Promise<Response> =>
+      abortController ? fetch(url, { signal: abortController.signal }) : fetch(url);
+
     const fetchRawBuffer = (url: string): Promise<ArrayBuffer> => {
       const cachedRaw = rawBuffers.get(url);
       if (cachedRaw) {
@@ -200,7 +214,7 @@ export class SynthAudio {
       }
       const rawPromise = (async (): Promise<ArrayBuffer> => {
         try {
-          const res = await fetch(url);
+          const res = await fetchWithSignal(url);
           if (!res.ok) {
             throw new Error(`Announcer clip HTTP ${res.status}`);
           }
@@ -239,7 +253,7 @@ export class SynthAudio {
             rawBuffers.delete(url);
             arrayBuffer = raw;
           } else {
-            const res = await fetch(url);
+            const res = await fetchWithSignal(url);
             if (!res.ok) {
               throw new Error(`Announcer clip HTTP ${res.status}`);
             }
@@ -292,9 +306,15 @@ export class SynthAudio {
       buffer: AudioBuffer,
       seq: number,
       onFallback?: () => void,
+      onStarted?: (actualDurationSec: number) => void,
     ): void => {
       const bus = this.outputBus;
       if (!bus || this.disposed || playerDisposed || this.muted || seq !== playSeq) {
+        return;
+      }
+      // Never start a clip while AudioContext is suspended — otherwise the queued source
+      // stays stuck as `activeSource` forever and later bursts out stale once unlocked.
+      if (ctx.state === "suspended") {
         return;
       }
       try {
@@ -325,6 +345,11 @@ export class SynthAudio {
           }
         };
         source.start(0);
+        const actualDurSec =
+          Number.isFinite(buffer.duration) && buffer.duration > 0
+            ? buffer.duration
+            : 2.5;
+        onStarted?.(actualDurSec);
       } catch {
         activeSource = null;
         activeGain = null;
@@ -335,7 +360,11 @@ export class SynthAudio {
     };
 
     const player: AnnouncerAudioPlayer = {
-      play: (url: string, onFallback?: () => void): void => {
+      play: (
+        url: string,
+        onFallback?: () => void,
+        onStarted?: (actualDurationSec: number) => void,
+      ): void => {
         stop();
         if (this.disposed || playerDisposed || this.muted) {
           return;
@@ -350,11 +379,14 @@ export class SynthAudio {
           onFallback?.();
           return;
         }
+        if (ctx.state === "suspended") {
+          return;
+        }
 
         const seq = ++playSeq;
         const cached = getCachedDecoded(url);
         if (cached) {
-          startDecodedBuffer(ctx, cached, seq, onFallback);
+          startDecodedBuffer(ctx, cached, seq, onFallback, onStarted);
           return;
         }
 
@@ -367,7 +399,7 @@ export class SynthAudio {
             if (seq !== playSeq || this.disposed || playerDisposed || this.muted) {
               return;
             }
-            startDecodedBuffer(ctx, buffer, seq, onFallback);
+            startDecodedBuffer(ctx, buffer, seq, onFallback, onStarted);
           },
           () => {
             if (loadingPlaySeq === seq) {
@@ -402,6 +434,11 @@ export class SynthAudio {
       },
       dispose: (): void => {
         playerDisposed = true;
+        try {
+          abortController?.abort();
+        } catch {
+          // Ignore abort errors on cleanup
+        }
         stop();
         decodedBuffers.clear();
         rawBuffers.clear();
@@ -1343,21 +1380,11 @@ export class SynthAudio {
     if (this.noiseBuffer && this.noiseBuffer.sampleRate === ctx.sampleRate) {
       return this.noiseBuffer;
     }
-    try {
-      const length = Math.max(1, Math.floor(ctx.sampleRate * 2.0));
-      const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      // Deterministic lightweight LCG noise so buffer creation stays fast & self-contained
-      let seed = 0x51a9c3;
-      for (let i = 0; i < length; i++) {
-        seed = (seed * 1664525 + 1013904223) >>> 0;
-        data[i] = (seed / 0xffffffff) * 2 - 1;
-      }
+    const buffer = createWhiteNoiseBuffer(ctx, 2.0, 0x51a9c3);
+    if (buffer) {
       this.noiseBuffer = buffer;
-      return buffer;
-    } catch {
-      return null;
     }
+    return buffer;
   }
 
   private playTone(
@@ -1391,6 +1418,14 @@ export class SynthAudio {
 
     osc.connect(gain);
     gain.connect(master);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        // Safe cleanup in restricted environments
+      }
+    };
     osc.start(startTime);
     osc.stop(startTime + durationSec + 0.01);
   }
@@ -1439,6 +1474,15 @@ export class SynthAudio {
     osc.connect(filter);
     filter.connect(gain);
     gain.connect(master);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+      } catch {
+        // Safe cleanup in restricted environments
+      }
+    };
     osc.start(startTime);
     osc.stop(startTime + safeDur + 0.015);
   }
@@ -1484,7 +1528,23 @@ export class SynthAudio {
     src.connect(filter);
     filter.connect(gain);
     gain.connect(master);
-    src.start(startTime);
+    src.onended = () => {
+      try {
+        src.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+      } catch {
+        // Safe cleanup in restricted environments
+      }
+    };
+    // Stagger offset into the 2s loop so simultaneous multi-layer blasts never comb-filter
+    const bufDur =
+      Number.isFinite(buffer.duration) && buffer.duration > 0.1
+        ? buffer.duration
+        : 2.0;
+    const offsetSec = this.noiseOffsetSec % bufDur;
+    this.noiseOffsetSec = (this.noiseOffsetSec + 0.371) % bufDur;
+    src.start(startTime, offsetSec);
     src.stop(startTime + durationSec + 0.01);
   }
 }

@@ -1,0 +1,376 @@
+import * as THREE from "three";
+import type {
+  CritterState,
+  GadgetId,
+  MatchState,
+  SdfWorld,
+  Vec3,
+} from "@critter/shared";
+import { findDropShadowGroundY } from "../game/localMovementController.js";
+import type { CameraMode } from "../game/cameraRig.js";
+import {
+  resolveCritterVisualState,
+  type ShotVisualFreezeState,
+} from "../game/shotVisualFreeze.js";
+import { CritterRig } from "./critterMesh.js";
+import type { DroneBeaconInput } from "./vfx.js";
+
+interface DropShadowCacheEntry {
+  worldKey: string;
+  carveCount: number;
+  qx: number;
+  qy: number;
+  qz: number;
+  qw: number;
+  groundY: number | null;
+}
+
+export interface CritterRigFrameParams {
+  dtSec: number;
+  state: MatchState;
+  world: SdfWorld;
+  worldKey: string;
+  appliedCarveCount: number;
+  localId: string | null;
+  canMove: boolean;
+  effectiveCamMode: CameraMode;
+  trackedCritterId: string | null;
+  shotPlayback: ShotVisualFreezeState | null;
+  activeGlidePositions: ReadonlyMap<string, Vec3>;
+  localPos: THREE.Vector3;
+  localVelY: number;
+  localMoveStamina: number;
+  moveForward: number;
+  moveRight: number;
+  moveYaw: number;
+  movePitch: number;
+  aimPower: number;
+  chargePower: number;
+  charging: boolean;
+  distanceAdjustDir: -1 | 0 | 1;
+  selectedGadget: GadgetId;
+  gadgetColor: number;
+  outLivePositions: Map<string, Vec3>;
+  outDroneBeacons: DroneBeaconInput[];
+}
+
+/**
+ * Manages CritterRig lifecycle, snapshot sync, per-frame smooth interpolation,
+ * cached ground drop-shadow projections, and mutation/charge visuals.
+ */
+export class CritterRigSync {
+  public readonly root = new THREE.Group();
+  public readonly rigs = new Map<string, CritterRig>();
+  private readonly dropShadowCache = new Map<string, DropShadowCacheEntry>();
+  private readonly lastMutationSig = new Map<string, string>();
+  private readonly lastHpSig = new Map<string, string>();
+
+  public constructor() {
+    this.root.name = "critter_rigs";
+  }
+
+  public get(id: string): CritterRig | undefined {
+    return this.rigs.get(id);
+  }
+
+  public getLivePosition(critter: CritterState): Vec3 {
+    const rig = this.rigs.get(critter.id);
+    return rig
+      ? {
+          x: rig.root.position.x,
+          y: rig.root.position.y,
+          z: rig.root.position.z,
+        }
+      : critter.position;
+  }
+
+  public collectLivePositions(): Map<string, Vec3> {
+    const positions = new Map<string, Vec3>();
+    for (const [id, rig] of this.rigs.entries()) {
+      positions.set(id, {
+        x: rig.root.position.x,
+        y: rig.root.position.y,
+        z: rig.root.position.z,
+      });
+    }
+    return positions;
+  }
+
+  public setRig(id: string, rig: CritterRig): void {
+    const existing = this.rigs.get(id);
+    if (existing) {
+      this.root.remove(existing.root);
+      existing.dispose();
+    }
+    this.root.add(rig.root);
+    this.rigs.set(id, rig);
+    this.dropShadowCache.delete(id);
+    this.lastMutationSig.delete(id);
+    this.lastHpSig.delete(id);
+  }
+
+  public syncFromState(
+    state: MatchState,
+    shotPlayback: ShotVisualFreezeState | null,
+  ): void {
+    const activeIds = new Set<string>();
+    for (const c of state.critters) {
+      activeIds.add(c.id);
+      let rig = this.rigs.get(c.id);
+      if (!rig || rig.species !== c.species) {
+        if (rig) {
+          this.root.remove(rig.root);
+          rig.dispose();
+        }
+        rig = new CritterRig(c.species, c.color, c.name);
+        rig.root.position.set(c.position.x, c.position.y, c.position.z);
+        rig.root.rotation.y = c.yaw;
+        this.root.add(rig.root);
+        this.rigs.set(c.id, rig);
+        this.dropShadowCache.delete(c.id);
+        this.lastMutationSig.delete(c.id);
+        this.lastHpSig.delete(c.id);
+      }
+      const visual = resolveCritterVisualState(c, shotPlayback);
+      this.applyHpIfChanged(c.id, rig, visual.hp, visual.maxHp, visual.alive);
+      this.applyMutationsIfChanged(c.id, rig, c.equipped, c.apex);
+    }
+
+    for (const [id, rig] of this.rigs.entries()) {
+      if (!activeIds.has(id)) {
+        this.root.remove(rig.root);
+        rig.dispose();
+        this.rigs.delete(id);
+        this.dropShadowCache.delete(id);
+        this.lastMutationSig.delete(id);
+        this.lastHpSig.delete(id);
+      }
+    }
+  }
+
+  public updateFrame(params: CritterRigFrameParams): void {
+    const {
+      dtSec,
+      state,
+      world,
+      worldKey,
+      appliedCarveCount,
+      localId,
+      canMove,
+      effectiveCamMode,
+      trackedCritterId,
+      shotPlayback,
+      activeGlidePositions,
+      localPos,
+      localVelY,
+      localMoveStamina,
+      moveForward,
+      moveRight,
+      moveYaw,
+      movePitch,
+      aimPower,
+      chargePower,
+      charging,
+      distanceAdjustDir,
+      gadgetColor,
+      outLivePositions,
+      outDroneBeacons,
+    } = params;
+
+    outLivePositions.clear();
+    outDroneBeacons.length = 0;
+
+    for (const c of state.critters) {
+      const rig = this.rigs.get(c.id);
+      if (!rig) continue;
+
+      const visual = resolveCritterVisualState(c, shotPlayback);
+      const isLocalControlled = canMove && c.id === localId;
+      const glidePos = activeGlidePositions.get(c.id);
+      let moving = false;
+      let vy = 0;
+
+      if (visual.frozen) {
+        rig.root.position.set(
+          visual.position.x,
+          visual.position.y,
+          visual.position.z,
+        );
+        rig.root.rotation.y = c.yaw;
+      } else if (glidePos) {
+        const prevX = rig.root.position.x;
+        const prevY = rig.root.position.y;
+        const prevZ = rig.root.position.z;
+        rig.root.position.set(glidePos.x, glidePos.y, glidePos.z);
+        rig.root.rotation.y = isLocalControlled ? moveYaw : c.yaw;
+        moving =
+          Math.hypot(glidePos.x - prevX, glidePos.z - prevZ) > 0.005 ||
+          Math.abs(glidePos.y - prevY) > 0.005;
+        vy = (glidePos.y - prevY) / Math.max(0.016, dtSec);
+      } else if (isLocalControlled) {
+        rig.root.position.copy(localPos);
+        rig.root.rotation.y = moveYaw;
+        moving = localMoveStamina > 0 && (moveForward !== 0 || moveRight !== 0);
+        vy = localVelY;
+      } else {
+        const lerpAlpha = 1 - Math.exp(-14 * dtSec);
+        const dx = c.position.x - rig.root.position.x;
+        const dy = c.position.y - rig.root.position.y;
+        const dz = c.position.z - rig.root.position.z;
+        moving = Math.hypot(dx, dz) > 0.04;
+        vy = dy / Math.max(0.016, dtSec);
+        rig.root.position.x += dx * lerpAlpha;
+        rig.root.position.y += dy * lerpAlpha;
+        rig.root.position.z += dz * lerpAlpha;
+        rig.root.rotation.y = c.yaw;
+      }
+
+      if (visual.alive) {
+        const livePos: Vec3 = {
+          x: rig.root.position.x,
+          y: rig.root.position.y,
+          z: rig.root.position.z,
+        };
+        outLivePositions.set(c.id, livePos);
+        outDroneBeacons.push({
+          id: c.id,
+          position: livePos,
+          color: c.color,
+          isLocal: localId !== null && c.id === localId,
+          isActiveTurn: c.id === state.activePlayerId,
+        });
+      }
+
+      this.applyHpIfChanged(c.id, rig, visual.hp, visual.maxHp, visual.alive);
+      const hideLocalNameplate =
+        (effectiveCamMode === "over_shoulder" ||
+          effectiveCamMode === "first_person") &&
+        localId !== null &&
+        c.id === localId;
+      rig.setNameplateVisible(!hideLocalNameplate);
+
+      if (
+        effectiveCamMode === "first_person" &&
+        (c.id === trackedCritterId || c.id === localId)
+      ) {
+        rig.root.visible = false;
+      } else {
+        rig.root.visible = rig.isVisuallyActive();
+      }
+
+      if (rig.root.visible) {
+        const qx = Math.round(rig.root.position.x * 50);
+        const qy = Math.round(rig.root.position.y * 50);
+        const qz = Math.round(rig.root.position.z * 50);
+        const qw = Math.round(state.waterLevel * 50);
+        const cachedShadow = this.dropShadowCache.get(c.id);
+        let shadowGroundY: number | null;
+        if (
+          cachedShadow &&
+          cachedShadow.worldKey === worldKey &&
+          cachedShadow.carveCount === appliedCarveCount &&
+          cachedShadow.qx === qx &&
+          cachedShadow.qy === qy &&
+          cachedShadow.qz === qz &&
+          cachedShadow.qw === qw
+        ) {
+          shadowGroundY = cachedShadow.groundY;
+        } else {
+          shadowGroundY = findDropShadowGroundY(
+            world,
+            rig.root.position.x,
+            rig.root.position.z,
+            rig.root.position.y,
+            state.waterLevel,
+          );
+          if (cachedShadow) {
+            cachedShadow.worldKey = worldKey;
+            cachedShadow.carveCount = appliedCarveCount;
+            cachedShadow.qx = qx;
+            cachedShadow.qy = qy;
+            cachedShadow.qz = qz;
+            cachedShadow.qw = qw;
+            cachedShadow.groundY = shadowGroundY;
+          } else {
+            this.dropShadowCache.set(c.id, {
+              worldKey,
+              carveCount: appliedCarveCount,
+              qx,
+              qy,
+              qz,
+              qw,
+              groundY: shadowGroundY,
+            });
+          }
+        }
+        rig.updateDropShadow(shadowGroundY);
+      }
+
+      this.applyMutationsIfChanged(c.id, rig, c.equipped, c.apex);
+
+      const aimPitch = isLocalControlled ? movePitch : c.pitch;
+      const isRigActive =
+        c.id === state.activePlayerId && state.phase === "ACTIVE";
+      if (isRigActive && visual.alive) {
+        if (isLocalControlled) {
+          const glowLevel =
+            distanceAdjustDir !== 0
+              ? 0.5 + aimPower * 0.5
+              : charging
+                ? 0.45 + chargePower * 0.55
+                : 0.24;
+          rig.setChargeGlow(glowLevel, gadgetColor);
+        } else {
+          rig.setChargeGlow(0.46, 0xff9d38);
+        }
+      } else {
+        rig.setChargeGlow(0);
+      }
+      rig.updateAnimation(
+        dtSec,
+        moving,
+        vy,
+        c.id === state.activePlayerId,
+        aimPitch,
+      );
+    }
+  }
+
+  public clear(): void {
+    for (const rig of this.rigs.values()) {
+      this.root.remove(rig.root);
+      rig.dispose();
+    }
+    this.rigs.clear();
+    this.dropShadowCache.clear();
+    this.lastMutationSig.clear();
+    this.lastHpSig.clear();
+  }
+
+  private applyHpIfChanged(
+    id: string,
+    rig: CritterRig,
+    hp: number,
+    maxHp: number,
+    alive: boolean,
+  ): void {
+    const sig = `${Math.round(hp)}/${Math.round(maxHp)}/${alive ? 1 : 0}`;
+    if (this.lastHpSig.get(id) !== sig) {
+      this.lastHpSig.set(id, sig);
+      rig.setHp(hp, maxHp, alive);
+    }
+  }
+
+  private applyMutationsIfChanged(
+    id: string,
+    rig: CritterRig,
+    equipped: CritterState["equipped"],
+    apex: CritterState["apex"],
+  ): void {
+    const sig = `${equipped.offense ?? ""}|${equipped.back ?? ""}|${equipped.legs ?? ""}|${equipped.crest ?? ""}|${apex ?? ""}`;
+    if (this.lastMutationSig.get(id) !== sig) {
+      this.lastMutationSig.set(id, sig);
+      rig.applyMutations(equipped, apex);
+    }
+  }
+}

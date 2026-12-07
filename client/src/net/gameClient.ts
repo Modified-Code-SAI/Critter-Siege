@@ -1,4 +1,5 @@
 import type { DailySiegePuzzleSpec } from "../game/dailySiegePuzzle.js";
+import { isMixedContentWsUrl } from "./serverUrl.js";
 import {
   MatchEngine,
   PLAYER_COLOR_PALETTE,
@@ -31,8 +32,36 @@ import {
 /** Maximum automatic mid-match WebSocket reconnect retries before surfacing disconnect error. */
 export const MAX_AUTO_RECONNECT_ATTEMPTS = 3;
 
+/** Timeout (ms) before aborting a stalled WebSocket CONNECTING handshake. */
+export const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+
+/** WebSocket close codes that indicate permanent rejection or superseded sessions (never auto-retried). */
+export const NON_RETRYABLE_WS_CLOSE_CODES: ReadonlySet<number> = new Set([
+  1008,
+  1009,
+  4001,
+]);
+
+const TERMINAL_JOIN_ERROR_CODES: ReadonlySet<string> = new Set([
+  "ROOM_NOT_FOUND",
+  "INVALID_RECONNECT_TOKEN",
+  "ROOM_FULL",
+  "MATCH_ALREADY_STARTED",
+  "SERVER_BUSY",
+  "TOO_MANY_ROOMS",
+  "RATE_LIMITED",
+]);
+
 /** SessionStorage key for automatic WebSocket room reconnect after page refresh. */
 export const RECONNECT_STORAGE_KEY = "critter_siege_reconnect_v1";
+
+/** Online WebSocket connection status updates surfaced to HUD/main. */
+export interface ConnectionStatusEvent {
+  state: "connected" | "reconnecting" | "disconnected";
+  attempt?: number;
+  maxAttempts?: number;
+  message?: string;
+}
 
 /** Unified lobby view state consumed by the Critter Siege HUD. */
 export interface LobbyViewState {
@@ -66,6 +95,7 @@ export interface GameClientCallbacks {
   onStateSnapshot: (state: MatchState) => void;
   onEngineEvents: (events: EngineEvent[]) => void;
   onError: (msg: string) => void;
+  onConnectionStatus?: (status: ConnectionStatusEvent) => void;
 }
 
 /** Configuration payload for starting an instant local Play-vs-Bots sandbox match. */
@@ -91,6 +121,7 @@ export interface LobbyConfigUpdate {
   botCount?: number;
   species?: SpeciesId;
   team?: 0 | 1 | TeamId;
+  color?: string;
   bonusGadget?: GadgetId | null;
   startingLoadout?: GadgetId[];
 }
@@ -197,7 +228,10 @@ function mapLobbyToView(
       name: p.name,
       species: p.species,
       team: p.team === "B" ? 1 : 0,
-      color: PLAYER_COLOR_PALETTE[idx % PLAYER_COLOR_PALETTE.length] ?? "#f97316",
+      color:
+        p.color ??
+        PLAYER_COLOR_PALETTE[idx % PLAYER_COLOR_PALETTE.length] ??
+        "#f97316",
       isBot: p.isBot,
       connected: p.connected,
     })),
@@ -249,8 +283,10 @@ export class GameClient {
   private onlineWsUrl: string | null = null;
   private explicitDisconnect = false;
   private hasJoinedCurrentSession = false;
+  private isReconnectAttempt = false;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingOpenMessages: ClientMessage[] = [];
 
   public constructor(callbacks: GameClientCallbacks) {
@@ -533,6 +569,7 @@ export class GameClient {
     playerName: string,
     species: SpeciesId,
     options?: {
+      color?: string;
       theme?: ThemeId;
       mode?: GameMode;
       mapScale?: MapScaleChoice;
@@ -547,6 +584,7 @@ export class GameClient {
       type: "CREATE_ROOM",
       playerName: safeName,
       species,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
       ...(options?.theme !== undefined ? { theme: options.theme } : {}),
       ...(options?.mode !== undefined ? { mode: options.mode } : {}),
       ...(options?.mapScale !== undefined ? { mapScale: options.mapScale } : {}),
@@ -574,6 +612,7 @@ export class GameClient {
     species: SpeciesId,
     bonusGadget?: GadgetId | null,
     startingLoadout?: GadgetId[],
+    color?: string,
   ): void {
     const cleanedCode = roomCode.trim().toUpperCase();
     if (!/^[A-Z]{4}$/.test(cleanedCode)) {
@@ -586,6 +625,7 @@ export class GameClient {
       roomCode: cleanedCode,
       playerName: safeName,
       species,
+      ...(color !== undefined ? { color } : {}),
       ...(bonusGadget !== undefined ? { bonusGadget } : {}),
       ...(startingLoadout !== undefined
         ? { startingLoadout: [...startingLoadout] }
@@ -603,16 +643,21 @@ export class GameClient {
     if (!stored) {
       return false;
     }
-    this.openOnlineSocket(wsUrl, {
-      type: "RECONNECT_ROOM",
-      roomCode: stored.roomCode,
-      playerId: stored.playerId,
-      reconnectToken: stored.reconnectToken,
-    });
+    this.openOnlineSocket(
+      wsUrl,
+      {
+        type: "RECONNECT_ROOM",
+        roomCode: stored.roomCode,
+        playerId: stored.playerId,
+        reconnectToken: stored.reconnectToken,
+      },
+      false,
+      true,
+    );
     return true;
   }
 
-  /** Update lobby settings (theme, mode, mapScale, bot count, species, team, bonus gadget, starting loadout). */
+  /** Update lobby settings (theme, mode, mapScale, bot count, species, team, color, bonus gadget, starting loadout). */
   public sendLobbyConfig(config: LobbyConfigUpdate): void {
     if (this.mode !== "online") {
       return;
@@ -637,6 +682,7 @@ export class GameClient {
         : {}),
       ...(config.species !== undefined ? { species: config.species } : {}),
       ...(team !== undefined ? { team } : {}),
+      ...(config.color !== undefined ? { color: config.color } : {}),
       ...(config.bonusGadget !== undefined
         ? { bonusGadget: config.bonusGadget }
         : {}),
@@ -733,6 +779,17 @@ export class GameClient {
         ...(replaceGadgetId !== undefined ? { replaceGadgetId } : {}),
       });
     }
+  }
+
+  /** Notify the authoritative room server when a player begins holding fire charge. */
+  public sendChargeStart(gadgetId?: GadgetId): void {
+    if (this.mode !== "online") {
+      return;
+    }
+    this.sendWsMessage({
+      type: "CHARGE_START",
+      ...(gadgetId !== undefined ? { gadgetId } : {}),
+    });
   }
 
   /** Fire a turn-ending artillery or melee gadget. */
@@ -849,6 +906,18 @@ export class GameClient {
    */
   public disconnect(preserveReconnect = false): void {
     this.explicitDisconnect = true;
+    if (
+      !preserveReconnect &&
+      this.mode === "online" &&
+      this.ws &&
+      this.ws.readyState === WebSocket.OPEN
+    ) {
+      try {
+        this.ws.send(JSON.stringify({ type: "LEAVE_ROOM" }));
+      } catch {
+        // Ignore send errors while disconnecting
+      }
+    }
     this.cleanupSession(!preserveReconnect);
   }
 
@@ -876,15 +945,32 @@ export class GameClient {
     wsUrl: string,
     initialMsg: ClientMessage,
     isAutoRetry = false,
+    isReloadReconnect = false,
   ): void {
     if (!isAutoRetry) {
       this.cleanupSession(false);
       this.explicitDisconnect = false;
       this.reconnectAttempts = 0;
       this.hasJoinedCurrentSession = false;
+      this.isReconnectAttempt = isReloadReconnect;
     } else {
       this.clearReconnectTimer();
+      this.clearConnectTimer();
       this.closeActiveSocketOnly();
+    }
+
+    if (isMixedContentWsUrl(wsUrl)) {
+      this.pendingOpenMessages = [];
+      this.mode = null;
+      this.isReconnectAttempt = false;
+      const errMsg =
+        "Cannot connect to insecure ws:// server from an HTTPS page. Use a wss:// server URL instead.";
+      this.callbacks.onConnectionStatus?.({
+        state: "disconnected",
+        message: errMsg,
+      });
+      this.callbacks.onError(errMsg);
+      return;
     }
 
     this.onlineWsUrl = wsUrl;
@@ -897,18 +983,143 @@ export class GameClient {
     } catch {
       this.pendingOpenMessages = [];
       this.mode = null;
-      this.callbacks.onError("Could not open WebSocket connection to room server.");
+      this.isReconnectAttempt = false;
+      const errMsg = "Could not open WebSocket connection to room server.";
+      this.callbacks.onConnectionStatus?.({
+        state: "disconnected",
+        message: errMsg,
+      });
+      this.callbacks.onError(errMsg);
       return;
     }
 
     this.ws = socket;
     this.wsConnected = false;
     let hadSocketError = false;
+    let timedOutConnect = false;
+
+    const scheduleAutoReconnect = (
+      closeCode: number,
+      closeReason: string,
+      wasOpen: boolean,
+    ): void => {
+      const stored = readReconnectSession();
+      const isNonRetryable = NON_RETRYABLE_WS_CLOSE_CODES.has(closeCode);
+      if (closeCode === 4001) {
+        clearReconnectSession();
+      }
+      const eligibleForRetry =
+        this.hasJoinedCurrentSession || this.isReconnectAttempt;
+      const canAutoReconnect =
+        !this.explicitDisconnect &&
+        !isNonRetryable &&
+        eligibleForRetry &&
+        this.onlineWsUrl !== null &&
+        stored !== null &&
+        this.lastState?.phase !== "MATCH_OVER" &&
+        this.reconnectAttempts < MAX_AUTO_RECONNECT_ATTEMPTS;
+
+      if (canAutoReconnect && this.onlineWsUrl) {
+        this.reconnectAttempts += 1;
+        const delayMs = Math.min(
+          4_000,
+          500 * Math.pow(2, this.reconnectAttempts - 1),
+        );
+        const targetUrl = this.onlineWsUrl;
+        this.callbacks.onConnectionStatus?.({
+          state: "reconnecting",
+          attempt: this.reconnectAttempts,
+          maxAttempts: MAX_AUTO_RECONNECT_ATTEMPTS,
+          message: `Reconnecting (${this.reconnectAttempts}/${MAX_AUTO_RECONNECT_ATTEMPTS})...`,
+        });
+        this.clearReconnectTimer();
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
+          if (this.explicitDisconnect) {
+            return;
+          }
+          const latestSession = readReconnectSession();
+          if (!latestSession) {
+            this.mode = null;
+            return;
+          }
+          this.openOnlineSocket(
+            targetUrl,
+            {
+              type: "RECONNECT_ROOM",
+              roomCode: latestSession.roomCode,
+              playerId: latestSession.playerId,
+              reconnectToken: latestSession.reconnectToken,
+            },
+            true,
+            this.isReconnectAttempt,
+          );
+        }, delayMs);
+        return;
+      }
+
+      if (
+        !wasOpen ||
+        !this.hasJoinedCurrentSession ||
+        isNonRetryable ||
+        this.reconnectAttempts >= MAX_AUTO_RECONNECT_ATTEMPTS
+      ) {
+        this.mode = null;
+        this.isReconnectAttempt = false;
+      }
+
+      if (!this.explicitDisconnect) {
+        const closeDetail = closeReason
+          ? ` (${closeReason})`
+          : closeCode && closeCode !== 1000
+            ? ` (code ${closeCode})`
+            : "";
+        let message: string | null = null;
+        if (timedOutConnect) {
+          message =
+            "Timed out connecting to multiplayer room server. Play vs Bots is always available offline!";
+        } else if (this.hasJoinedCurrentSession) {
+          message = `Disconnected from multiplayer room server${closeDetail}.`;
+        } else if (!hadSocketError) {
+          message = `Connection to multiplayer room server closed${closeDetail}.`;
+        }
+        this.callbacks.onConnectionStatus?.({
+          state: "disconnected",
+          ...(message ? { message } : {}),
+        });
+        if (message) {
+          this.callbacks.onError(message);
+        }
+      }
+    };
+
+    this.clearConnectTimer();
+    this.connectTimer = setTimeout(() => {
+      this.connectTimer = null;
+      if (this.ws !== socket || this.wsConnected) {
+        return;
+      }
+      timedOutConnect = true;
+      this.ws = null;
+      this.wsConnected = false;
+      this.pendingOpenMessages = [];
+      try {
+        socket.close();
+      } catch {
+        // Ignore close error on timed-out socket
+      }
+      if (this.lobbyView) {
+        this.lobbyView = { ...this.lobbyView, connected: false };
+        this.callbacks.onLobbyUpdate(this.lobbyView);
+      }
+      scheduleAutoReconnect(1006, "connection timed out", false);
+    }, DEFAULT_CONNECT_TIMEOUT_MS);
 
     socket.addEventListener("open", () => {
       if (this.ws !== socket) {
         return;
       }
+      this.clearConnectTimer();
       this.wsConnected = true;
       const queued = [...this.pendingOpenMessages];
       this.pendingOpenMessages = [];
@@ -930,7 +1141,7 @@ export class GameClient {
       }
       hadSocketError = true;
       this.pendingOpenMessages = [];
-      if (!isAutoRetry && !this.hasJoinedCurrentSession) {
+      if (!isAutoRetry && !this.hasJoinedCurrentSession && !this.isReconnectAttempt) {
         this.callbacks.onError(
           "Unable to reach multiplayer room server. Play vs Bots is always available offline!",
         );
@@ -941,6 +1152,7 @@ export class GameClient {
       if (this.ws !== socket) {
         return;
       }
+      this.clearConnectTimer();
       const wasOpen = this.wsConnected;
       this.wsConnected = false;
       this.ws = null;
@@ -951,71 +1163,7 @@ export class GameClient {
         this.callbacks.onLobbyUpdate(this.lobbyView);
       }
 
-      const stored = readReconnectSession();
-      const canAutoReconnect =
-        !this.explicitDisconnect &&
-        this.hasJoinedCurrentSession &&
-        this.onlineWsUrl !== null &&
-        stored !== null &&
-        this.lastState?.phase !== "MATCH_OVER" &&
-        this.reconnectAttempts < MAX_AUTO_RECONNECT_ATTEMPTS;
-
-      if (canAutoReconnect && this.onlineWsUrl) {
-        this.reconnectAttempts += 1;
-        const delayMs = Math.min(
-          4_000,
-          500 * Math.pow(2, this.reconnectAttempts - 1),
-        );
-        const targetUrl = this.onlineWsUrl;
-        this.clearReconnectTimer();
-        this.reconnectTimer = setTimeout(() => {
-          this.reconnectTimer = null;
-          if (this.explicitDisconnect) {
-            return;
-          }
-          const latestSession = readReconnectSession();
-          if (!latestSession) {
-            this.mode = null;
-            return;
-          }
-          this.openOnlineSocket(
-            targetUrl,
-            {
-              type: "RECONNECT_ROOM",
-              roomCode: latestSession.roomCode,
-              playerId: latestSession.playerId,
-              reconnectToken: latestSession.reconnectToken,
-            },
-            true,
-          );
-        }, delayMs);
-        return;
-      }
-
-      if (
-        !wasOpen ||
-        !this.hasJoinedCurrentSession ||
-        this.reconnectAttempts >= MAX_AUTO_RECONNECT_ATTEMPTS
-      ) {
-        this.mode = null;
-      }
-
-      if (!this.explicitDisconnect) {
-        const closeDetail = event.reason
-          ? ` (${event.reason})`
-          : event.code && event.code !== 1000
-            ? ` (code ${event.code})`
-            : "";
-        if (this.hasJoinedCurrentSession) {
-          this.callbacks.onError(
-            `Disconnected from multiplayer room server${closeDetail}.`,
-          );
-        } else if (!hadSocketError) {
-          this.callbacks.onError(
-            `Connection to multiplayer room server closed${closeDetail}.`,
-          );
-        }
-      }
+      scheduleAutoReconnect(event.code, event.reason, wasOpen);
     });
   }
 
@@ -1024,17 +1172,20 @@ export class GameClient {
       return;
     }
     if (this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(msg));
-    } else if (this.ws.readyState === WebSocket.CONNECTING) {
-      if (msg.type === "MOVE_STATE" && this.pendingOpenMessages.length > 0) {
-        const last =
-          this.pendingOpenMessages[this.pendingOpenMessages.length - 1];
-        if (last?.type === "MOVE_STATE") {
-          this.pendingOpenMessages[this.pendingOpenMessages.length - 1] = msg;
-          return;
-        }
+      try {
+        this.ws.send(JSON.stringify(msg));
+      } catch {
+        // Ignore send errors on closing/dropped sockets
       }
-      this.pendingOpenMessages.push(msg);
+    } else if (this.ws.readyState === WebSocket.CONNECTING) {
+      // Only queue room handshake frames while CONNECTING so stale gameplay actions never fire after reconnect
+      if (
+        msg.type === "CREATE_ROOM" ||
+        msg.type === "JOIN_ROOM" ||
+        msg.type === "RECONNECT_ROOM"
+      ) {
+        this.pendingOpenMessages.push(msg);
+      }
     }
   }
 
@@ -1048,6 +1199,7 @@ export class GameClient {
       case "ROOM_JOINED": {
         this.playerId = msg.playerId;
         this.hasJoinedCurrentSession = true;
+        this.isReconnectAttempt = false;
         this.reconnectAttempts = 0;
         this.clearReconnectTimer();
         saveReconnectSession({
@@ -1057,6 +1209,7 @@ export class GameClient {
         });
         this.lobbyView = mapLobbyToView(msg.lobby, this.playerId, true, null);
         this.callbacks.onLobbyUpdate(this.lobbyView);
+        this.callbacks.onConnectionStatus?.({ state: "connected" });
         return;
       }
       case "LOBBY_UPDATED": {
@@ -1071,6 +1224,9 @@ export class GameClient {
       }
       case "STATE_SNAPSHOT": {
         this.lastState = msg.state;
+        if (msg.state.phase === "MATCH_OVER") {
+          clearReconnectSession();
+        }
         this.callbacks.onStateSnapshot(msg.state);
         return;
       }
@@ -1081,14 +1237,23 @@ export class GameClient {
         return;
       }
       case "ERROR": {
-        if (
+        const clearsCredentials =
           msg.code === "ROOM_NOT_FOUND" ||
-          msg.code === "INVALID_RECONNECT_TOKEN"
-        ) {
+          msg.code === "INVALID_RECONNECT_TOKEN";
+        const isTerminal =
+          clearsCredentials ||
+          TERMINAL_JOIN_ERROR_CODES.has(msg.code) ||
+          !this.hasJoinedCurrentSession;
+
+        if (clearsCredentials) {
           clearReconnectSession();
+        }
+        if (isTerminal) {
           this.hasJoinedCurrentSession = false;
+          this.isReconnectAttempt = false;
           this.reconnectAttempts = 0;
           this.clearReconnectTimer();
+          this.clearConnectTimer();
           this.closeActiveSocketOnly();
           this.pendingOpenMessages = [];
           this.mode = null;
@@ -1100,6 +1265,10 @@ export class GameClient {
             };
             this.callbacks.onLobbyUpdate(this.lobbyView);
           }
+          this.callbacks.onConnectionStatus?.({
+            state: "disconnected",
+            message: msg.message,
+          });
           this.callbacks.onError(msg.message);
           return;
         }
@@ -1502,6 +1671,13 @@ export class GameClient {
     }
   }
 
+  private clearConnectTimer(): void {
+    if (this.connectTimer !== null) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+  }
+
   private closeActiveSocketOnly(): void {
     if (this.ws) {
       const oldWs = this.ws;
@@ -1528,9 +1704,11 @@ export class GameClient {
     this.sandboxEngine = null;
 
     this.clearReconnectTimer();
+    this.clearConnectTimer();
     this.closeActiveSocketOnly();
     this.onlineWsUrl = null;
     this.hasJoinedCurrentSession = false;
+    this.isReconnectAttempt = false;
     this.reconnectAttempts = 0;
     this.pendingOpenMessages = [];
 

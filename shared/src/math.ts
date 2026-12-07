@@ -128,3 +128,13 @@ export function distToSegment3D(
 ): number {
   return distToSegment3DScalars(p.x, p.y, p.z, a.x, a.y, a.z, b.x, b.y, b.z);
 }
+
+/** Convert horizontal yaw and vertical pitch (radians) into a unit 3D aim direction vector. */
+export function directionFromYawPitch(yaw: number, pitch: number): Vec3 {
+  const cosP = Math.cos(pitch);
+  return {
+    x: Math.sin(yaw) * cosP,
+    y: Math.sin(pitch),
+    z: Math.cos(yaw) * cosP,
+  };
+}

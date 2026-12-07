@@ -21,3 +21,8 @@ README.md
 render.yaml
 eslint.config.mjs
 vitest.config.ts
+.env
+.env.*
+server.ts
+metadata.json
+.agents/

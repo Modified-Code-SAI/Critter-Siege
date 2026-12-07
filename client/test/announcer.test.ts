@@ -765,7 +765,10 @@ describe("SynthAudio.createAnnouncerAudioPlayer WebAudio clip bus", () => {
     await flushMicrotasks();
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(fetchSpy).toHaveBeenCalledWith(clipUrl);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      clipUrl,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
     expect(webAudio.decodeAudioDataSpy).toHaveBeenCalledTimes(1);
     expect(webAudio.bufferSources.length).toBe(1);
     expect(fallbackSpy).not.toHaveBeenCalled();
