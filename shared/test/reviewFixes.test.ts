@@ -217,37 +217,75 @@ describe("Review fixes — shared bot AI, physics, and MatchEngine accessors", (
   });
 
   it("rejects extreme finite float magnitudes and control characters in protocol payloads", () => {
+    // Valid baseline payloads must parse cleanly so rejection checks are non-vacuous
     expect(
-      parseClientMessage(
-        JSON.stringify({
-          type: "FIRE_SHOT",
-          gadgetId: "gale_mortar",
-          origin: { x: 10, y: 10, z: 10 },
-          direction: { x: 1e308, y: 0, z: 0 },
-          power: 0.7,
-        }),
-      ),
+      parseClientMessage({
+        type: "FIRE_ACTION",
+        gadgetId: "gale_mortar",
+        origin: { x: 10, y: 10, z: 10 },
+        direction: { x: 1, y: 0, z: 0 },
+        power: 0.7,
+      }),
+    ).not.toBeNull();
+    expect(
+      parseClientMessage({
+        type: "MOVE_STATE",
+        position: { x: 10, y: 10, z: 10 },
+        velocity: { x: 0, y: 0, z: 0 },
+        yaw: 1.2,
+      }),
+    ).not.toBeNull();
+    expect(
+      parseClientMessage({
+        type: "CREATE_ROOM",
+        playerName: "GoodName",
+        species: "mole",
+      }),
+    ).not.toBeNull();
+
+    // Extreme finite float magnitudes (> MAX_PROTOCOL_MAGNITUDE = 1e6) must be rejected
+    expect(
+      parseClientMessage({
+        type: "FIRE_ACTION",
+        gadgetId: "gale_mortar",
+        origin: { x: 10, y: 10, z: 10 },
+        direction: { x: 1e7, y: 0, z: 0 },
+        power: 0.7,
+      }),
+    ).toBeNull();
+    expect(
+      parseClientMessage({
+        type: "FIRE_ACTION",
+        gadgetId: "gale_mortar",
+        origin: { x: 10, y: 10, z: 10 },
+        direction: { x: 1e308, y: 0, z: 0 },
+        power: 0.7,
+      }),
     ).toBeNull();
 
     expect(
-      parseClientMessage(
-        JSON.stringify({
-          type: "MOVE_STATE",
-          position: { x: 10, y: 10, z: 10 },
-          velocity: { x: 0, y: 0, z: 0 },
-          yaw: 1e308,
-        }),
-      ),
+      parseClientMessage({
+        type: "MOVE_STATE",
+        position: { x: 10, y: 10, z: 10 },
+        velocity: { x: 0, y: 0, z: 0 },
+        yaw: 1e7,
+      }),
     ).toBeNull();
 
+    // ASCII control characters in playerName must be rejected
     expect(
-      parseClientMessage(
-        JSON.stringify({
-          type: "CREATE_ROOM",
-          playerName: "Bad\u0000Name",
-          species: "mole",
-        }),
-      ),
+      parseClientMessage({
+        type: "CREATE_ROOM",
+        playerName: "Bad\u0000Name",
+        species: "mole",
+      }),
+    ).toBeNull();
+    expect(
+      parseClientMessage({
+        type: "CREATE_ROOM",
+        playerName: "Bad\nName",
+        species: "mole",
+      }),
     ).toBeNull();
   });
 

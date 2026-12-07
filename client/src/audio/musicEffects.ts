@@ -271,35 +271,40 @@ export function createStudioAudioBus(
   // 4. Optional Stereo Ping-Pong Valley Delay (0.34s L / 0.51s R)
   let hasDelay = false;
   if (typeof optionalCtx.createDelay === "function") {
+    const delayNodes: AudioNode[] = [];
+    const trackDelay = <T extends AudioNode>(node: T): T => {
+      delayNodes.push(node);
+      return node;
+    };
     try {
-      const delayInFilter = track(ctx.createBiquadFilter());
+      const delayInFilter = trackDelay(ctx.createBiquadFilter());
       delayInFilter.type = "lowpass";
       setParamValue(delayInFilter.frequency, 2600);
       setParamValue(delayInFilter.Q, 0.7);
 
-      const delayLeft = track(optionalCtx.createDelay(1.5));
+      const delayLeft = trackDelay(optionalCtx.createDelay(1.5));
       setParamValue(delayLeft.delayTime, 0.34);
 
-      const delayRight = track(optionalCtx.createDelay(1.5));
+      const delayRight = trackDelay(optionalCtx.createDelay(1.5));
       setParamValue(delayRight.delayTime, 0.51);
 
-      const fbFilterL = track(ctx.createBiquadFilter());
+      const fbFilterL = trackDelay(ctx.createBiquadFilter());
       fbFilterL.type = "lowpass";
       setParamValue(fbFilterL.frequency, 2200);
       setParamValue(fbFilterL.Q, 0.7);
 
-      const fbFilterR = track(ctx.createBiquadFilter());
+      const fbFilterR = trackDelay(ctx.createBiquadFilter());
       fbFilterR.type = "lowpass";
       setParamValue(fbFilterR.frequency, 2200);
       setParamValue(fbFilterR.Q, 0.7);
 
-      const fbGainL = track(ctx.createGain());
+      const fbGainL = trackDelay(ctx.createGain());
       setParamValue(fbGainL.gain, 0.28);
 
-      const fbGainR = track(ctx.createGain());
+      const fbGainR = trackDelay(ctx.createGain());
       setParamValue(fbGainR.gain, 0.26);
 
-      const delayReturnGain = track(ctx.createGain());
+      const delayReturnGain = trackDelay(ctx.createGain());
       setParamValue(delayReturnGain.gain, 0.34);
 
       delaySend.connect(delayInFilter);
@@ -315,9 +320,9 @@ export function createStudioAudioBus(
       fbGainR.connect(delayLeft);
 
       if (typeof optionalCtx.createStereoPanner === "function") {
-        const panL = track(optionalCtx.createStereoPanner());
+        const panL = trackDelay(optionalCtx.createStereoPanner());
         setParamValue(panL.pan, -0.55);
-        const panR = track(optionalCtx.createStereoPanner());
+        const panR = trackDelay(optionalCtx.createStereoPanner());
         setParamValue(panR.pan, 0.55);
 
         delayLeft.connect(panL);
@@ -333,14 +338,29 @@ export function createStudioAudioBus(
 
       // Gentle acyclic tap from delay return into reverb valley tail
       if (reverbPreInput) {
-        const delayToReverb = track(ctx.createGain());
+        const delayToReverb = trackDelay(ctx.createGain());
         setParamValue(delayToReverb.gain, 0.18);
         delayReturnGain.connect(delayToReverb);
         delayToReverb.connect(reverbPreInput);
       }
 
+      for (const n of delayNodes) {
+        ownedNodes.push(n);
+      }
       hasDelay = true;
     } catch {
+      try {
+        delaySend.disconnect();
+      } catch {
+        // Ignore disconnect errors during partial fallback
+      }
+      for (const n of delayNodes) {
+        try {
+          n.disconnect();
+        } catch {
+          // Ignore disconnect errors during partial fallback
+        }
+      }
       hasDelay = false;
     }
   }
@@ -458,13 +478,15 @@ export function createStudioAudioBus(
         return;
       }
       const safeDepth = safeClamp(depth, 0.05, 0.85, 0.32);
-      const safeDuration = safeClamp(durationSec, 0.08, 3.0, 0.55);
+      const safeDuration = safeClamp(durationSec, 0.08, 5.5, 0.55);
       const now = getSafeCurrentTime(ctx);
       const duckedLevel = clamp(1 - safeDepth, 0.12, 0.95);
+      const holdSec = Math.max(0.05, safeDuration * 0.72);
+      const releaseTc = Math.max(0.08, safeDuration * 0.16);
 
       anchorAndCancelParam(duckGain.gain, now, 1.0);
       setParamSmooth(duckGain.gain, duckedLevel, now, 0.018);
-      setParamSmooth(duckGain.gain, 1.0, now + 0.05, safeDuration * 0.42);
+      setParamSmooth(duckGain.gain, 1.0, now + holdSec, releaseTc);
     },
 
     dispose(): void {

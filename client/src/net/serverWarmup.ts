@@ -1,3 +1,5 @@
+import { isLoopbackHost } from "./serverUrl.js";
+
 export type RemoteServerReadiness = "idle" | "waking" | "ready" | "unreachable";
 
 export interface ServerWarmupSnapshot {
@@ -6,6 +8,9 @@ export interface ServerWarmupSnapshot {
   rttMs: number | null;
   attempts: number;
 }
+
+/** Default warmup retry attempts covering ~55s cloud container cold starts (e.g. Render free tier). */
+export const DEFAULT_WARMUP_MAX_ATTEMPTS = 8;
 
 /** Convert a ws:// or wss:// `/ws` endpoint into its HTTP(S) `/health` URL. */
 export function deriveHealthUrlFromWs(wsUrl: string): string | null {
@@ -26,6 +31,23 @@ export function deriveHealthUrlFromWs(wsUrl: string): string | null {
   } catch {
     return null;
   }
+}
+
+function isLoopbackHealthUrl(healthUrl: string): boolean {
+  try {
+    return isLoopbackHost(new URL(healthUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isHealthyJsonPayload(data: unknown): boolean {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    !Array.isArray(data) &&
+    (data as { ok?: unknown }).ok === true
+  );
 }
 
 /**
@@ -57,7 +79,10 @@ export class ServerWarmupController {
     };
   }
 
-  public startWarmup(wsUrl: string, maxAttempts = 6): void {
+  public startWarmup(
+    wsUrl: string,
+    maxAttempts = DEFAULT_WARMUP_MAX_ATTEMPTS,
+  ): void {
     this.stop();
     const healthUrl = deriveHealthUrlFromWs(wsUrl);
     if (
@@ -67,6 +92,15 @@ export class ServerWarmupController {
     ) {
       return;
     }
+    if (isLoopbackHealthUrl(healthUrl)) {
+      this.update({
+        status: "ready",
+        healthUrl,
+        rttMs: 0,
+        attempts: 0,
+      });
+      return;
+    }
     const runId = ++this.runId;
     this.update({
       status: "waking",
@@ -74,7 +108,7 @@ export class ServerWarmupController {
       rttMs: null,
       attempts: 0,
     });
-    void this.probeOnce(healthUrl, 1, maxAttempts, runId);
+    void this.probeOnce(healthUrl, 1, Math.max(1, maxAttempts), runId);
   }
 
   public stop(): void {
@@ -86,6 +120,19 @@ export class ServerWarmupController {
     if (this.abortController) {
       this.abortController.abort();
       this.abortController = null;
+    }
+    if (
+      this.snapshot.status !== "idle" ||
+      this.snapshot.healthUrl !== null ||
+      this.snapshot.rttMs !== null ||
+      this.snapshot.attempts !== 0
+    ) {
+      this.update({
+        status: "idle",
+        healthUrl: null,
+        rttMs: null,
+        attempts: 0,
+      });
     }
   }
 
@@ -112,22 +159,46 @@ export class ServerWarmupController {
         cache: "no-store",
         signal: controller.signal,
       });
-      clearTimeout(timeout);
-      if (this.abortController === controller) {
-        this.abortController = null;
-      }
       if (this.runId !== runId) {
+        clearTimeout(timeout);
+        if (this.abortController === controller) {
+          this.abortController = null;
+        }
+        void res.body?.cancel?.().catch(() => undefined);
         return;
       }
       if (res.ok) {
-        const rttMs = Math.max(1, Math.round(performance.now() - t0));
-        this.update({
-          status: "ready",
-          healthUrl,
-          rttMs,
-          attempts: attempt,
-        });
-        return;
+        let healthy = false;
+        try {
+          const payload: unknown = await res.json();
+          healthy = isHealthyJsonPayload(payload);
+        } catch {
+          void res.body?.cancel?.().catch(() => undefined);
+          healthy = false;
+        }
+        clearTimeout(timeout);
+        if (this.abortController === controller) {
+          this.abortController = null;
+        }
+        if (this.runId !== runId) {
+          return;
+        }
+        if (healthy) {
+          const rttMs = Math.max(1, Math.round(performance.now() - t0));
+          this.update({
+            status: "ready",
+            healthUrl,
+            rttMs,
+            attempts: attempt,
+          });
+          return;
+        }
+      } else {
+        clearTimeout(timeout);
+        if (this.abortController === controller) {
+          this.abortController = null;
+        }
+        void res.body?.cancel?.().catch(() => undefined);
       }
     } catch {
       clearTimeout(timeout);

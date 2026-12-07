@@ -1,0 +1,624 @@
+/* Critter Siege — Draft, Anytime Armory, Pause & Match Over Modals */
+/* ── Modals (Sleek Visual Mutation Draft & Match Over) ────────────── */
+.cs-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(6, 14, 26, 0.52);
+  pointer-events: auto;
+  z-index: 30;
+}
+
+.cs-modal-card {
+  width: min(680px, 100%);
+  border-radius: 24px;
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: var(--glass-bg-strong);
+}
+
+.cs-modal-sm {
+  width: min(380px, 100%);
+  text-align: center;
+}
+
+.cs-kicker {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: var(--cyan);
+}
+
+.cs-modal-card h2 {
+  margin: -6px 0 0;
+  font-size: 22px;
+  font-weight: 800;
+}
+
+.cs-draft-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.cs-draft-card {
+  text-align: left;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 18px;
+  padding: 15px;
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  cursor: pointer;
+  transition: transform 0.13s ease, border-color 0.13s ease, background 0.13s ease;
+}
+
+.cs-draft-card:hover {
+  transform: translateY(-4px);
+  border-color: var(--cyan);
+  background: rgba(77, 244, 255, 0.15);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+}
+
+.cs-draft-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cs-draft-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: rgba(77, 244, 255, 0.16);
+  color: var(--cyan);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cs-draft-slot {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-dim);
+}
+
+.cs-draft-card h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.cs-stat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 1;
+  align-content: flex-start;
+}
+
+.cs-stat-chip {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(52, 211, 153, 0.2);
+  color: #a7f3d0;
+}
+
+.cs-stat-chip-alt {
+  background: rgba(77, 244, 255, 0.16);
+  color: #cffafe;
+}
+
+.cs-swap-warning {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(251, 191, 36, 0.2);
+  color: #fde68a;
+}
+
+.cs-new-slot {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--emerald);
+}
+
+.cs-draft-footer {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cs-winner-title {
+  font-size: 28px !important;
+  color: #fef08a;
+}
+
+.cs-scoreboard {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.cs-scoreboard td {
+  padding: 8px 10px;
+  text-align: left;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.cs-scoreboard th {
+  padding: 8px 10px;
+  text-align: left;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+}
+
+.cs-row-local {
+  background: rgba(77, 244, 255, 0.1);
+}
+
+.cs-essence-summary {
+  background: rgba(8, 17, 30, 0.56);
+  border: 1px solid rgba(77, 244, 255, 0.28);
+  border-radius: 14px;
+  padding: 10px 14px;
+}
+
+.cs-essence-total {
+  display: flex;
+  justify-content: space-between;
+  font-size: 14px;
+  color: #fef08a;
+}
+
+.cs-essence-total span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cs-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+
+/* ── In-Match Anytime Armory Modal ([B]) ─────────────────────────── */
+.cs-armory-modal {
+  width: min(860px, 100%);
+  max-height: calc(100vh - 36px);
+  overflow-y: auto;
+  border-color: rgba(251, 191, 36, 0.42);
+}
+
+.cs-armory-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cs-armory-head-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cs-armory-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cs-armory-slots {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(77, 244, 255, 0.16);
+  border: 1px solid rgba(77, 244, 255, 0.36);
+  color: #cffafe;
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+.cs-armory-hint {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-dim);
+}
+
+.cs-swap-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: rgba(251, 191, 36, 0.14);
+  border: 1.5px solid rgba(251, 191, 36, 0.62);
+}
+
+.cs-swap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #fef08a;
+}
+
+.cs-swap-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.cs-swap-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  background: rgba(10, 21, 36, 0.72);
+  color: #ffffff;
+  border-radius: 10px;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.cs-swap-btn:hover:not(:disabled) {
+  background: rgba(251, 191, 36, 0.28);
+  border-color: #fde68a;
+}
+
+.cs-swap-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.cs-armory-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.cs-armory-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.cs-armory-card.cs-owned {
+  border-color: rgba(52, 211, 153, 0.5);
+  background: rgba(52, 211, 153, 0.09);
+}
+
+.cs-armory-card-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.cs-armory-card-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: color-mix(
+    in srgb,
+    var(--icon-accent, #4df4ff) 20%,
+    rgba(8, 18, 34, 0.88)
+  );
+  border: 1px solid
+    color-mix(in srgb, var(--icon-accent, #4df4ff) 55%, rgba(255, 255, 255, 0.18));
+  box-shadow: 0 0 14px
+    color-mix(in srgb, var(--icon-accent, #4df4ff) 28%, transparent);
+  color: var(--cyan);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cs-armory-card-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.cs-armory-card-titles strong {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.cs-armory-card-titles span {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #bae6fd;
+}
+
+.cs-armory-card-desc {
+  font-size: 11px;
+  line-height: 1.38;
+  color: var(--text-dim);
+  flex: 1;
+}
+
+.cs-armory-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cs-armory-badge {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.24);
+  color: #a7f3d0;
+}
+
+.cs-armory-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid rgba(251, 191, 36, 0.62);
+  background: linear-gradient(
+    135deg,
+    rgba(245, 158, 11, 0.34) 0%,
+    rgba(234, 88, 12, 0.28) 100%
+  );
+  color: #fef3c7;
+  border-radius: 10px;
+  padding: 6px 11px;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  margin-left: auto;
+  transition: filter 0.12s ease, transform 0.12s ease;
+}
+
+.cs-armory-action:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.14);
+}
+
+.cs-armory-action:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.cs-draft-armory-btn {
+  border-color: rgba(251, 191, 36, 0.68);
+  background: linear-gradient(
+    135deg,
+    rgba(245, 158, 11, 0.32) 0%,
+    rgba(217, 119, 6, 0.24) 100%
+  );
+  color: #fef3c7;
+}
+
+
+.cs-pause-modal {
+  width: min(370px, calc(100vw - 32px));
+  padding: 26px 24px 20px;
+  border-radius: 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  background: rgba(8, 18, 34, 0.96);
+  border: 1.5px solid rgba(77, 244, 255, 0.44);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 24px 64px rgba(2, 8, 18, 0.72);
+}
+
+.cs-pause-badge {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: rgba(77, 244, 255, 0.16);
+  border: 1px solid rgba(77, 244, 255, 0.4);
+  color: var(--cyan);
+}
+
+.cs-pause-title {
+  margin: 2px 0 0;
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 700;
+  color: #fffdf7;
+  letter-spacing: 0.01em;
+}
+
+.cs-pause-sub {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+
+.cs-pause-actions {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cs-pause-foot {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+
+/* Keyboard-first Evolution Draft keycap badges & hint */
+.cs-draft-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cs-draft-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: rgba(77, 244, 255, 0.18);
+  border: 1px solid rgba(77, 244, 255, 0.45);
+  color: #cffafe;
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.cs-draft-hint {
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-dim);
+  letter-spacing: 0.03em;
+}
+
+/* Unboxed Post-Match MVP Highlights Strip */
+.cs-mvp-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 8px 4px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.cs-mvp-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 118px;
+  flex: 1 1 0;
+}
+
+.cs-mvp-title {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.cs-mvp-player {
+  font-size: 14px;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cs-mvp-val {
+  font-size: 12px;
+  font-weight: 800;
+  color: #fef08a;
+  font-variant-numeric: tabular-nums;
+}
+
+
+/* Match Over Champion Winner Spotlight */
+.cs-winner-spotlight {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: linear-gradient(
+    90deg,
+    rgba(250, 204, 21, 0.16) 0%,
+    rgba(77, 244, 255, 0.12) 100%
+  );
+  border: 1px solid rgba(250, 204, 21, 0.45);
+}
+
+.cs-ws-portraits {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.cs-ws-avatar {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2.5px solid #facc15;
+  box-shadow: 0 0 14px rgba(250, 204, 21, 0.35);
+}
+
+.cs-ws-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.cs-ws-tag {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #fef08a;
+}
+
+.cs-ws-name {
+  font-size: 18px;
+  font-weight: 800;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cs-ws-ko-stat {
+  font-size: 16px;
+  font-weight: 800;
+  color: #fef08a;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+

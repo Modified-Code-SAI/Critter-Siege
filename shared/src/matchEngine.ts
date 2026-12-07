@@ -14,6 +14,7 @@ import {
   SPECIES_CATALOG,
   computeApexSynergy,
   computeCritterStats,
+  computeGrappleReach,
   computeMaxMoveDistance as computeSharedMaxMoveDistance,
   computeRetreatMoveDistance as computeSharedRetreatMoveDistance,
   createRoundLoadoutCharges,
@@ -25,10 +26,12 @@ import * as Hazards from "./hazards.js";
 import { clamp, isFiniteVec3 } from "./math.js";
 import {
   FALL_DAMAGE_THRESHOLD_M,
+  GRAND_CARVE_MULTIPLIER,
   computeFallDamage,
   findRayGrapplePod,
   safeNormalizeVec3,
   sampleGrappleTarget,
+  settleCritterPosition,
   simulateShot,
   type ShotParams,
 } from "./physics.js";
@@ -200,6 +203,7 @@ export class MatchEngine {
   private phaseTimeRemainingSec: number;
   private roundTimeRemainingSec: number;
   private waterLevel = INITIAL_WATER_LEVEL;
+  private lastPrunedWaterLevel = INITIAL_WATER_LEVEL;
   private floodStartWaterLevel = INITIAL_WATER_LEVEL;
   private floodTargetWaterLevel: number | null = null;
   private matchEndReason: MatchEndReason | null = null;
@@ -250,10 +254,16 @@ export class MatchEngine {
       this.mapScale === "grand"
         ? GRAND_TURN_DURATION_SEC
         : DUEL_TURN_DURATION_SEC;
+    const rawTurnMs = config.turnDurationMs;
     this.turnDurationSec =
-      (config.turnDurationMs ?? defaultTurnSec * 1000) / 1000;
+      rawTurnMs !== undefined && Number.isFinite(rawTurnMs)
+        ? Math.max(1.0, rawTurnMs / 1000)
+        : defaultTurnSec;
+    const rawRetreatMs = config.retreatDurationMs;
     this.retreatDurationSec =
-      (config.retreatDurationMs ?? DEFAULT_RETREAT_DURATION_SEC * 1000) / 1000;
+      rawRetreatMs !== undefined && Number.isFinite(rawRetreatMs)
+        ? Math.max(0.5, rawRetreatMs / 1000)
+        : DEFAULT_RETREAT_DURATION_SEC;
     this.phaseTimeRemainingSec = this.turnDurationSec;
     this.roundTimeRemainingSec = this.roundDurationSec;
     this.rng = createSeededRng(config.seed ^ 0x2f6e2b1);
@@ -365,9 +375,15 @@ export class MatchEngine {
 
     let nextPos: Vec3 = { ...boundedPos };
     if (critter.moveStamina <= 0) {
-      if (dxz > 0) {
-        nextPos = { x: prevPos.x, y: boundedPos.y, z: prevPos.z };
-      }
+      // Block horizontal movement AND upward vertical climbing once stamina is depleted
+      const geyserAllowedY = this.geyserCushioned.has(playerId)
+        ? Math.max(prevPos.y, this.fallPeakY.get(playerId) ?? prevPos.y) + 3.0
+        : prevPos.y + 0.15;
+      nextPos = {
+        x: prevPos.x,
+        y: Math.min(boundedPos.y, geyserAllowedY),
+        z: prevPos.z,
+      };
     } else if (dxz > remainingDist && dxz > 1e-6) {
       const scale = remainingDist / dxz;
       nextPos = {
@@ -391,6 +407,40 @@ export class MatchEngine {
         Math.min(100, Number((critter.moveStamina - cost).toFixed(4))),
       );
       critter.moveStamina = nextStamina < 0.001 ? 0 : nextStamina;
+    }
+
+    // Sweep [prevPos, nextPos] in 0.75m steps to block wall-tunneling teleports across solid rock walls
+    const moveDist = Math.hypot(
+      nextPos.x - prevPos.x,
+      nextPos.y - prevPos.y,
+      nextPos.z - prevPos.z,
+    );
+    if (moveDist > 0.75 && nextPos.y > this.waterLevel) {
+      const sweepSteps = Math.ceil(moveDist / 0.75);
+      const maxEndY = Math.max(prevPos.y, nextPos.y);
+      const isShortOrSteepVertical =
+        moveDist <= 3.5 || nextPos.y - prevPos.y > 3.5;
+      let blockedByWall = false;
+      for (let s = 1; s < sweepSteps; s++) {
+        const t = s / sweepSteps;
+        const rx = prevPos.x + (nextPos.x - prevPos.x) * t;
+        const ry = prevPos.y + (nextPos.y - prevPos.y) * t;
+        const rz = prevPos.z + (nextPos.z - prevPos.z) * t;
+        if (
+          this._world.isSolid(rx, ry + 0.5, rz) &&
+          this._world.isSolid(rx, ry + 1.3, rz) &&
+          (isShortOrSteepVertical ||
+            (this._world.isSolid(rx, maxEndY + 0.8, rz) &&
+              this._world.isSolid(rx, maxEndY + 1.6, rz)))
+        ) {
+          blockedByWall = true;
+          break;
+        }
+      }
+      if (blockedByWall) {
+        nextPos = { ...prevPos };
+        critter.moveStamina = prevStamina;
+      }
     }
 
     // Guard against stepping/teleporting deep inside solid rock while allowing valid slopes & water plunges
@@ -434,6 +484,7 @@ export class MatchEngine {
         onEnemyKo: (attacker) => this.awardEnemyKo(attacker),
         onWaterContact: (target, attacker) =>
           this.resolveWaterContact(target, attacker),
+        settleGeyserLanding: critter.isBot,
       },
     );
     events.push(...hazardEvents);
@@ -446,29 +497,23 @@ export class MatchEngine {
     );
 
     if (hitGeyser) {
-      // Thermal geyser cushions landing & catapults upward; suppress fall damage until next grounded move
-      this.geyserCushioned.add(playerId);
+      if (critter.isBot) {
+        this.geyserCushioned.delete(playerId);
+      } else {
+        // Thermal geyser cushions landing & catapults upward; suppress fall damage until next grounded move
+        this.geyserCushioned.add(playerId);
+      }
       this.fallPeakY.set(playerId, critter.position.y);
     } else if (hitSparkMine) {
       this.geyserCushioned.delete(playerId);
       this.fallPeakY.set(playerId, critter.position.y);
     } else if (critter.alive && critter.position.y > this.waterLevel) {
-      const stepHoriz = Math.hypot(
-        nextPos.x - prevPos.x,
-        nextPos.z - prevPos.z,
-      );
       const grounded = this._world.isSolid(
         nextPos.x,
         nextPos.y - 0.55,
         nextPos.z,
       );
-      if (stepHoriz > 3.5) {
-        // Large horizontal jump/teleport resets fall tracking cleanly
-        if (grounded) {
-          this.geyserCushioned.delete(playerId);
-        }
-        this.fallPeakY.set(playerId, nextPos.y);
-      } else if (!grounded) {
+      if (!grounded) {
         const prevPeak = this.fallPeakY.get(playerId) ?? prevPos.y;
         this.fallPeakY.set(
           playerId,
@@ -478,18 +523,28 @@ export class MatchEngine {
         if (this.geyserCushioned.has(playerId)) {
           this.geyserCushioned.delete(playerId);
         } else {
-          const peakY = Math.max(
-            this.fallPeakY.get(playerId) ?? prevPos.y,
-            prevPos.y,
+          const prevPeak = this.fallPeakY.get(playerId) ?? prevPos.y;
+          const prevWasGrounded = this._world.isSolid(
+            prevPos.x,
+            prevPos.y - 0.55,
+            prevPos.z,
           );
-          const drop = peakY - nextPos.y;
-          if (drop > FALL_DAMAGE_THRESHOLD_M) {
-            const stats = computeCritterStats(critter.species, critter.equipped);
-            const fallDmg = computeFallDamage(drop, stats.fallDamageResist);
-            if (fallDmg > 0) {
-              critter.hp = Math.max(0, critter.hp - fallDmg);
-              if (critter.hp <= 0) {
-                critter.alive = false;
+          const stepHoriz = Math.hypot(
+            nextPos.x - prevPos.x,
+            nextPos.z - prevPos.z,
+          );
+          // Only bypass fall damage on single-step grounded-to-grounded walks; airborne falls always track peakY
+          if (!(prevWasGrounded && stepHoriz > 3.5 && prevPeak <= prevPos.y + 0.1)) {
+            const peakY = Math.max(prevPeak, prevPos.y);
+            const drop = peakY - nextPos.y;
+            if (drop > FALL_DAMAGE_THRESHOLD_M) {
+              const stats = computeCritterStats(critter.species, critter.equipped);
+              const fallDmg = computeFallDamage(drop, stats.fallDamageResist);
+              if (fallDmg > 0) {
+                critter.hp = Math.max(0, critter.hp - fallDmg);
+                if (critter.hp <= 0) {
+                  critter.alive = false;
+                }
               }
             }
           }
@@ -575,7 +630,12 @@ export class MatchEngine {
       if (
         (this.phase !== "ACTIVE" && this.phase !== "RETREAT") ||
         critter.apex !== "sky_bomber" ||
-        critter.skyBomberDropUsedThisTurn
+        critter.skyBomberDropUsedThisTurn ||
+        this._world.isSolid(
+          critter.position.x,
+          critter.position.y - 1.5,
+          critter.position.z,
+        )
       ) {
         return [];
       }
@@ -657,8 +717,7 @@ export class MatchEngine {
         y: critter.position.y + 0.6,
         z: critter.position.z,
       };
-      const baseReach = this.mapScale === "grand" ? 26.0 : 18.0;
-      const reach = baseReach * SPECIES_CATALOG[critter.species].grappleReachBonus;
+      const reach = computeGrappleReach(this.mapScale, critter.species);
 
       // Check if an uncollected Evo Pod is near the grapple target or along the aim ray -> yank it!
       let pulledPod: EvoPodState | null = null;
@@ -747,22 +806,22 @@ export class MatchEngine {
             z: destZ - grappleOrigin.z,
           });
 
-          // Check whether a thick solid cliff/wall blocks the tether before reaching dest
+          // Check whether a solid cliff/wall blocks the tether before reaching dest
           let blockedByWall = false;
-          if (targetDir && destY > this.waterLevel && clampedDist > 4.0) {
+          if (targetDir && destY > this.waterLevel && clampedDist > 2.0) {
             let solidRun = 0;
             let exitedSolid = false;
-            const maxRay = clampedDist - 1.5;
-            for (let d = 2.5; d <= maxRay; d += 0.5) {
+            const maxRay = clampedDist - 0.8;
+            for (let d = 0.8; d <= maxRay; d += 0.35) {
               const rx = grappleOrigin.x + targetDir.x * d;
               const ry = grappleOrigin.y + targetDir.y * d;
               const rz = grappleOrigin.z + targetDir.z * d;
               if (
                 this._world.isSolid(rx, ry, rz) &&
-                this._world.isSolid(rx, ry + 1.4, rz)
+                this._world.isSolid(rx, ry + 1.2, rz)
               ) {
-                solidRun += 0.5;
-              } else if (solidRun >= 2.0) {
+                solidRun += 0.35;
+              } else if (solidRun >= 0.75) {
                 exitedSolid = true;
                 break;
               } else {
@@ -795,6 +854,13 @@ export class MatchEngine {
             if (hasTerrainAnchor) {
               if (destY > this.waterLevel) {
                 if (solidAtDest && surfYAtDest !== null && (dy >= 0 || surfYAtDest <= destY + 1.8)) {
+                  destY = surfYAtDest + 0.1;
+                } else if (
+                  !solidAtDest &&
+                  !this._world.isSolid(destX, destY - 0.8, destZ) &&
+                  surfYAtDest !== null &&
+                  surfYAtDest <= destY
+                ) {
                   destY = surfYAtDest + 0.1;
                 } else if (!solidAtDest && surfYAtDest !== null && destY > surfYAtDest + 2.0) {
                   destY = surfYAtDest + 0.1;
@@ -1085,7 +1151,7 @@ export class MatchEngine {
       return [];
     }
     const charges = shooter.gadgetCharges[fire.gadgetId];
-    if (charges !== null && charges <= 0) {
+    if (charges === undefined || (charges !== null && charges <= 0)) {
       return [];
     }
     if (isOverdriveShot) {
@@ -1168,7 +1234,7 @@ export class MatchEngine {
           ...this.startFinalFlood(),
         ];
       }
-      return this.finishRoundOnTimeUp();
+      return this.finishRoundOnTimeUp(false);
     }
 
     const active = this.activePlayerId
@@ -1211,7 +1277,7 @@ export class MatchEngine {
 
     critter.retreatBurrowUsedThisTurn = true;
     const stats = computeCritterStats(critter.species, critter.equipped);
-    const carveScale = this.mapScale === "grand" ? 1.35 : 1.0;
+    const carveScale = this.mapScale === "grand" ? GRAND_CARVE_MULTIPLIER : 1.0;
     const start: Vec3 = {
       x: critter.position.x,
       y: critter.position.y + 0.3,
@@ -1241,7 +1307,7 @@ export class MatchEngine {
     );
     if (dirtyChunks.length > 0 || grounded) {
       // Tuck critter slightly inside the newly carved burrow within world bounds above water
-      const tuckPos: Vec3 = {
+      let tuckPos: Vec3 = {
         x: clamp(start.x + normDir.x * 1.4, 0.5, this._world.worldWidth - 0.5),
         y: clamp(
           Math.max(this.waterLevel + 0.5, start.y + normDir.y * 1.4),
@@ -1250,6 +1316,26 @@ export class MatchEngine {
         ),
         z: clamp(start.z + normDir.z * 1.4, 0.5, this._world.worldDepth - 0.5),
       };
+      if (!this._world.isSolid(tuckPos.x, tuckPos.y - 0.8, tuckPos.z)) {
+        const settled = settleCritterPosition(
+          this._world,
+          [],
+          tuckPos,
+          { x: 0, y: 0, z: 0 },
+          this.waterLevel,
+        );
+        tuckPos = settled.position;
+        const fallDmg = computeFallDamage(
+          settled.fallDrop,
+          stats.fallDamageResist,
+        );
+        if (fallDmg > 0) {
+          critter.hp = Math.max(0, critter.hp - fallDmg);
+          if (critter.hp <= 0) {
+            critter.alive = false;
+          }
+        }
+      }
       critter.position = tuckPos;
       this.geyserCushioned.delete(playerId);
       this.fallPeakY.set(playerId, tuckPos.y);
@@ -1270,10 +1356,12 @@ export class MatchEngine {
           onEnemyKo: (attacker) => this.awardEnemyKo(attacker),
           onWaterContact: (target, attacker) =>
             this.resolveWaterContact(target, attacker),
+          settleGeyserLanding: critter.isBot,
         },
       );
       events.push(...hazEvs);
       if (
+        !critter.isBot &&
         hazEvs.some(
           (e) =>
             e.type === "HAZARD_TRIGGERED" && e.hazardType === "steam_geyser",
@@ -1599,11 +1687,14 @@ export class MatchEngine {
           }
         }
 
-        Hazards.pruneSubmergedHazards(
-          this._world,
-          this.hazards,
-          this.waterLevel,
-        );
+        if (this.waterLevel - this.lastPrunedWaterLevel >= 0.25) {
+          this.lastPrunedWaterLevel = this.waterLevel;
+          Hazards.pruneSubmergedHazards(
+            this._world,
+            this.hazards,
+            this.waterLevel,
+          );
+        }
 
         let submergedAny = false;
         for (const c of this.critters) {
@@ -1611,9 +1702,20 @@ export class MatchEngine {
             c.alive = false;
             c.hp = 0;
             submergedAny = true;
+            events.push({
+              type: "CRITTER_ENGULFED",
+              playerId: c.id,
+              position: { ...c.position },
+              waterLevel: this.waterLevel,
+            });
           }
         }
-        if (submergedAny) {
+        if (submergedAny && this.phase !== "RESOLVING") {
+          const tideKoWinner = this.findKoLimitWinner();
+          if (tideKoWinner) {
+            events.push(...this.concludeMatchByKoLimit(tideKoWinner));
+            return events;
+          }
           if (this.checkRoundEnded()) {
             events.push(...this.finishRound());
             return events;
@@ -1652,7 +1754,7 @@ export class MatchEngine {
           events.push(...this.startFinalFlood());
           return events;
         }
-        events.push(...this.finishRoundOnTimeUp());
+        events.push(...this.finishRoundOnTimeUp(this.phase === "ACTIVE"));
         return events;
       }
     }
@@ -1677,7 +1779,10 @@ export class MatchEngine {
     if (this.phase === "DRAFT_IF_READY" || this.phase === "ROUND_DRAFT") {
       const pendingCopy = [...this.pendingDrafts];
       for (const d of pendingCopy) {
-        const fallback = d.options[0];
+        const critter = this.findCritter(d.playerId);
+        const fallback = critter
+          ? this.pickTimeoutMutation(critter, d.options)
+          : d.options[0];
         if (fallback) {
           events.push(...this.applyMutationPick(d.playerId, fallback));
         } else {
@@ -2269,6 +2374,10 @@ export class MatchEngine {
       }
     }
 
+    if (this.evoPods.some((p) => p.collected)) {
+      this.evoPods = this.evoPods.filter((p) => !p.collected);
+    }
+
     return events;
   }
 
@@ -2305,8 +2414,13 @@ export class MatchEngine {
 
       const prevHp = target.hp;
       target.position = { ...hit.newPosition };
-      if (hit.shieldAbsorbed && target.roundShieldRemaining > 0) {
-        target.roundShieldRemaining -= 1;
+      const absorbedCount =
+        hit.shieldHitsAbsorbed ?? (hit.shieldAbsorbed ? 1 : 0);
+      if (absorbedCount > 0 && target.roundShieldRemaining > 0) {
+        target.roundShieldRemaining = Math.max(
+          0,
+          target.roundShieldRemaining - absorbedCount,
+        );
       }
 
       const isSelf = target.id === shooter.id;
@@ -2324,18 +2438,8 @@ export class MatchEngine {
             ? shooter
             : null;
 
-      if (creditAttacker) {
-        creditAttacker.damageDealt += hit.damage;
-        if (hit.damage > 0) {
-          events.push(
-            this.awardCoins(
-              creditAttacker,
-              Math.max(5, Math.floor(hit.damage / 3)),
-              "enemy_damage",
-            ),
-          );
-        }
-      }
+      let totalCreditDamage = hit.damage;
+      const deferredWaterEvents: EngineEvent[] = [];
 
       if (hit.drowned && !this.isSuddenDeath() && target.alive) {
         // Cycles 1-8 Water Rescue Parachute: blast damage + 35 splash damage, rescue if still > 0 HP
@@ -2343,7 +2447,7 @@ export class MatchEngine {
         if (target.hp <= 0) {
           target.alive = false;
           if (creditAttacker) {
-            events.push(...this.awardEnemyKo(creditAttacker));
+            deferredWaterEvents.push(...this.awardEnemyKo(creditAttacker));
           }
           resolvedHit.newHp = 0;
           resolvedHit.knockedOut = true;
@@ -2352,14 +2456,18 @@ export class MatchEngine {
             ...target.position,
             y: Math.min(target.position.y, this.waterLevel),
           };
-          events.push(...this.resolveWaterContact(target, creditAttacker));
+          deferredWaterEvents.push(
+            ...this.resolveWaterContact(target, creditAttacker),
+          );
+          const actualDealt = Math.max(hit.damage, prevHp - target.hp);
+          totalCreditDamage = actualDealt;
+          resolvedHit.damage = actualDealt;
           if (target.alive) {
             // Sync SHOT_RESOLVED hit entry so rescued critters don't report stale drowned/0 HP state
             resolvedHit.newPosition = { ...target.position };
             resolvedHit.newHp = target.hp;
             resolvedHit.drowned = false;
             resolvedHit.knockedOut = false;
-            resolvedHit.damage = Math.max(hit.damage, prevHp - target.hp);
           } else {
             resolvedHit.newHp = 0;
             resolvedHit.knockedOut = true;
@@ -2371,10 +2479,24 @@ export class MatchEngine {
           target.alive = false;
           // Review Focus #2 & #3: Only true enemy KOs (or reflected enemy thorns KOs) award KO credit!
           if (creditAttacker) {
-            events.push(...this.awardEnemyKo(creditAttacker));
+            deferredWaterEvents.push(...this.awardEnemyKo(creditAttacker));
           }
         }
       }
+
+      if (creditAttacker) {
+        creditAttacker.damageDealt += totalCreditDamage;
+        if (totalCreditDamage > 0) {
+          events.push(
+            this.awardCoins(
+              creditAttacker,
+              Math.max(5, Math.floor(totalCreditDamage / 3)),
+              "enemy_damage",
+            ),
+          );
+        }
+      }
+      events.push(...deferredWaterEvents);
     }
 
     for (const wallId of simulation.shatteredPrismWallIds ?? []) {
@@ -2404,7 +2526,7 @@ export class MatchEngine {
       preBarrelPositions.set(c.id, { ...c.position });
     }
 
-    // Trigger Blast Barrel chain detonations from damaging projectile/melee impacts
+    // Trigger Blast Barrel & Spark Mine chain detonations from damaging projectile/melee impacts
     const damagingImpacts = simulation.impacts.filter(
       (imp) => imp.damageRadius > 0 || imp.baseDamage > 0,
     );
@@ -2418,8 +2540,12 @@ export class MatchEngine {
         waterLevel: this.waterLevel,
         preImpactPositions,
         areTeammates: (a, b) => this.areTeammates(a, b),
-        onEnemyDamage: (attacker, damage) =>
-          this.awardHazardEnemyDamageCoins(attacker, damage, "blast_barrel"),
+        onEnemyDamage: (attacker, damage, source) =>
+          this.awardHazardEnemyDamageCoins(
+            attacker,
+            damage,
+            source ?? "blast_barrel",
+          ),
         onEnemyKo: (attacker) => this.awardEnemyKo(attacker),
         onWaterContact: (target, attacker) =>
           this.resolveWaterContact(target, attacker),
@@ -2465,17 +2591,10 @@ export class MatchEngine {
             onEnemyKo: (attacker) => this.awardEnemyKo(attacker),
             onWaterContact: (affected, attacker) =>
               this.resolveWaterContact(affected, attacker),
+            settleGeyserLanding: true,
           },
         );
         events.push(...postHazEvs);
-        if (
-          postHazEvs.some(
-            (e) =>
-              e.type === "HAZARD_TRIGGERED" && e.hazardType === "steam_geyser",
-          )
-        ) {
-          this.geyserCushioned.add(target.id);
-        }
       }
     }
 
@@ -2752,6 +2871,7 @@ export class MatchEngine {
     winnerTeam: TeamId | null;
     label: string;
   }): EngineEvent[] {
+    const roundResult = this.recordRoundWinner();
     this.phase = "MATCH_OVER";
     this.activePlayerId = null;
     this.phaseTimeRemainingSec = 0;
@@ -2759,6 +2879,11 @@ export class MatchEngine {
     this.winnerTeam = winner.winnerTeam;
     this.matchEndReason = "ko_limit";
     return [
+      {
+        type: "ROUND_ENDED",
+        round: this.round,
+        winnerLabel: roundResult.winnerLabel,
+      },
       {
         type: "MATCH_ENDED",
         winnerLabel: winner.label,
@@ -2878,7 +3003,7 @@ export class MatchEngine {
     return { winnerLabel: "Draw", noSurvivors };
   }
 
-  private finishRoundOnTimeUp(): EngineEvent[] {
+  private finishRoundOnTimeUp(preserveActiveTurn: boolean): EngineEvent[] {
     const koLimitWinner = this.findKoLimitWinner();
     if (koLimitWinner) {
       return this.concludeMatchByKoLimit(koLimitWinner);
@@ -2890,7 +3015,7 @@ export class MatchEngine {
       round: this.round,
       winnerLabel: roundResult.winnerLabel,
     });
-    events.push(...this.enterRoundDraft(true));
+    events.push(...this.enterRoundDraft(preserveActiveTurn));
     return events;
   }
 
@@ -3122,11 +3247,53 @@ export class MatchEngine {
     };
   }
 
+  /** Smart timeout draft pick: favors empty slots and completing/preserving named 2-piece Apex synergies. */
+  private pickTimeoutMutation(
+    critter: CritterState,
+    options: readonly MutationId[],
+  ): MutationId | undefined {
+    if (options.length === 0) {
+      return undefined;
+    }
+    const currentApex = critter.apex ?? computeApexSynergy(critter.equipped);
+    const hasNamedApex = currentApex !== null && currentApex !== "apex_hybrid";
+
+    let best: MutationId | undefined = options[0];
+    let bestScore = -Infinity;
+    for (let i = 0; i < options.length; i++) {
+      const candidate = options[i];
+      if (!candidate) continue;
+      const mutDef = MUTATION_CATALOG[candidate];
+      if (!mutDef) continue;
+      const existing = critter.equipped[mutDef.slot];
+      const nextEquipped = { ...critter.equipped, [mutDef.slot]: candidate };
+      const nextApex = computeApexSynergy(nextEquipped);
+      const nextNamedApex = nextApex !== null && nextApex !== "apex_hybrid";
+
+      let score = !existing ? 40 : -10;
+      if (!hasNamedApex && nextNamedApex) {
+        score += 65;
+      } else if (nextApex === "apex_hybrid" && currentApex === null) {
+        score += 25;
+      }
+      if (hasNamedApex && !nextNamedApex) {
+        score -= 80;
+      }
+      score -= i * 0.01;
+      if (score > bestScore) {
+        bestScore = score;
+        best = candidate;
+      }
+    }
+    return best;
+  }
+
   private startNextRound(): EngineEvent[] {
     this.round += 1;
     this.turnNumber = 1;
     this.roundTimeRemainingSec = this.roundDurationSec;
     this.waterLevel = INITIAL_WATER_LEVEL;
+    this.lastPrunedWaterLevel = INITIAL_WATER_LEVEL;
     this.floodTargetWaterLevel = null;
     this.evoPods = [];
     this.prismWalls = [];

@@ -29,6 +29,7 @@ export type ClientMessage =
       type: "CREATE_ROOM";
       playerName: string;
       species: SpeciesId;
+      color?: string;
       theme?: ThemeId;
       mode?: GameMode;
       botCount?: number;
@@ -42,6 +43,7 @@ export type ClientMessage =
       roomCode: string;
       playerName: string;
       species: SpeciesId;
+      color?: string;
       bonusGadget?: GadgetId | null;
       startingLoadout?: GadgetId[];
     }
@@ -98,6 +100,13 @@ export type ClientMessage =
     }
   | {
       type: "REROLL_DRAFT";
+    }
+  | {
+      type: "LEAVE_ROOM";
+    }
+  | {
+      type: "CHARGE_START";
+      gadgetId?: GadgetId;
     };
 
 /** Messages pushed from the authoritative room server to connected clients. */
@@ -133,7 +142,41 @@ const SLOT_SET = new Set<string>(HARDPOINT_SLOTS);
 const MODE_SET = new Set<string>(["ffa", "2v2"]);
 const TEAM_SET = new Set<string>(["A", "B"]);
 const MAP_SCALE_CHOICE_SET = new Set<string>(["auto", "duel", "grand"]);
+const MAP_SCALE_SET = new Set<string>(["duel", "grand"]);
 const ROUND_CLOCK_CHOICE_SET = new Set<string>(["blitz", "standard", "classic"]);
+const TURN_PHASE_SET = new Set<string>([
+  "LOBBY",
+  "ACTIVE",
+  "RESOLVING",
+  "RETREAT",
+  "DRAFT_IF_READY",
+  "ROUND_DRAFT",
+  "FINAL_FLOOD",
+  "MATCH_OVER",
+]);
+const ENGINE_EVENT_TYPE_SET = new Set<string>([
+  "PHASE_CHANGED",
+  "SHOT_RESOLVED",
+  "TERRAIN_CARVED",
+  "HAZARD_TRIGGERED",
+  "PRISM_WALL_DEPLOYED",
+  "PRISM_WALL_SHATTERED",
+  "EVO_POD_SPAWNED",
+  "EVO_POD_COLLECTED",
+  "MUTATION_EQUIPPED",
+  "COINS_EARNED",
+  "ABILITY_PURCHASED",
+  "ABILITY_HEALED",
+  "OVERDRIVE_GRANTED",
+  "WATER_ROSE",
+  "WATER_RESCUED",
+  "FINAL_FLOOD_STARTED",
+  "CRITTER_ENGULFED",
+  "VINE_GRAPPLED",
+  "WIND_NUDGED",
+  "ROUND_ENDED",
+  "MATCH_ENDED",
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -240,6 +283,16 @@ function parseStandardGadgetId(value: unknown): GadgetId | null {
   return gid;
 }
 
+function parseOptionalHexColor(
+  value: unknown,
+): { ok: true; value: string | undefined } | { ok: false } {
+  if (value === undefined) return { ok: true, value: undefined };
+  if (typeof value !== "string") return { ok: false };
+  const trimmed = value.trim();
+  if (!/^#[0-9a-fA-F]{6}$/.test(trimmed)) return { ok: false };
+  return { ok: true, value: trimmed.toLowerCase() };
+}
+
 function parseOptionalBonusGadget(
   value: unknown,
 ): { ok: true; value: GadgetId | null | undefined } | { ok: false } {
@@ -342,6 +395,11 @@ function parseCreateRoom(raw: Record<string, unknown>): ClientMessage | null {
     if (!roundClock) return null;
     msg.roundClock = roundClock;
   }
+  const color = parseOptionalHexColor(raw.color);
+  if (!color.ok) return null;
+  if (color.value !== undefined) {
+    msg.color = color.value;
+  }
   const bonus = parseOptionalBonusGadget(raw.bonusGadget);
   if (!bonus.ok) return null;
   if (bonus.value !== undefined) {
@@ -361,6 +419,9 @@ function parseJoinRoom(raw: Record<string, unknown>): ClientMessage | null {
   const species = parseSpeciesId(raw.species);
   if (!roomCode || !playerName || !species) return null;
 
+  const color = parseOptionalHexColor(raw.color);
+  if (!color.ok) return null;
+
   const bonus = parseOptionalBonusGadget(raw.bonusGadget);
   if (!bonus.ok) return null;
 
@@ -373,6 +434,9 @@ function parseJoinRoom(raw: Record<string, unknown>): ClientMessage | null {
     playerName,
     species,
   };
+  if (color.value !== undefined) {
+    msg.color = color.value;
+  }
   if (bonus.value !== undefined) {
     msg.bonusGadget = bonus.value;
   }
@@ -437,6 +501,11 @@ function parseLobbyConfig(raw: Record<string, unknown>): ClientMessage | null {
     const team = parseTeamId(raw.team);
     if (!team) return null;
     msg.team = team;
+  }
+  const color = parseOptionalHexColor(raw.color);
+  if (!color.ok) return null;
+  if (color.value !== undefined) {
+    msg.color = color.value;
   }
   const bonus = parseOptionalBonusGadget(raw.bonusGadget);
   if (!bonus.ok) return null;
@@ -629,9 +698,105 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return parsePickMutation(raw);
     case "REROLL_DRAFT":
       return { type: "REROLL_DRAFT" };
+    case "LEAVE_ROOM":
+      return { type: "LEAVE_ROOM" };
+    case "CHARGE_START": {
+      if (raw.gadgetId !== undefined) {
+        const gadgetId = parseGadgetId(raw.gadgetId);
+        if (!gadgetId) return null;
+        return { type: "CHARGE_START", gadgetId };
+      }
+      return { type: "CHARGE_START" };
+    }
     default:
       return null;
   }
+}
+
+function isValidLobbyState(value: unknown): value is LobbyState {
+  if (!isRecord(value)) return false;
+  if (
+    typeof value.roomCode !== "string" ||
+    value.roomCode.length === 0 ||
+    typeof value.hostId !== "string" ||
+    value.hostId.length === 0 ||
+    parseThemeId(value.theme) === null ||
+    parseGameMode(value.mode) === null ||
+    !isFiniteNumber(value.botCount) ||
+    !Number.isInteger(value.botCount) ||
+    value.botCount < 0 ||
+    typeof value.started !== "boolean" ||
+    !Array.isArray(value.players)
+  ) {
+    return false;
+  }
+  for (const p of value.players) {
+    if (
+      !isRecord(p) ||
+      typeof p.id !== "string" ||
+      p.id.length === 0 ||
+      typeof p.name !== "string" ||
+      parseSpeciesId(p.species) === null ||
+      parseTeamId(p.team) === null ||
+      typeof p.isBot !== "boolean" ||
+      typeof p.connected !== "boolean"
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isValidMatchState(value: unknown): value is MatchState {
+  if (!isRecord(value)) return false;
+  if (
+    typeof value.matchId !== "string" ||
+    typeof value.roomCode !== "string" ||
+    !isFiniteNumber(value.seed) ||
+    parseThemeId(value.theme) === null ||
+    parseGameMode(value.mode) === null ||
+    typeof value.mapScale !== "string" ||
+    !MAP_SCALE_SET.has(value.mapScale) ||
+    typeof value.phase !== "string" ||
+    !TURN_PHASE_SET.has(value.phase) ||
+    !isFiniteNumber(value.round) ||
+    !isFiniteNumber(value.maxRounds) ||
+    !isFiniteNumber(value.turnNumber) ||
+    !isFiniteNumber(value.waterLevel) ||
+    parseVec3(value.wind) === null ||
+    !Array.isArray(value.critters) ||
+    !Array.isArray(value.evoPods) ||
+    !Array.isArray(value.pendingDrafts) ||
+    !Array.isArray(value.carveLog) ||
+    !isRecord(value.scores) ||
+    !isRecord(value.teamScores) ||
+    !Array.isArray(value.roundWinners)
+  ) {
+    return false;
+  }
+  for (const c of value.critters) {
+    if (
+      !isRecord(c) ||
+      typeof c.id !== "string" ||
+      typeof c.name !== "string" ||
+      parseSpeciesId(c.species) === null ||
+      parseVec3(c.position) === null ||
+      !isFiniteNumber(c.hp) ||
+      !isFiniteNumber(c.maxHp) ||
+      typeof c.alive !== "boolean"
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isValidEngineEvent(value: unknown): value is EngineEvent {
+  return (
+    isRecord(value) &&
+    typeof value.type === "string" &&
+    ENGINE_EVENT_TYPE_SET.has(value.type)
+  );
 }
 
 /**
@@ -646,46 +811,55 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
     case "ROOM_JOINED": {
       if (
         typeof raw.roomCode !== "string" ||
+        raw.roomCode.length === 0 ||
         typeof raw.playerId !== "string" ||
+        raw.playerId.length === 0 ||
         typeof raw.reconnectToken !== "string" ||
+        raw.reconnectToken.length === 0 ||
         typeof raw.hostId !== "string" ||
-        !isRecord(raw.lobby) ||
-        !Array.isArray(raw.lobby.players) ||
-        !raw.lobby.players.every((p) => isRecord(p))
+        raw.hostId.length === 0 ||
+        !isValidLobbyState(raw.lobby)
       ) {
         return null;
       }
-      return raw as unknown as ServerMessage;
+      return {
+        type: "ROOM_JOINED",
+        roomCode: raw.roomCode,
+        playerId: raw.playerId,
+        reconnectToken: raw.reconnectToken,
+        hostId: raw.hostId,
+        lobby: raw.lobby,
+      };
     }
     case "LOBBY_UPDATED": {
-      if (
-        !isRecord(raw.lobby) ||
-        !Array.isArray(raw.lobby.players) ||
-        !raw.lobby.players.every((p) => isRecord(p))
-      ) {
+      if (!isValidLobbyState(raw.lobby)) {
         return null;
       }
-      return raw as unknown as ServerMessage;
+      return {
+        type: "LOBBY_UPDATED",
+        lobby: raw.lobby,
+      };
     }
     case "STATE_SNAPSHOT": {
-      if (
-        !isRecord(raw.state) ||
-        !isFiniteNumber(raw.state.seed) ||
-        !Array.isArray(raw.state.critters) ||
-        !raw.state.critters.every((c) => isRecord(c))
-      ) {
+      if (!isValidMatchState(raw.state)) {
         return null;
       }
-      return raw as unknown as ServerMessage;
+      return {
+        type: "STATE_SNAPSHOT",
+        state: raw.state,
+      };
     }
     case "ENGINE_EVENTS": {
       if (
         !Array.isArray(raw.events) ||
-        !raw.events.every((e) => isRecord(e))
+        !raw.events.every((e) => isValidEngineEvent(e))
       ) {
         return null;
       }
-      return raw as unknown as ServerMessage;
+      return {
+        type: "ENGINE_EVENTS",
+        events: raw.events,
+      };
     }
     case "ERROR": {
       if (typeof raw.code !== "string" || typeof raw.message !== "string") {

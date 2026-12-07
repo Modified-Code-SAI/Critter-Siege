@@ -4,7 +4,7 @@ import {
   OPENING_GUARD_KNOCKBACK_MULT,
   computeCritterStats,
 } from "./catalog.js";
-import { distToSegment3D, isFiniteVec3 } from "./math.js";
+import { distToSegment3DScalars, isFiniteVec3 } from "./math.js";
 import type { SdfWorld } from "./sdf.js";
 import type {
   ApexId,
@@ -61,12 +61,14 @@ const DUEL_MIN_LAUNCH_SPEED = 9.0;
 const DUEL_MAX_LAUNCH_SPEED = 27.5;
 const GRAND_MIN_LAUNCH_SPEED = 11.0;
 const GRAND_MAX_LAUNCH_SPEED = 42.0;
-const GRAND_CARVE_MULTIPLIER = 1.35;
+/** Crater/blast scale multiplier applied on 144m Grand islands relative to 60m Duel islands. */
+export const GRAND_CARVE_MULTIPLIER = 1.35;
 const SIM_DT = 0.025;
 const WORLD_MIN_XZ = -6.0;
 const WORLD_MIN_Y = -6.0;
 const CRITTER_RADIUS = 0.55;
-const CRITTER_HEIGHT_CENTER = 0.5;
+/** Vertical offset from critter feet position to body hitbox center in meters. */
+export const CRITTER_HEIGHT_CENTER = 0.5;
 const MAX_KB_SPEED = 34.0;
 const SIEGE_SNIPER_MIN_RANGE_M = 22.0;
 
@@ -205,10 +207,21 @@ function isSolidAfterCarves(
   if (carveOps.length === 0) {
     return true;
   }
-  const pt: Vec3 = { x, y, z };
   for (const op of carveOps) {
     if (op.shape === "capsule" && op.end) {
-      if (distToSegment3D(pt, op.center, op.end) < op.radius) {
+      if (
+        distToSegment3DScalars(
+          x,
+          y,
+          z,
+          op.center.x,
+          op.center.y,
+          op.center.z,
+          op.end.x,
+          op.end.y,
+          op.end.z,
+        ) < op.radius
+      ) {
         return false;
       }
     } else {
@@ -337,21 +350,131 @@ export function computePreviewBlastRadius(
   };
 }
 
+interface CritterSweepHit {
+  critter: CritterState;
+  hitPos: Vec3;
+}
+
+/** Sweep projectile step segment [prevPos, pos] against alive critter spheres to prevent high-speed tunneling. */
 function findCritterCollision(
   critters: readonly CritterState[],
+  prevPos: Vec3,
   pos: Vec3,
   shooterId: string,
   elapsedSec: number,
-): CritterState | null {
+): CritterSweepHit | null {
+  const segX = pos.x - prevPos.x;
+  const segY = pos.y - prevPos.y;
+  const segZ = pos.z - prevPos.z;
+  const segLenSq = segX * segX + segY * segY + segZ * segZ;
+
+  let bestCritter: CritterState | null = null;
+  let bestT = Infinity;
+
   for (const c of critters) {
     if (!c.alive) continue;
     if (c.id === shooterId && elapsedSec < 0.12) continue;
-    const dx = pos.x - c.position.x;
-    const dy = pos.y - (c.position.y + CRITTER_HEIGHT_CENTER);
-    const dz = pos.z - c.position.z;
-    if (Math.hypot(dx, dy, dz) <= CRITTER_RADIUS) {
-      return c;
+    const cx = c.position.x;
+    const cy = c.position.y + CRITTER_HEIGHT_CENTER;
+    const cz = c.position.z;
+    const dist = distToSegment3DScalars(
+      cx,
+      cy,
+      cz,
+      prevPos.x,
+      prevPos.y,
+      prevPos.z,
+      pos.x,
+      pos.y,
+      pos.z,
+    );
+    if (dist <= CRITTER_RADIUS) {
+      const t =
+        segLenSq > 1e-10
+          ? Math.max(
+              0,
+              Math.min(
+                1,
+                ((cx - prevPos.x) * segX +
+                  (cy - prevPos.y) * segY +
+                  (cz - prevPos.z) * segZ) /
+                  segLenSq,
+              ),
+            )
+          : 1;
+      if (t < bestT) {
+        bestT = t;
+        bestCritter = c;
+      }
     }
+  }
+
+  if (!bestCritter) {
+    return null;
+  }
+  return {
+    critter: bestCritter,
+    hitPos: {
+      x: prevPos.x + segX * bestT,
+      y: prevPos.y + segY * bestT,
+      z: prevPos.z + segZ * bestT,
+    },
+  };
+}
+
+/**
+ * Resolve local terrain surface height directly near `refY` without snapping UP onto overhead arches
+ * and without floating over open ocean (returns `null` when no dry terrain lies below).
+ */
+function resolveLocalScatterSurfaceY(
+  world: SdfWorld,
+  sx: number,
+  sz: number,
+  refY: number,
+  waterLevel: number,
+  maxDrop: number,
+): number | null {
+  const vs = world.dims.voxelSize;
+  const step = vs * 0.5;
+  const topY = Math.min(world.worldHeight - vs, refY + 1.5);
+  const bottomY = Math.max(waterLevel, refY - maxDrop);
+
+  // If the starting probe at topY is inside solid rock, scan slightly upward up to +2.0m for air
+  let scanStart = topY;
+  if (world.isSolid(sx, scanStart, sz)) {
+    let foundAir = false;
+    for (let y = scanStart + step; y <= Math.min(world.worldHeight - vs, refY + 3.0); y += step) {
+      if (!world.isSolid(sx, y, sz)) {
+        scanStart = y;
+        foundAir = true;
+        break;
+      }
+    }
+    if (!foundAir) {
+      return null;
+    }
+  }
+
+  let prevY = scanStart;
+  let prevSolid = world.isSolid(sx, prevY, sz);
+  for (let y = scanStart - step; y >= bottomY; y -= step) {
+    const curSolid = world.isSolid(sx, y, sz);
+    if (!prevSolid && curSolid) {
+      let lo = y;
+      let hi = prevY;
+      for (let iter = 0; iter < 4; iter++) {
+        const mid = (lo + hi) * 0.5;
+        if (world.isSolid(sx, mid, sz)) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      const surface = (lo + hi) * 0.5;
+      return surface > waterLevel ? surface : null;
+    }
+    prevY = y;
+    prevSolid = curSolid;
   }
   return null;
 }
@@ -663,6 +786,8 @@ function sampleAimArcInternal(
       : null;
 
   let flightTimeSec = 0;
+  let bounced = false;
+  let postBounceTime = 0;
 
   for (let step = 0; step < maxSimSteps; step++) {
     flightTimeSec = Number(((step + 1) * dt).toFixed(4));
@@ -689,8 +814,28 @@ function sampleAimArcInternal(
       break;
     }
 
-    if (world.isSolid(pos.x, pos.y, pos.z)) {
-      rawPoints.push(bisectSolidImpact(world, prevPos, pos));
+    const hitSolid = world.isSolid(pos.x, pos.y, pos.z);
+    if (params.gadgetId === "spore_burst" && hitSolid && !bounced) {
+      const surfPt = bisectSolidImpact(world, prevPos, pos);
+      bounced = true;
+      const normal = world.sampleNormal(surfPt.x, surfPt.y, surfPt.z);
+      const dot = vel.x * normal.x + vel.y * normal.y + vel.z * normal.z;
+      vel.x = (vel.x - 2 * dot * normal.x) * 0.55;
+      vel.y = (vel.y - 2 * dot * normal.y) * 0.55;
+      vel.z = (vel.z - 2 * dot * normal.z) * 0.55;
+      pos.x = surfPt.x + normal.x * 0.25;
+      pos.y = surfPt.y + normal.y * 0.25;
+      pos.z = surfPt.z + normal.z * 0.25;
+      rawPoints.push({ ...pos });
+      continue;
+    }
+
+    if (bounced) {
+      postBounceTime += dt;
+    }
+
+    if (hitSolid || (bounced && postBounceTime >= 0.55)) {
+      rawPoints.push(hitSolid ? bisectSolidImpact(world, prevPos, pos) : { ...pos });
       break;
     }
 
@@ -853,6 +998,9 @@ export function simulateAimLandingPoint(
       ? resolveSeekerTarget(world, params.origin, dir, params.droneTarget)
       : null;
 
+  let bounced = false;
+  let postBounceTime = 0;
+
   for (let step = 0; step < maxSimSteps; step++) {
     prevPos.x = pos.x;
     prevPos.y = pos.y;
@@ -875,8 +1023,27 @@ export function simulateAimLandingPoint(
       return { ...wallHit.hitPos };
     }
 
-    if (world.isSolid(pos.x, pos.y, pos.z)) {
-      return bisectSolidImpact(world, prevPos, pos);
+    const hitSolid = world.isSolid(pos.x, pos.y, pos.z);
+    if (params.gadgetId === "spore_burst" && hitSolid && !bounced) {
+      const surfPt = bisectSolidImpact(world, prevPos, pos);
+      bounced = true;
+      const normal = world.sampleNormal(surfPt.x, surfPt.y, surfPt.z);
+      const dot = vel.x * normal.x + vel.y * normal.y + vel.z * normal.z;
+      vel.x = (vel.x - 2 * dot * normal.x) * 0.55;
+      vel.y = (vel.y - 2 * dot * normal.y) * 0.55;
+      vel.z = (vel.z - 2 * dot * normal.z) * 0.55;
+      pos.x = surfPt.x + normal.x * 0.25;
+      pos.y = surfPt.y + normal.y * 0.25;
+      pos.z = surfPt.z + normal.z * 0.25;
+      continue;
+    }
+
+    if (bounced) {
+      postBounceTime += dt;
+    }
+
+    if (hitSolid || (bounced && postBounceTime >= 0.55)) {
+      return hitSolid ? bisectSolidImpact(world, prevPos, pos) : { ...pos };
     }
 
     if (pos.y <= effectiveWaterLevel) {
@@ -926,14 +1093,24 @@ export function settleCritterPosition(
   initialVel: Vec3,
   waterLevel: number,
 ): { position: Vec3; drowned: boolean; fallDrop: number } {
+  const safeWater = Number.isFinite(waterLevel) ? waterLevel : 0;
+  if (!isFiniteVec3(startPos)) {
+    return {
+      position: { x: world.centerX, y: Math.max(0, safeWater), z: world.centerZ },
+      drowned: true,
+      fallDrop: 0,
+    };
+  }
   const pos: Vec3 = { ...startPos };
-  const vel: Vec3 = { ...initialVel };
+  const vel: Vec3 = isFiniteVec3(initialVel)
+    ? { ...initialVel }
+    : { x: 0, y: 0, z: 0 };
   const speed = Math.hypot(vel.x, vel.y, vel.z);
   let peakY = startPos.y;
 
   // If stationary, check whether the floor beneath critter was carved away
   if (speed < 0.05) {
-    if (pos.y <= waterLevel) {
+    if (pos.y <= safeWater) {
       return { position: pos, drowned: true, fallDrop: 0 };
     }
     if (isSolidAfterCarves(world, carveOps, pos.x, pos.y - 0.35, pos.z)) {
@@ -948,7 +1125,7 @@ export function settleCritterPosition(
   }
 
   const dt = 0.04;
-  const maxSteps = world.mapScale === "grand" ? 120 : 80;
+  const maxSteps = world.mapScale === "grand" ? 200 : 160;
 
   for (let i = 0; i < maxSteps; i++) {
     vel.y -= GRAVITY * dt;
@@ -1236,6 +1413,7 @@ export function simulateShot(
         critterId: target.id,
         damage: combinedDamage,
         shieldAbsorbed,
+        ...(shieldAbsorbed ? { shieldHitsAbsorbed: 1 } : {}),
         ...(openingGuarded ? { openingGuarded: true } : {}),
         ...(dist <= 2.0 ? { directHit: true } : {}),
         knockbackVelocity,
@@ -1306,6 +1484,7 @@ export function simulateShot(
           critterId: attacker.id,
           damage: combinedDamage,
           shieldAbsorbed,
+          ...(shieldAbsorbed ? { shieldHitsAbsorbed: 1 } : {}),
           ...(primaryThornsDefenderId
             ? { thornsSourceId: primaryThornsDefenderId }
             : {}),
@@ -1374,7 +1553,7 @@ export function simulateShot(
     params.power,
     world.mapScale,
   );
-  const maxFlightSec = world.mapScale === "grand" ? 8.5 : 5.5;
+  const maxSimSteps = world.mapScale === "grand" ? 340 : 220;
   const pos: Vec3 = { ...params.origin };
   const vel: Vec3 = {
     x: normDir.x * speed,
@@ -1393,7 +1572,8 @@ export function simulateShot(
   let impactDir: Vec3 = { ...normDir };
   let hitTerrainForBore = false;
 
-  for (let t = SIM_DT; t <= maxFlightSec; t += SIM_DT) {
+  for (let step = 1; step <= maxSimSteps; step++) {
+    const t = step * SIM_DT;
     durationSec = Number(t.toFixed(4));
     const prevPos: Vec3 = { ...pos };
 
@@ -1441,7 +1621,13 @@ export function simulateShot(
       };
     }
 
-    const hitCritter = findCritterCollision(critters, pos, params.shooterId, t);
+    const hitCritter = findCritterCollision(
+      critters,
+      prevPos,
+      pos,
+      params.shooterId,
+      t,
+    );
     const hitSolid = world.isSolid(pos.x, pos.y, pos.z);
     const reachedSeekerTarget =
       seekerTarget !== null &&
@@ -1478,11 +1664,13 @@ export function simulateShot(
     ) {
       impacted = true;
       impactPos =
-        hitSolid && hitCritter === null
-          ? bisectSolidImpact(world, prevPos, pos)
-          : { ...pos };
+        hitCritter !== null
+          ? { ...hitCritter.hitPos }
+          : hitSolid
+            ? bisectSolidImpact(world, prevPos, pos)
+            : { ...pos };
       impactDir = safeNormalizeVec3(vel) ?? normDir;
-      hitTerrainForBore = hitSolid;
+      hitTerrainForBore = hitSolid && hitCritter === null;
       path.push({ ...impactPos });
       break;
     }
@@ -1510,7 +1698,7 @@ export function simulateShot(
       break;
     }
 
-    if (Math.round(t / SIM_DT) % 2 === 0) {
+    if (step % 2 === 0) {
       path.push({ ...pos });
     }
   }
@@ -1531,40 +1719,112 @@ export function simulateShot(
   if (params.gadgetId === "burrow_bore") {
     const tunnelDuration = gadget.tunnelDurationSec ?? 0.6;
     const tunnelSpeed = 6.0 * mapCarveScale;
-    const entryPos: Vec3 = { ...impactPos };
-    const endPos: Vec3 = hitTerrainForBore
-      ? {
-          x: clampX(entryPos.x + impactDir.x * tunnelSpeed * tunnelDuration),
-          y: Math.max(
-            1.0,
-            Math.min(
-              world.worldHeight - 1.0,
-              entryPos.y + impactDir.y * tunnelSpeed * tunnelDuration,
-            ),
-          ),
-          z: clampZ(entryPos.z + impactDir.z * tunnelSpeed * tunnelDuration),
+    const maxTunnelDist = tunnelSpeed * tunnelDuration;
+    const minTunnelY = Math.max(1.0, waterLevel + 0.1);
+    const entryPos: Vec3 = {
+      x: clampX(impactPos.x),
+      y: Math.max(minTunnelY, Math.min(world.worldHeight - 1.0, impactPos.y)),
+      z: clampZ(impactPos.z),
+    };
+    let endPos: Vec3 = { ...entryPos };
+    let actualTunnelDist = 0;
+
+    if (hitTerrainForBore && maxTunnelDist > 0.05) {
+      const stepDist = 0.35;
+      let enteredSolid = world.isSolid(entryPos.x, entryPos.y, entryPos.z);
+      let prevX = entryPos.x;
+      let prevY = entryPos.y;
+      let prevZ = entryPos.z;
+
+      for (let d = stepDist; d <= maxTunnelDist + 1e-4; d += stepDist) {
+        const clampedD = Math.min(d, maxTunnelDist);
+        const rawX = entryPos.x + impactDir.x * clampedD;
+        const rawY = entryPos.y + impactDir.y * clampedD;
+        const rawZ = entryPos.z + impactDir.z * clampedD;
+
+        if (
+          rawX < 1.0 ||
+          rawX > world.worldWidth - 1.0 ||
+          rawZ < 1.0 ||
+          rawZ > world.worldDepth - 1.0 ||
+          rawY > world.worldHeight - 1.0
+        ) {
+          break;
         }
-      : { ...entryPos };
+        if (rawY <= minTunnelY) {
+          const frac =
+            prevY > minTunnelY && prevY !== rawY
+              ? Math.max(0, Math.min(1, (prevY - minTunnelY) / (prevY - rawY)))
+              : 0;
+          endPos = {
+            x: clampX(prevX + (rawX - prevX) * frac),
+            y: minTunnelY,
+            z: clampZ(prevZ + (rawZ - prevZ) * frac),
+          };
+          actualTunnelDist = Math.hypot(
+            endPos.x - entryPos.x,
+            endPos.y - entryPos.y,
+            endPos.z - entryPos.z,
+          );
+          break;
+        }
 
-    if (hitTerrainForBore) {
-      const tunnelSteps = 6;
-      for (let i = 1; i <= tunnelSteps; i++) {
-        const f = i / tunnelSteps;
-        path.push({
-          x: entryPos.x + (endPos.x - entryPos.x) * f,
-          y: entryPos.y + (endPos.y - entryPos.y) * f,
-          z: entryPos.z + (endPos.z - entryPos.z) * f,
-        });
+        const curPt: Vec3 = { x: rawX, y: rawY, z: rawZ };
+        const tunnelCritterHit = findCritterCollision(
+          critters,
+          { x: prevX, y: prevY, z: prevZ },
+          curPt,
+          params.shooterId,
+          durationSec + 1.0,
+        );
+        if (tunnelCritterHit !== null) {
+          endPos = { ...tunnelCritterHit.hitPos };
+          actualTunnelDist = Math.hypot(
+            endPos.x - entryPos.x,
+            endPos.y - entryPos.y,
+            endPos.z - entryPos.z,
+          );
+          break;
+        }
+
+        const solidHere = world.isSolid(rawX, rawY, rawZ);
+        if (solidHere) {
+          enteredSolid = true;
+        } else if (enteredSolid && clampedD >= 0.5) {
+          // Exited the far side of the drilled wall -> detonate right outside!
+          endPos = curPt;
+          actualTunnelDist = clampedD;
+          break;
+        }
+
+        endPos = curPt;
+        actualTunnelDist = clampedD;
+        prevX = rawX;
+        prevY = rawY;
+        prevZ = rawZ;
       }
-      durationSec = Number((durationSec + tunnelDuration).toFixed(4));
 
-      const capsuleOp: CarveOp = {
-        shape: "capsule",
-        center: entryPos,
-        end: endPos,
-        radius: Number((1.25 * carveMult).toFixed(4)),
-      };
-      carveOps.push(capsuleOp);
+      if (actualTunnelDist > 0.05) {
+        const tunnelSteps = 6;
+        for (let i = 1; i <= tunnelSteps; i++) {
+          const f = i / tunnelSteps;
+          path.push({
+            x: entryPos.x + (endPos.x - entryPos.x) * f,
+            y: entryPos.y + (endPos.y - entryPos.y) * f,
+            z: entryPos.z + (endPos.z - entryPos.z) * f,
+          });
+        }
+        const actualDur = tunnelDuration * (actualTunnelDist / maxTunnelDist);
+        durationSec = Number((durationSec + actualDur).toFixed(4));
+
+        const capsuleOp: CarveOp = {
+          shape: "capsule",
+          center: entryPos,
+          end: endPos,
+          radius: Number((1.25 * carveMult).toFixed(4)),
+        };
+        carveOps.push(capsuleOp);
+      }
     }
 
     const detonateOp: CarveOp = {
@@ -1589,18 +1849,27 @@ export function simulateShot(
       const angle = (i * Math.PI * 2) / count;
       const sx = clampX(impactPos.x + Math.cos(angle) * spreadRadius);
       const sz = clampZ(impactPos.z + Math.sin(angle) * spreadRadius);
-      const surfY = world.getSurfaceY(sx, sz);
-      const sy =
-        surfY !== null && Math.abs(surfY - impactPos.y) <= 3.0
-          ? surfY + 0.1
-          : impactPos.y;
+      const localY = resolveLocalScatterSurfaceY(
+        world,
+        sx,
+        sz,
+        impactPos.y,
+        waterLevel,
+        12.0,
+      );
+      const hitLand = localY !== null;
+      const sy = hitLand ? localY + 0.1 : waterLevel;
       const subPos: Vec3 = { x: sx, y: sy, z: sz };
-      const subCarve: CarveOp = {
-        shape: "sphere",
-        center: subPos,
-        radius: Number((gadget.carveRadius * 0.65 * carveMult).toFixed(4)),
-      };
-      carveOps.push(subCarve);
+      const subCarve: CarveOp | null = hitLand
+        ? {
+            shape: "sphere",
+            center: subPos,
+            radius: Number((gadget.carveRadius * 0.65 * carveMult).toFixed(4)),
+          }
+        : null;
+      if (subCarve) {
+        carveOps.push(subCarve);
+      }
       impacts.push({
         time: Number(
           (
@@ -1653,18 +1922,27 @@ export function simulateShot(
       const dist = (fanDists[i % fanDists.length] ?? 3.0) * mapCarveScale;
       const sx = clampX(impactPos.x + Math.cos(ang) * dist);
       const sz = clampZ(impactPos.z + Math.sin(ang) * dist);
-      const surfY = world.getSurfaceY(sx, sz);
-      const sy =
-        surfY !== null && Math.abs(surfY - impactPos.y) <= 6.0
-          ? surfY + 0.1
-          : impactPos.y;
+      const localY = resolveLocalScatterSurfaceY(
+        world,
+        sx,
+        sz,
+        impactPos.y,
+        waterLevel,
+        7.5,
+      );
+      const hitLand = localY !== null;
+      const sy = hitLand ? localY + 0.1 : waterLevel;
       const subPos: Vec3 = { x: sx, y: sy, z: sz };
-      const subCarve: CarveOp = {
-        shape: "sphere",
-        center: subPos,
-        radius: subRadius,
-      };
-      carveOps.push(subCarve);
+      const subCarve: CarveOp | null = hitLand
+        ? {
+            shape: "sphere",
+            center: subPos,
+            radius: subRadius,
+          }
+        : null;
+      if (subCarve) {
+        carveOps.push(subCarve);
+      }
       impacts.push({
         time: Number((impactTime + (i + 1) * 0.11).toFixed(4)),
         position: subPos,
@@ -1686,14 +1964,19 @@ export function simulateShot(
       const sx = clampX(impactPos.x + horizDirX * offset);
       const sz = clampZ(impactPos.z + horizDirZ * offset);
       const surfY = world.getSurfaceY(sx, sz);
-      const sy = surfY !== null ? surfY + 0.1 : impactPos.y;
+      const hitLand = surfY !== null && surfY > waterLevel;
+      const sy = hitLand ? surfY + 0.1 : waterLevel;
       const boltPos: Vec3 = { x: sx, y: sy, z: sz };
-      const boltCarve: CarveOp = {
-        shape: "sphere",
-        center: boltPos,
-        radius: boltRadius,
-      };
-      carveOps.push(boltCarve);
+      const boltCarve: CarveOp | null = hitLand
+        ? {
+            shape: "sphere",
+            center: boltPos,
+            radius: boltRadius,
+          }
+        : null;
+      if (boltCarve) {
+        carveOps.push(boltCarve);
+      }
       impacts.push({
         time: Number((impactTime + i * 0.14).toFixed(4)),
         position: boltPos,
@@ -1719,14 +2002,19 @@ export function simulateShot(
       const sx = clampX(impactPos.x + Math.cos(ang) * r);
       const sz = clampZ(impactPos.z + Math.sin(ang) * r);
       const surfY = world.getSurfaceY(sx, sz);
-      const sy = surfY !== null ? surfY + 0.1 : impactPos.y;
+      const hitLand = surfY !== null && surfY > waterLevel;
+      const sy = hitLand ? surfY + 0.1 : waterLevel;
       const meteorPos: Vec3 = { x: sx, y: sy, z: sz };
-      const meteorCarve: CarveOp = {
-        shape: "sphere",
-        center: meteorPos,
-        radius: meteorRadius,
-      };
-      carveOps.push(meteorCarve);
+      const meteorCarve: CarveOp | null = hitLand
+        ? {
+            shape: "sphere",
+            center: meteorPos,
+            radius: meteorRadius,
+          }
+        : null;
+      if (meteorCarve) {
+        carveOps.push(meteorCarve);
+      }
       impacts.push({
         time: Number((impactTime + i * 0.13).toFixed(4)),
         position: meteorPos,
@@ -1813,29 +2101,46 @@ export function simulateShot(
     });
   }
 
-  // --- 4. Twin Shoulder Pod bonus mini-dart on direct hits ---
+  // --- 4. Twin Shoulder Pod bonus mini-dart on direct enemy hits ---
   if (shooterStats.bonusMiniDart && impacts.length > 0) {
-    const firstImpact = impacts[0];
-    if (firstImpact) {
-      const directHit = critters.some((c) => {
-        if (!c.alive) return false;
-        const d = Math.hypot(
-          c.position.x - firstImpact.position.x,
-          c.position.y + CRITTER_HEIGHT_CENTER - firstImpact.position.y,
-          c.position.z - firstImpact.position.z,
-        );
-        return d <= Math.min(2.0, firstImpact.damageRadius);
-      });
-      if (directHit) {
+    const centerImpact =
+      params.gadgetId === "thunder_barrage"
+        ? (impacts[2] ?? impacts[0])
+        : params.gadgetId === "singularity_rift"
+          ? (impacts[1] ?? impacts[0])
+          : impacts[0];
+    if (centerImpact) {
+      const checkPositions: Vec3[] =
+        params.gadgetId === "spore_burst"
+          ? [impactPos, centerImpact.position]
+          : [centerImpact.position];
+      const checkRadius = Math.min(2.0, centerImpact.damageRadius);
+      let triggerPos: Vec3 | null = null;
+      for (const probePos of checkPositions) {
+        const directHit = critters.some((c) => {
+          if (!c.alive || c.id === params.shooterId) return false;
+          const d = Math.hypot(
+            c.position.x - probePos.x,
+            c.position.y + CRITTER_HEIGHT_CENTER - probePos.y,
+            c.position.z - probePos.z,
+          );
+          return d <= checkRadius;
+        });
+        if (directHit) {
+          triggerPos = probePos;
+          break;
+        }
+      }
+      if (triggerPos) {
         const miniCarve: CarveOp = {
           shape: "sphere",
-          center: { ...firstImpact.position },
+          center: { ...triggerPos },
           radius: Number((1.0 * carveMult).toFixed(4)),
         };
         carveOps.push(miniCarve);
         impacts.push({
           time: Number((durationSec + 0.08).toFixed(4)),
-          position: { ...firstImpact.position },
+          position: { ...triggerPos },
           carveOp: miniCarve,
           damageRadius: 2.0,
           baseDamage: 12,
@@ -1876,6 +2181,7 @@ export function simulateShot(
     let remainingShield = critter.roundShieldRemaining;
     let totalDamage = 0;
     let shieldAbsorbed = false;
+    let shieldHitsAbsorbed = 0;
     let affected = false;
     let critterDirectHit = false;
     let subHitCount = 0;
@@ -1913,9 +2219,6 @@ export function simulateShot(
           imp.impactKind === "lightning" ||
           imp.impactKind === "meteor";
         const overlapMult = isMultiHitSub ? Math.pow(0.65, subHitCount) : 1.0;
-        if (isMultiHitSub) {
-          subHitCount += 1;
-        }
         const shotDist = Math.hypot(
           imp.position.x - params.origin.x,
           imp.position.y - params.origin.y,
@@ -1940,7 +2243,10 @@ export function simulateShot(
         if (remainingShield > 0 && dmg > 0) {
           remainingShield -= 1;
           shieldAbsorbed = true;
+          shieldHitsAbsorbed += 1;
           dmg = 0;
+        } else if (isMultiHitSub && dmg > 0) {
+          subHitCount += 1;
         }
         totalDamage += dmg;
 
@@ -1992,10 +2298,14 @@ export function simulateShot(
       }
 
       if (drownedInPull) {
+        // Still evaluate Stage-2 nova so Water Rescue targets take full singularity blast damage
+        const stage2Vel: Vec3 = { x: 0, y: 0, z: 0 };
+        evalImpactsAt(workingPos, blastImpacts, stage2Vel);
         hits.push({
           critterId: critter.id,
           damage: totalDamage,
           shieldAbsorbed,
+          ...(shieldHitsAbsorbed > 0 ? { shieldHitsAbsorbed } : {}),
           ...(openingGuarded && affected ? { openingGuarded: true } : {}),
           ...(critterDirectHit ? { directHit: true } : {}),
           ...(params.perfectLaunch && affected ? { perfectLaunch: true } : {}),
@@ -2039,6 +2349,7 @@ export function simulateShot(
         critterId: critter.id,
         damage: totalDamage,
         shieldAbsorbed,
+        ...(shieldHitsAbsorbed > 0 ? { shieldHitsAbsorbed } : {}),
         ...(openingGuarded && affected ? { openingGuarded: true } : {}),
         ...(critterDirectHit ? { directHit: true } : {}),
         ...(params.perfectLaunch && affected ? { perfectLaunch: true } : {}),
@@ -2085,6 +2396,7 @@ export function simulateShot(
       critterId: critter.id,
       damage: totalDamage,
       shieldAbsorbed,
+      ...(shieldHitsAbsorbed > 0 ? { shieldHitsAbsorbed } : {}),
       ...(openingGuarded && affected ? { openingGuarded: true } : {}),
       ...(critterDirectHit ? { directHit: true } : {}),
       ...(params.perfectLaunch && affected ? { perfectLaunch: true } : {}),

@@ -90,14 +90,15 @@ const ATMOSPHERE_SUNSET_STORM: AtmosphereKeyframe = {
   fogColor: new THREE.Color(0xc89382),
 };
 
-const OCEAN_SHALLOW_BASE = new THREE.Color(0x1cd6d2);
-const OCEAN_MID_BASE = new THREE.Color(0x0c88ba);
-const OCEAN_DEEP_BASE = new THREE.Color(0x0a3d80);
-
 const OCEAN_SHALLOW_STORM = new THREE.Color(0x138896);
 const OCEAN_MID_STORM = new THREE.Color(0x0a4f78);
 const OCEAN_DEEP_STORM = new THREE.Color(0x071e46);
 const STORM_FOG_TINT = new THREE.Color(0x4a5b74);
+const CLOUD_AFTERNOON_TINT = new THREE.Color(0xffe7cb);
+const CLOUD_SUNSET_TINT = new THREE.Color(0xf2a58e);
+const CLOUD_STORM_TINT = new THREE.Color(0x6e7d92);
+const SUN_CORE_SUNSET = new THREE.Color(0xffb578);
+const SUN_HALO_SUNSET = new THREE.Color(0xff7248);
 
 /** Dynamically scaled visual parameters computed for a 60m Duel or 144m Grand world. */
 export interface WorldSceneMetrics {
@@ -287,98 +288,19 @@ export function blendThemeRoundColor(
   return out;
 }
 
-/** Computed round-progression sky/lighting palette and churning flood wave parameters. */
-export interface AtmosphereState {
-  roundProgress: number;
-  floodIntensity: number;
-  waveAmp: number;
-  waveSpeed: number;
-  zenithColor: THREE.Color;
-  midSkyColor: THREE.Color;
-  horizonColor: THREE.Color;
-  oceanBounceColor: THREE.Color;
-  sunColor: THREE.Color;
-  sunIntensity: number;
-  hemiSkyColor: THREE.Color;
-  hemiGroundColor: THREE.Color;
-  hemiIntensity: number;
-  fillColor: THREE.Color;
-  fillIntensity: number;
-  fogColor: THREE.Color;
-  shallowOceanColor: THREE.Color;
-  midOceanColor: THREE.Color;
-  deepOceanColor: THREE.Color;
+/** Optional reusable scratch buffers for zero-allocation `buildShorelineDepthData()` calls. */
+export interface ShorelineScratchBuffers {
+  rawR: Float32Array;
+  rawG: Float32Array;
+  tmpR: Float32Array;
+  tmpG: Float32Array;
+  outRgba: Uint8Array;
 }
 
-/** Compute progressive Round 1-5 atmosphere colors and flood wave intensity deterministically. */
-export function computeAtmosphereState(
-  round: number,
-  maxRounds: number,
-  floodIntensity = 0,
-): AtmosphereState {
-  const safeMax = Number.isFinite(maxRounds) ? Math.max(1, Math.floor(maxRounds)) : 5;
-  const safeRound = Number.isFinite(round) ? clamp(Math.floor(round), 1, safeMax) : 1;
-  const roundProgress = safeMax <= 1 ? 0 : (safeRound - 1) / (safeMax - 1);
-  const flood = clamp(Number.isFinite(floodIntensity) ? floodIntensity : 0, 0, 1);
-
-  const from = roundProgress <= 0.5 ? ATMOSPHERE_MORNING : ATMOSPHERE_AFTERNOON;
-  const to = roundProgress <= 0.5 ? ATMOSPHERE_AFTERNOON : ATMOSPHERE_SUNSET_STORM;
-  const localT =
-    roundProgress <= 0.5 ? roundProgress * 2 : (roundProgress - 0.5) * 2;
-
-  const zenithColor = from.zenith.clone().lerp(to.zenith, localT);
-  const midSkyColor = from.midSky.clone().lerp(to.midSky, localT);
-  const horizonColor = from.horizon.clone().lerp(to.horizon, localT);
-  const oceanBounceColor = from.oceanBounce.clone().lerp(to.oceanBounce, localT);
-  const sunColor = from.sunColor.clone().lerp(to.sunColor, localT);
-  const sunIntensity =
-    from.sunIntensity + (to.sunIntensity - from.sunIntensity) * localT;
-  const hemiSkyColor = from.hemiSky.clone().lerp(to.hemiSky, localT);
-  const hemiGroundColor = from.hemiGround.clone().lerp(to.hemiGround, localT);
-  const hemiIntensity =
-    from.hemiIntensity + (to.hemiIntensity - from.hemiIntensity) * localT;
-  const fillColor = from.fillColor.clone().lerp(to.fillColor, localT);
-  const fillIntensity =
-    from.fillIntensity + (to.fillIntensity - from.fillIntensity) * localT;
-  const fogColor = from.fogColor
-    .clone()
-    .lerp(to.fogColor, localT)
-    .lerp(STORM_FOG_TINT, flood * 0.58);
-
-  if (flood > 0) {
-    zenithColor.lerp(STORM_FOG_TINT, flood * 0.25);
-    midSkyColor.lerp(STORM_FOG_TINT, flood * 0.35);
-    oceanBounceColor.lerp(OCEAN_DEEP_STORM, flood * 0.45);
-  }
-
-  const shallowOceanColor = OCEAN_SHALLOW_BASE.clone().lerp(
-    OCEAN_SHALLOW_STORM,
-    flood,
-  );
-  const midOceanColor = OCEAN_MID_BASE.clone().lerp(OCEAN_MID_STORM, flood);
-  const deepOceanColor = OCEAN_DEEP_BASE.clone().lerp(OCEAN_DEEP_STORM, flood);
-
-  return {
-    roundProgress,
-    floodIntensity: flood,
-    waveAmp: 1.0 + flood * 2.2,
-    waveSpeed: 1.0 + flood * 1.1,
-    zenithColor,
-    midSkyColor,
-    horizonColor,
-    oceanBounceColor,
-    sunColor,
-    sunIntensity,
-    hemiSkyColor,
-    hemiGroundColor,
-    hemiIntensity,
-    fillColor,
-    fillIntensity,
-    fogColor,
-    shallowOceanColor,
-    midOceanColor,
-    deepOceanColor,
-  };
+/** Optional configuration for `WorldScene`. */
+export interface WorldSceneOptions {
+  readonly preserveDrawingBuffer?: boolean;
+  readonly onContextRestored?: () => void;
 }
 
 /** Compute ocean, sun-shadow, fog, cloud, and distant-islet metrics for any world width. */
@@ -406,6 +328,7 @@ export function buildShorelineDepthData(
   world: SdfWorld,
   waterLevel: number,
   resolution = SHORELINE_TEX_RES,
+  scratch?: ShorelineScratchBuffers,
 ): Uint8Array {
   const res = Math.max(
     4,
@@ -429,8 +352,16 @@ export function buildShorelineDepthData(
   const ySub = Math.max(minY, Math.min(maxY, safeWaterY - 1.1));
 
   const texelCount = res * res;
-  const rawR = new Float32Array(texelCount);
-  const rawG = new Float32Array(texelCount);
+  const canReuse =
+    scratch !== undefined &&
+    scratch.rawR.length === texelCount &&
+    scratch.rawG.length === texelCount &&
+    scratch.tmpR.length === texelCount &&
+    scratch.tmpG.length === texelCount &&
+    scratch.outRgba.length === texelCount * 4;
+
+  const rawR = canReuse ? scratch.rawR : new Float32Array(texelCount);
+  const rawG = canReuse ? scratch.rawG : new Float32Array(texelCount);
 
   for (let iz = 0; iz < res; iz++) {
     const wz = ((iz + 0.5) / res) * worldD;
@@ -448,16 +379,13 @@ export function buildShorelineDepthData(
       const dSub = world.sample(sx, ySub, sz) + edgeDist;
       const dShore = Math.min(dSurf, dSub);
 
-      // Encode R: -2m (deep solid) -> 0.0, 0m (coastline) -> 2/11 (~0.182), +9m (open sea) -> 1.0
       rawR[rowOffset + ix] = clamp01((dShore + 2.0) / 11.0);
-      // Encode G: submerged shelf / cove shallows proximity (-2m -> 0.0, +11m -> 1.0)
       rawG[rowOffset + ix] = clamp01((dSub + 2.0) / 13.0);
     }
   }
 
-  // Fast 1-pass separable 3-tap box blur (horizontal then vertical) for smooth coastal foam
-  const tmpR = new Float32Array(texelCount);
-  const tmpG = new Float32Array(texelCount);
+  const tmpR = canReuse ? scratch.tmpR : new Float32Array(texelCount);
+  const tmpG = canReuse ? scratch.tmpG : new Float32Array(texelCount);
   for (let iz = 0; iz < res; iz++) {
     const rowOffset = iz * res;
     for (let ix = 0; ix < res; ix++) {
@@ -476,7 +404,7 @@ export function buildShorelineDepthData(
     }
   }
 
-  const rgba = new Uint8Array(texelCount * 4);
+  const rgba = canReuse ? scratch.outRgba : new Uint8Array(texelCount * 4);
   for (let iz = 0; iz < res; iz++) {
     const up = (iz > 0 ? iz - 1 : 0) * res;
     const mid = iz * res;
@@ -515,12 +443,14 @@ const CLOUD_PUFF_OFFSETS: ReadonlyArray<readonly [number, number, number, number
 ];
 
 interface DistantIslet {
-  group: THREE.Group;
   angle: number;
   distT: number;
+  dist: number;
   baseScale: number;
+  visualScale: number;
   baseY: number;
   bobPhase: number;
+  rotY: number;
 }
 
 const SKY_VERTEX_SHADER = `
@@ -557,15 +487,14 @@ void main() {
     col = mix(uHorizonColor, uOceanBounceColor, belowMix);
   }
 
-  // Horizon Mie forward-scattering golden glow + sun corona & crisp disc
+  // Horizon Mie forward-scattering golden glow + soft sun corona (3D sun orb renders crisp disc centered on camera)
   float sunDot = max(dot(dir, sunDir), 0.0);
   float horizonBelt = pow(1.0 - clamp(abs(h), 0.0, 1.0), 4.2);
   float mieScatter = pow(sunDot, 2.6) * horizonBelt * 0.34;
   float warmGlow = pow(sunDot, 5.0) * 0.18;
   float sunHalo = pow(sunDot, 18.0) * 0.38;
-  float sunCore = smoothstep(0.9965, 0.9993, sunDot) * 1.15;
   col += mix(uHorizonColor, vec3(1.0, 0.88, 0.66), 0.55) * (mieScatter + warmGlow);
-  col += vec3(1.0, 0.96, 0.86) * (sunHalo + sunCore);
+  col += vec3(1.0, 0.96, 0.86) * sunHalo;
 
   // Subtle high-altitude wispy sunlit cirrus streaks drifting across upper sky
   if (h > 0.06) {
@@ -793,7 +722,7 @@ export function createOceanShaderMaterial(
   sunDir: THREE.Vector3,
 ): THREE.ShaderMaterial {
   const fallbackShoreTex = createFallbackShorelineTexture();
-  return new THREE.ShaderMaterial({
+  const mat = new THREE.ShaderMaterial({
     vertexShader: OCEAN_VERTEX_SHADER,
     fragmentShader: OCEAN_FRAGMENT_SHADER,
     transparent: true,
@@ -821,6 +750,10 @@ export function createOceanShaderMaterial(
       uHasShoreTex: { value: 0.0 },
     },
   });
+  mat.addEventListener("dispose", () => {
+    fallbackShoreTex.dispose();
+  });
+  return mat;
 }
 
 function bakeCloudPuffVertexColors(
@@ -881,6 +814,24 @@ function detectSoftwareWebGl(): boolean {
   }
 }
 
+function shouldPreserveDrawingBuffer(explicit?: boolean): boolean {
+  if (explicit === true) {
+    return true;
+  }
+  if (typeof window === "undefined" || !window.location?.search) {
+    return false;
+  }
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return (
+      params.get("preserveBuffer") === "1" ||
+      params.get("preserveDrawingBuffer") === "1"
+    );
+  } catch {
+    return false;
+  }
+}
+
 export class WorldScene {
   public readonly scene: THREE.Scene;
   public readonly renderer: THREE.WebGLRenderer;
@@ -894,6 +845,7 @@ export class WorldScene {
   private readonly sunOrbGroup: THREE.Group;
   private readonly sunCoreMat: THREE.MeshBasicMaterial;
   private readonly sunHaloMat: THREE.MeshBasicMaterial;
+  private readonly currentSunDir = new THREE.Vector3(1.25, 1.65, 0.95).normalize();
   private readonly cloudsRoot: THREE.Group;
   private readonly clouds: CloudCluster[] = [];
   private cloudInstancedMesh!: THREE.InstancedMesh;
@@ -902,6 +854,12 @@ export class WorldScene {
   private readonly cloudMat: THREE.MeshStandardMaterial;
   private readonly distantIsletsRoot: THREE.Group;
   private readonly distantIslets: DistantIslet[] = [];
+  private isletRockInstanced!: THREE.InstancedMesh;
+  private isletGrassInstanced!: THREE.InstancedMesh;
+  private isletPineInstanced!: THREE.InstancedMesh;
+  private readonly isletParentDummy = new THREE.Object3D();
+  private readonly isletPartDummy = new THREE.Object3D();
+  private readonly isletPartMatScratch = new THREE.Matrix4();
   private readonly isletRockMat: THREE.MeshStandardMaterial;
   private readonly isletGrassMat: THREE.MeshStandardMaterial;
   private readonly isletPineMat: THREE.MeshStandardMaterial;
@@ -923,10 +881,20 @@ export class WorldScene {
   private readonly atmFogScratch = new THREE.Color();
   private readonly atmBlendScratch = new THREE.Color();
 
+  private readonly shoreScratch: ShorelineScratchBuffers = {
+    rawR: new Float32Array(SHORELINE_TEX_RES * SHORELINE_TEX_RES),
+    rawG: new Float32Array(SHORELINE_TEX_RES * SHORELINE_TEX_RES),
+    tmpR: new Float32Array(SHORELINE_TEX_RES * SHORELINE_TEX_RES),
+    tmpG: new Float32Array(SHORELINE_TEX_RES * SHORELINE_TEX_RES),
+    outRgba: new Uint8Array(SHORELINE_TEX_RES * SHORELINE_TEX_RES * 4),
+  };
+
   private activeTheme: ThemeId = "emerald_spire";
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
-  private shoreTex: THREE.DataTexture | null = null;
-  private hasShoreTex = false;
+  private persistentShoreTex: THREE.DataTexture | null = null;
+  private configuredWorldW = DEFAULT_WORLD_SPAN_X;
+  private configuredWorldD = DEFAULT_WORLD_SPAN_Z;
+  private shadowDirty = true;
   private worldHalf = DEFAULT_WORLD_HALF;
   private duelShadowHalf = computeWorldSceneMetrics(DEFAULT_WORLD_SPAN_X).shadowHalf;
   private worldScale = 1.0;
@@ -940,11 +908,13 @@ export class WorldScene {
   private currentMaxRounds = 5;
   private floodIntensity = 0;
   private contextLost = false;
+  private onContextRestoredCb: (() => void) | null = null;
   private readonly onContextLostBound: (e: Event) => void;
   private readonly onContextRestoredBound: () => void;
 
-  public constructor(container: HTMLElement) {
+  public constructor(container: HTMLElement, options?: WorldSceneOptions) {
     const initialAtm = getThemeAtmosphere(this.activeTheme);
+    this.onContextRestoredCb = options?.onContextRestored ?? null;
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(initialAtm.fogColor, DUEL_FOG_DENSITY);
     this.scene.environmentIntensity = 0.34;
@@ -954,13 +924,31 @@ export class WorldScene {
       container instanceof HTMLCanvasElement;
 
     this.isSoftwareGl = detectSoftwareWebGl();
+    const preserveBuffer = shouldPreserveDrawingBuffer(
+      options?.preserveDrawingBuffer,
+    );
 
-    this.renderer = new THREE.WebGLRenderer({
-      ...(isCanvas ? { canvas: container } : {}),
-      antialias: !this.isSoftwareGl,
-      preserveDrawingBuffer: this.isSoftwareGl,
-      powerPreference: "high-performance",
-    });
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        ...(isCanvas ? { canvas: container } : {}),
+        antialias: !this.isSoftwareGl,
+        preserveDrawingBuffer: preserveBuffer,
+        powerPreference: "high-performance",
+      });
+    } catch (err) {
+      if (!isCanvas && typeof document !== "undefined") {
+        const notice = document.createElement("div");
+        notice.style.cssText =
+          "position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0c1726;color:#e2e8f0;font:600 16px/1.5 system-ui,sans-serif;padding:24px;text-align:center;";
+        notice.textContent =
+          "Critter Siege requires WebGL hardware or browser 3D acceleration. Please enable WebGL and reload.";
+        container.appendChild(notice);
+      }
+      throw new Error(
+        `Unable to initialize WebGLRenderer: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
@@ -994,8 +982,10 @@ export class WorldScene {
       this.contextLost = false;
       const atm = getThemeAtmosphere(this.activeTheme);
       const sunDir = this.computeSunOffsetVector(atm).clone().normalize();
+      this.currentSunDir.copy(sunDir);
       this.rebuildEnvironmentMap(atm, sunDir);
       this.applyAtmosphere();
+      this.onContextRestoredCb?.();
     };
     this.renderer.domElement.addEventListener(
       "webglcontextlost",
@@ -1048,6 +1038,7 @@ export class WorldScene {
 
     // Stylized sunlit sky-gradient dome with wispy cirrus clouds + glowing sun orb
     const sunDir = initialSunOffset.clone().normalize();
+    this.currentSunDir.copy(sunDir);
     const skyGeo = new THREE.SphereGeometry(BASE_SKY_RADIUS, 28, 20);
     this.skyMat = new THREE.ShaderMaterial({
       vertexShader: SKY_VERTEX_SHADER,
@@ -1158,13 +1149,6 @@ export class WorldScene {
       oceanSegs,
     );
     this.oceanMat = createOceanShaderMaterial(sunDir);
-    const initialShoreUniform = this.oceanMat.uniforms.uShoreTex;
-    if (
-      initialShoreUniform &&
-      initialShoreUniform.value instanceof THREE.DataTexture
-    ) {
-      this.shoreTex = initialShoreUniform.value;
-    }
     this.applyOceanPalette(initialAtm, sunDir);
     this.oceanMesh = new THREE.Mesh(oceanGeo, this.oceanMat);
     this.oceanMesh.name = "turquoise_shader_ocean";
@@ -1177,93 +1161,75 @@ export class WorldScene {
     this.rebuildEnvironmentMap(initialAtm, sunDir);
   }
 
+  /** Register or clear a callback invoked whenever WebGL context is restored. */
+  public setOnContextRestored(cb: (() => void) | null): void {
+    this.onContextRestoredCb = cb;
+  }
+
   /** Switch sky, lights, fog, clouds, distant islets, ocean colors, and PMREM IBL to match `theme`. */
   public setTheme(theme: ThemeId): void {
     this.activeTheme = theme;
     const atm = getThemeAtmosphere(theme);
-
-    this.hemiLight.color.setHex(atm.hemiSkyColor);
-    this.hemiLight.groundColor.setHex(atm.hemiGroundColor);
-    this.hemiLight.intensity = atm.hemiIntensity;
-
-    this.sunLight.color.setHex(atm.sunColor);
-    this.sunLight.intensity = atm.sunIntensity;
-
-    this.fillLight.color.setHex(atm.fillColor);
-    this.fillLight.intensity = atm.fillIntensity;
-
     const sunDir = this.computeSunOffsetVector(atm).clone().normalize();
+    this.currentSunDir.copy(sunDir);
 
-    const zenithUniform = this.skyMat.uniforms.uZenithColor;
-    if (zenithUniform && zenithUniform.value instanceof THREE.Color) {
-      zenithUniform.value.setHex(atm.skyZenith);
-    }
-    const midSkyUniform = this.skyMat.uniforms.uMidSkyColor;
-    if (midSkyUniform && midSkyUniform.value instanceof THREE.Color) {
-      midSkyUniform.value.setHex(atm.skyMid);
-    }
-    const horizonUniform = this.skyMat.uniforms.uHorizonColor;
-    if (horizonUniform && horizonUniform.value instanceof THREE.Color) {
-      horizonUniform.value.setHex(atm.skyHorizon);
-    }
-    const oceanBounceUniform = this.skyMat.uniforms.uOceanBounceColor;
-    if (oceanBounceUniform && oceanBounceUniform.value instanceof THREE.Color) {
-      oceanBounceUniform.value.setHex(atm.oceanBounce);
-    }
     const skySunUniform = this.skyMat.uniforms.uSunDir;
     if (skySunUniform && skySunUniform.value instanceof THREE.Vector3) {
       skySunUniform.value.copy(sunDir);
+    }
+    const oceanSunUniform = this.oceanMat.uniforms.uSunDir;
+    if (oceanSunUniform && oceanSunUniform.value instanceof THREE.Vector3) {
+      oceanSunUniform.value.copy(sunDir);
+    }
+    const foamUniform = this.oceanMat.uniforms.uFoamColor;
+    if (foamUniform && foamUniform.value instanceof THREE.Color) {
+      foamUniform.value.setHex(atm.oceanFoam);
     }
 
     this.sunOrbGroup.position
       .copy(this.islandCenter)
       .addScaledVector(sunDir, BASE_SKY_RADIUS * this.skyScale * 0.84);
-    this.sunCoreMat.color.setHex(atm.sunCoreColor);
-    this.sunHaloMat.color.setHex(atm.sunHaloColor);
 
-    if (this.scene.fog instanceof THREE.FogExp2) {
-      this.scene.fog.color.setHex(atm.fogColor);
-    }
-
-    this.applyOceanPalette(atm, sunDir);
     bakeCloudPuffVertexColors(
       this.cloudPuffGeo,
       atm.cloudHighlight,
       atm.cloudShadow,
     );
 
-    this.isletRockMat.color.setHex(atm.isletRockColor);
-    this.isletGrassMat.color.setHex(atm.isletGrassColor);
-    this.isletPineMat.color.setHex(atm.isletPineColor);
-
+    this.shadowDirty = true;
     this.applyAtmosphere();
     this.setShadowFocus(this.lastShadowFocus);
     this.rebuildEnvironmentMap(atm, sunDir);
   }
 
-  /** Recompute and upload the SDF-hugging shoreline lookup texture for the ocean shader. */
+  /** Recompute and upload the SDF-hugging shoreline lookup texture in-place (zero per-call GPU/CPU churn). */
   public updateShorelineFromWorld(world: SdfWorld, waterLevel: number): void {
-    const data = buildShorelineDepthData(world, waterLevel, SHORELINE_TEX_RES);
-    const nextTex = new THREE.DataTexture(
-      data,
+    buildShorelineDepthData(
+      world,
+      waterLevel,
       SHORELINE_TEX_RES,
-      SHORELINE_TEX_RES,
-      THREE.RGBAFormat,
+      this.shoreScratch,
     );
-    nextTex.wrapS = THREE.ClampToEdgeWrapping;
-    nextTex.wrapT = THREE.ClampToEdgeWrapping;
-    nextTex.magFilter = THREE.LinearFilter;
-    nextTex.minFilter = THREE.LinearFilter;
-    nextTex.generateMipmaps = false;
-    nextTex.needsUpdate = true;
 
-    const prevTex = this.shoreTex;
-    this.shoreTex = nextTex;
-    this.hasShoreTex = true;
+    if (!this.persistentShoreTex) {
+      const tex = new THREE.DataTexture(
+        this.shoreScratch.outRgba,
+        SHORELINE_TEX_RES,
+        SHORELINE_TEX_RES,
+        THREE.RGBAFormat,
+      );
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearFilter;
+      tex.generateMipmaps = false;
+      this.persistentShoreTex = tex;
+    }
+    this.persistentShoreTex.needsUpdate = true;
 
     const shoreTexUniform = this.oceanMat.uniforms.uShoreTex;
-    if (shoreTexUniform) {
-      shoreTexUniform.value = nextTex;
+    if (shoreTexUniform && shoreTexUniform.value !== this.persistentShoreTex) {
+      shoreTexUniform.value = this.persistentShoreTex;
     }
     const originUniform = this.oceanMat.uniforms.uWorldOrigin;
     if (originUniform && originUniform.value instanceof THREE.Vector2) {
@@ -1280,8 +1246,6 @@ export class WorldScene {
     if (hasTexUniform) {
       hasTexUniform.value = 1.0;
     }
-
-    prevTex?.dispose();
   }
 
   /**
@@ -1293,6 +1257,11 @@ export class WorldScene {
     const fy = Number.isFinite(focus.y) ? focus.y : this.islandCenter.y;
     const fz = Number.isFinite(focus.z) ? focus.z : this.islandCenter.z;
     this.lastShadowFocus.set(fx, fy, fz);
+
+    if (this.worldHalf <= 40 && !this.shadowDirty) {
+      return;
+    }
+    this.shadowDirty = false;
 
     const atm = THEME_ATMOSPHERES[this.activeTheme];
     const sunOffset = this.computeSunOffsetVector(atm);
@@ -1381,6 +1350,12 @@ export class WorldScene {
     const metrics = computeWorldSceneMetrics(spanXZ);
     const atm = getThemeAtmosphere(this.activeTheme);
 
+    const sizeChanged =
+      Math.abs(safeW - this.configuredWorldW) > 0.01 ||
+      Math.abs(safeD - this.configuredWorldD) > 0.01;
+    this.configuredWorldW = safeW;
+    this.configuredWorldD = safeD;
+
     this.worldHalf = spanXZ * 0.5;
     this.duelShadowHalf = metrics.shadowHalf;
     this.worldScale = this.worldHalf / DEFAULT_WORLD_HALF;
@@ -1389,6 +1364,7 @@ export class WorldScene {
 
     this.sunLight.shadow.camera.far = Math.max(140, spanXZ * 3.2);
     this.sunLight.shadow.camera.updateProjectionMatrix();
+    this.shadowDirty = true;
     this.setShadowFocus(this.islandCenter);
 
     this.fillLight.position.set(
@@ -1399,6 +1375,17 @@ export class WorldScene {
 
     this.skyScale = Math.max(1.0, (metrics.oceanSpan * 0.68) / BASE_SKY_RADIUS);
     const sunDir = this.computeSunOffsetVector(atm).clone().normalize();
+    this.currentSunDir.copy(sunDir);
+
+    const skySunUniform = this.skyMat.uniforms.uSunDir;
+    if (skySunUniform && skySunUniform.value instanceof THREE.Vector3) {
+      skySunUniform.value.copy(sunDir);
+    }
+    const oceanSunUniform = this.oceanMat.uniforms.uSunDir;
+    if (oceanSunUniform && oceanSunUniform.value instanceof THREE.Vector3) {
+      oceanSunUniform.value.copy(sunDir);
+    }
+
     this.skyDome.position.copy(this.islandCenter);
     this.skyDome.scale.setScalar(this.skyScale);
     this.sunOrbGroup.position
@@ -1406,18 +1393,17 @@ export class WorldScene {
       .addScaledVector(sunDir, BASE_SKY_RADIUS * this.skyScale * 0.84);
     this.sunOrbGroup.scale.setScalar(this.skyScale);
 
-    // Position distant floating silhouette islets cleanly at worldSize * 1.15 .. 1.6
+    // Position distant floating silhouette islets cleanly at worldSize * 1.15 .. 1.6 (3 batched InstancedMeshes)
     this.distantIsletsRoot.position.set(this.islandCenter.x, 0, this.islandCenter.z);
     this.distantIsletsRoot.scale.set(1, 1, 1);
     const isletVisualScale = Math.max(1.0, (spanXZ / DEFAULT_WORLD_SPAN_X) * 0.85);
     for (const islet of this.distantIslets) {
-      const dist =
+      islet.dist =
         metrics.isletMinDist +
         islet.distT * (metrics.isletMaxDist - metrics.isletMinDist);
-      islet.group.position.x = Math.cos(islet.angle) * dist;
-      islet.group.position.z = Math.sin(islet.angle) * dist;
-      islet.group.scale.setScalar(islet.baseScale * isletVisualScale);
+      islet.visualScale = islet.baseScale * isletVisualScale;
     }
+    this.updateIsletInstances(this.lastElapsedSec);
 
     const nextCloudScale = metrics.cloudRadius / BASE_CLOUD_RADIUS;
     const prevCloudScale = this.cloudRadiusScale > 0 ? this.cloudRadiusScale : 1.0;
@@ -1447,11 +1433,17 @@ export class WorldScene {
     if (scaleUniform) {
       scaleUniform.value = this.worldScale;
     }
-    if (!this.hasShoreTex) {
-      const spanUniform = this.oceanMat.uniforms.uWorldSpan;
-      if (spanUniform && spanUniform.value instanceof THREE.Vector2) {
-        spanUniform.value.set(safeW, safeD);
+
+    // Reset stale shoreline mask & update uWorldSpan cleanly when switching Duel <-> Grand sizes
+    if (sizeChanged) {
+      const hasTexUniform = this.oceanMat.uniforms.uHasShoreTex;
+      if (hasTexUniform) {
+        hasTexUniform.value = 0.0;
       }
+    }
+    const spanUniform = this.oceanMat.uniforms.uWorldSpan;
+    if (spanUniform && spanUniform.value instanceof THREE.Vector2) {
+      spanUniform.value.set(safeW, safeD);
     }
 
     if (this.scene.fog instanceof THREE.FogExp2) {
@@ -1461,15 +1453,6 @@ export class WorldScene {
     if (fogUniform) {
       fogUniform.value = metrics.fogDensity;
     }
-  }
-
-  /** Recenter and scale sun shadows, ocean, sky dome, clouds, and horizon islets for Duel (60m) vs Grand (144m) worlds. */
-  public setWorldBounds(
-    worldWidth: number,
-    worldHeight: number,
-    worldDepth: number,
-  ): void {
-    this.configureForWorldSize(worldWidth, worldHeight, worldDepth);
   }
 
   /** Set vertical ocean height (snaps immediately by default; smooth 60 FPS rise when immediate is false). */
@@ -1511,14 +1494,18 @@ export class WorldScene {
     this.renderer.setSize(safeW, safeH, true);
   }
 
-  /** Animate GLSL sky cirrus, ocean waves, smooth rising water level, SDF coastal surf foam, distant islets, and drifting clouds. */
+  /** Animate GLSL sky cirrus, ocean waves, smooth rising water level, distant islets, and drifting clouds. */
   public update(dtSec: number, elapsedSec: number): void {
     const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0;
     const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
 
+    if (safeDt === 0) {
+      return;
+    }
+
     // Smoothly interpolate vertical water elevation toward targetWaterLevel at 60 FPS
     if (Math.abs(this.targetWaterLevel - this.waterLevel) > 1e-4) {
-      const alpha = safeDt > 0 ? 1 - Math.exp(-7 * safeDt) : 1;
+      const alpha = 1 - Math.exp(-7 * safeDt);
       this.waterLevel += (this.targetWaterLevel - this.waterLevel) * alpha;
       this.waterGroup.position.y = this.waterLevel;
     }
@@ -1533,15 +1520,12 @@ export class WorldScene {
       oceanTimeUniform.value = t;
     }
 
-    // Gentle vertical hover on distant silhouette floating islets
-    for (const islet of this.distantIslets) {
-      islet.group.position.y =
-        islet.baseY + Math.sin(t * 0.35 + islet.bobPhase) * 0.45;
-    }
-
     this.lastElapsedSec = t;
 
-    // Drifting clouds spanning the archipelago sky (1 batched InstancedMesh, uniform plump puff proportions)
+    // Gentle vertical hover on batched distant silhouette floating islets (3 InstancedMeshes)
+    this.updateIsletInstances(t);
+
+    // Drifting clouds spanning the archipelago sky (1 batched InstancedMesh)
     const wrapHalf = DEFAULT_WORLD_HALF * 3.4 * this.cloudRadiusScale;
     const wrapMin = -wrapHalf;
     const wrapMax = wrapHalf;
@@ -1554,11 +1538,15 @@ export class WorldScene {
     this.updateCloudInstances(t);
   }
 
-  /** Render the scene with the active Three.js camera (skipped safely while WebGL context is lost). */
+  /** Render the scene with the active Three.js camera (sky dome & sun orb centered on camera). */
   public render(camera: THREE.Camera): void {
     if (this.contextLost) {
       return;
     }
+    this.skyDome.position.copy(camera.position);
+    this.sunOrbGroup.position
+      .copy(camera.position)
+      .addScaledVector(this.currentSunDir, BASE_SKY_RADIUS * this.skyScale * 0.84);
     this.renderer.render(this.scene, camera);
   }
 
@@ -1572,6 +1560,7 @@ export class WorldScene {
       "webglcontextrestored",
       this.onContextRestoredBound,
     );
+    this.onContextRestoredCb = null;
     if (this.envRenderTarget) {
       this.scene.environment = null;
       this.envRenderTarget.dispose();
@@ -1595,9 +1584,9 @@ export class WorldScene {
 
     this.oceanMesh.geometry.dispose();
     this.oceanMat.dispose();
-    if (this.shoreTex) {
-      this.shoreTex.dispose();
-      this.shoreTex = null;
+    if (this.persistentShoreTex) {
+      this.persistentShoreTex.dispose();
+      this.persistentShoreTex = null;
     }
     this.scene.remove(this.waterGroup);
 
@@ -1869,6 +1858,35 @@ export class WorldScene {
     if (oceanFogUniform && oceanFogUniform.value instanceof THREE.Color) {
       oceanFogUniform.value.copy(this.atmFogScratch);
     }
+
+    // Cohesive Round 1-5 & Final Flood storm tinting on clouds, sun orb, and distant islets
+    blendThemeColor(
+      this.cloudMat.color,
+      0xffffff,
+      CLOUD_AFTERNOON_TINT,
+      CLOUD_SUNSET_TINT,
+    ).lerp(CLOUD_STORM_TINT, flood * 0.62);
+
+    this.sunCoreMat.color
+      .setHex(atm.sunCoreColor)
+      .lerp(SUN_CORE_SUNSET, rp * 0.45)
+      .lerp(STORM_FOG_TINT, flood * 0.42);
+    this.sunHaloMat.color
+      .setHex(atm.sunHaloColor)
+      .lerp(SUN_HALO_SUNSET, rp * 0.55)
+      .lerp(STORM_FOG_TINT, flood * 0.52);
+    this.sunHaloMat.opacity = Math.max(0.1, 0.28 * (1 - flood * 0.55));
+
+    const isletStormWeight = flood * 0.45 + rp * 0.16;
+    this.isletRockMat.color
+      .setHex(atm.isletRockColor)
+      .lerp(this.atmFogScratch, isletStormWeight);
+    this.isletGrassMat.color
+      .setHex(atm.isletGrassColor)
+      .lerp(this.atmFogScratch, isletStormWeight);
+    this.isletPineMat.color
+      .setHex(atm.isletPineColor)
+      .lerp(this.atmFogScratch, isletStormWeight);
   }
 
   private buildDistantIslets(): void {
@@ -1889,84 +1907,179 @@ export class WorldScene {
       { angle: 5.75, distT: 0.78, y: 16, scale: 1.55, phase: 1.1 },
     ];
 
-    // Share base sculpted geometries across all distant islets (3 shared materials total)
-    const mainRockGeo = new THREE.ConeGeometry(5.6, 11.2, 8);
-    const sideCragGeo = new THREE.ConeGeometry(3.2, 7.6, 7);
-    const keelSpireGeo = new THREE.ConeGeometry(2.1, 5.6, 6);
-    const crownGeo = new THREE.IcosahedronGeometry(5.8, 1);
-    const knollGeo = new THREE.IcosahedronGeometry(3.1, 1);
-    const pineLowerGeo = new THREE.ConeGeometry(1.55, 3.2, 7);
-    const pineUpperGeo = new THREE.ConeGeometry(1.05, 2.5, 7);
+    // Batch all 63 distant islet meshes into 3 InstancedMeshes (1 per shared material)
+    const rockUnitGeo = new THREE.ConeGeometry(1.0, 1.0, 7);
+    const grassUnitGeo = new THREE.IcosahedronGeometry(1.0, 1);
+    const pineUnitGeo = new THREE.ConeGeometry(1.0, 1.0, 7);
+
+    this.isletRockInstanced = new THREE.InstancedMesh(
+      rockUnitGeo,
+      this.isletRockMat,
+      specs.length * 3,
+    );
+    this.isletRockInstanced.name = "distant_islets_rock_instanced";
+    this.isletRockInstanced.frustumCulled = false;
+
+    this.isletGrassInstanced = new THREE.InstancedMesh(
+      grassUnitGeo,
+      this.isletGrassMat,
+      specs.length * 2,
+    );
+    this.isletGrassInstanced.name = "distant_islets_grass_instanced";
+    this.isletGrassInstanced.frustumCulled = false;
+
+    this.isletPineInstanced = new THREE.InstancedMesh(
+      pineUnitGeo,
+      this.isletPineMat,
+      specs.length * 4,
+    );
+    this.isletPineInstanced.name = "distant_islets_pine_instanced";
+    this.isletPineInstanced.frustumCulled = false;
+
+    this.distantIsletsRoot.add(
+      this.isletRockInstanced,
+      this.isletGrassInstanced,
+      this.isletPineInstanced,
+    );
 
     for (const sp of specs) {
-      const group = new THREE.Group();
-
-      // Multi-tiered sculpted floating rock underside + side crag + keel tip
-      const underRock = new THREE.Mesh(mainRockGeo, this.isletRockMat);
-      underRock.rotation.x = Math.PI;
-      underRock.position.y = -4.9;
-
-      const sideCrag = new THREE.Mesh(sideCragGeo, this.isletRockMat);
-      sideCrag.rotation.set(Math.PI - 0.14, sp.phase, 0.18);
-      sideCrag.position.set(-2.5, -2.9, 1.3);
-
-      const keelSpire = new THREE.Mesh(keelSpireGeo, this.isletRockMat);
-      keelSpire.rotation.x = Math.PI;
-      keelSpire.position.set(1.1, -9.2, -0.8);
-
-      // Layered sculpted meadow crown + elevated grassy knoll
-      const crown = new THREE.Mesh(crownGeo, this.isletGrassMat);
-      crown.scale.set(1.08, 0.36, 1.0);
-      crown.position.y = 0.75;
-
-      const knoll = new THREE.Mesh(knollGeo, this.isletGrassMat);
-      knoll.scale.set(1.05, 0.45, 0.95);
-      knoll.position.set(-1.3, 1.85, 0.8);
-
-      // Twin stylized tiered alpine/island pines
-      const pineTallBase = new THREE.Mesh(pineLowerGeo, this.isletPineMat);
-      pineTallBase.position.set(1.35, 3.35, -0.55);
-      const pineTallTop = new THREE.Mesh(pineUpperGeo, this.isletPineMat);
-      pineTallTop.position.set(1.35, 5.15, -0.55);
-
-      const pineShortBase = new THREE.Mesh(pineLowerGeo, this.isletPineMat);
-      pineShortBase.scale.setScalar(0.76);
-      pineShortBase.position.set(-1.75, 3.35, 0.95);
-      const pineShortTop = new THREE.Mesh(pineUpperGeo, this.isletPineMat);
-      pineShortTop.scale.setScalar(0.74);
-      pineShortTop.position.set(-1.75, 4.7, 0.95);
-
       const dist =
         initialMetrics.isletMinDist +
         sp.distT * (initialMetrics.isletMaxDist - initialMetrics.isletMinDist);
-      group.add(
-        underRock,
-        sideCrag,
-        keelSpire,
-        crown,
-        knoll,
-        pineTallBase,
-        pineTallTop,
-        pineShortBase,
-        pineShortTop,
-      );
-      group.position.set(
-        Math.cos(sp.angle) * dist,
-        sp.y,
-        Math.sin(sp.angle) * dist,
-      );
-      group.rotation.y = sp.phase * 0.7;
-      group.scale.setScalar(sp.scale);
-      this.distantIsletsRoot.add(group);
       this.distantIslets.push({
-        group,
         angle: sp.angle,
         distT: sp.distT,
+        dist,
         baseScale: sp.scale,
+        visualScale: sp.scale,
         baseY: sp.y,
         bobPhase: sp.phase,
+        rotY: sp.phase * 0.7,
       });
     }
+
+    this.updateIsletInstances(0);
+  }
+
+  private updateIsletInstances(elapsedSec: number): void {
+    let rockIdx = 0;
+    let grassIdx = 0;
+    let pineIdx = 0;
+
+    const writePart = (
+      target: THREE.InstancedMesh,
+      index: number,
+      px: number,
+      py: number,
+      pz: number,
+      rx: number,
+      ry: number,
+      rz: number,
+      sx: number,
+      sy: number,
+      sz: number,
+    ): void => {
+      this.isletPartDummy.position.set(px, py, pz);
+      this.isletPartDummy.rotation.set(rx, ry, rz);
+      this.isletPartDummy.scale.set(sx, sy, sz);
+      this.isletPartDummy.updateMatrix();
+      this.isletPartMatScratch.multiplyMatrices(
+        this.isletParentDummy.matrix,
+        this.isletPartDummy.matrix,
+      );
+      target.setMatrixAt(index, this.isletPartMatScratch);
+    };
+
+    for (const islet of this.distantIslets) {
+      const y = islet.baseY + Math.sin(elapsedSec * 0.35 + islet.bobPhase) * 0.45;
+      this.isletParentDummy.position.set(
+        Math.cos(islet.angle) * islet.dist,
+        y,
+        Math.sin(islet.angle) * islet.dist,
+      );
+      this.isletParentDummy.rotation.set(0, islet.rotY, 0);
+      this.isletParentDummy.scale.setScalar(islet.visualScale);
+      this.isletParentDummy.updateMatrix();
+
+      // 3 rock tiers: underRock, sideCrag, keelSpire
+      writePart(this.isletRockInstanced, rockIdx++, 0, -4.9, 0, Math.PI, 0, 0, 5.6, 11.2, 5.6);
+      writePart(
+        this.isletRockInstanced,
+        rockIdx++,
+        -2.5,
+        -2.9,
+        1.3,
+        Math.PI - 0.14,
+        islet.bobPhase,
+        0.18,
+        3.2,
+        7.6,
+        3.2,
+      );
+      writePart(this.isletRockInstanced, rockIdx++, 1.1, -9.2, -0.8, Math.PI, 0, 0, 2.1, 5.6, 2.1);
+
+      // 2 grass tiers: meadow crown + elevated grassy knoll
+      writePart(
+        this.isletGrassInstanced,
+        grassIdx++,
+        0,
+        0.75,
+        0,
+        0,
+        0,
+        0,
+        5.8 * 1.08,
+        5.8 * 0.36,
+        5.8,
+      );
+      writePart(
+        this.isletGrassInstanced,
+        grassIdx++,
+        -1.3,
+        1.85,
+        0.8,
+        0,
+        0,
+        0,
+        3.1 * 1.05,
+        3.1 * 0.45,
+        3.1 * 0.95,
+      );
+
+      // 4 pine cones: tall base/top + short base/top
+      writePart(this.isletPineInstanced, pineIdx++, 1.35, 3.35, -0.55, 0, 0, 0, 1.55, 3.2, 1.55);
+      writePart(this.isletPineInstanced, pineIdx++, 1.35, 5.15, -0.55, 0, 0, 0, 1.05, 2.5, 1.05);
+      writePart(
+        this.isletPineInstanced,
+        pineIdx++,
+        -1.75,
+        3.35,
+        0.95,
+        0,
+        0,
+        0,
+        1.55 * 0.76,
+        3.2 * 0.76,
+        1.55 * 0.76,
+      );
+      writePart(
+        this.isletPineInstanced,
+        pineIdx++,
+        -1.75,
+        4.7,
+        0.95,
+        0,
+        0,
+        0,
+        1.05 * 0.74,
+        2.5 * 0.74,
+        1.05 * 0.74,
+      );
+    }
+
+    this.isletRockInstanced.instanceMatrix.needsUpdate = true;
+    this.isletGrassInstanced.instanceMatrix.needsUpdate = true;
+    this.isletPineInstanced.instanceMatrix.needsUpdate = true;
   }
 
   private buildClouds(): void {

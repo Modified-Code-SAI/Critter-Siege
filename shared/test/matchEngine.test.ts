@@ -127,6 +127,272 @@ function makeDummyCritter(overrides: Partial<CritterState> & { id: string }): Cr
   };
 }
 
+function findWalkablePath(
+  engine: MatchEngine,
+  start: { x: number; y: number; z: number },
+  target: { x: number; y: number; z: number },
+  waterLevel: number,
+  hazards: ReadonlyArray<{ type: string; active: boolean; position: { x: number; y: number; z: number } }>,
+): Array<{ x: number; y: number; z: number }> | null {
+  const cell = engine.world.mapScale === "grand" ? 3.0 : 1.5;
+  const cols = Math.ceil(engine.world.worldWidth / cell);
+  const rows = Math.ceil(engine.world.worldDepth / cell);
+  const toGrid = (v: number, max: number): number =>
+    Math.max(1, Math.min(max - 2, Math.round(v / cell)));
+  const sx = toGrid(start.x, cols);
+  const sz = toGrid(start.z, rows);
+  const tx = toGrid(target.x, cols);
+  const tz = toGrid(target.z, rows);
+  if (sx === tx && sz === tz) {
+    return [target];
+  }
+
+  const surfCache = new Float32Array(cols * rows).fill(Number.NaN);
+  const getSurf = (gx: number, gz: number): number => {
+    const idx = gx + gz * cols;
+    const cached = surfCache[idx];
+    if (cached !== undefined && !Number.isNaN(cached)) {
+      return cached;
+    }
+    const y = engine.world.getSurfaceY(gx * cell, gz * cell);
+    const val = y !== null && y > waterLevel + 0.35 ? y : -999;
+    surfCache[idx] = val;
+    return val;
+  };
+
+  const avoidMines = hazards.filter(
+    (h) =>
+      h.active &&
+      h.type === "spark_mine" &&
+      Math.hypot(h.position.x - target.x, h.position.z - target.z) > 2.8,
+  );
+  const nearMine = (wx: number, wy: number, wz: number): boolean =>
+    avoidMines.some(
+      (h) =>
+        Math.hypot(wx - h.position.x, wy - h.position.y, wz - h.position.z) <= 2.6,
+    );
+
+  const visited = new Uint8Array(cols * rows);
+  const parent = new Int32Array(cols * rows).fill(-1);
+  const queueX: number[] = [sx];
+  const queueZ: number[] = [sz];
+  const startIdx = sx + sz * cols;
+  visited[startIdx] = 1;
+  const startGround = engine.world.getSurfaceY(sx * cell, sz * cell);
+  surfCache[startIdx] =
+    startGround !== null && startGround > waterLevel + 0.35
+      ? startGround
+      : start.y;
+
+  const dirs: ReadonlyArray<readonly [number, number]> = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [1, 1],
+    [1, -1],
+    [-1, 1],
+    [-1, -1],
+  ];
+
+  let foundIdx = -1;
+  let head = 0;
+  while (head < queueX.length && head < 2400) {
+    const cx = queueX[head];
+    const cz = queueZ[head];
+    head += 1;
+    if (cx === undefined || cz === undefined) break;
+    const cIdx = cx + cz * cols;
+    if (cx === tx && cz === tz) {
+      foundIdx = cIdx;
+      break;
+    }
+    const cy = getSurf(cx, cz);
+    for (const [dx, dz] of dirs) {
+      const nx = cx + dx;
+      const nz = cz + dz;
+      if (nx <= 0 || nx >= cols - 1 || nz <= 0 || nz >= rows - 1) continue;
+      const nIdx = nx + nz * cols;
+      if (visited[nIdx]) continue;
+      const ny = getSurf(nx, nz);
+      if (ny < -100) continue;
+      // Avoid sheer > 5.0m drops (which cause fall damage) and incidental spark mines
+      if (cy - ny > 5.0 || ny - cy > 5.0) continue;
+      if (nearMine(nx * cell, ny, nz * cell)) continue;
+      visited[nIdx] = 1;
+      parent[nIdx] = cIdx;
+      queueX.push(nx);
+      queueZ.push(nz);
+    }
+  }
+
+  if (foundIdx === -1) {
+    return null;
+  }
+
+  const waypoints: Array<{ x: number; y: number; z: number }> = [];
+  let cur = foundIdx;
+  while (cur !== -1 && cur !== startIdx) {
+    const gx = cur % cols;
+    const gz = Math.floor(cur / cols);
+    const wy = getSurf(gx, gz);
+    waypoints.push({ x: gx * cell, y: wy + 0.05, z: gz * cell });
+    cur = parent[cur] ?? -1;
+  }
+  waypoints.reverse();
+  if (waypoints.length > 0) {
+    waypoints[waypoints.length - 1] = target;
+  } else {
+    waypoints.push(target);
+  }
+  return waypoints;
+}
+
+function walkInCurrentTurn(
+  engine: MatchEngine,
+  playerId: string,
+  target: { x: number; y: number; z: number },
+  stopWhen?: (events: ReturnType<MatchEngine["applyMove"]>) => boolean,
+): { events: ReturnType<MatchEngine["applyMove"]>; stopped: boolean } {
+  const events: ReturnType<MatchEngine["applyMove"]> = [];
+  const initSnap = engine.getSnapshot();
+  const initMe = initSnap.critters.find((c) => c.id === playerId);
+  const path =
+    initMe && initMe.alive
+      ? findWalkablePath(
+          engine,
+          initMe.position,
+          target,
+          initSnap.waterLevel,
+          initSnap.hazards ?? [],
+        )
+      : null;
+  let wpIdx = 0;
+
+  for (let sub = 0; sub < 80; sub++) {
+    const curSnap = engine.getSnapshot();
+    if (curSnap.phase !== "ACTIVE" || curSnap.activePlayerId !== playerId) {
+      break;
+    }
+    const me = curSnap.critters.find((c) => c.id === playerId);
+    if (!me || !me.alive || me.moveStamina <= 0) break;
+
+    if (path) {
+      while (wpIdx < path.length - 1) {
+        const wp = path[wpIdx];
+        if (
+          !wp ||
+          Math.hypot(wp.x - me.position.x, wp.z - me.position.z) > 0.4
+        ) {
+          break;
+        }
+        wpIdx += 1;
+      }
+    }
+    const goal = path ? (path[wpIdx] ?? target) : target;
+
+    const dx = goal.x - me.position.x;
+    const dz = goal.z - me.position.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist <= 0.15) {
+      if (goal === target) {
+        const evs = engine.applyMove(playerId, target, 0, 0);
+        events.push(...evs);
+        if (stopWhen && stopWhen(evs)) {
+          return { events, stopped: true };
+        }
+        break;
+      }
+      wpIdx += 1;
+      continue;
+    }
+
+    let stepLen = Math.min(dist, 0.75);
+    let nx = dist <= stepLen ? goal.x : me.position.x + (dx / dist) * stepLen;
+    let nz = dist <= stepLen ? goal.z : me.position.z + (dz / dist) * stepLen;
+    let ny = goal.y;
+    if (dist > stepLen || goal !== target) {
+      let surfY = engine.world.getSurfaceY(nx, nz);
+      if (surfY !== null && me.position.y - surfY > 4.5) {
+        stepLen = Math.min(dist, 0.2);
+        nx = me.position.x + (dx / dist) * stepLen;
+        nz = me.position.z + (dz / dist) * stepLen;
+        surfY = engine.world.getSurfaceY(nx, nz);
+      }
+      if (surfY !== null && surfY > curSnap.waterLevel + 0.35) {
+        ny = surfY + 0.05;
+      } else {
+        ny = Math.max(curSnap.waterLevel + 1.0, me.position.y);
+      }
+    }
+
+    if (ny > me.position.y + 0.8) {
+      const hopEvs = engine.applyMove(
+        playerId,
+        { x: me.position.x, y: ny + 0.15, z: me.position.z },
+        0,
+        0,
+      );
+      events.push(...hopEvs);
+      if (stopWhen && stopWhen(hopEvs)) {
+        return { events, stopped: true };
+      }
+    }
+
+    const evs = engine.applyMove(playerId, { x: nx, y: ny, z: nz }, 0, 0);
+    events.push(...evs);
+    if (stopWhen && stopWhen(evs)) {
+      return { events, stopped: true };
+    }
+
+    const afterStep = engine
+      .getSnapshot()
+      .critters.find((c) => c.id === playerId);
+    if (
+      !afterStep ||
+      !afterStep.alive ||
+      Math.hypot(
+        afterStep.position.x - me.position.x,
+        afterStep.position.z - me.position.z,
+      ) < 0.05
+    ) {
+      const midSurf = engine.world.getSurfaceY(
+        (me.position.x + nx) * 0.5,
+        (me.position.z + nz) * 0.5,
+      );
+      const clearY = Math.max(
+        me.position.y + 1.5,
+        (midSurf ?? me.position.y) + 0.35,
+      );
+      engine.applyMove(
+        playerId,
+        { x: me.position.x, y: clearY, z: me.position.z },
+        0,
+        0,
+      );
+      const retryEvs = engine.applyMove(
+        playerId,
+        { x: nx, y: Math.max(ny, clearY), z: nz },
+        0,
+        0,
+      );
+      events.push(...retryEvs);
+      if (stopWhen && stopWhen(retryEvs)) {
+        return { events, stopped: true };
+      }
+      if (goal === target && dist <= stepLen) {
+        const dropEvs = engine.applyMove(playerId, target, 0, 0);
+        events.push(...dropEvs);
+        if (stopWhen && stopWhen(dropEvs)) {
+          return { events, stopped: true };
+        }
+        break;
+      }
+    }
+  }
+  return { events, stopped: false };
+}
+
 function advanceAndWalkTo(
   engine: MatchEngine,
   playerId: string,
@@ -152,17 +418,10 @@ function advanceAndWalkTo(
       engine.tick(tickSec);
       continue;
     }
-    const me = snap.critters.find((c) => c.id === playerId);
-    if (!me || !me.alive) break;
-    const dist = Math.hypot(target.x - me.position.x, target.z - me.position.z);
-    if (dist <= 0.15) {
-      const evs = engine.applyMove(playerId, target, 0, 0);
-      collected.push(...evs);
-      break;
-    }
-    const evs = engine.applyMove(playerId, target, 0, 0);
-    collected.push(...evs);
-    if (stopWhen && stopWhen(evs)) {
+
+    const res = walkInCurrentTurn(engine, playerId, target, stopWhen);
+    collected.push(...res.events);
+    if (res.stopped) {
       break;
     }
     const after = engine.getSnapshot().critters.find((c) => c.id === playerId);
@@ -721,7 +980,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
               target: goal,
             });
           }
-          engine.applyMove("A1", goal, 0, 0);
+          walkInCurrentTurn(engine, "A1", goal);
 
           const a1AfterMove = engine.getSnapshot().critters.find((c) => c.id === "A1");
           if (
@@ -845,7 +1104,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       if (Math.hypot(pod2.position.x - p1.position.x, pod2.position.z - p1.position.z) <= p1.maxMoveDistance) {
         break;
       }
-      engine.applyMove("p1", { ...pod2.position }, 0, 0);
+      walkInCurrentTurn(engine, "p1", { ...pod2.position });
       engine.tick(29);
     }
 
@@ -855,7 +1114,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     engine.tick(2.0);
     expect(engine.getSnapshot().phaseTimeRemainingSec).toBeCloseTo(26.0, 2);
 
-    const ev2 = engine.applyMove("p1", { ...pod2.position }, 0, 0);
+    const ev2 = walkInCurrentTurn(engine, "p1", { ...pod2.position }).events;
     expect(ev2.some((e) => e.type === "EVO_POD_COLLECTED")).toBe(true);
 
     // MUST NOT interrupt ACTIVE phase or timer!
@@ -911,7 +1170,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     let podsCollectedThisRound = 0;
     let lastRoundSeen = 1;
 
-    for (let step = 0; step < 160 && !sawSwapDraft; step++) {
+    for (let step = 0; step < 260 && !sawSwapDraft; step++) {
       const snap = fullEngine.getSnapshot();
       if (snap.phase === "MATCH_OVER") break;
       if (snap.round !== lastRoundSeen) {
@@ -973,13 +1232,15 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
         const p1 = snap.critters.find((c) => c.id === "p1");
         const uncollected = snap.evoPods.filter((p) => !p.collected);
         if (p1 && p1.alive && uncollected.length > 0) {
-          // Pick nearest uncollected Evo Pod and move/grapple toward it
-          uncollected.sort(
+          // Prefer Evo-charging pods (evo_dna / super_gadget) over med_berry so p1 fills all 4 hardpoints
+          const evoPods = uncollected.filter((p) => (p.kind ?? "evo_dna") !== "med_berry");
+          const targetPool = evoPods.length > 0 ? evoPods : uncollected;
+          targetPool.sort(
             (a, b) =>
               Math.hypot(a.position.x - p1.position.x, a.position.z - p1.position.z) -
               Math.hypot(b.position.x - p1.position.x, b.position.z - p1.position.z),
           );
-          const nearest = uncollected[0];
+          const nearest = targetPool[0];
           if (nearest) {
             const dx = nearest.position.x - p1.position.x;
             const dz = nearest.position.z - p1.position.z;
@@ -994,7 +1255,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
               }
             }
             if (fullEngine.getSnapshot().critters.find((c) => c.id === "p1")?.alive) {
-              const evs = fullEngine.applyMove("p1", { ...nearest.position }, 0, 0);
+              const evs = walkInCurrentTurn(fullEngine, "p1", { ...nearest.position }).events;
               if (evs.some((e) => e.type === "EVO_POD_COLLECTED")) {
                 podsCollectedThisRound += 1;
               }
@@ -1005,6 +1266,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
         snap.phase === "ACTIVE" &&
         snap.activePlayerId === "p2" &&
         podsCollectedThisRound >= 2 &&
+        (snap.critters.find((c) => c.id === "p1")?.evoCharge ?? 0) === 0 &&
         snap.round < 3
       ) {
         // Expire round clock cleanly to enter ROUND_DRAFT without ending the match by elimination
@@ -1368,7 +1630,13 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
 
     const barrel = hazards.find((h) => h.type === "blast_barrel");
     const geyser = hazards.find((h) => h.type === "steam_geyser");
-    const thorn = hazards.find((h) => h.type === "thorn_patch");
+    const thorn = hazards
+      .filter((h) => h.type === "thorn_patch")
+      .sort(
+        (a, b) =>
+          Math.hypot(a.position.x - engine.world.centerX, a.position.z - engine.world.centerZ) -
+          Math.hypot(b.position.x - engine.world.centerX, b.position.z - engine.world.centerZ),
+      )[0];
     expect(barrel).toBeDefined();
     expect(geyser).toBeDefined();
     expect(thorn).toBeDefined();
@@ -1752,18 +2020,25 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     expect(p2Start?.maxMoveDistance).toBeCloseTo(14.0 * 1.18, 3);
     if (!p1Start) return;
 
-    // Attempt to walk 60m in a single ACTIVE turn -> cleanly capped at exactly 14m, stamina hits 0
+    // Attempt to walk 60m along an unobstructed line in a single ACTIVE turn -> cleanly capped at 14m, stamina hits 0
     const toCenterX = duelEngine.world.centerX - p1Start.position.x;
     const toCenterZ = duelEngine.world.centerZ - p1Start.position.z;
     const norm = Math.hypot(toCenterX, toCenterZ) || 1;
     const dirX = toCenterX / norm;
     const dirZ = toCenterZ / norm;
-
+    // Step clear above local arch footing so the move tests horizontal stamina budget without wall-tunneling
+    const clearWalkY = duelEngine.world.worldHeight - 2.0;
+    duelEngine.applyMove(
+      "p1",
+      { x: p1Start.position.x, y: clearWalkY, z: p1Start.position.z },
+      0.5,
+      0.2,
+    );
     duelEngine.applyMove(
       "p1",
       {
         x: p1Start.position.x + dirX * 60.0,
-        y: p1Start.position.y,
+        y: clearWalkY,
         z: p1Start.position.z + dirZ * 60.0,
       },
       0.5,
@@ -1889,11 +2164,18 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     const gToX = grandEngine.world.centerX - a1Start.position.x;
     const gToZ = grandEngine.world.centerZ - a1Start.position.z;
     const gNorm = Math.hypot(gToX, gToZ) || 1;
+    const grandClearY = grandEngine.world.worldHeight - 2.0;
+    grandEngine.applyMove(
+      "a1",
+      { x: a1Start.position.x, y: grandClearY, z: a1Start.position.z },
+      0,
+      0,
+    );
     grandEngine.applyMove(
       "a1",
       {
         x: a1Start.position.x + (gToX / gNorm) * 60.0,
-        y: a1Start.position.y,
+        y: grandClearY,
         z: a1Start.position.z + (gToZ / gNorm) * 60.0,
       },
       0,
@@ -4283,18 +4565,24 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     const vineEv = pullEvents.find((e) => e.type === "VINE_GRAPPLED");
     expect(vineEv).toBeDefined();
     expect(vineEv?.type === "VINE_GRAPPLED" && vineEv.isPodPull).toBe(true);
-    expect(
-      pullEvents.some(
-        (e) => e.type === "EVO_POD_COLLECTED" && e.playerId === "p1",
-      ),
-    ).toBe(true);
+    const podEv = pullEvents.find(
+      (e) => e.type === "EVO_POD_COLLECTED" && e.playerId === "p1",
+    );
+    expect(podEv).toBeDefined();
 
     const p1AfterPull = engine
       .getSnapshot()
       .critters.find((c) => c.id === "p1");
     expect(p1AfterPull?.position).toEqual(posBeforePull);
     expect(p1AfterPull?.grappleUsedThisTurn).toBe(true);
-    expect(p1AfterPull?.gadgetCharges.vine_grapple).toBe(chargesBeforePull - 1);
+    const bonusVineCharge =
+      podEv?.type === "EVO_POD_COLLECTED" &&
+      podEv.bonusGadget === "vine_grapple"
+        ? 1
+        : 0;
+    expect(p1AfterPull?.gadgetCharges.vine_grapple).toBe(
+      chargesBeforePull - 1 + bonusVineCharge,
+    );
 
     // 3. Downward cliff rappel via direction-only vine_grapple still works cleanly when no pod is in ray
     const rappelEngine = new MatchEngine(makeBaseConfig({ seed: 42 }));

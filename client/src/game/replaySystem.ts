@@ -109,8 +109,33 @@ export function decodeReplayFromUrlHash(hash: string): CompactMatchReplay | null
     if (
       parsed.v !== 1 ||
       !parsed.config ||
+      typeof parsed.config !== "object" ||
       typeof parsed.config.seed !== "number" ||
-      !Array.isArray(parsed.steps)
+      !Number.isFinite(parsed.config.seed) ||
+      (parsed.config.mode !== "ffa" && parsed.config.mode !== "2v2") ||
+      !Array.isArray(parsed.config.players) ||
+      parsed.config.players.length < 2 ||
+      !parsed.config.players.every(
+        (p) =>
+          typeof p === "object" &&
+          p !== null &&
+          typeof p.id === "string" &&
+          p.id.length > 0 &&
+          typeof p.species === "string",
+      ) ||
+      !Array.isArray(parsed.steps) ||
+      !parsed.steps.every(
+        (s) =>
+          typeof s === "object" &&
+          s !== null &&
+          typeof s.round === "number" &&
+          Number.isFinite(s.round) &&
+          typeof s.turnNumber === "number" &&
+          Number.isFinite(s.turnNumber) &&
+          typeof s.action === "object" &&
+          s.action !== null &&
+          typeof (s.action as { type?: unknown }).type === "string",
+      )
     ) {
       return null;
     }
@@ -144,15 +169,19 @@ export function isFinalKoShot(params: {
     return true;
   };
 
-  const hasRivalKo = params.hits.some((h) => {
+  const rivalKoIds = new Set<string>();
+  for (const h of params.hits) {
     if (!h.knockedOut) {
-      return false;
+      continue;
     }
     const target = params.critters.find((c) => c.id === h.critterId);
-    return target ? isRival(target) : h.critterId !== params.shooterId;
-  });
+    const rival = target ? isRival(target) : h.critterId !== params.shooterId;
+    if (rival) {
+      rivalKoIds.add(h.critterId);
+    }
+  }
 
-  if (!hasRivalKo) {
+  if (rivalKoIds.size === 0) {
     return false;
   }
 
@@ -160,7 +189,10 @@ export function isFinalKoShot(params: {
     return true;
   }
 
-  if (shooter && (shooter.kills ?? 0) >= KO_WIN_TARGET) {
+  // `this.matchState` is often the pre-shot snapshot when SHOT_RESOLVED arrives,
+  // so include incoming rival KOs from this shot when checking the KO win threshold.
+  const preShotKills = shooter?.kills ?? 0;
+  if (preShotKills + rivalKoIds.size >= KO_WIN_TARGET) {
     return true;
   }
 

@@ -9,6 +9,7 @@ import {
   getSafeCurrentTime,
   getSafeSampleRate,
   linearRamp,
+  pickSafe as pickAt,
   safeClamp,
   setParamImmediate as setParamAt,
 } from "./audioUtils.js";
@@ -22,7 +23,7 @@ const NOISE_DURATION_SEC = 1.2;
 interface ActiveVoiceHandle {
   readonly ctx: AudioContext;
   readonly env: GainNode;
-  readonly oscs: readonly OscillatorNode[];
+  readonly oscs: readonly AudioScheduledSourceNode[];
   readonly stopTime: number;
   readonly isPad: boolean;
 }
@@ -92,14 +93,6 @@ function routeVoiceOutput(
     stage.connect(delSend);
     delSend.connect(bus.delaySend);
   }
-}
-
-function pickAt<T>(arr: readonly T[], index: number, fallback: T): T {
-  if (arr.length === 0) {
-    return fallback;
-  }
-  const normalized = ((Math.floor(index) % arr.length) + arr.length) % arr.length;
-  return arr[normalized] ?? fallback;
 }
 
 function deriveHarmonicNotes(chord: ChordVoicing): {
@@ -307,6 +300,7 @@ export class AcousticVoiceBank {
     fundOsc.stop(stopTime);
     harm2Osc.stop(stopTime);
     harm3Osc.stop(stopTime);
+    this.trackVoice(ctx, env, [fundOsc, harm2Osc, harm3Osc], stopTime, false);
   }
 
   /** Breathy woodland flute with portamento glide, breath-chiff attack, and delayed 5.2 Hz vibrato. */
@@ -569,6 +563,7 @@ export class AcousticVoiceBank {
     bodyOsc.start(start);
     skinOsc.stop(stopTime);
     bodyOsc.stop(stopTime);
+    this.trackVoice(ctx, env, [skinOsc, bodyOsc], stopTime, false);
   }
 
   /** Soft organic brushed seed-pod / brushwork percussion shaker. */
@@ -617,8 +612,10 @@ export class AcousticVoiceBank {
 
     routeVoiceOutput(env, bus, 0.78, 0.22, 0.0, 0.24);
 
+    const stopTime = start + 0.095;
     src.start(start);
-    src.stop(start + 0.095);
+    src.stop(stopTime);
+    this.trackVoice(ctx, env, [src], stopTime, false);
   }
 
   /** Deep resonant orchestral timpani tuned accurately to the supplied MIDI pitch. */
@@ -694,6 +691,7 @@ export class AcousticVoiceBank {
     kettleOsc.start(start);
     headOsc.stop(stopTime);
     kettleOsc.stop(stopTime);
+    this.trackVoice(ctx, env, [headOsc, kettleOsc], stopTime, false);
   }
 
   /** Subtle airy fifth/ninth harmonic swell whose glow and brightness scale with shot charge intensity. */
@@ -895,12 +893,29 @@ export class AcousticVoiceBank {
   private trackVoice(
     ctx: AudioContext,
     env: GainNode,
-    oscs: readonly OscillatorNode[],
+    oscs: readonly AudioScheduledSourceNode[],
     stopTime: number,
     isPad: boolean,
   ): void {
     if (this.activeVoices.length >= 32) {
       this.pruneExpiredVoices();
+    }
+    const primary = oscs[0];
+    if (primary) {
+      primary.onended = () => {
+        for (const osc of oscs) {
+          try {
+            osc.disconnect();
+          } catch {
+            // Safe cleanup in restricted environments
+          }
+        }
+        try {
+          env.disconnect();
+        } catch {
+          // Safe cleanup in restricted environments
+        }
+      };
     }
     this.activeVoices.push({ ctx, env, oscs, stopTime, isPad });
   }

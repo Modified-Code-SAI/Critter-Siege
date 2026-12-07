@@ -268,15 +268,47 @@ export function sanitizeProfileRecord(
   };
 }
 
-function parseStoredProfile(raw: string | null): PlayerProfile {
+export const PROFILE_CORRUPT_BACKUP_KEY = `${PROFILE_STORAGE_KEY}.corrupt_backup`;
+
+interface LoadProfileResult {
+  profile: PlayerProfile;
+  corruptDetected: boolean;
+  wasLegacyUnsigned: boolean;
+  wasSigned: boolean;
+}
+
+function parseStoredProfileWithMeta(
+  raw: string | null,
+  requireSigned = false,
+): LoadProfileResult {
   if (!raw) {
-    return createDefaultProfile();
+    return {
+      profile: createDefaultProfile(),
+      corruptDetected: false,
+      wasLegacyUnsigned: false,
+      wasSigned: false,
+    };
   }
-  const parsed = unwrapStoredProfileRecord(raw);
+  const parsed = unwrapStoredProfileRecord(raw, { requireSigned });
   if (!parsed) {
-    return createDefaultProfile();
+    return {
+      profile: createDefaultProfile(),
+      corruptDetected: true,
+      wasLegacyUnsigned: false,
+      wasSigned: false,
+    };
   }
-  return sanitizeProfileRecord(parsed);
+  const trimmed = raw.trim();
+  const wasSigned =
+    trimmed.includes("\"sig\"") &&
+    trimmed.includes("\"profile\"") &&
+    trimmed.includes("\"v\"");
+  return {
+    profile: sanitizeProfileRecord(parsed),
+    corruptDetected: false,
+    wasLegacyUnsigned: !wasSigned,
+    wasSigned,
+  };
 }
 
 /**
@@ -298,21 +330,55 @@ export function calculateEssenceReward(input: MatchRewardInput): number {
 export class ProgressionStore {
   private readonly storage: StorageLike;
   private profile: PlayerProfile;
+  private corruptLoadDetected = false;
+  private requireSignedStorage = false;
+  private storageWritable = true;
 
   public constructor(storage?: StorageLike) {
     this.storage = storage ?? resolveDefaultStorage();
-    this.profile = this.loadProfile();
+    const initial = this.readProfileFromStorage(false);
+    this.profile = initial.profile;
+    this.corruptLoadDetected = initial.corruptDetected;
+    this.requireSignedStorage = initial.wasSigned;
+    if (initial.wasLegacyUnsigned) {
+      // One-time migration from legacy unsigned JSON to signed v1 envelope
+      this.saveProfile();
+      if (this.storageWritable) {
+        this.requireSignedStorage = true;
+      }
+    }
+  }
+
+  /** Return true when initial storage held non-empty malformed/tampered data that fell back to defaults. */
+  public wasCorruptLoadDetected(): boolean {
+    return this.corruptLoadDetected;
+  }
+
+  /** Explicitly re-sync from backing storage (preserving in-memory state if storage is unwritable). */
+  public reloadFromStorage(): PlayerProfile {
+    if (this.storageWritable) {
+      const reloaded = this.readProfileFromStorage(this.requireSignedStorage);
+      if (reloaded.corruptDetected) {
+        this.corruptLoadDetected = true;
+        this.profile = createDefaultProfile();
+      } else {
+        this.profile = reloaded.profile;
+        if (reloaded.wasSigned) {
+          this.requireSignedStorage = true;
+        }
+      }
+    }
+    return cloneProfile(this.profile);
   }
 
   /** Read and return a defensive copy of the current player profile. */
   public getProfile(): PlayerProfile {
-    this.profile = this.loadProfile();
-    return cloneProfile(this.profile);
+    return this.reloadFromStorage();
   }
 
   /** Update and persist the player's display name (1..20 chars, control chars stripped). */
   public setDisplayName(name: string): PlayerProfile {
-    this.profile = this.loadProfile();
+    this.reloadFromStorage();
     const cleaned = stripControlChars(name).trim().slice(0, 20);
     if (cleaned.length > 0) {
       this.profile.displayName = cleaned;
@@ -323,7 +389,7 @@ export class ProgressionStore {
 
   /** Select an unlocked species as the player's active critter. */
   public selectSpecies(species: SpeciesId): PlayerProfile {
-    this.profile = this.loadProfile();
+    this.reloadFromStorage();
     if (
       isValidSpeciesId(species) &&
       this.profile.unlockedSpecies.includes(species)
@@ -336,7 +402,7 @@ export class ProgressionStore {
 
   /** Update and persist the player's team/collar accent color. */
   public selectColor(color: string): PlayerProfile {
-    this.profile = this.loadProfile();
+    this.reloadFromStorage();
     const trimmed = color.trim();
     if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
       this.profile.selectedColor = trimmed;
@@ -345,16 +411,21 @@ export class ProgressionStore {
     return cloneProfile(this.profile);
   }
 
-  /** Credit Siege Essence and match stats after a completed match. */
+  /** Credit Siege Essence and match stats after a match. */
   public awardMatchEssence(input: MatchRewardInput): {
     earned: number;
     profile: PlayerProfile;
   } {
-    this.profile = this.loadProfile();
+    this.reloadFromStorage();
     const earned = calculateEssenceReward(input);
     this.profile.essence += earned;
-    this.profile.matchesPlayed += 1;
+    if (input.finished) {
+      this.profile.matchesPlayed += 1;
+    }
     if (input.won) {
+      if (!input.finished) {
+        this.profile.matchesPlayed += 1;
+      }
       this.profile.wins = Math.min(
         this.profile.matchesPlayed,
         this.profile.wins + 1,
@@ -373,7 +444,7 @@ export class ProgressionStore {
     reason?: string;
     profile: PlayerProfile;
   } {
-    this.profile = this.loadProfile();
+    this.reloadFromStorage();
     if (!isValidSpeciesId(species)) {
       return {
         ok: false,
@@ -414,7 +485,7 @@ export class ProgressionStore {
     reason?: string;
     profile: PlayerProfile;
   } {
-    this.profile = this.loadProfile();
+    this.reloadFromStorage();
     if (!isValidBonusGadgetId(gadget)) {
       return {
         ok: false,
@@ -455,7 +526,7 @@ export class ProgressionStore {
     reason?: string;
     profile: PlayerProfile;
   } {
-    this.profile = this.loadProfile();
+    this.reloadFromStorage();
     const def = COSMETIC_ACCENT_MAP.get(cosmeticId);
     if (!def) {
       return {
@@ -490,17 +561,22 @@ export class ProgressionStore {
     };
   }
 
-  private loadProfile(): PlayerProfile {
+  private readProfileFromStorage(requireSigned: boolean): LoadProfileResult {
     try {
-      return parseStoredProfile(this.storage.getItem(PROFILE_STORAGE_KEY));
+      const raw = this.storage.getItem(PROFILE_STORAGE_KEY);
+      return parseStoredProfileWithMeta(raw, requireSigned);
     } catch {
-      return createDefaultProfile();
+      return {
+        profile: createDefaultProfile(),
+        corruptDetected: false,
+        wasLegacyUnsigned: false,
+        wasSigned: false,
+      };
     }
   }
 
   /** Export a tamper-signed CS1.* backup code for transferring progress across devices. */
   public exportTransferCode(): string {
-    this.profile = this.loadProfile();
     return exportProfileTransferCode(this.profile);
   }
 
@@ -510,7 +586,6 @@ export class ProgressionStore {
     reason?: string;
     profile: PlayerProfile;
   } {
-    this.profile = this.loadProfile();
     const record = decodeProfileTransferCode(code);
     if (!record) {
       return {
@@ -520,6 +595,7 @@ export class ProgressionStore {
       };
     }
     this.profile = sanitizeProfileRecord(record);
+    this.corruptLoadDetected = false;
     this.saveProfile();
     return {
       ok: true,
@@ -529,9 +605,26 @@ export class ProgressionStore {
 
   private saveProfile(): void {
     try {
-      this.storage.setItem(PROFILE_STORAGE_KEY, serializeSignedProfile(this.profile));
+      if (this.corruptLoadDetected) {
+        const raw = this.storage.getItem(PROFILE_STORAGE_KEY);
+        if (raw) {
+          try {
+            this.storage.setItem(PROFILE_CORRUPT_BACKUP_KEY, raw);
+          } catch {
+            // Best-effort corrupt backup
+          }
+        }
+        this.corruptLoadDetected = false;
+      }
+      this.storage.setItem(
+        PROFILE_STORAGE_KEY,
+        serializeSignedProfile(this.profile),
+      );
+      this.storageWritable = true;
+      this.requireSignedStorage = true;
     } catch {
-      // Ignore quota / restricted storage failures gracefully
+      // Keep in-memory profile authoritative when quota or private storage blocks writes
+      this.storageWritable = false;
     }
   }
 }

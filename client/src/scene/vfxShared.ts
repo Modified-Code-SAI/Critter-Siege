@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { clamp01 } from "@critter/shared";
+import { clamp01, type Vec3 } from "@critter/shared";
 
 const FORWARD_Z = new THREE.Vector3(0, 0, 1);
 const UP_Y = new THREE.Vector3(0, 1, 0);
@@ -7,7 +7,6 @@ const UP_Y = new THREE.Vector3(0, 1, 0);
 export interface DynamicParticle {
   mesh: THREE.Mesh;
   material: THREE.Material;
-  sharedMaterial?: boolean;
   velocity: THREE.Vector3;
   spin: THREE.Vector3;
   gravity: number;
@@ -17,7 +16,7 @@ export interface DynamicParticle {
   endScale: number;
   baseScaleVec: THREE.Vector3;
   baseOpacity: number;
-  kind: "shockwave" | "beam" | "shard";
+  kind: "shockwave" | "beam";
 }
 
 export interface PooledInstanceSlot {
@@ -88,8 +87,11 @@ export function disposeObjectTree(root: THREE.Object3D): void {
       // Cached GLB templates own their shared GPU buffers; never dispose them per-instance
       return;
     }
-    if (
-      node instanceof THREE.InstancedMesh ||
+    if (node instanceof THREE.InstancedMesh) {
+      node.dispose();
+      geos.add(node.geometry);
+      addMat(node.material);
+    } else if (
       node instanceof THREE.Mesh ||
       node instanceof THREE.Line ||
       node instanceof THREE.Points
@@ -173,15 +175,65 @@ export function buildOrthonormalBasis(
   outUp.crossVectors(outRight, dir).normalize();
 }
 
+export function isFiniteVec3(v: Vec3 | null | undefined): v is Vec3 {
+  return (
+    v !== null &&
+    v !== undefined &&
+    Number.isFinite(v.x) &&
+    Number.isFinite(v.y) &&
+    Number.isFinite(v.z)
+  );
+}
+
 export function wrapCoord(v: number, min: number, max: number): number {
-  const span = max - min;
-  if (v < min) {
-    return max - ((min - v) % span);
+  const safeMin = Number.isFinite(min) ? min : 0;
+  const span = max - safeMin;
+  if (!Number.isFinite(span) || span <= 0 || !Number.isFinite(v)) {
+    return safeMin;
+  }
+  if (v < safeMin) {
+    return max - ((safeMin - v) % span);
   }
   if (v > max) {
-    return min + ((v - min) % span);
+    return safeMin + ((v - safeMin) % span);
   }
   return v;
+}
+
+/** Shared warm sunlit rim-light shader hook unified across procedural & GLB critter materials. */
+export function applyCritterRimShader(
+  mat: THREE.MeshStandardMaterial,
+  envMapIntensity = 1.0,
+): void {
+  mat.envMapIntensity = envMapIntensity;
+  mat.customProgramCacheKey = (): string => "critter_rim_v1";
+  mat.onBeforeCompile = (shader): void => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <opaque_fragment>",
+      `float rimDot = clamp( 1.0 - max( dot( normalize( normal ), normalize( vViewPosition ) ), 0.0 ), 0.0, 1.0 );
+float rim = pow( rimDot, 3.1 ) * 0.24;
+outgoingLight += vec3( 1.0, 0.95, 0.84 ) * rim;
+#include <opaque_fragment>`,
+    );
+  };
+}
+
+let sharedGlowTexture: THREE.Texture | null = null;
+
+/** Return the shared singleton radial glow texture used across VFX & EnvironmentProps. */
+export function getSharedGlowTexture(): THREE.Texture {
+  if (!sharedGlowTexture) {
+    sharedGlowTexture = createGlowTexture();
+  }
+  return sharedGlowTexture;
+}
+
+/** Dispose the shared singleton radial glow texture during app teardown. */
+export function disposeSharedGlowTexture(): void {
+  if (sharedGlowTexture) {
+    sharedGlowTexture.dispose();
+    sharedGlowTexture = null;
+  }
 }
 
 /** Shared smooth radial glow texture for additive blast flashes, comet halos, and sparks. */

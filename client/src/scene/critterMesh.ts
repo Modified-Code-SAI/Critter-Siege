@@ -10,7 +10,11 @@ import {
   hasCustomGlbSpecies,
   loadSpeciesModel,
 } from "./modelLoader.js";
-import { disposeMaterial, disposeObjectTree } from "./vfxShared.js";
+import {
+  applyCritterRimShader,
+  disposeMaterial,
+  disposeObjectTree,
+} from "./vfxShared.js";
 
 /** Load a species' sculpted Hunyuan3D GLB model if available in browser runtime. */
 export async function loadCritterGlbModel(
@@ -81,20 +85,6 @@ function createMesh(
     mesh.scale.set(scale[0], scale[1], scale[2]);
   }
   return mesh;
-}
-
-function applyCritterRimShader(mat: THREE.MeshStandardMaterial): void {
-  mat.envMapIntensity = 1.0;
-  mat.customProgramCacheKey = (): string => "critter_proc_rim_v1";
-  mat.onBeforeCompile = (shader): void => {
-    shader.fragmentShader = shader.fragmentShader.replace(
-      "#include <opaque_fragment>",
-      `float rimDot = clamp( 1.0 - max( dot( normalize( normal ), normalize( vViewPosition ) ), 0.0 ), 0.0, 1.0 );
-float rim = pow( rimDot, 3.1 ) * 0.24;
-outgoingLight += vec3( 1.0, 0.95, 0.84 ) * rim;
-#include <opaque_fragment>`,
-    );
-  };
 }
 
 function makeStandard(
@@ -168,24 +158,20 @@ function addEyes(
   radius = 0.048,
 ): void {
   withMaterialCache(() => {
+    const eyeGeo = new THREE.SphereGeometry(radius, 12, 10);
+    const eyeMat = makeStandard(0x161820, 0.15, 0.1);
+    const glintGeo = new THREE.SphereGeometry(radius * 0.34, 8, 8);
+    const glintMat = makeStandard(0xffffff, 0.1, 0.0, {
+      emissive: 0xffffff,
+      emissiveIntensity: 0.4,
+    });
     for (const side of [-1, 1] as const) {
-      const eye = createMesh(
-        new THREE.SphereGeometry(radius, 12, 10),
-        makeStandard(0x161820, 0.15, 0.1),
-        [side * xOffset, yPos, zPos],
-      );
-      const glint = createMesh(
-        new THREE.SphereGeometry(radius * 0.34, 8, 8),
-        makeStandard(0xffffff, 0.1, 0.0, {
-          emissive: 0xffffff,
-          emissiveIntensity: 0.4,
-        }),
-        [
-          side * (xOffset - radius * 0.25),
-          yPos + radius * 0.32,
-          zPos + radius * 0.8,
-        ],
-      );
+      const eye = createMesh(eyeGeo, eyeMat, [side * xOffset, yPos, zPos]);
+      const glint = createMesh(glintGeo, glintMat, [
+        side * (xOffset - radius * 0.25),
+        yPos + radius * 0.32,
+        zPos + radius * 0.8,
+      ]);
       glint.castShadow = false;
       parent.add(eye, glint);
     }
@@ -721,7 +707,7 @@ function buildHedgehogBody(group: THREE.Group, teamColor: string): void {
       ),
     );
   }
-  // Fanned conical quill cluster across crown & back
+  // Fanned conical quill cluster across crown & back (shared per-length ConeGeometry)
   const quillRings: ReadonlyArray<{
     elevation: number;
     count: number;
@@ -731,22 +717,32 @@ function buildHedgehogBody(group: THREE.Group, teamColor: string): void {
     { elevation: 0.85, count: 9, length: 0.28 },
     { elevation: 1.35, count: 7, length: 0.24 },
   ];
+  const shortQuillGeo = new THREE.ConeGeometry(0.048, 0.24, 8);
+  const longQuillGeo = new THREE.ConeGeometry(0.048, 0.28, 8);
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const dirVec = new THREE.Vector3();
   for (const ring of quillRings) {
+    const quillGeo = ring.length > 0.25 ? longQuillGeo : shortQuillGeo;
     for (let i = 0; i < ring.count; i++) {
       const frac = ring.count > 1 ? i / (ring.count - 1) - 0.5 : 0;
       const azimuth = frac * 2.1;
-      const dir = new THREE.Vector3(
-        Math.sin(azimuth) * Math.sin(ring.elevation),
-        Math.cos(ring.elevation),
-        -Math.cos(azimuth) * Math.sin(ring.elevation) - 0.28,
-      ).normalize();
-      const basePos = new THREE.Vector3(0, 0.52, -0.06).addScaledVector(dir, 0.34);
+      dirVec
+        .set(
+          Math.sin(azimuth) * Math.sin(ring.elevation),
+          Math.cos(ring.elevation),
+          -Math.cos(azimuth) * Math.sin(ring.elevation) - 0.28,
+        )
+        .normalize();
       const quill = new THREE.Mesh(
-        new THREE.ConeGeometry(0.048, ring.length, 8),
+        quillGeo,
         makeStandard(i % 2 === 0 ? 0x5c3e2a : 0x745036, 0.72, 0.05),
       );
-      quill.position.copy(basePos);
-      quill.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      quill.position.set(
+        dirVec.x * 0.34,
+        0.52 + dirVec.y * 0.34,
+        -0.06 + dirVec.z * 0.34,
+      );
+      quill.quaternion.setFromUnitVectors(upVec, dirVec);
       quill.castShadow = true;
       quill.receiveShadow = true;
       group.add(quill);
@@ -916,10 +912,12 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
           [0, 0, 0],
         ),
       );
+      const strutGeo = new THREE.CylinderGeometry(0.022, 0.028, 0.62, 10);
+      const panelGeo = new THREE.SphereGeometry(0.32, 16, 12);
       for (const side of [-1, 1] as const) {
         group.add(
           createMesh(
-            new THREE.CylinderGeometry(0.022, 0.028, 0.62, 10),
+            strutGeo,
             makeStandard(0xc99c42, 0.3, 0.78),
             [side * 0.34, 0.14, -0.05],
             [0.14, 0, side * -1.16],
@@ -927,7 +925,7 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
         );
         group.add(
           createMesh(
-            new THREE.SphereGeometry(0.32, 16, 12),
+            panelGeo,
             makeStandard(0x38f0e8, 0.22, 0.12, {
               emissive: 0x10a8b8,
               emissiveIntensity: 0.55,
@@ -945,7 +943,6 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
     }
 
     case "bramble_shell": {
-      // Domed green-brown armored pack studded with protruding spikes
       group.add(
         createMesh(
           new THREE.SphereGeometry(
@@ -977,14 +974,15 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
         [0.22, -0.1, -0.24],
         [0, -0.18, -0.28],
       ];
+      const spikeGeo = new THREE.ConeGeometry(0.052, 0.22, 8);
+      const spikeMat = makeStandard(0xb8a374, 0.5, 0.14);
+      const upVec = new THREE.Vector3(0, 1, 0);
+      const dirVec = new THREE.Vector3();
       for (const sp of spikePositions) {
-        const dir = new THREE.Vector3(sp[0], sp[1], sp[2]).normalize();
-        const spike = new THREE.Mesh(
-          new THREE.ConeGeometry(0.052, 0.22, 8),
-          makeStandard(0xb8a374, 0.5, 0.14),
-        );
+        dirVec.set(sp[0], sp[1], sp[2]).normalize();
+        const spike = new THREE.Mesh(spikeGeo, spikeMat);
         spike.position.set(sp[0], sp[1], sp[2]);
-        spike.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+        spike.quaternion.setFromUnitVectors(upVec, dirVec);
         spike.castShadow = true;
         group.add(spike);
       }
@@ -992,12 +990,13 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
     }
 
     case "spring_paws": {
-      // Metallic helical coiled spring boots on left & right legs
+      const coilGeo = new THREE.TorusGeometry(0.09, 0.02, 8, 16);
+      const bootGeo = new THREE.CylinderGeometry(0.11, 0.125, 0.045, 14);
       for (const side of [-1, 1] as const) {
         for (let coil = 0; coil < 3; coil++) {
           group.add(
             createMesh(
-              new THREE.TorusGeometry(0.09, 0.02, 8, 16),
+              coilGeo,
               makeStandard(0xd6dee8, 0.25, 0.85),
               [side * 0.19, -0.04 + coil * 0.055, 0.04],
               [Math.PI * 0.5, 0, 0],
@@ -1006,7 +1005,7 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
         }
         group.add(
           createMesh(
-            new THREE.CylinderGeometry(0.11, 0.125, 0.045, 14),
+            bootGeo,
             makeStandard(0xf59e0b, 0.42, 0.35),
             [side * 0.19, -0.085, 0.04],
           ),
@@ -1016,11 +1015,12 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
     }
 
     case "anchor_talons": {
-      // Heavy metallic anchor claws gripping the terrain
+      const cuffGeo = new THREE.CylinderGeometry(0.11, 0.12, 0.12, 12);
+      const clawGeo = new THREE.ConeGeometry(0.036, 0.18, 8);
       for (const side of [-1, 1] as const) {
         group.add(
           createMesh(
-            new THREE.CylinderGeometry(0.11, 0.12, 0.12, 12),
+            cuffGeo,
             makeStandard(0x3a434e, 0.36, 0.82),
             [side * 0.2, -0.02, 0.04],
           ),
@@ -1028,7 +1028,7 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
         for (let c = -1; c <= 1; c++) {
           group.add(
             createMesh(
-              new THREE.ConeGeometry(0.036, 0.18, 8),
+              clawGeo,
               makeStandard(0x637282, 0.3, 0.86),
               [side * 0.2 + c * 0.055, -0.06, 0.15],
               [Math.PI * 0.65, c * 0.22, 0],
@@ -1040,7 +1040,6 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
     }
 
     case "twin_pod": {
-      // Curved dual-barrel glowing cyan shoulder mortar pod
       group.add(
         createMesh(
           new THREE.CapsuleGeometry(0.055, 0.54, 8, 12),
@@ -1049,10 +1048,12 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
           [0, 0, Math.PI * 0.5],
         ),
       );
+      const barrelGeo = new THREE.CylinderGeometry(0.072, 0.088, 0.34, 14);
+      const ringGeo = new THREE.TorusGeometry(0.076, 0.02, 8, 16);
       for (const side of [-1, 1] as const) {
         group.add(
           createMesh(
-            new THREE.CylinderGeometry(0.072, 0.088, 0.34, 14),
+            barrelGeo,
             makeStandard(0x2e3b4c, 0.34, 0.78),
             [side * 0.34, 0.24, 0.04],
             [Math.PI * 0.34, 0, 0],
@@ -1060,7 +1061,7 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
         );
         group.add(
           createMesh(
-            new THREE.TorusGeometry(0.076, 0.02, 8, 16),
+            ringGeo,
             makeStandard(0x38f0ff, 0.2, 0.2, {
               emissive: 0x00d8ff,
               emissiveIntensity: 0.9,
@@ -1074,11 +1075,12 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
     }
 
     case "burrow_claws": {
-      // Oversized brass/steel triple-claw drill gauntlets
+      const gauntletGeo = new THREE.CylinderGeometry(0.105, 0.12, 0.2, 12);
+      const drillClawGeo = new THREE.ConeGeometry(0.036, 0.24, 8);
       for (const side of [-1, 1] as const) {
         group.add(
           createMesh(
-            new THREE.CylinderGeometry(0.105, 0.12, 0.2, 12),
+            gauntletGeo,
             makeStandard(0xc48b36, 0.32, 0.8),
             [side * 0.42, -0.06, 0.2],
             [Math.PI * 0.44, 0, side * -0.2],
@@ -1087,7 +1089,7 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
         for (let c = -1; c <= 1; c++) {
           group.add(
             createMesh(
-              new THREE.ConeGeometry(0.036, 0.24, 8),
+              drillClawGeo,
               makeStandard(0xd8e0e8, 0.24, 0.88),
               [side * 0.44 + c * 0.048, -0.09, 0.38],
               [Math.PI * 0.46, c * 0.14, 0],
@@ -1099,7 +1101,6 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
     }
 
     case "optic_visor": {
-      // Glowing translucent cyan holographic eye-visor + ear mounts
       group.add(
         createMesh(
           new THREE.CylinderGeometry(
@@ -1122,10 +1123,11 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
           [0, -0.02, -0.04],
         ),
       );
+      const earMountGeo = new THREE.CylinderGeometry(0.045, 0.045, 0.05, 10);
       for (const side of [-1, 1] as const) {
         group.add(
           createMesh(
-            new THREE.CylinderGeometry(0.045, 0.045, 0.05, 10),
+            earMountGeo,
             makeStandard(0xc9963b, 0.3, 0.82),
             [side * 0.24, -0.02, -0.02],
             [0, 0, Math.PI * 0.5],
@@ -1136,7 +1138,6 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
     }
 
     case "aegis_crest": {
-      // Glowing crystalline forehead crest + faint translucent prism bubble
       group.add(
         createMesh(
           new THREE.OctahedronGeometry(0.11, 0),
@@ -1149,10 +1150,11 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
           [0.75, 1.35, 0.75],
         ),
       );
+      const finGeo = new THREE.ConeGeometry(0.042, 0.16, 6);
       for (const side of [-1, 1] as const) {
         group.add(
           createMesh(
-            new THREE.ConeGeometry(0.042, 0.16, 6),
+            finGeo,
             makeStandard(0xffe073, 0.25, 0.65, {
               emissive: 0xd89f28,
               emissiveIntensity: 0.35,
@@ -1173,6 +1175,7 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
         }),
         [0, -0.34, -0.18],
       );
+      bubble.name = "aegis_shield_bubble";
       bubble.castShadow = false;
       bubble.receiveShadow = false;
       group.add(bubble);
@@ -1202,16 +1205,18 @@ function buildApexVisual(apex: ApexId): THREE.Group {
   halo.castShadow = false;
   group.add(halo);
 
+  const pipGeo = new THREE.OctahedronGeometry(0.045, 0);
+  const pipMat = makeStandard(color, 0.15, 0.3, {
+    emissive: color,
+    emissiveIntensity: 1.0,
+  });
   for (let i = 0; i < 3; i++) {
     const angle = (i * Math.PI * 2) / 3;
-    const pip = createMesh(
-      new THREE.OctahedronGeometry(0.045, 0),
-      makeStandard(color, 0.15, 0.3, {
-        emissive: color,
-        emissiveIntensity: 1.0,
-      }),
-      [Math.cos(angle) * 0.42, 1.24, Math.sin(angle) * 0.42],
-    );
+    const pip = createMesh(pipGeo, pipMat, [
+      Math.cos(angle) * 0.42,
+      1.24,
+      Math.sin(angle) * 0.42,
+    ]);
     pip.castShadow = false;
     group.add(pip);
   }
@@ -1229,6 +1234,13 @@ interface AnchorLayout {
   aimY: number;
   aimZ: number;
   ringScale: number;
+  hitFlashY: number;
+  hitFlashScale: number;
+  aegisShieldOffset: readonly [number, number, number];
+  aegisShieldScale: number;
+  badgeY: number;
+  badgeRadius: number;
+  badgeZ: number;
 }
 
 const GLB_ANCHOR_LAYOUTS: Record<SpeciesId, AnchorLayout> = {
@@ -1242,6 +1254,13 @@ const GLB_ANCHOR_LAYOUTS: Record<SpeciesId, AnchorLayout> = {
     aimY: 0.68,
     aimZ: 0.44,
     ringScale: 1.24,
+    hitFlashY: 0.72,
+    hitFlashScale: 1.26,
+    aegisShieldOffset: [0, -0.36, -0.22],
+    aegisShieldScale: 1.26,
+    badgeY: 0.74,
+    badgeRadius: 0.34,
+    badgeZ: 0.06,
   },
   norway_rat: {
     back: [0, 0.78, -0.3],
@@ -1253,6 +1272,13 @@ const GLB_ANCHOR_LAYOUTS: Record<SpeciesId, AnchorLayout> = {
     aimY: 0.74,
     aimZ: 0.44,
     ringScale: 1.18,
+    hitFlashY: 0.78,
+    hitFlashScale: 1.24,
+    aegisShieldOffset: [0, -0.38, -0.22],
+    aegisShieldScale: 1.24,
+    badgeY: 0.8,
+    badgeRadius: 0.28,
+    badgeZ: 0.08,
   },
   badger: {
     back: [0, 0.82, -0.28],
@@ -1264,6 +1290,13 @@ const GLB_ANCHOR_LAYOUTS: Record<SpeciesId, AnchorLayout> = {
     aimY: 0.78,
     aimZ: 0.36,
     ringScale: 1.32,
+    hitFlashY: 0.82,
+    hitFlashScale: 1.34,
+    aegisShieldOffset: [0, -0.4, -0.2],
+    aegisShieldScale: 1.34,
+    badgeY: 0.84,
+    badgeRadius: 0.36,
+    badgeZ: 0.08,
   },
   glider_squirrel: {
     back: [0, 0.74, -0.32],
@@ -1275,6 +1308,13 @@ const GLB_ANCHOR_LAYOUTS: Record<SpeciesId, AnchorLayout> = {
     aimY: 0.7,
     aimZ: 0.44,
     ringScale: 1.18,
+    hitFlashY: 0.74,
+    hitFlashScale: 1.22,
+    aegisShieldOffset: [0, -0.36, -0.2],
+    aegisShieldScale: 1.22,
+    badgeY: 0.76,
+    badgeRadius: 0.28,
+    badgeZ: 0.06,
   },
   hedgehog: {
     back: [0, 0.56, -0.32],
@@ -1286,6 +1326,13 @@ const GLB_ANCHOR_LAYOUTS: Record<SpeciesId, AnchorLayout> = {
     aimY: 0.54,
     aimZ: 0.38,
     ringScale: 1.0,
+    hitFlashY: 0.56,
+    hitFlashScale: 1.0,
+    aegisShieldOffset: [0, -0.34, -0.18],
+    aegisShieldScale: 1.0,
+    badgeY: 0.5,
+    badgeRadius: 0.29,
+    badgeZ: 0.1,
   },
   armadillo: {
     back: [0, 0.56, -0.32],
@@ -1297,8 +1344,45 @@ const GLB_ANCHOR_LAYOUTS: Record<SpeciesId, AnchorLayout> = {
     aimY: 0.54,
     aimZ: 0.4,
     ringScale: 1.0,
+    hitFlashY: 0.56,
+    hitFlashScale: 1.0,
+    aegisShieldOffset: [0, -0.34, -0.18],
+    aegisShieldScale: 1.0,
+    badgeY: 0.56,
+    badgeRadius: 0.25,
+    badgeZ: 0.16,
   },
 };
+
+function buildGlbTeamBadge(teamColor: string, layout: AnchorLayout): THREE.Group {
+  const group = new THREE.Group();
+  group.name = "glb_team_badge";
+  withMaterialCache(() => {
+    const band = createMesh(
+      new THREE.TorusGeometry(layout.badgeRadius, 0.044, 10, 24),
+      makeStandard(teamColor, 0.38, 0.16, {
+        emissive: teamColor,
+        emissiveIntensity: 0.28,
+      }),
+      [0, layout.badgeY, layout.badgeZ],
+      [Math.PI * 0.52, 0, 0],
+    );
+    band.castShadow = false;
+    const emblem = createMesh(
+      new THREE.OctahedronGeometry(0.085, 0),
+      makeStandard(teamColor, 0.22, 0.35, {
+        emissive: teamColor,
+        emissiveIntensity: 0.65,
+      }),
+      [0, layout.badgeY - 0.02, layout.badgeZ + layout.badgeRadius + 0.03],
+      [0, Math.PI * 0.25, 0],
+      [0.85, 1.15, 0.65],
+    );
+    emblem.castShadow = false;
+    group.add(band, emblem);
+  });
+  return group;
+}
 
 function buildAimIndicator(teamColor: string): THREE.Group {
   const group = new THREE.Group();
@@ -1411,6 +1495,18 @@ function getSharedSelectionHaloTexture(): THREE.CanvasTexture | null {
   return texture;
 }
 
+/** Dispose module-level shared critter shadow & selection halo textures during app teardown. */
+export function disposeSharedCritterTextures(): void {
+  if (sharedDropShadowTexture) {
+    sharedDropShadowTexture.dispose();
+    sharedDropShadowTexture = null;
+  }
+  if (sharedSelectionHaloTexture) {
+    sharedSelectionHaloTexture.dispose();
+    sharedSelectionHaloTexture = null;
+  }
+}
+
 const BACKFLIP_ANIM_SEC = 0.55;
 
 /**
@@ -1441,21 +1537,24 @@ export class CritterRig {
 
   private proceduralBody: THREE.Group | null;
   private customModel: THREE.Object3D | null = null;
+  private glbTeamBadge: THREE.Group | null = null;
   private readonly currentEquipped: Map<HardpointSlot, MutationId> = new Map();
   private currentApex: ApexId | null = null;
 
   private hpCanvas: HTMLCanvasElement | null = null;
   private hpTexture: THREE.CanvasTexture | null = null;
   private hpSprite: THREE.Sprite | null = null;
+  private hpBarDrawn = false;
   private nameplateVisible = true;
   private currentHp = 100;
   private currentMaxHp = 100;
-  private lastHp = 100;
-  private lastMaxHp = 100;
+  private lastHp = -1;
+  private lastMaxHp = -1;
   private animTime = 0;
   private backflipTimerSec = 0;
   private hitFlashTimerSec = 0;
   private hitFlashIntensity = 1;
+  private hitFlashBaseScale = 1.0;
   private fireRecoilTimerSec = 0;
   private fireRecoilIntensity = 1;
   private landingSquashTimerSec = 0;
@@ -1463,6 +1562,7 @@ export class CritterRig {
   private chargeGlowIntensity = 0;
   private aliveState = true;
   private koTimerSec = 0;
+  private koShadowScale = 1.0;
   private baseRingScale = 1.0;
   private disposed = false;
 
@@ -1628,6 +1728,12 @@ export class CritterRig {
       this.customModel = null;
     }
 
+    if (this.glbTeamBadge) {
+      this.bodyGroup.remove(this.glbTeamBadge);
+      disposeObjectTree(this.glbTeamBadge);
+      this.glbTeamBadge = null;
+    }
+
     model.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         obj.castShadow = true;
@@ -1638,7 +1744,7 @@ export class CritterRig {
     this.customModel = model;
     this.bodyGroup.add(model);
 
-    // Calibrate hardpoint anchors, aiming barrel, Apex halo, and HP bar to GLB proportions
+    // Calibrate hardpoint anchors, aiming barrel, hitFlash, Aegis shield, team badge, Apex halo, and HP bar to GLB proportions
     const layout = GLB_ANCHOR_LAYOUTS[this.species];
     this.anchors.back.position.set(
       layout.back[0],
@@ -1663,9 +1769,15 @@ export class CritterRig {
     this.apexGroup.position.y = layout.apexOffsetY;
     this.aimIndicator.position.set(0, layout.aimY, layout.aimZ);
     this.baseRingScale = layout.ringScale;
+    this.hitFlashMesh.position.set(0, layout.hitFlashY, 0);
+    this.hitFlashBaseScale = layout.hitFlashScale;
     if (this.hpSprite) {
       this.hpSprite.position.y = layout.hpSpriteY;
     }
+
+    this.glbTeamBadge = buildGlbTeamBadge(this.teamColor, layout);
+    this.bodyGroup.add(this.glbTeamBadge);
+    this.calibrateAegisShield();
   }
 
   /**
@@ -1693,6 +1805,9 @@ export class CritterRig {
         );
         anchor.add(attachment);
         this.currentEquipped.set(slot, nextMutation);
+        if (nextMutation === "aegis_crest") {
+          this.calibrateAegisShield();
+        }
       } else {
         this.currentEquipped.delete(slot);
       }
@@ -1709,11 +1824,16 @@ export class CritterRig {
 
   /** Update displayed HP bar ratio and alive/KO-topple visibility state. */
   public setHp(hp: number, maxHp: number, alive: boolean): void {
-    const nextHp = Math.max(0, hp);
-    const nextMaxHp = Math.max(1, maxHp);
+    const nextHp = Number.isFinite(hp) ? Math.max(0, hp) : this.currentHp;
+    const nextMaxHp =
+      Number.isFinite(maxHp) && maxHp > 0
+        ? Math.max(1, maxHp)
+        : this.currentMaxHp;
+
     if (!alive && this.aliveState) {
       this.aliveState = false;
       this.koTimerSec = 0.42;
+      this.koShadowScale = 1.0;
       this.root.visible = true;
       if (this.hpSprite) {
         this.hpSprite.visible = false;
@@ -1729,6 +1849,7 @@ export class CritterRig {
       }
       this.aliveState = true;
       this.koTimerSec = 0;
+      this.koShadowScale = 1.0;
       this.root.visible = true;
       if (this.hpSprite) {
         this.hpSprite.visible = this.nameplateVisible;
@@ -1737,7 +1858,11 @@ export class CritterRig {
       this.root.visible = false;
     }
 
-    if (nextHp !== this.lastHp || nextMaxHp !== this.lastMaxHp) {
+    if (
+      !this.hpBarDrawn ||
+      nextHp !== this.lastHp ||
+      nextMaxHp !== this.lastMaxHp
+    ) {
       this.currentHp = nextHp;
       this.currentMaxHp = nextMaxHp;
       this.lastHp = nextHp;
@@ -1760,6 +1885,9 @@ export class CritterRig {
   public setNameplateVisible(visible: boolean): void {
     this.nameplateVisible = visible;
     if (this.hpSprite) {
+      if (visible && !this.hpBarDrawn) {
+        this.redrawHpBar();
+      }
       this.hpSprite.visible = visible && this.aliveState;
     }
   }
@@ -1808,23 +1936,35 @@ export class CritterRig {
   }
 
   /**
-   * Position the soft dark ground contact shadow disc directly on terrain beneath
-   * standing or airborne critters so jumps and cliff edges are effortless to judge.
+   * Position the soft dark ground contact shadow disc (and active selection ring/halo)
+   * directly on terrain beneath standing or airborne critters so jumps and cliff edges read clearly.
    */
   public updateDropShadow(groundY: number | null): void {
-    if (groundY === null || !Number.isFinite(groundY)) {
+    if (
+      groundY === null ||
+      !Number.isFinite(groundY) ||
+      (!this.aliveState && this.koTimerSec <= 0)
+    ) {
       this.dropShadow.visible = false;
+      this.selectionRing.position.y = 0.045;
+      this.selectionHalo.position.y = 0.035;
       return;
     }
     const heightAbove = Math.max(0, this.root.position.y - groundY);
     if (heightAbove >= 20.0) {
       this.dropShadow.visible = false;
+      this.selectionRing.position.y = 0.045;
+      this.selectionHalo.position.y = 0.035;
       return;
     }
+    const localGroundY = groundY - this.root.position.y;
     this.dropShadow.visible = true;
-    this.dropShadow.position.set(0, groundY - this.root.position.y + 0.04, 0);
+    this.dropShadow.position.set(0, localGroundY + 0.04, 0);
+    this.selectionRing.position.y = localGroundY + 0.045;
+    this.selectionHalo.position.y = localGroundY + 0.035;
     const altitudeShrink = Math.max(0.42, 1.0 - heightAbove * 0.055);
-    this.dropShadow.scale.setScalar(this.baseRingScale * altitudeShrink);
+    const koMult = this.aliveState ? 1.0 : this.koShadowScale;
+    this.dropShadow.scale.setScalar(this.baseRingScale * altitudeShrink * koMult);
     if (this.dropShadow.material instanceof THREE.MeshBasicMaterial) {
       this.dropShadow.material.opacity = Math.max(0.18, 0.62 - heightAbove * 0.04);
     }
@@ -1884,6 +2024,7 @@ export class CritterRig {
         this.bodyGroup.position.set(0, hopY, 0);
         this.bodyGroup.rotation.set(p * 1.15, p * 4.2, p * 1.45);
         this.bodyGroup.scale.setScalar(shrink);
+        this.koShadowScale = shrink;
         this.dropShadow.scale.setScalar(this.baseRingScale * shrink);
         if (this.hitFlashMesh.visible) {
           this.hitFlashMat.opacity = Math.max(0, (1 - p) * 0.68);
@@ -1917,7 +2058,7 @@ export class CritterRig {
       hitRecoilPitch = -0.24 * eased * this.hitFlashIntensity;
       this.hitFlashMesh.visible = this.hitFlashTimerSec > 0.002;
       this.hitFlashMat.opacity = Math.min(0.78, eased * 0.72 * this.hitFlashIntensity);
-      const shellScale = 1.0 + (1 - frac) * 0.36;
+      const shellScale = this.hitFlashBaseScale * (1.0 + (1 - frac) * 0.36);
       this.hitFlashMesh.scale.set(shellScale, shellScale * 0.92, shellScale);
     } else if (this.hitFlashMesh.visible) {
       this.hitFlashMesh.visible = false;
@@ -2040,6 +2181,11 @@ export class CritterRig {
       disposeObjectTree(this.proceduralBody);
       this.proceduralBody = null;
     }
+    if (this.glbTeamBadge) {
+      this.bodyGroup.remove(this.glbTeamBadge);
+      disposeObjectTree(this.glbTeamBadge);
+      this.glbTeamBadge = null;
+    }
     if (this.customModel) {
       this.bodyGroup.remove(this.customModel);
       if (this.customModel.userData.isCachedGlbClone !== true) {
@@ -2114,6 +2260,23 @@ export class CritterRig {
     }
   }
 
+  private calibrateAegisShield(): void {
+    if (!this.customModel) {
+      return;
+    }
+    const bubble = this.anchors.crest.getObjectByName("aegis_shield_bubble");
+    if (!bubble) {
+      return;
+    }
+    const layout = GLB_ANCHOR_LAYOUTS[this.species];
+    bubble.position.set(
+      layout.aegisShieldOffset[0],
+      layout.aegisShieldOffset[1],
+      layout.aegisShieldOffset[2],
+    );
+    bubble.scale.setScalar(layout.aegisShieldScale);
+  }
+
   private initHpBarSprite(): void {
     if (typeof document === "undefined") {
       return;
@@ -2141,7 +2304,7 @@ export class CritterRig {
     sprite.visible = this.nameplateVisible;
     this.hpSprite = sprite;
     this.root.add(sprite);
-    this.redrawHpBar();
+    // Defer initial canvas draw until first setHp() (avoids redundant 100/100 draw on spawn & lobby rigs)
   }
 
   private redrawHpBar(): void {
@@ -2152,6 +2315,7 @@ export class CritterRig {
     if (!ctx) {
       return;
     }
+    this.hpBarDrawn = true;
     const w = this.hpCanvas.width;
     const h = this.hpCanvas.height;
     ctx.clearRect(0, 0, w, h);

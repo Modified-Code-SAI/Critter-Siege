@@ -4,10 +4,15 @@ import {
   GameClient,
   MAX_AUTO_RECONNECT_ATTEMPTS,
   RECONNECT_STORAGE_KEY,
+  type ConnectionStatusEvent,
 } from "../src/net/gameClient.js";
 import {
+  WS_SERVER_STORAGE_KEY,
+  getInvalidServerParam,
   isMixedContentWsUrl,
   normalizeServerWsUrl,
+  readRoomCodeFromUrl,
+  resolveCustomServerUrl,
 } from "../src/net/serverUrl.js";
 import { ServerWarmupController } from "../src/net/serverWarmup.js";
 import {
@@ -154,14 +159,16 @@ describe("Milestone 2 client networking & profile security audit fixes", () => {
     expect(ws1).toBeDefined();
     if (!ws1) return;
 
-    // Queue multiple MOVE_STATE messages while CONNECTING -> should coalesce to the latest one
+    // Gameplay actions issued while CONNECTING must NOT be queued ahead of handshake
     client.sendMove({ x: 1, y: 2, z: 3 }, 0.1, 0);
-    client.sendMove({ x: 4, y: 5, z: 6 }, 0.5, 0.2);
+    client.sendFire("gale_mortar", { x: 1, y: 0, z: 0 }, 0.6);
+    client.sendPickMutation("burrow_claws");
+    client.sendUtility("mend_brew", { x: 1, y: 0, z: 0 });
+    client.sendBuyAbility("spore_burst");
     ws1.emitOpen();
 
-    const parsedSent = ws1.sent.map((raw) => JSON.parse(raw) as { type: string; yaw?: number });
-    expect(parsedSent.map((m) => m.type)).toEqual(["CREATE_ROOM", "MOVE_STATE"]);
-    expect(parsedSent[1]?.yaw).toBe(0.5);
+    const parsedSent = ws1.sent.map((raw) => JSON.parse(raw) as { type: string });
+    expect(parsedSent.map((m) => m.type)).toEqual(["CREATE_ROOM"]);
 
     // Join succeeds -> persists reconnect session
     ws1.emitMessage({
@@ -363,9 +370,11 @@ describe("Milestone 2 client networking & profile security audit fixes", () => {
     expect(isMixedContentWsUrl("ws://localhost:3000/ws", "http:")).toBe(false);
   });
 
-  it("guards ServerWarmupController against stale in-flight probes after stop() or restart()", async () => {
+  it("guards ServerWarmupController against stale in-flight probes after stop() or restart() and validates JSON { ok: true }", async () => {
     (globalThis as Record<string, unknown>).window = {};
-    const pendingResolvers: Array<(res: { ok: boolean }) => void> = [];
+    const pendingResolvers: Array<
+      (res: { ok: boolean; json: () => Promise<unknown>; body?: { cancel?: () => Promise<void> } }) => void
+    > = [];
     globalThis.fetch = vi.fn(
       () =>
         new Promise<Response>((resolve) => {
@@ -383,18 +392,205 @@ describe("Milestone 2 client networking & profile security audit fixes", () => {
     expect(warmup.getSnapshot().healthUrl).toBe("https://second.example.com/health");
 
     // Stale first fetch resolves -> MUST be ignored!
-    pendingResolvers[0]?.({ ok: true });
+    pendingResolvers[0]?.({ ok: true, json: async () => ({ ok: true }) });
     await Promise.resolve();
     await Promise.resolve();
     expect(warmup.getSnapshot().status).toBe("waking");
     expect(warmup.getSnapshot().healthUrl).toBe("https://second.example.com/health");
 
-    // Stop before second fetch resolves -> stale second fetch MUST also be ignored!
+    // Stop resets snapshot cleanly to idle and ignores late response!
     warmup.stop();
-    pendingResolvers[1]?.({ ok: true });
+    expect(warmup.getSnapshot().status).toBe("idle");
+    pendingResolvers[1]?.({ ok: true, json: async () => ({ ok: true }) });
     await Promise.resolve();
     await Promise.resolve();
-    expect(warmup.getSnapshot().status).toBe("waking");
+    expect(warmup.getSnapshot().status).toBe("idle");
+  });
+
+  it("closes zombie sockets on ROOM_FULL, treats 4001/1008/1009 as non-retryable, clears sessionStorage on MATCH_OVER, and sends LEAVE_ROOM & CHARGE_START", () => {
+    vi.useFakeTimers();
+    const session = installFakeBrowserSocket();
+    const errors: string[] = [];
+    const statuses: ConnectionStatusEvent[] = [];
+    const client = new GameClient({
+      onLobbyUpdate: () => {},
+      onStateSnapshot: () => {},
+      onEngineEvents: () => {},
+      onError: (msg) => errors.push(msg),
+      onConnectionStatus: (s) => statuses.push(s),
+    });
+
+    // 1. ROOM_FULL closes zombie socket and resets mode to null
+    client.connectAndJoinRoom("wss://example.com/ws", "WXYZ", "Mole", "mole");
+    const wsFull = FakeWebSocket.instances[0];
+    expect(wsFull).toBeDefined();
+    wsFull?.emitOpen();
+    wsFull?.emitMessage({
+      type: "ERROR",
+      code: "ROOM_FULL",
+      message: "Room is full.",
+    });
+    expect(wsFull?.closed).toBe(true);
+    expect(client.getMode()).toBeNull();
+
+    // 2. Close code 4001 (superseded tab) does NOT auto-reconnect and clears sessionStorage
+    client.connectAndCreateRoom("wss://example.com/ws", "Mole", "mole");
+    const wsActive = FakeWebSocket.instances[1];
+    expect(wsActive).toBeDefined();
+    wsActive?.emitOpen();
+    wsActive?.emitMessage({
+      type: "ROOM_JOINED",
+      roomCode: "WXYZ",
+      playerId: "p1",
+      reconnectToken: "tok-tab-a",
+      hostId: "p1",
+      lobby: {
+        roomCode: "WXYZ",
+        hostId: "p1",
+        theme: "emerald_spire",
+        mode: "ffa",
+        botCount: 1,
+        started: true,
+        players: [],
+      },
+    });
+    expect(session.getItem(RECONNECT_STORAGE_KEY)).not.toBeNull();
+    expect(statuses.some((s) => s.state === "connected")).toBe(true);
+
+    // sendChargeStart emits CHARGE_START over WS
+    client.sendChargeStart("gale_mortar");
+    expect(
+      wsActive?.sent.some((raw) => {
+        const parsed = JSON.parse(raw) as { type: string; gadgetId?: string };
+        return parsed.type === "CHARGE_START" && parsed.gadgetId === "gale_mortar";
+      }),
+    ).toBe(true);
+
+    const countBeforeClose = FakeWebSocket.instances.length;
+    wsActive?.emitClose(4001, "Session superseded by another connection");
+    vi.advanceTimersByTime(10_000);
+    expect(FakeWebSocket.instances).toHaveLength(countBeforeClose);
+    expect(session.getItem(RECONNECT_STORAGE_KEY)).toBeNull();
+    expect(client.getMode()).toBeNull();
+
+    // 3. STATE_SNAPSHOT with phase === MATCH_OVER clears sessionStorage, and disconnect(false) sends LEAVE_ROOM
+    client.connectAndCreateRoom("wss://example.com/ws", "Mole", "mole");
+    const wsMatch = FakeWebSocket.instances[countBeforeClose];
+    expect(wsMatch).toBeDefined();
+    wsMatch?.emitOpen();
+    wsMatch?.emitMessage({
+      type: "ROOM_JOINED",
+      roomCode: "KLMN",
+      playerId: "p1",
+      reconnectToken: "tok-match-end",
+      hostId: "p1",
+      lobby: {
+        roomCode: "KLMN",
+        hostId: "p1",
+        theme: "emerald_spire",
+        mode: "ffa",
+        botCount: 1,
+        started: true,
+        players: [],
+      },
+    });
+    expect(session.getItem(RECONNECT_STORAGE_KEY)).not.toBeNull();
+    wsMatch?.emitMessage({
+      type: "STATE_SNAPSHOT",
+      state: {
+        matchId: "m1",
+        roomCode: "KLMN",
+        seed: 1,
+        theme: "emerald_spire",
+        mode: "ffa",
+        mapScale: "duel",
+        phase: "MATCH_OVER",
+        round: 1,
+        maxRounds: 5,
+        turnNumber: 1,
+        activeCritterId: null,
+        activePlayerId: null,
+        phaseTimerMs: 0,
+        phaseTimeRemainingSec: 0,
+        roundTimeRemainingSec: 0,
+        roundDurationSec: 45,
+        wind: { x: 0, y: 0, z: 0 },
+        waterLevel: 0,
+        floodTargetWaterLevel: null,
+        matchEndReason: "elimination",
+        critters: [],
+        evoPods: [],
+        hazards: [],
+        prismWalls: [],
+        pendingDrafts: [],
+        carveLog: [],
+        scores: {},
+        teamScores: { A: 0, B: 0 },
+        winnerId: "p1",
+        winnerTeam: null,
+        roundWinners: ["p1"],
+      },
+    });
+    expect(session.getItem(RECONNECT_STORAGE_KEY)).toBeNull();
+
+    client.disconnect(false);
+    expect(
+      wsMatch?.sent.some(
+        (raw) => (JSON.parse(raw) as { type: string }).type === "LEAVE_ROOM",
+      ),
+    ).toBe(true);
+    expect(errors.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("excludes loopback from isMixedContentWsUrl, rejects invalid ?server= without stale fallback, filters I/O in readRoomCodeFromUrl, and validates ServerWarmupController JSON & localhost skip", async () => {
+    // Loopback ws:// on https: is NOT mixed content
+    expect(isMixedContentWsUrl("ws://localhost:3001/ws", "https:")).toBe(false);
+    expect(isMixedContentWsUrl("ws://127.0.0.1:3001/ws", "https:")).toBe(false);
+    expect(isMixedContentWsUrl("ws://[::1]:3001/ws", "https:")).toBe(false);
+    expect(isMixedContentWsUrl("ws://remote.example.com/ws", "https:")).toBe(true);
+
+    // Invalid explicit ?server= does NOT silently fall back to stale sessionStorage
+    const storage = createMemoryStorage({
+      [WS_SERVER_STORAGE_KEY]: "wss://stale.example.com/ws",
+    });
+    expect(getInvalidServerParam("?server=ftp://bad.example.com")).toBe(
+      "ftp://bad.example.com",
+    );
+    expect(
+      resolveCustomServerUrl({
+        search: "?server=ftp://bad.example.com",
+        storage,
+      }),
+    ).toBe("");
+
+    // readRoomCodeFromUrl excludes I and O (matching ROOM_CODE_ALPHABET)
+    (globalThis as Record<string, unknown>).window = {
+      location: { search: "?room=ABIO" },
+    };
+    expect(readRoomCodeFromUrl()).toBe("");
+    (globalThis as Record<string, unknown>).window = {
+      location: { search: "?room=WXYZ" },
+    };
+    expect(readRoomCodeFromUrl()).toBe("WXYZ");
+
+    // ServerWarmupController skips localhost probes and rejects non-{ok:true} JSON
+    const fetchSpy = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ ok: false }),
+      body: { cancel: vi.fn(async () => undefined) },
+    }));
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const warmup = new ServerWarmupController();
+    warmup.startWarmup("ws://localhost:3001/ws");
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(warmup.getSnapshot().status).toBe("ready");
+
+    warmup.startWarmup("wss://remote.example.com/ws", 1);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(warmup.getSnapshot().status).toBe("unreachable");
+    warmup.stop();
   });
 
   it("closes transfer-code signature bypass, strips control chars, clamps wins <= matchesPlayed, and prevents concurrent-tab clobbering", () => {

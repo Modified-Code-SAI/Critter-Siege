@@ -1,5 +1,11 @@
-import { computeCritterStats } from "./catalog.js";
 import {
+  OPENING_GUARD_DAMAGE_MULT,
+  OPENING_GUARD_KNOCKBACK_MULT,
+  computeCritterStats,
+} from "./catalog.js";
+import {
+  CRITTER_HEIGHT_CENTER,
+  GRAND_CARVE_MULTIPLIER,
   computeFallDamage,
   safeNormalizeVec3,
   settleCritterPosition,
@@ -28,9 +34,6 @@ export const SPARK_MINE_DAMAGE_RADIUS = 4.2;
 export const GEYSER_LAUNCH_HEIGHT = 9.0;
 export const GRAND_GEYSER_LAUNCH_HEIGHT = 14.0;
 export const THORN_DAMAGE = 18;
-
-const GRAND_CARVE_MULTIPLIER = 1.35;
-const CRITTER_HEIGHT_CENTER = 0.5;
 
 /** Clone a HazardState cleanly for immutable match snapshots. */
 export function cloneHazard(h: HazardState): HazardState {
@@ -74,6 +77,216 @@ export interface GroundHazardContext {
     critter: CritterState,
     attacker?: CritterState | null,
   ) => EngineEvent[];
+  /** When true, Steam Geyser launches deterministically arc & settle onto terrain/water (for post-shot & bot triggers). */
+  settleGeyserLanding?: boolean;
+}
+
+interface RadialHazardBlastConfig {
+  world: SdfWorld;
+  hazard: HazardState;
+  hazardType: "blast_barrel" | "spark_mine";
+  carveRadius: number;
+  damageRadius: number;
+  coreRadius: number;
+  baseDamage: number;
+  knockback: number;
+  minFalloff: number;
+  kbZeroX: number;
+  kbMinY: number;
+  kbAddY: number;
+  critters: CritterState[];
+  shooter: CritterState | null;
+  waterLevel: number;
+  preImpactPositions?: ReadonlyMap<string, Vec3>;
+  areTeammates: (a: CritterState, b: CritterState) => boolean;
+  onEnemyDamage?: (
+    shooter: CritterState,
+    damage: number,
+    source: "spark_mine" | "blast_barrel",
+  ) => EngineEvent[];
+  onEnemyKo: (shooter: CritterState) => EngineEvent[];
+  onWaterContact?: (
+    critter: CritterState,
+    attacker?: CritterState | null,
+  ) => EngineEvent[];
+}
+
+/** Shared radial explosion resolver for Blast Barrels and Spark Mines with Opening Guard, shields, fall damage, and KO credit. */
+function resolveRadialHazardBlast(
+  cfg: RadialHazardBlastConfig,
+): { events: EngineEvent[]; carveOp: CarveOp } {
+  const {
+    world,
+    hazard,
+    hazardType,
+    carveRadius,
+    damageRadius,
+    coreRadius,
+    baseDamage,
+    knockback,
+    minFalloff,
+    kbZeroX,
+    kbMinY,
+    kbAddY,
+    critters,
+    shooter,
+    waterLevel,
+    preImpactPositions,
+    areTeammates,
+    onEnemyDamage,
+    onEnemyKo,
+    onWaterContact,
+  } = cfg;
+
+  const events: EngineEvent[] = [];
+  const op: CarveOp = {
+    shape: "sphere",
+    center: { ...hazard.position },
+    radius: carveRadius,
+  };
+  const dirtyChunks = world.applyCarve(op);
+  if (dirtyChunks.length > 0) {
+    events.push({ type: "TERRAIN_CARVED", op, dirtyChunks });
+  }
+
+  const affectedCritterIds: string[] = [];
+  const postHazardEvents: EngineEvent[] = [];
+
+  for (const target of critters) {
+    if (!target.alive) continue;
+    const curDx = target.position.x - hazard.position.x;
+    const curDy = target.position.y + CRITTER_HEIGHT_CENTER - hazard.position.y;
+    const curDz = target.position.z - hazard.position.z;
+    let dist = Math.hypot(curDx, curDy, curDz);
+    let dx = curDx;
+    let dy = curDy;
+    let dz = curDz;
+
+    if (preImpactPositions) {
+      const pre = preImpactPositions.get(target.id);
+      if (pre) {
+        const preDx = pre.x - hazard.position.x;
+        const preDy = pre.y + CRITTER_HEIGHT_CENTER - hazard.position.y;
+        const preDz = pre.z - hazard.position.z;
+        const preDist = Math.hypot(preDx, preDy, preDz);
+        if (preDist < dist) {
+          dist = preDist;
+          dx = preDx;
+          dy = preDy;
+          dz = preDz;
+        }
+      }
+    }
+
+    if (dist > damageRadius) continue;
+
+    affectedCritterIds.push(target.id);
+    const targetStats = computeCritterStats(target.species, target.equipped);
+    const targetApex = target.apex ?? targetStats.apex;
+    const bastionMult = targetApex === "bastion_tank" ? 0.9 : 1.0;
+    const openingGuarded =
+      target.actedThisRound === false &&
+      (shooter === null || target.id !== shooter.id);
+    const guardDmgMult = openingGuarded ? OPENING_GUARD_DAMAGE_MULT : 1.0;
+    const guardKbMult = openingGuarded ? OPENING_GUARD_KNOCKBACK_MULT : 1.0;
+
+    let damage = Math.round(
+      (dist <= coreRadius
+        ? baseDamage
+        : Math.max(
+            10,
+            Math.round(
+              baseDamage *
+                (1 - (dist - coreRadius) / (damageRadius - coreRadius + 0.8)),
+            ),
+          )) *
+        guardDmgMult *
+        bastionMult,
+    );
+
+    if (target.roundShieldRemaining > 0 && damage > 0) {
+      target.roundShieldRemaining -= 1;
+      damage = 0;
+    }
+
+    const kbDir = safeNormalizeVec3({
+      x: Math.abs(dx) < 1e-4 && Math.abs(dz) < 1e-4 ? kbZeroX : dx,
+      y: Math.max(kbMinY, dy + kbAddY),
+      z: dz,
+    }) ?? { x: 0, y: 1, z: 0 };
+
+    const falloff = Math.max(minFalloff, 1 - dist / (damageRadius + 1.0));
+    const kbMag =
+      knockback * falloff * (1 - targetStats.knockbackResist) * guardKbMult;
+    const kbVel: Vec3 = {
+      x: kbDir.x * kbMag,
+      y: kbDir.y * kbMag,
+      z: kbDir.z * kbMag,
+    };
+
+    const settled = settleCritterPosition(
+      world,
+      EMPTY_CARVE_OPS,
+      target.position,
+      kbVel,
+      waterLevel,
+    );
+    const fallDmg = computeFallDamage(
+      settled.fallDrop,
+      targetStats.fallDamageResist,
+    );
+    const totalDamage = damage + fallDmg;
+    target.position = settled.position;
+    target.velocity = { x: 0, y: 0, z: 0 };
+    target.hp = Math.max(0, target.hp - totalDamage);
+
+    const isSelf = shooter !== null && target.id === shooter.id;
+    const isFriendly =
+      shooter !== null && !isSelf && areTeammates(shooter, target);
+    if (shooter && !isSelf && !isFriendly) {
+      shooter.damageDealt += totalDamage;
+      if (totalDamage > 0 && onEnemyDamage) {
+        postHazardEvents.push(
+          ...onEnemyDamage(shooter, totalDamage, hazardType),
+        );
+      }
+    }
+
+    if (target.hp <= 0) {
+      target.alive = false;
+      target.hp = 0;
+      if (shooter && !isSelf && !isFriendly) {
+        const koEvs = onEnemyKo(shooter);
+        if (koEvs) {
+          postHazardEvents.push(...koEvs);
+        }
+      }
+    } else if (settled.drowned) {
+      if (onWaterContact) {
+        postHazardEvents.push(...onWaterContact(target, shooter));
+      } else {
+        target.alive = false;
+        target.hp = 0;
+        if (shooter && !isSelf && !isFriendly) {
+          const koEvs = onEnemyKo(shooter);
+          if (koEvs) {
+            postHazardEvents.push(...koEvs);
+          }
+        }
+      }
+    }
+  }
+
+  events.push({
+    type: "HAZARD_TRIGGERED",
+    hazardId: hazard.id,
+    hazardType,
+    position: { ...hazard.position },
+    affectedCritterIds,
+  });
+  events.push(...postHazardEvents);
+
+  return { events, carveOp: op };
 }
 
 /**
@@ -98,7 +311,7 @@ export function applyGroundHazardsForCritter(
   const maxZ = world.worldDepth;
   const carveScale = world.mapScale === "grand" ? GRAND_CARVE_MULTIPLIER : 1.0;
 
-  // 1. Spark Mine proximity blast (within 2.4m arms & detonates 2.2m crater, 42 dmg, 13 knockback + chains barrels)
+  // 1. Spark Mine proximity blast (within 2.4m arms & detonates 2.2m crater, 42 dmg, 13 knockback + chains barrels/mines)
   for (const h of hazards) {
     if (!h.active || h.type !== "spark_mine") continue;
     const dist = Math.hypot(
@@ -114,143 +327,42 @@ export function applyGroundHazardsForCritter(
       const mineCarveRadius = Number(
         (SPARK_MINE_CARVE_RADIUS * carveScale).toFixed(4),
       );
-      const op: CarveOp = {
-        shape: "sphere",
-        center: { ...h.position },
-        radius: mineCarveRadius,
-      };
-      const dirtyChunks = world.applyCarve(op);
-      if (dirtyChunks.length > 0) {
-        events.push({ type: "TERRAIN_CARVED", op, dirtyChunks });
-      }
-
       const allCritters = context?.critters ?? [critter];
       const shooter = context?.shooter ?? null;
       const areTeammates = context?.areTeammates ?? (() => false);
       const onEnemyDamage = context?.onEnemyDamage;
       const onEnemyKo = context?.onEnemyKo ?? (() => []);
       const onWaterContact = context?.onWaterContact;
-      const affectedCritterIds: string[] = [];
-      const postHazardEvents: EngineEvent[] = [];
 
-      for (const target of allCritters) {
-        if (!target.alive) continue;
-        const dx = target.position.x - h.position.x;
-        const dy = target.position.y + CRITTER_HEIGHT_CENTER - h.position.y;
-        const dz = target.position.z - h.position.z;
-        const blastDist = Math.hypot(dx, dy, dz);
-        if (blastDist > SPARK_MINE_DAMAGE_RADIUS) continue;
-
-        affectedCritterIds.push(target.id);
-        const targetStats = computeCritterStats(target.species, target.equipped);
-        const targetApex = target.apex ?? targetStats.apex;
-        const bastionMult = targetApex === "bastion_tank" ? 0.9 : 1.0;
-
-        let damage = Math.round(
-          (blastDist <= 2.6
-            ? SPARK_MINE_DAMAGE
-            : Math.max(
-                10,
-                Math.round(
-                  SPARK_MINE_DAMAGE *
-                    (1 -
-                      (blastDist - 2.6) /
-                        (SPARK_MINE_DAMAGE_RADIUS - 2.6 + 0.8)),
-                ),
-              )) * bastionMult,
-        );
-
-        if (target.roundShieldRemaining > 0 && damage > 0) {
-          target.roundShieldRemaining -= 1;
-          damage = 0;
-        }
-
-        const kbDir = safeNormalizeVec3({
-          x: Math.abs(dx) < 1e-4 && Math.abs(dz) < 1e-4 ? 0.35 : dx,
-          y: Math.max(0.75, dy + 1.15),
-          z: dz,
-        }) ?? { x: 0, y: 1, z: 0 };
-
-        const falloff = Math.max(
-          0.5,
-          1 - blastDist / (SPARK_MINE_DAMAGE_RADIUS + 1.0),
-        );
-        const kbMag =
-          SPARK_MINE_KNOCKBACK * falloff * (1 - targetStats.knockbackResist);
-        const kbVel: Vec3 = {
-          x: kbDir.x * kbMag,
-          y: kbDir.y * kbMag,
-          z: kbDir.z * kbMag,
-        };
-
-        const settled = settleCritterPosition(
-          world,
-          EMPTY_CARVE_OPS,
-          target.position,
-          kbVel,
-          waterLevel,
-        );
-        const fallDmg = computeFallDamage(
-          settled.fallDrop,
-          targetStats.fallDamageResist,
-        );
-        const totalDamage = damage + fallDmg;
-        target.position = settled.position;
-        target.velocity = { x: 0, y: 0, z: 0 };
-        target.hp = Math.max(0, target.hp - totalDamage);
-
-        const isSelf = shooter !== null && target.id === shooter.id;
-        const isFriendly =
-          shooter !== null && !isSelf && areTeammates(shooter, target);
-        if (shooter && !isSelf && !isFriendly) {
-          shooter.damageDealt += totalDamage;
-          if (totalDamage > 0 && onEnemyDamage) {
-            postHazardEvents.push(
-              ...onEnemyDamage(shooter, totalDamage, "spark_mine"),
-            );
-          }
-        }
-
-        if (target.hp <= 0) {
-          target.alive = false;
-          target.hp = 0;
-          if (shooter && !isSelf && !isFriendly) {
-            const koEvs = onEnemyKo(shooter);
-            if (koEvs) {
-              postHazardEvents.push(...koEvs);
-            }
-          }
-        } else if (settled.drowned) {
-          if (onWaterContact) {
-            postHazardEvents.push(...onWaterContact(target, shooter));
-          } else {
-            target.alive = false;
-            target.hp = 0;
-            if (shooter && !isSelf && !isFriendly) {
-              const koEvs = onEnemyKo(shooter);
-              if (koEvs) {
-                postHazardEvents.push(...koEvs);
-              }
-            }
-          }
-        }
-      }
-
-      events.push({
-        type: "HAZARD_TRIGGERED",
-        hazardId: h.id,
+      const blastRes = resolveRadialHazardBlast({
+        world,
+        hazard: h,
         hazardType: "spark_mine",
-        position: { ...h.position },
-        affectedCritterIds,
+        carveRadius: mineCarveRadius,
+        damageRadius: SPARK_MINE_DAMAGE_RADIUS,
+        coreRadius: 2.6,
+        baseDamage: SPARK_MINE_DAMAGE,
+        knockback: SPARK_MINE_KNOCKBACK,
+        minFalloff: 0.5,
+        kbZeroX: 0.35,
+        kbMinY: 0.75,
+        kbAddY: 1.15,
+        critters: allCritters,
+        shooter,
+        waterLevel,
+        areTeammates,
+        ...(onEnemyDamage ? { onEnemyDamage } : {}),
+        onEnemyKo,
+        ...(onWaterContact ? { onWaterContact } : {}),
       });
-      events.push(...postHazardEvents);
+      events.push(...blastRes.events);
 
-      // Chain-trigger any nearby Blast Barrels caught in the Spark Mine blast!
+      // Chain-trigger any nearby Blast Barrels or Spark Mines caught in the blast!
       const chainShooter = context?.shooter ?? critter;
       const syntheticImpact: ImpactEvent = {
         time: 0,
         position: { ...h.position },
-        carveOp: op,
+        carveOp: blastRes.carveOp,
         damageRadius: SPARK_MINE_DAMAGE_RADIUS,
         baseDamage: SPARK_MINE_DAMAGE,
         knockback: SPARK_MINE_KNOCKBACK,
@@ -263,14 +375,14 @@ export function applyGroundHazardsForCritter(
           shooter: chainShooter,
           initialImpacts: [syntheticImpact],
           waterLevel,
-          areTeammates: context?.areTeammates ?? (() => false),
+          areTeammates,
           ...(onEnemyDamage
             ? {
-                onEnemyDamage: (atk, dmg) =>
-                  onEnemyDamage(atk, dmg, "blast_barrel"),
+                onEnemyDamage: (atk, dmg, src) =>
+                  onEnemyDamage(atk, dmg, src ?? "blast_barrel"),
               }
             : {}),
-          onEnemyKo: context?.onEnemyKo ?? (() => []),
+          onEnemyKo,
           ...(onWaterContact ? { onWaterContact } : {}),
         }),
       );
@@ -301,16 +413,73 @@ export function applyGroundHazardsForCritter(
         launchY = y;
       }
 
-      critter.position = {
-        x: critter.position.x,
-        y: Number(launchY.toFixed(4)),
-        z: critter.position.z,
-      };
-      critter.velocity = {
-        x: critter.velocity.x,
-        y: world.mapScale === "grand" ? 18.0 : 14.0,
-        z: critter.velocity.z,
-      };
+      const postGeyserEvents: EngineEvent[] = [];
+      if (context?.settleGeyserLanding) {
+        // Deterministically arc & settle knocked rivals and AI bots so they never strand permanently in mid-air
+        const curHorizSpeed = Math.hypot(critter.velocity.x, critter.velocity.z);
+        let driftVx = critter.velocity.x;
+        let driftVz = critter.velocity.z;
+        if (curHorizSpeed < 0.5) {
+          const offsetX = critter.position.x - h.position.x;
+          const offsetZ = critter.position.z - h.position.z;
+          const offsetLen = Math.hypot(offsetX, offsetZ);
+          if (offsetLen > 0.1) {
+            driftVx = (offsetX / offsetLen) * 2.6;
+            driftVz = (offsetZ / offsetLen) * 2.6;
+          } else {
+            driftVx = Math.sin(critter.yaw) * 2.6;
+            driftVz = Math.cos(critter.yaw) * 2.6;
+          }
+        }
+        const launchPos: Vec3 = {
+          x: critter.position.x,
+          y: Number(launchY.toFixed(4)),
+          z: critter.position.z,
+        };
+        const launchVel: Vec3 = {
+          x: driftVx,
+          y: world.mapScale === "grand" ? 4.5 : 3.5,
+          z: driftVz,
+        };
+        const settled = settleCritterPosition(
+          world,
+          EMPTY_CARVE_OPS,
+          launchPos,
+          launchVel,
+          waterLevel,
+        );
+        // Steam Geyser cushions landing (zero fall damage)
+        critter.position = settled.position;
+        critter.velocity = { x: 0, y: 0, z: 0 };
+        if (settled.drowned) {
+          const shooter = context.shooter ?? null;
+          const isEnemyAttr =
+            shooter !== null &&
+            shooter.id !== critter.id &&
+            !(context.areTeammates?.(shooter, critter) ?? false);
+          if (context.onWaterContact) {
+            postGeyserEvents.push(...context.onWaterContact(critter, shooter));
+          } else {
+            critter.alive = false;
+            critter.hp = 0;
+            if (isEnemyAttr && shooter && context.onEnemyKo) {
+              postGeyserEvents.push(...context.onEnemyKo(shooter));
+            }
+          }
+        }
+      } else {
+        critter.position = {
+          x: critter.position.x,
+          y: Number(launchY.toFixed(4)),
+          z: critter.position.z,
+        };
+        critter.velocity = {
+          x: critter.velocity.x,
+          y: world.mapScale === "grand" ? 18.0 : 14.0,
+          z: critter.velocity.z,
+        };
+      }
+
       events.push({
         type: "HAZARD_TRIGGERED",
         hazardId: h.id,
@@ -318,6 +487,7 @@ export function applyGroundHazardsForCritter(
         position: { ...h.position },
         affectedCritterIds: [critter.id],
       });
+      events.push(...postGeyserEvents);
       return events;
     }
   }
@@ -334,13 +504,19 @@ export function applyGroundHazardsForCritter(
       if (horizDist <= h.radius && vertDist <= 1.4) {
         thornTriggeredThisTurn.add(critter.id);
 
+        const shooter = context?.shooter ?? null;
         const critterStats = computeCritterStats(
           critter.species,
           critter.equipped,
         );
         const critterApex = critter.apex ?? critterStats.apex;
         const bastionMult = critterApex === "bastion_tank" ? 0.9 : 1.0;
-        const thornDmg = Math.round(THORN_DAMAGE * bastionMult);
+        const openingGuarded =
+          critter.actedThisRound === false &&
+          (shooter === null || critter.id !== shooter.id);
+        const guardDmgMult = openingGuarded ? OPENING_GUARD_DAMAGE_MULT : 1.0;
+        const guardKbMult = openingGuarded ? OPENING_GUARD_KNOCKBACK_MULT : 1.0;
+        const thornDmg = Math.round(THORN_DAMAGE * guardDmgMult * bastionMult);
 
         const prevHp = critter.hp;
         const wasAlive = critter.alive;
@@ -358,11 +534,11 @@ export function applyGroundHazardsForCritter(
 
         const nudgeX = Math.max(
           2.0,
-          Math.min(maxX - 2.0, critter.position.x + dirX * 1.35),
+          Math.min(maxX - 2.0, critter.position.x + dirX * 1.35 * guardKbMult),
         );
         const nudgeZ = Math.max(
           2.0,
-          Math.min(maxZ - 2.0, critter.position.z + dirZ * 1.35),
+          Math.min(maxZ - 2.0, critter.position.z + dirZ * 1.35 * guardKbMult),
         );
         const surfY = world.getSurfaceY(nudgeX, nudgeZ);
         let nudgeDrowned = false;
@@ -379,7 +555,11 @@ export function applyGroundHazardsForCritter(
             world,
             EMPTY_CARVE_OPS,
             critter.position,
-            { x: dirX * 5.0, y: 4.5, z: dirZ * 5.0 },
+            {
+              x: dirX * 5.0 * guardKbMult,
+              y: 4.5 * guardKbMult,
+              z: dirZ * 5.0 * guardKbMult,
+            },
             waterLevel,
           );
           critter.position = settled.position;
@@ -396,7 +576,6 @@ export function applyGroundHazardsForCritter(
         const thornDamageDealt = Math.max(0, prevHp - critter.hp);
 
         const thornFollowUpEvents: EngineEvent[] = [];
-        const shooter = context?.shooter ?? null;
         const isEnemyAttribution =
           shooter !== null &&
           shooter.id !== critter.id &&
@@ -425,6 +604,9 @@ export function applyGroundHazardsForCritter(
           } else {
             critter.alive = false;
             critter.hp = 0;
+            if (wasAlive && isEnemyAttribution && shooter && context?.onEnemyKo) {
+              thornFollowUpEvents.push(...context.onEnemyKo(shooter));
+            }
           }
         }
 
@@ -444,7 +626,7 @@ export function applyGroundHazardsForCritter(
   return events;
 }
 
-/** Input parameters for Blast Barrel chain-detonation resolution. */
+/** Input parameters for Blast Barrel & Spark Mine chain-detonation resolution. */
 export interface BarrelChainParams {
   world: SdfWorld;
   hazards: HazardState[];
@@ -454,7 +636,11 @@ export interface BarrelChainParams {
   waterLevel: number;
   preImpactPositions?: ReadonlyMap<string, Vec3>;
   areTeammates: (a: CritterState, b: CritterState) => boolean;
-  onEnemyDamage?: (shooter: CritterState, damage: number) => EngineEvent[];
+  onEnemyDamage?: (
+    shooter: CritterState,
+    damage: number,
+    source?: "blast_barrel" | "spark_mine",
+  ) => EngineEvent[];
   onEnemyKo: (shooter: CritterState) => EngineEvent[];
   onWaterContact?: (
     critter: CritterState,
@@ -463,8 +649,8 @@ export interface BarrelChainParams {
 }
 
 /**
- * Trigger BFS chain-detonations of Blast Barrels hit within `impactRadius + 1.8m`,
- * carving sphere craters (2.8m duel / 3.78m grand), dealing 48 damage + 14 knockback,
+ * Trigger BFS chain-detonations of Blast Barrels (within `impactRadius + 1.8m`) and
+ * Spark Mines (within `impactRadius`), carving craters, dealing radial damage + knockback,
  * and capping chain depth.
  */
 export function resolveBarrelChainDetonations(
@@ -490,8 +676,11 @@ export function resolveBarrelChainDetonations(
   const barrelCarveRadius = Number(
     (BARREL_CARVE_RADIUS * carveScale).toFixed(4),
   );
+  const mineCarveRadius = Number(
+    (SPARK_MINE_CARVE_RADIUS * carveScale).toFixed(4),
+  );
 
-  const enqueueNearbyBarrels = (
+  const enqueueNearbyExplosives = (
     origin: Vec3,
     blastRadius: number,
     depth: number,
@@ -499,16 +688,22 @@ export function resolveBarrelChainDetonations(
     if (depth > MAX_BARREL_CHAIN_DEPTH) {
       return;
     }
-    const triggerDist = blastRadius + BARREL_CHAIN_MARGIN;
+    const barrelTriggerDist = blastRadius + BARREL_CHAIN_MARGIN;
     for (const h of hazards) {
-      if (!h.active || h.type !== "blast_barrel") continue;
+      if (!h.active) continue;
+      if (h.type !== "blast_barrel" && h.type !== "spark_mine") continue;
       const dist = Math.hypot(
         h.position.x - origin.x,
         h.position.y - origin.y,
         h.position.z - origin.z,
       );
+      const triggerDist =
+        h.type === "blast_barrel" ? barrelTriggerDist : blastRadius;
       if (dist <= triggerDist) {
         h.active = false;
+        if (h.type === "spark_mine") {
+          h.armed = true;
+        }
         queue.push({ hazard: h, depth });
       }
     }
@@ -516,159 +711,55 @@ export function resolveBarrelChainDetonations(
 
   for (const imp of initialImpacts) {
     const impactRadius = Math.max(imp.damageRadius, imp.carveOp?.radius ?? 0);
-    enqueueNearbyBarrels(imp.position, impactRadius, 1);
+    enqueueNearbyExplosives(imp.position, impactRadius, 1);
   }
 
   while (queue.length > 0) {
     const next = queue.shift();
     if (!next) break;
     const { hazard, depth } = next;
+    const isMine = hazard.type === "spark_mine";
+    const carveRadius = isMine ? mineCarveRadius : barrelCarveRadius;
 
-    const op: CarveOp = {
-      shape: "sphere",
-      center: { ...hazard.position },
-      radius: barrelCarveRadius,
-    };
-    const dirtyChunks = world.applyCarve(op);
-    if (dirtyChunks.length > 0) {
-      events.push({ type: "TERRAIN_CARVED", op, dirtyChunks });
-    }
-
-    const affectedCritterIds: string[] = [];
-    const postBarrelEvents: EngineEvent[] = [];
-
-    for (const target of critters) {
-      if (!target.alive) continue;
-      const curDx = target.position.x - hazard.position.x;
-      const curDy = target.position.y + CRITTER_HEIGHT_CENTER - hazard.position.y;
-      const curDz = target.position.z - hazard.position.z;
-      let dist = Math.hypot(curDx, curDy, curDz);
-      let dx = curDx;
-      let dy = curDy;
-      let dz = curDz;
-
-      // Primary barrel blasts occur simultaneously with projectile impact
-      if (depth === 1 && preImpactPositions) {
-        const pre = preImpactPositions.get(target.id);
-        if (pre) {
-          const preDx = pre.x - hazard.position.x;
-          const preDy = pre.y + CRITTER_HEIGHT_CENTER - hazard.position.y;
-          const preDz = pre.z - hazard.position.z;
-          const preDist = Math.hypot(preDx, preDy, preDz);
-          if (preDist < dist) {
-            dist = preDist;
-            dx = preDx;
-            dy = preDy;
-            dz = preDz;
+    const blastRes = resolveRadialHazardBlast({
+      world,
+      hazard,
+      hazardType: isMine ? "spark_mine" : "blast_barrel",
+      carveRadius,
+      damageRadius: isMine ? SPARK_MINE_DAMAGE_RADIUS : BARREL_DAMAGE_RADIUS,
+      coreRadius: isMine ? 2.6 : 3.2,
+      baseDamage: isMine ? SPARK_MINE_DAMAGE : BARREL_DAMAGE,
+      knockback: isMine ? SPARK_MINE_KNOCKBACK : BARREL_KNOCKBACK,
+      minFalloff: isMine ? 0.5 : 0.45,
+      kbZeroX: isMine ? 0.35 : 0.5,
+      kbMinY: isMine ? 0.75 : 0.55,
+      kbAddY: isMine ? 1.15 : 0.9,
+      critters,
+      shooter,
+      waterLevel,
+      ...(depth === 1 && preImpactPositions ? { preImpactPositions } : {}),
+      areTeammates,
+      ...(onEnemyDamage
+        ? {
+            onEnemyDamage: (atk, dmg, src) => onEnemyDamage(atk, dmg, src),
           }
-        }
-      }
-
-      if (dist > BARREL_DAMAGE_RADIUS) continue;
-
-      affectedCritterIds.push(target.id);
-      const targetStats = computeCritterStats(target.species, target.equipped);
-      const targetApex = target.apex ?? targetStats.apex;
-      const bastionMult = targetApex === "bastion_tank" ? 0.9 : 1.0;
-
-      let damage = Math.round(
-        (dist <= 3.2
-          ? BARREL_DAMAGE
-          : Math.max(
-              10,
-              Math.round(
-                BARREL_DAMAGE *
-                  (1 - (dist - 3.2) / (BARREL_DAMAGE_RADIUS - 3.2 + 0.8)),
-              ),
-            )) * bastionMult,
-      );
-
-      if (target.roundShieldRemaining > 0 && damage > 0) {
-        target.roundShieldRemaining -= 1;
-        damage = 0;
-      }
-
-      const kbDir = safeNormalizeVec3({
-        x: Math.abs(dx) < 1e-4 && Math.abs(dz) < 1e-4 ? 0.5 : dx,
-        y: Math.max(0.55, dy + 0.9),
-        z: dz,
-      }) ?? { x: 0, y: 1, z: 0 };
-
-      const falloff = Math.max(0.45, 1 - dist / (BARREL_DAMAGE_RADIUS + 1.0));
-      const kbMag =
-        BARREL_KNOCKBACK * falloff * (1 - targetStats.knockbackResist);
-      const kbVel: Vec3 = {
-        x: kbDir.x * kbMag,
-        y: kbDir.y * kbMag,
-        z: kbDir.z * kbMag,
-      };
-
-      const settled = settleCritterPosition(
-        world,
-        EMPTY_CARVE_OPS,
-        target.position,
-        kbVel,
-        waterLevel,
-      );
-      const fallDmg = computeFallDamage(
-        settled.fallDrop,
-        targetStats.fallDamageResist,
-      );
-      const totalDamage = damage + fallDmg;
-      target.position = settled.position;
-      target.velocity = { x: 0, y: 0, z: 0 };
-      target.hp = Math.max(0, target.hp - totalDamage);
-
-      const isSelf = target.id === shooter.id;
-      const isFriendly = !isSelf && areTeammates(shooter, target);
-      if (!isSelf && !isFriendly) {
-        shooter.damageDealt += totalDamage;
-        if (onEnemyDamage) {
-          postBarrelEvents.push(...onEnemyDamage(shooter, totalDamage));
-        }
-      }
-
-      if (target.hp <= 0) {
-        target.alive = false;
-        target.hp = 0;
-        if (!isSelf && !isFriendly) {
-          const koEvs = onEnemyKo(shooter);
-          if (koEvs) {
-            postBarrelEvents.push(...koEvs);
-          }
-        }
-      } else if (settled.drowned) {
-        if (onWaterContact) {
-          postBarrelEvents.push(...onWaterContact(target, shooter));
-        } else {
-          target.alive = false;
-          target.hp = 0;
-          if (!isSelf && !isFriendly) {
-            const koEvs = onEnemyKo(shooter);
-            if (koEvs) {
-              postBarrelEvents.push(...koEvs);
-            }
-          }
-        }
-      }
-    }
-
-    events.push({
-      type: "HAZARD_TRIGGERED",
-      hazardId: hazard.id,
-      hazardType: "blast_barrel",
-      position: { ...hazard.position },
-      affectedCritterIds,
+        : {}),
+      onEnemyKo,
+      ...(onWaterContact ? { onWaterContact } : {}),
     });
-    events.push(...postBarrelEvents);
 
-    enqueueNearbyBarrels(hazard.position, barrelCarveRadius, depth + 1);
+    events.push(...blastRes.events);
+    enqueueNearbyExplosives(
+      hazard.position,
+      isMine ? SPARK_MINE_DAMAGE_RADIUS : barrelCarveRadius,
+      depth + 1,
+    );
   }
 
   return events;
 }
 
-/** Deactivate hazards submerged by rising tide or left floating after cliff crumble. */
+/** Deactivate hazards submerged by rising tide or left unsupported after crater carving. */
 export function pruneSubmergedHazards(
   world: SdfWorld,
   hazards: HazardState[],
@@ -676,11 +767,9 @@ export function pruneSubmergedHazards(
 ): void {
   for (const h of hazards) {
     if (!h.active) continue;
-    const surfY = world.getSurfaceY(h.position.x, h.position.z);
     if (
       h.position.y <= waterLevel ||
-      surfY === null ||
-      surfY < h.position.y - 1.5
+      !world.isSolid(h.position.x, h.position.y - 1.0, h.position.z)
     ) {
       h.active = false;
     }

@@ -6,11 +6,16 @@ import {
   type SdfWorld,
   type Vec3,
 } from "@critter/shared";
-import { loadPropModel, type PropLandmarkKind } from "./modelLoader.js";
 import {
-  createGlowTexture,
+  getCachedPropModel,
+  loadPropModel,
+  type PropLandmarkKind,
+} from "./modelLoader.js";
+import {
   disposeObjectTree,
   drawTiledCanvas,
+  getSharedGlowTexture,
+  isFiniteVec3,
 } from "./vfxShared.js";
 
 const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -45,7 +50,6 @@ interface HazardVisual {
 }
 
 interface WindSwayOptions {
-  cacheKey: string;
   minY: number;
   heightSpan: number;
   amp: number;
@@ -68,9 +72,47 @@ export interface AimOcclusionQuery {
   readonly critterPos: Vec3;
 }
 
+/** Lightweight 2D spatial hash grid for O(1) average placement spacing queries on Duel & Grand islands. */
+class SpatialGrid2D {
+  private readonly cellSize: number;
+  private readonly buckets = new Map<number, Vec3[]>();
 
-function isFiniteVec3(v: Vec3): boolean {
-  return Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
+  public constructor(cellSize: number) {
+    this.cellSize = Math.max(0.5, cellSize);
+  }
+
+  public insert(pos: Vec3): void {
+    const cx = Math.floor(pos.x / this.cellSize);
+    const cz = Math.floor(pos.z / this.cellSize);
+    const key = ((cx + 4096) << 14) ^ (cz + 4096);
+    let bucket = this.buckets.get(key);
+    if (!bucket) {
+      bucket = [];
+      this.buckets.set(key, bucket);
+    }
+    bucket.push(pos);
+  }
+
+  public isClear(pos: Vec3, minDist: number): boolean {
+    const minSq = minDist * minDist;
+    const span = Math.ceil(minDist / this.cellSize);
+    const cx0 = Math.floor(pos.x / this.cellSize);
+    const cz0 = Math.floor(pos.z / this.cellSize);
+    for (let dx = -span; dx <= span; dx++) {
+      for (let dz = -span; dz <= span; dz++) {
+        const key = ((cx0 + dx + 4096) << 14) ^ (cz0 + dz + 4096);
+        const bucket = this.buckets.get(key);
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const item = bucket[i];
+          if (item && distSq3(pos, item) < minSq) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
+  }
 }
 
 /**
@@ -757,6 +799,7 @@ export class EnvironmentProps {
   private readonly hazardVisuals = new Map<string, HazardVisual>();
   private readonly activeHazardIds = new Set<string>();
   private readonly aimDirtyMeshes = new Set<THREE.InstancedMesh>();
+  private readonly pruneDirtyMeshes = new Set<THREE.InstancedMesh>();
 
   private treeCount = 0;
   private floraCount = 0;
@@ -779,7 +822,7 @@ export class EnvironmentProps {
     this.hazardGroup.name = "interactive_hazards";
     this.group.add(this.hazardGroup);
 
-    this.glowTexture = createGlowTexture();
+    this.glowTexture = getSharedGlowTexture();
     const paintTextures = createHandPaintedPropTextures();
     this.foliagePaintTexture = paintTextures.foliagePaintTexture;
     this.barkPaintTexture = paintTextures.barkPaintTexture;
@@ -807,24 +850,14 @@ export class EnvironmentProps {
     this.clearScenery();
 
     const rng = createSeededRng(world.seed ^ 0x4a7b2c);
-    const placedTrees: Vec3[] = [];
-    const placedLandmarks: Vec3[] = [];
-    const placedBoulders: Vec3[] = [];
+    const placedTrees = new SpatialGrid2D(4.0);
+    const placedLandmarks = new SpatialGrid2D(6.0);
+    const placedBoulders = new SpatialGrid2D(3.0);
 
     const isClearOfAvoid = (p: Vec3, minDist: number): boolean => {
       const minSq = minDist * minDist;
       for (const av of avoidPoints) {
         if (distSq3(p, av) < minSq) {
-          return false;
-        }
-      }
-      return true;
-    };
-
-    const isClearOfList = (p: Vec3, list: readonly Vec3[], minDist: number): boolean => {
-      const minSq = minDist * minDist;
-      for (const item of list) {
-        if (distSq3(p, item) < minSq) {
           return false;
         }
       }
@@ -901,8 +934,8 @@ export class EnvironmentProps {
       if (landmarkSpots.length >= maxLandmarks) break;
       if (spot.normalY < 0.72 || spot.pos.y < 3.2) continue;
       if (!isClearOfAvoid(spot.pos, 3.3)) continue;
-      if (!isClearOfList(spot.pos, placedLandmarks, isGrand ? 8.6 : 6.2)) continue;
-      placedLandmarks.push(spot.pos);
+      if (!placedLandmarks.isClear(spot.pos, isGrand ? 8.6 : 6.2)) continue;
+      placedLandmarks.insert(spot.pos);
       const kind =
         landmarkKindCycle[landmarkSpots.length % landmarkKindCycle.length] ??
         "ruin_arch";
@@ -921,10 +954,10 @@ export class EnvironmentProps {
       if (!spot.isGrass || spot.pos.y < 3.5) continue;
       if (world.sample(spot.pos.x, spot.pos.y + 3.2, spot.pos.z) <= 0.1) continue;
       if (!isClearOfAvoid(spot.pos, 3.1)) continue;
-      if (!isClearOfList(spot.pos, placedLandmarks, 3.2)) continue;
-      if (!isClearOfList(spot.pos, placedTrees, isGrand ? 3.8 : 2.9)) continue;
+      if (!placedLandmarks.isClear(spot.pos, 3.2)) continue;
+      if (!placedTrees.isClear(spot.pos, isGrand ? 3.8 : 2.9)) continue;
 
-      placedTrees.push(spot.pos);
+      placedTrees.insert(spot.pos);
       const entry = {
         pos: spot.pos,
         scale: 0.78 + rng() * 0.56,
@@ -953,11 +986,11 @@ export class EnvironmentProps {
     for (const spot of spots) {
       if (boulderSpots.length >= maxBoulders) break;
       if (!isClearOfAvoid(spot.pos, 2.8)) continue;
-      if (!isClearOfList(spot.pos, placedLandmarks, 2.4)) continue;
-      if (!isClearOfList(spot.pos, placedTrees, 1.9)) continue;
-      if (!isClearOfList(spot.pos, placedBoulders, isGrand ? 2.9 : 2.2)) continue;
+      if (!placedLandmarks.isClear(spot.pos, 2.4)) continue;
+      if (!placedTrees.isClear(spot.pos, 1.9)) continue;
+      if (!placedBoulders.isClear(spot.pos, isGrand ? 2.9 : 2.2)) continue;
 
-      placedBoulders.push(spot.pos);
+      placedBoulders.insert(spot.pos);
       const base = 0.52 + rng() * 0.72;
       boulderSpots.push({
         pos: spot.pos,
@@ -985,8 +1018,8 @@ export class EnvironmentProps {
       if (floraSpots.length >= maxFlora) break;
       if (spot.normalY < 0.62 || spot.pos.y < 3.0) continue;
       if (!isClearOfAvoid(spot.pos, 2.65)) continue;
-      if (!isClearOfList(spot.pos, placedLandmarks, 1.5)) continue;
-      if (!isClearOfList(spot.pos, placedBoulders, 1.2)) continue;
+      if (!placedLandmarks.isClear(spot.pos, 1.5)) continue;
+      if (!placedBoulders.isClear(spot.pos, 1.2)) continue;
 
       const kind = rng() > 0.45 ? "shrub" : "tuft";
       floraSpots.push({
@@ -1025,7 +1058,7 @@ export class EnvironmentProps {
     activeIds.clear();
 
     for (const hazard of hazards) {
-      if (!hazard.active) {
+      if (!hazard.active || !isFiniteVec3(hazard.position)) {
         continue;
       }
       activeIds.add(hazard.id);
@@ -1064,7 +1097,8 @@ export class EnvironmentProps {
    */
   public pruneAfterCarve(world: SdfWorld, waterLevel: number): number {
     let pruned = 0;
-    const dirtyMeshes = new Set<THREE.InstancedMesh>();
+    const dirtyMeshes = this.pruneDirtyMeshes;
+    dirtyMeshes.clear();
 
     for (const anchor of this.anchors) {
       if (!anchor.visible) {
@@ -1078,6 +1112,15 @@ export class EnvironmentProps {
         anchor.visible = false;
         anchor.aimHidden = false;
         pruned += 1;
+        if (anchor.category === "tree") {
+          this.treeCount = Math.max(0, this.treeCount - 1);
+        } else if (anchor.category === "flora") {
+          this.floraCount = Math.max(0, this.floraCount - 1);
+        } else if (anchor.category === "boulder") {
+          this.boulderCount = Math.max(0, this.boulderCount - 1);
+        } else {
+          this.landmarkCount = Math.max(0, this.landmarkCount - 1);
+        }
         for (const binding of anchor.bindings) {
           binding.mesh.setMatrixAt(binding.index, ZERO_MATRIX);
           dirtyMeshes.add(binding.mesh);
@@ -1186,7 +1229,7 @@ export class EnvironmentProps {
       disposeObjectTree(visual.group);
     }
     this.hazardVisuals.clear();
-    this.glowTexture.dispose();
+    // Note: glowTexture is a shared singleton disposed by disposeSharedGlowTexture() on app teardown
     this.foliagePaintTexture.dispose();
     this.barkPaintTexture.dispose();
     this.rockPaintTexture.dispose();
@@ -1214,24 +1257,32 @@ export class EnvironmentProps {
     material: THREE.MeshStandardMaterial,
     opts: WindSwayOptions,
   ): void {
-    const minYStr = opts.minY.toFixed(3);
-    const spanStr = Math.max(0.05, opts.heightSpan).toFixed(3);
-    const ampStr = opts.amp.toFixed(4);
-    const freqStr = opts.freq.toFixed(3);
-    const baseStr = opts.baseSway.toFixed(3);
+    // Single uniform-driven wind-sway vertex shader shared across pines, oaks, shrubs & grass tufts
+    const windParamsUniform = {
+      value: new THREE.Vector4(
+        opts.minY,
+        Math.max(0.05, opts.heightSpan),
+        opts.amp,
+        opts.freq,
+      ),
+    };
+    const windBaseSwayUniform = { value: opts.baseSway };
 
-    const resolvedCacheKey = `${opts.cacheKey}_${minYStr}_${spanStr}_${ampStr}_${freqStr}_${baseStr}`;
-    material.customProgramCacheKey = (): string => resolvedCacheKey;
+    material.customProgramCacheKey = (): string => "critter_foliage_wind_v1";
     material.onBeforeCompile = (shader): void => {
       shader.uniforms.uWindTime = this.windTimeUniform;
       shader.uniforms.uWindVec = this.windVecUniform;
+      shader.uniforms.uWindParams = windParamsUniform;
+      shader.uniforms.uWindBaseSway = windBaseSwayUniform;
 
       shader.vertexShader = shader.vertexShader
         .replace(
           "#include <common>",
           `#include <common>
 uniform float uWindTime;
-uniform vec2 uWindVec;`,
+uniform vec2 uWindVec;
+uniform vec4 uWindParams;
+uniform float uWindBaseSway;`,
         )
         .replace(
           "#include <begin_vertex>",
@@ -1244,11 +1295,11 @@ uniform vec2 uWindVec;`,
 float windSpeed = length( uWindVec );
 vec2 windDir = windSpeed > 0.001 ? ( uWindVec / windSpeed ) : vec2( 0.86, 0.51 );
 float windMag = clamp( 0.45 + windSpeed * 0.14, 0.35, 1.65 );
-float windPhase = uWindTime * ${freqStr} + windAnchor.x * 0.27 + windAnchor.z * 0.23;
+float windPhase = uWindTime * uWindParams.w + windAnchor.x * 0.27 + windAnchor.z * 0.23;
 float windWave = sin( windPhase ) + 0.35 * sin( windPhase * 2.13 + windAnchor.x * 0.11 );
-float swayH = clamp( ( position.y - (${minYStr}) ) / ${spanStr}, 0.0, 1.0 );
-float swayWeight = mix( ${baseStr}, 1.0, swayH * swayH );
-vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir.x ) * cos( windPhase * 0.85 ) * 0.24 ) * ( ${ampStr} * windMag * swayWeight );
+float swayH = clamp( ( position.y - uWindParams.x ) / uWindParams.y, 0.0, 1.0 );
+float swayWeight = mix( uWindBaseSway, 1.0, swayH * swayH );
+vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir.x ) * cos( windPhase * 0.85 ) * 0.24 ) * ( uWindParams.z * windMag * swayWeight );
 #ifdef USE_INSTANCING
   float windRLen = length( instanceMatrix[0].xyz );
   float windFLen = length( instanceMatrix[2].xyz );
@@ -1343,7 +1394,6 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       flatShading: true,
     });
     this.applyWindSway(foliageMat, {
-      cacheKey: "critter_foliage_wind_pine_v1",
       minY: -0.85,
       heightSpan: 1.7,
       amp: 0.085,
@@ -1452,7 +1502,6 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       flatShading: false,
     });
     this.applyWindSway(leafMat, {
-      cacheKey: "critter_foliage_wind_oak_v1",
       minY: -1.05,
       heightSpan: 2.1,
       amp: 0.085,
@@ -1569,21 +1618,33 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
     rocks.castShadow = true;
     rocks.receiveShadow = true;
 
-    const mossGeo = new THREE.SphereGeometry(0.42, 8, 6);
-    bakeVerticalVertexGradient(mossGeo, [0.56, 0.72, 0.78], [1.06, 1.04, 0.88]);
-    const mossMat = new THREE.MeshStandardMaterial({
-      color: 0x62ab4c,
-      map: this.foliagePaintTexture,
-      vertexColors: true,
-      roughness: 0.9,
-      metalness: 0.02,
-      flatShading: false,
-    });
-    const mossCaps = new THREE.InstancedMesh(mossGeo, mossMat, count);
-    mossCaps.receiveShadow = true;
+    // Only allocate mossCaps slots for actually mossy boulders (zero wasted degenerate instances)
+    let mossyTotal = 0;
+    for (let i = 0; i < count; i++) {
+      if (spots[i]?.mossy) {
+        mossyTotal += 1;
+      }
+    }
+
+    let mossCaps: THREE.InstancedMesh | null = null;
+    if (mossyTotal > 0) {
+      const mossGeo = new THREE.SphereGeometry(0.42, 8, 6);
+      bakeVerticalVertexGradient(mossGeo, [0.56, 0.72, 0.78], [1.06, 1.04, 0.88]);
+      const mossMat = new THREE.MeshStandardMaterial({
+        color: 0x62ab4c,
+        map: this.foliagePaintTexture,
+        vertexColors: true,
+        roughness: 0.9,
+        metalness: 0.02,
+        flatShading: false,
+      });
+      mossCaps = new THREE.InstancedMesh(mossGeo, mossMat, mossyTotal);
+      mossCaps.receiveShadow = true;
+    }
 
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
+    let mossIdx = 0;
 
     for (let i = 0; i < count; i++) {
       const sp = spots[i];
@@ -1603,31 +1664,32 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       }
       rocks.setColorAt(i, color);
 
-      if (sp.mossy) {
+      const bindings: InstancedBinding[] = [{ mesh: rocks, index: i }];
+      if (sp.mossy && mossCaps) {
         dummy.position.set(sp.pos.x, sp.pos.y + sp.sy * 0.56, sp.pos.z);
         dummy.rotation.set(0, sp.rotY, 0);
         dummy.scale.set(sp.sx * 0.92, sp.sy * 0.32, sp.sz * 0.92);
         dummy.updateMatrix();
-        mossCaps.setMatrixAt(i, dummy.matrix);
-      } else {
-        mossCaps.setMatrixAt(i, ZERO_MATRIX);
+        mossCaps.setMatrixAt(mossIdx, dummy.matrix);
+        bindings.push({ mesh: mossCaps, index: mossIdx });
+        mossIdx += 1;
       }
 
       this.registerAnchor({
         category: "boulder",
         pos: { ...sp.pos },
         visible: true,
-        bindings: [
-          { mesh: rocks, index: i },
-          { mesh: mossCaps, index: i },
-        ],
+        bindings,
       });
     }
 
     rocks.instanceMatrix.needsUpdate = true;
     if (rocks.instanceColor) rocks.instanceColor.needsUpdate = true;
-    mossCaps.instanceMatrix.needsUpdate = true;
-    this.sceneryGroup.add(rocks, mossCaps);
+    this.sceneryGroup.add(rocks);
+    if (mossCaps) {
+      mossCaps.instanceMatrix.needsUpdate = true;
+      this.sceneryGroup.add(mossCaps);
+    }
   }
 
   private buildInstancedFlora(
@@ -1674,7 +1736,6 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
         flatShading: false,
       });
       this.applyWindSway(shrubMat, {
-        cacheKey: "critter_foliage_wind_shrub_v1",
         minY: -0.42,
         heightSpan: 0.84,
         amp: 0.045,
@@ -1697,7 +1758,6 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
         side: THREE.DoubleSide,
       });
       this.applyWindSway(tuftMat, {
-        cacheKey: "critter_foliage_wind_flora_v1",
         minY: 0.0,
         heightSpan: 0.48,
         amp: 0.095,
@@ -1797,7 +1857,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
   private buildLandmarks(
     spots: ReadonlyArray<{
       pos: Vec3;
-      kind: "ruin" | "lantern" | PropLandmarkKind;
+      kind: "lantern" | PropLandmarkKind;
       rotY: number;
     }>,
   ): void {
@@ -1811,9 +1871,18 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       group.rotation.y = sp.rotY;
 
       let glbKind: PropLandmarkKind | undefined;
+      let attachedCachedGlb = false;
+
+      if (sp.kind !== "lantern") {
+        glbKind = sp.kind;
+        const cached = getCachedPropModel(glbKind);
+        if (cached) {
+          group.add(cached);
+          attachedCachedGlb = true;
+        }
+      }
 
       if (sp.kind === "lantern") {
-        // Warm glowing island lantern post + additive amber-gold halo + luminous ground light pool
         const woodMat = new THREE.MeshStandardMaterial({
           color: 0xb48562,
           map: this.barkPaintTexture,
@@ -1872,9 +1941,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
         lanternPool.position.set(0.36, 0.06, 0);
 
         group.add(post, footing, arm, roof, crystal, lanternHalo, lanternPool);
-      } else if (sp.kind === "watchtower") {
-        glbKind = "watchtower";
-        // Sculpted procedural lookout tower fallback (replaced asynchronously by watchtower.glb)
+      } else if (!attachedCachedGlb && sp.kind === "watchtower") {
         const timberMat = new THREE.MeshStandardMaterial({
           color: 0xb98a64,
           map: this.barkPaintTexture,
@@ -1911,9 +1978,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
         roof.castShadow = true;
 
         group.add(base, deck, roof);
-      } else if (sp.kind === "gnarled_pine") {
-        glbKind = "gnarled_pine";
-        // Sculpted gnarled cliff pine fallback (replaced asynchronously by gnarled_pine.glb)
+      } else if (!attachedCachedGlb && sp.kind === "gnarled_pine") {
         const barkMat = new THREE.MeshStandardMaterial({
           color: 0xa67c58,
           map: this.barkPaintTexture,
@@ -1951,9 +2016,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
         canopyB.castShadow = true;
 
         group.add(trunk, canopyA, canopyB);
-      } else {
-        glbKind = "ruin_arch";
-        // Ancient carved stone ruin fallback (replaced asynchronously by ruin_arch.glb)
+      } else if (!attachedCachedGlb) {
         const stoneMat = new THREE.MeshStandardMaterial({
           color: 0xd9cebc,
           map: this.rockPaintTexture,
@@ -2006,7 +2069,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       };
       this.registerAnchor(anchor);
 
-      if (glbKind) {
+      if (glbKind && !attachedCachedGlb) {
         loadLandmarkGlbIntoGroup(
           glbKind,
           group,

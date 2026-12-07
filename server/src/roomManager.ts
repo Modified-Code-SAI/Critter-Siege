@@ -30,7 +30,10 @@ import { BotWorkerPool } from "./botWorkerPool.js";
 export interface RoomManagerOptions {
   tickIntervalMs?: number;
   disconnectGraceMs?: number;
+  lobbyDisconnectGraceMs?: number;
+  maxGracePausePerMatchMs?: number;
   botThinkDelayMs?: number;
+  botAimDelayMs?: number;
   roundDurationSec?: number;
   maxRounds?: number;
   floodDurationSec?: number;
@@ -47,12 +50,20 @@ export interface RoomManagerOptions {
 export interface ClientSocketLike {
   readyState: number;
   send(data: string): void;
-  close(): void;
+  close(code?: number, reason?: string): void;
 }
+
+/** WebSocket application close code sent when another connection supersedes an active session. */
+export const WS_CLOSE_SESSION_SUPERSEDED = 4001;
+
+/** Minimum charge hold duration (ms) required server-side to honor `perfectLaunch` bonus damage. */
+export const MIN_PERFECT_LAUNCH_CHARGE_MS = 150;
 
 const WS_READY_OPEN = 1;
 const DEFAULT_TICK_INTERVAL_MS = 100;
 const DEFAULT_DISCONNECT_GRACE_MS = 15_000;
+const DEFAULT_LOBBY_DISCONNECT_GRACE_MS = 15_000;
+const DEFAULT_MAX_GRACE_PAUSE_PER_MATCH_MS = 30_000;
 const DEFAULT_BOT_THINK_DELAY_MS = 600;
 const DEFAULT_ROOM_CLEANUP_INTERVAL_MS = 30_000;
 const DEFAULT_FINISHED_ROOM_TTL_MS = 60_000;
@@ -68,6 +79,8 @@ const BOT_SPECIES_CYCLE: readonly SpeciesId[] = [
   "norway_rat",
   "badger",
   "glider_squirrel",
+  "hedgehog",
+  "armadillo",
 ];
 
 const BOT_NAMES: readonly string[] = [
@@ -75,6 +88,8 @@ const BOT_NAMES: readonly string[] = [
   "Bot Rat",
   "Bot Badger",
   "Bot Squirrel",
+  "Bot Hedgehog",
+  "Bot Armadillo",
 ];
 
 interface HumanSeat {
@@ -82,19 +97,25 @@ interface HumanSeat {
   name: string;
   species: SpeciesId;
   team: TeamId;
+  color?: string;
   bonusGadget: GadgetId | null;
   startingLoadout?: GadgetId[];
   reconnectToken: string;
   socket: ClientSocketLike | null;
   connected: boolean;
+  disconnectedAtMs: number | null;
   connectionEpoch: number;
+  chargeStartedAtMs: number | null;
+  gracePauseTurnKey: string | null;
+  gracePauseUsedMs: number;
 }
 
 interface TurnAutomationState {
-  kind: "grace" | "bot";
+  kind: "grace" | "bot" | "bot_retreat";
   round: number;
   turnNumber: number;
   playerId: string;
+  pausesClock?: boolean;
 }
 
 interface RoomRecord {
@@ -114,12 +135,12 @@ interface RoomRecord {
   lastTickMs: number;
   lastSnapshotMs: number;
   lastActivityMs: number;
+  lastHumanActivityMs: number;
   finishedAtMs: number | null;
   activeTurnAutomation: TurnAutomationState | null;
   activeTurnTimer: ReturnType<typeof setTimeout> | null;
   automationEpoch: number;
   draftTimers: Map<string, ReturnType<typeof setTimeout>>;
-  pendingRerollsByPlayer: Map<string, number>;
 }
 
 interface SocketBinding {
@@ -138,7 +159,10 @@ interface SocketBinding {
 export class RoomManager {
   private readonly tickIntervalMs: number;
   private readonly disconnectGraceMs: number;
+  private readonly lobbyDisconnectGraceMs: number;
+  private readonly maxGracePausePerMatchMs: number;
   private readonly botThinkDelayMs: number;
+  private readonly botAimDelayMs: number;
   private readonly roomCleanupIntervalMs: number;
   private readonly finishedRoomTtlMs: number;
   private readonly idleRoomTtlMs: number;
@@ -164,10 +188,24 @@ export class RoomManager {
       10,
       options?.disconnectGraceMs ?? DEFAULT_DISCONNECT_GRACE_MS,
     );
+    this.lobbyDisconnectGraceMs = Math.max(
+      0,
+      options?.lobbyDisconnectGraceMs ?? DEFAULT_LOBBY_DISCONNECT_GRACE_MS,
+    );
+    this.maxGracePausePerMatchMs = Math.max(
+      0,
+      options?.maxGracePausePerMatchMs ?? DEFAULT_MAX_GRACE_PAUSE_PER_MATCH_MS,
+    );
     this.botThinkDelayMs = Math.max(
       10,
       options?.botThinkDelayMs ?? DEFAULT_BOT_THINK_DELAY_MS,
     );
+    this.botAimDelayMs =
+      options?.botAimDelayMs !== undefined
+        ? Math.max(0, options.botAimDelayMs)
+        : this.botThinkDelayMs >= 100
+          ? Math.min(350, Math.round(this.botThinkDelayMs * 0.5))
+          : 0;
     this.roomCleanupIntervalMs = Math.max(
       10,
       options?.roomCleanupIntervalMs ?? DEFAULT_ROOM_CLEANUP_INTERVAL_MS,
@@ -221,9 +259,15 @@ export class RoomManager {
     return this.rooms.size;
   }
 
+  /** Return true if the given socket is currently bound to an active room seat. */
+  public isSocketInRoom(socket: ClientSocketLike): boolean {
+    return this.socketBindings.has(socket);
+  }
+
   /**
    * Sweep and dispose rooms that have exceeded either the finished-match TTL
-   * or the idle all-disconnected TTL. Returns the count of reaped rooms.
+   * or the idle all-disconnected TTL (tracked via `lastHumanActivityMs`),
+   * and prune stale disconnected lobby ghost seats. Returns the count of reaped rooms.
    */
   public sweepExpiredRooms(nowMs: number = Date.now()): number {
     if (this.disposed) {
@@ -237,36 +281,21 @@ export class RoomManager {
       const allDisconnected = room.humans.every((h) => !h.connected);
       const idleTtl = room.started ? this.idleRoomTtlMs : this.idleLobbyTtlMs;
       const idleExpired =
-        allDisconnected && nowMs - room.lastActivityMs >= idleTtl;
+        allDisconnected && nowMs - room.lastHumanActivityMs >= idleTtl;
 
       if (!finishedExpired && !idleExpired) {
+        if (!room.started && this.pruneDisconnectedLobbySeats(room, nowMs)) {
+          if (room.humans.length === 0) {
+            this.disposeRoomRecord(room);
+            removed += 1;
+          } else {
+            this.broadcastLobby(room);
+          }
+        }
         continue;
       }
 
-      this.clearRoomTimers(room);
-      const socketsToClose: ClientSocketLike[] = [];
-      for (const human of room.humans) {
-        if (human.socket) {
-          this.socketBindings.delete(human.socket);
-          socketsToClose.push(human.socket);
-          human.socket = null;
-          human.connected = false;
-        }
-      }
-      for (const [sock, binding] of Array.from(this.socketBindings.entries())) {
-        if (binding.roomCode === room.roomCode) {
-          this.socketBindings.delete(sock);
-          socketsToClose.push(sock);
-        }
-      }
-      this.rooms.delete(room.roomCode);
-      for (const sock of socketsToClose) {
-        try {
-          sock.close();
-        } catch {
-          // Ignore close errors on already-closed sockets
-        }
-      }
+      this.disposeRoomRecord(room);
       removed += 1;
     }
     return removed;
@@ -340,6 +369,12 @@ export class RoomManager {
       case "REROLL_DRAFT":
         this.handleRerollDraft(socket);
         return;
+      case "LEAVE_ROOM":
+        this.handleLeaveRoom(socket);
+        return;
+      case "CHARGE_START":
+        this.handleChargeStart(socket);
+        return;
     }
   }
 
@@ -368,9 +403,13 @@ export class RoomManager {
       return;
     }
 
+    const nowMs = Date.now();
     seat.socket = null;
     seat.connected = false;
-    room.lastActivityMs = Date.now();
+    seat.disconnectedAtMs = nowMs;
+    seat.chargeStartedAtMs = null;
+    room.lastActivityMs = nowMs;
+    room.lastHumanActivityMs = nowMs;
 
     if (room.started && room.engine) {
       const snapshot = this.buildMatchSnapshot(room);
@@ -443,6 +482,14 @@ export class RoomManager {
     }
 
     const roomCode = this.generateUniqueRoomCode();
+    if (!roomCode) {
+      this.sendError(
+        socket,
+        "SERVER_BUSY",
+        "Unable to allocate room code right now. Please try again shortly.",
+      );
+      return;
+    }
     const hostId = "p1";
     const reconnectToken = randomUUID();
     const hostSeat: HumanSeat = {
@@ -450,6 +497,7 @@ export class RoomManager {
       name: msg.playerName,
       species: msg.species,
       team: "A",
+      ...(msg.color !== undefined ? { color: msg.color } : {}),
       bonusGadget: msg.bonusGadget ?? null,
       ...(msg.startingLoadout !== undefined
         ? { startingLoadout: [...msg.startingLoadout] }
@@ -457,7 +505,11 @@ export class RoomManager {
       reconnectToken,
       socket,
       connected: true,
+      disconnectedAtMs: null,
       connectionEpoch: 0,
+      chargeStartedAtMs: null,
+      gracePauseTurnKey: null,
+      gracePauseUsedMs: 0,
     };
 
     const nowMs = Date.now();
@@ -478,12 +530,12 @@ export class RoomManager {
       lastTickMs: nowMs,
       lastSnapshotMs: nowMs,
       lastActivityMs: nowMs,
+      lastHumanActivityMs: nowMs,
       finishedAtMs: null,
       activeTurnAutomation: null,
       activeTurnTimer: null,
       automationEpoch: 0,
       draftTimers: new Map(),
-      pendingRerollsByPlayer: new Map(),
     };
 
     this.rooms.set(roomCode, room);
@@ -522,6 +574,10 @@ export class RoomManager {
       );
       return;
     }
+
+    const nowMs = Date.now();
+    this.pruneDisconnectedLobbySeats(room, nowMs);
+
     if (room.humans.length >= MAX_ROOM_PLAYERS) {
       this.sendError(socket, "ROOM_FULL", "Room is full (max 4 human players).");
       return;
@@ -538,6 +594,7 @@ export class RoomManager {
       name: msg.playerName,
       species: msg.species,
       team: teamA <= teamB ? "A" : "B",
+      ...(msg.color !== undefined ? { color: msg.color } : {}),
       bonusGadget: msg.bonusGadget ?? null,
       ...(msg.startingLoadout !== undefined
         ? { startingLoadout: [...msg.startingLoadout] }
@@ -545,14 +602,20 @@ export class RoomManager {
       reconnectToken,
       socket,
       connected: true,
+      disconnectedAtMs: null,
       connectionEpoch: 0,
+      chargeStartedAtMs: null,
+      gracePauseTurnKey: null,
+      gracePauseUsedMs: 0,
     };
     room.humans.push(seat);
-    room.lastActivityMs = Date.now();
+    room.lastActivityMs = nowMs;
+    room.lastHumanActivityMs = nowMs;
     room.botCount = Math.min(
       room.botCount,
       Math.max(0, MAX_ROOM_PLAYERS - room.humans.length),
     );
+    this.ensureConnectedHost(room, playerId);
     this.socketBindings.set(socket, {
       roomCode: room.roomCode,
       playerId,
@@ -568,7 +631,7 @@ export class RoomManager {
       hostId: room.hostId,
       lobby,
     });
-    this.broadcastLobby(room, socket);
+    this.broadcastLobby(room, socket, lobby);
   }
 
   private handleReconnectRoom(
@@ -605,14 +668,29 @@ export class RoomManager {
     if (seat.socket && seat.socket !== socket) {
       const prevSocket = seat.socket;
       this.socketBindings.delete(prevSocket);
-      prevSocket.close();
+      try {
+        prevSocket.close(
+          WS_CLOSE_SESSION_SUPERSEDED,
+          "Session superseded by another connection",
+        );
+      } catch {
+        // Ignore close errors on already-closed sockets
+      }
     }
 
+    const nowMs = Date.now();
     const nextEpoch = seat.connectionEpoch + 1;
     seat.connectionEpoch = nextEpoch;
+    seat.reconnectToken = randomUUID();
     seat.socket = socket;
     seat.connected = true;
-    room.lastActivityMs = Date.now();
+    seat.disconnectedAtMs = null;
+    seat.chargeStartedAtMs = null;
+    room.lastActivityMs = nowMs;
+    room.lastHumanActivityMs = nowMs;
+    if (!room.started) {
+      this.ensureConnectedHost(room, seat.id);
+    }
     this.socketBindings.set(socket, {
       roomCode: room.roomCode,
       playerId: seat.id,
@@ -642,13 +720,68 @@ export class RoomManager {
     if (room.started && room.engine) {
       const snapshot = this.buildMatchSnapshot(room);
       this.syncAutomation(room, snapshot);
-      this.sendMessage(socket, {
-        type: "STATE_SNAPSHOT",
-        state: snapshot,
-      });
-      this.broadcastSnapshot(room, socket, snapshot);
+      this.broadcastSnapshot(room, undefined, snapshot);
     } else {
-      this.broadcastLobby(room, socket);
+      this.broadcastLobby(room, socket, lobby);
+    }
+  }
+
+  private handleLeaveRoom(socket: ClientSocketLike): void {
+    const binding = this.socketBindings.get(socket);
+    if (!binding) {
+      return;
+    }
+    this.socketBindings.delete(socket);
+
+    const room = this.rooms.get(binding.roomCode);
+    if (!room) {
+      return;
+    }
+
+    const seatIdx = room.humans.findIndex((h) => h.id === binding.playerId);
+    if (seatIdx === -1) {
+      return;
+    }
+    const seat = room.humans[seatIdx];
+    if (
+      !seat ||
+      seat.socket !== socket ||
+      binding.epoch !== seat.connectionEpoch
+    ) {
+      return;
+    }
+
+    const nowMs = Date.now();
+    room.lastActivityMs = nowMs;
+    room.lastHumanActivityMs = nowMs;
+
+    if (!room.started) {
+      seat.socket = null;
+      seat.connected = false;
+      room.humans.splice(seatIdx, 1);
+      if (room.humans.length === 0) {
+        this.disposeRoomRecord(room);
+        return;
+      }
+      if (room.hostId === seat.id) {
+        const nextHost =
+          room.humans.find((h) => h.connected) ?? room.humans[0];
+        if (nextHost) {
+          room.hostId = nextHost.id;
+        }
+      }
+      this.broadcastLobby(room);
+      return;
+    }
+
+    seat.socket = null;
+    seat.connected = false;
+    seat.disconnectedAtMs = nowMs;
+    seat.chargeStartedAtMs = null;
+    if (room.engine) {
+      const snapshot = this.buildMatchSnapshot(room);
+      this.broadcastSnapshot(room, undefined, snapshot);
+      this.syncAutomation(room, snapshot);
     }
   }
 
@@ -685,6 +818,17 @@ export class RoomManager {
       return;
     }
 
+    const hasChanges =
+      touchesHostSettings ||
+      msg.species !== undefined ||
+      msg.team !== undefined ||
+      msg.color !== undefined ||
+      msg.bonusGadget !== undefined ||
+      msg.startingLoadout !== undefined;
+    if (!hasChanges) {
+      return;
+    }
+
     if (msg.theme !== undefined) {
       room.theme = msg.theme;
     }
@@ -706,6 +850,9 @@ export class RoomManager {
     }
     if (msg.team !== undefined) {
       seat.team = msg.team;
+    }
+    if (msg.color !== undefined) {
+      seat.color = msg.color;
     }
     if (msg.bonusGadget !== undefined) {
       seat.bonusGadget = msg.bonusGadget;
@@ -731,6 +878,9 @@ export class RoomManager {
       return;
     }
 
+    const nowMs = Date.now();
+    this.pruneDisconnectedLobbySeats(room, nowMs);
+
     const totalCritters = room.humans.length + room.botCount;
     if (totalCritters < 2) {
       this.sendError(
@@ -755,6 +905,12 @@ export class RoomManager {
       }
     }
 
+    for (const human of room.humans) {
+      human.chargeStartedAtMs = null;
+      human.gracePauseTurnKey = null;
+      human.gracePauseUsedMs = 0;
+    }
+
     const seed = randomInt(1, 0x7fffffff);
     const resolvedMapScale = resolveMapScale(room.mapScale, totalCritters);
 
@@ -776,9 +932,9 @@ export class RoomManager {
     });
     room.started = true;
     room.finishedAtMs = null;
-    const nowMs = Date.now();
     room.lastTickMs = nowMs;
     room.lastActivityMs = nowMs;
+    room.lastHumanActivityMs = nowMs;
 
     const initialSnapshot = this.buildMatchSnapshot(room);
     this.broadcastSnapshot(room, undefined, initialSnapshot);
@@ -807,13 +963,37 @@ export class RoomManager {
       return;
     }
 
+    const prev = engine.getCritter(seat.id);
     const events = engine.applyMove(
       seat.id,
       msg.position,
       msg.yaw,
       msg.pitch ?? 0,
     );
+    const after = engine.getCritter(seat.id);
+    const movedOrTurned =
+      !prev ||
+      !after ||
+      Math.abs(after.position.x - prev.position.x) > 1e-4 ||
+      Math.abs(after.position.y - prev.position.y) > 1e-4 ||
+      Math.abs(after.position.z - prev.position.z) > 1e-4 ||
+      Math.abs(after.yaw - prev.yaw) > 1e-4 ||
+      Math.abs(after.pitch - prev.pitch) > 1e-4 ||
+      after.alive !== prev.alive;
+    if (events.length === 0 && !movedOrTurned) {
+      return;
+    }
     this.publishEngineUpdate(room, events);
+  }
+
+  private handleChargeStart(socket: ClientSocketLike): void {
+    const context = this.requireActiveEngineSeat(socket);
+    if (!context) return;
+    const { seat, engine } = context;
+    if (engine.getActivePlayerId() !== seat.id || engine.getPhase() !== "ACTIVE") {
+      return;
+    }
+    seat.chargeStartedAtMs = Date.now();
   }
 
   private handleUtilityAction(
@@ -918,12 +1098,19 @@ export class RoomManager {
       }
     }
 
+    const nowMs = Date.now();
+    const allowPerfectLaunch =
+      msg.perfectLaunch === true &&
+      seat.chargeStartedAtMs !== null &&
+      nowMs - seat.chargeStartedAtMs >= MIN_PERFECT_LAUNCH_CHARGE_MS;
+    seat.chargeStartedAtMs = null;
+
     const events = engine.applyFire(seat.id, {
       gadgetId: msg.gadgetId,
       direction: msg.direction,
       power: msg.power,
       ...(msg.targetPing ? { droneTarget: msg.targetPing } : {}),
-      ...(msg.perfectLaunch === true ? { perfectLaunch: true } : {}),
+      ...(allowPerfectLaunch ? { perfectLaunch: true } : {}),
     });
 
     if (events.length === 0) {
@@ -1072,11 +1259,20 @@ export class RoomManager {
     const { room, seat, engine } = context;
 
     const phase = engine.getPhase();
-    const knownRerolls = room.pendingRerollsByPlayer.get(seat.id) ?? 0;
-    if (
-      (phase !== "ROUND_DRAFT" && phase !== "DRAFT_IF_READY") ||
-      knownRerolls <= 0
-    ) {
+    if (phase !== "ROUND_DRAFT" && phase !== "DRAFT_IF_READY") {
+      this.sendError(
+        socket,
+        "NO_REROLLS_REMAINING",
+        "No draft rerolls remaining for this player.",
+      );
+      return;
+    }
+
+    const beforeDraft = engine
+      .getSnapshot()
+      .pendingDrafts.find((d) => d.playerId === seat.id);
+    const knownRerolls = beforeDraft?.rerollsRemaining ?? 0;
+    if (knownRerolls <= 0) {
       this.sendError(
         socket,
         "NO_REROLLS_REMAINING",
@@ -1120,12 +1316,22 @@ export class RoomManager {
       const dtSec = Math.min(0.25, Math.max(0.001, (now - room.lastTickMs) / 1000));
       room.lastTickMs = now;
 
-      // Pause turn countdown while a disconnected active player's grace timer is armed
+      // Pause turn countdown while a disconnected active player's bounded grace pause is active
       if (
         room.activeTurnTimer !== null &&
-        room.activeTurnAutomation?.kind === "grace"
+        room.activeTurnAutomation?.kind === "grace" &&
+        room.activeTurnAutomation.pausesClock
       ) {
-        return;
+        const pausedSeat = room.humans.find(
+          (h) => h.id === room.activeTurnAutomation?.playerId,
+        );
+        if (pausedSeat) {
+          pausedSeat.gracePauseUsedMs += Math.round(dtSec * 1000);
+          if (pausedSeat.gracePauseUsedMs < this.maxGracePausePerMatchMs) {
+            return;
+          }
+          room.activeTurnAutomation.pausesClock = false;
+        }
       }
 
       const events = room.engine.tick(dtSec);
@@ -1146,6 +1352,7 @@ export class RoomManager {
         }
       }
     }, this.tickIntervalMs);
+    room.tickTimer.unref?.();
   }
 
   private publishEngineUpdate(room: RoomRecord, events: EngineEvent[]): void {
@@ -1157,6 +1364,11 @@ export class RoomManager {
     room.lastSnapshotMs = nowMs;
     room.lastActivityMs = nowMs;
     const snap = this.buildMatchSnapshot(room);
+    for (const human of room.humans) {
+      if (snap.phase !== "ACTIVE" || snap.activePlayerId !== human.id) {
+        human.chargeStartedAtMs = null;
+      }
+    }
     this.broadcastSnapshot(room, undefined, snap);
 
     if (snap.phase === "MATCH_OVER") {
@@ -1183,20 +1395,24 @@ export class RoomManager {
       return;
     }
 
-    // 1. Handle ACTIVE turn automation for AI bots and disconnected humans
+    // 1. Handle ACTIVE and RETREAT turn automation for AI bots and disconnected humans
+    const matchesAutomation = (
+      kind: "grace" | "bot" | "bot_retreat",
+      activeId: string,
+    ): boolean =>
+      room.activeTurnAutomation !== null &&
+      room.activeTurnAutomation.kind === kind &&
+      room.activeTurnAutomation.round === snap.round &&
+      room.activeTurnAutomation.turnNumber === snap.turnNumber &&
+      room.activeTurnAutomation.playerId === activeId;
+
     if (snap.phase === "ACTIVE" && snap.activePlayerId) {
       const activeId = snap.activePlayerId;
       const critter = snap.critters.find((c) => c.id === activeId);
       const seat = room.humans.find((h) => h.id === activeId);
-      const matchesAutomation = (kind: "grace" | "bot"): boolean =>
-        room.activeTurnAutomation !== null &&
-        room.activeTurnAutomation.kind === kind &&
-        room.activeTurnAutomation.round === snap.round &&
-        room.activeTurnAutomation.turnNumber === snap.turnNumber &&
-        room.activeTurnAutomation.playerId === activeId;
 
       if (critter?.isBot) {
-        if (!matchesAutomation("bot")) {
+        if (!matchesAutomation("bot", activeId)) {
           this.clearActiveTurnTimer(room);
           const scheduledEpoch = room.automationEpoch;
           room.activeTurnAutomation = {
@@ -1211,17 +1427,26 @@ export class RoomManager {
             }
             this.executeBotTurn(room, activeId, false, scheduledEpoch);
           }, this.botThinkDelayMs);
+          room.activeTurnTimer.unref?.();
         }
       } else if (seat && !seat.connected) {
-        if (!matchesAutomation("grace")) {
+        if (!matchesAutomation("grace", activeId)) {
           this.clearActiveTurnTimer(room);
           const scheduledEpoch = room.automationEpoch;
           const expectedConnectionEpoch = seat.connectionEpoch;
+          const turnKey = `${snap.round}:${snap.turnNumber}`;
+          const canPauseClock =
+            seat.gracePauseTurnKey !== turnKey &&
+            seat.gracePauseUsedMs < this.maxGracePausePerMatchMs;
+          if (canPauseClock) {
+            seat.gracePauseTurnKey = turnKey;
+          }
           room.activeTurnAutomation = {
             kind: "grace",
             round: snap.round,
             turnNumber: snap.turnNumber,
             playerId: activeId,
+            pausesClock: canPauseClock,
           };
           room.activeTurnTimer = setTimeout(() => {
             if (
@@ -1242,7 +1467,33 @@ export class RoomManager {
               }
               this.executeBotTurn(room, activeId, true, scheduledEpoch);
             }, this.botThinkDelayMs);
+            room.activeTurnTimer.unref?.();
           }, this.disconnectGraceMs);
+          room.activeTurnTimer.unref?.();
+        }
+      } else {
+        this.clearActiveTurnTimer(room);
+      }
+    } else if (snap.phase === "RETREAT" && snap.activePlayerId) {
+      const activeId = snap.activePlayerId;
+      const critter = snap.critters.find((c) => c.id === activeId);
+      if (critter?.isBot && critter.alive) {
+        if (!matchesAutomation("bot_retreat", activeId)) {
+          this.clearActiveTurnTimer(room);
+          const scheduledEpoch = room.automationEpoch;
+          room.activeTurnAutomation = {
+            kind: "bot_retreat",
+            round: snap.round,
+            turnNumber: snap.turnNumber,
+            playerId: activeId,
+          };
+          room.activeTurnTimer = setTimeout(() => {
+            if (room.automationEpoch !== scheduledEpoch) {
+              return;
+            }
+            this.executeBotRetreat(room, activeId, scheduledEpoch);
+          }, this.botThinkDelayMs);
+          room.activeTurnTimer.unref?.();
         }
       } else {
         this.clearActiveTurnTimer(room);
@@ -1274,6 +1525,7 @@ export class RoomManager {
             room.draftTimers.delete(draft.playerId);
             this.executeAutoDraftPick(room, draft.playerId, false);
           }, this.botThinkDelayMs);
+          timer.unref?.();
           room.draftTimers.set(draft.playerId, timer);
         } else if (seat && !seat.connected) {
           const expectedConnectionEpoch = seat.connectionEpoch;
@@ -1294,8 +1546,10 @@ export class RoomManager {
               }
               this.executeAutoDraftPick(room, draft.playerId, true);
             }, this.botThinkDelayMs);
+            pickTimer.unref?.();
             room.draftTimers.set(draft.playerId, pickTimer);
           }, this.disconnectGraceMs);
+          graceTimer.unref?.();
           room.draftTimers.set(draft.playerId, graceTimer);
         }
       }
@@ -1353,6 +1607,30 @@ export class RoomManager {
             expectedConnectionEpoch,
             plan,
           );
+        })
+        .catch((err: unknown) => {
+          console.error("Bot turn planning failed:", err);
+          try {
+            const safeFire = buildSafeBotFallbackFire();
+            const bot = room.engine?.getCritter(playerId);
+            this.applyPlannedBotTurn(
+              room,
+              playerId,
+              requireDisconnected,
+              expectedRound,
+              expectedTurnNumber,
+              expectedAutomationEpoch,
+              expectedConnectionEpoch,
+              {
+                moveTarget: bot ? { ...bot.position } : { x: 0, y: 0, z: 0 },
+                gadgetId: safeFire.gadgetId,
+                direction: safeFire.direction,
+                power: safeFire.power,
+              },
+            );
+          } catch (fallbackErr: unknown) {
+            console.error("Bot fallback fire recovery failed:", fallbackErr);
+          }
         });
       return;
     }
@@ -1370,6 +1648,47 @@ export class RoomManager {
     );
   }
 
+  private isBotPlanContextStillValid(
+    room: RoomRecord,
+    playerId: string,
+    requireDisconnected: boolean,
+    expectedRound: number,
+    expectedTurnNumber: number,
+    expectedAutomationEpoch: number,
+    expectedConnectionEpoch: number | null,
+  ): boolean {
+    if (
+      this.disposed ||
+      !room.engine ||
+      !this.rooms.has(room.roomCode) ||
+      room.automationEpoch !== expectedAutomationEpoch
+    ) {
+      return false;
+    }
+    if (requireDisconnected) {
+      const seat = room.humans.find((h) => h.id === playerId);
+      if (
+        !seat ||
+        seat.connected ||
+        (expectedConnectionEpoch !== null &&
+          seat.connectionEpoch !== expectedConnectionEpoch)
+      ) {
+        return false;
+      }
+    }
+    if (
+      room.engine.getPhase() !== "ACTIVE" ||
+      room.engine.getActivePlayerId() !== playerId
+    ) {
+      return false;
+    }
+    const currentSnap = room.engine.getSnapshot();
+    return (
+      currentSnap.round === expectedRound &&
+      currentSnap.turnNumber === expectedTurnNumber
+    );
+  }
+
   private applyPlannedBotTurn(
     room: RoomRecord,
     playerId: string,
@@ -1381,41 +1700,24 @@ export class RoomManager {
     plan: BotPlan,
   ): void {
     if (
-      this.disposed ||
-      !room.engine ||
-      !this.rooms.has(room.roomCode) ||
-      room.automationEpoch !== expectedAutomationEpoch
-    ) {
-      return;
-    }
-    if (requireDisconnected) {
-      const seat = room.humans.find((h) => h.id === playerId);
-      if (
-        !seat ||
-        seat.connected ||
-        (expectedConnectionEpoch !== null &&
-          seat.connectionEpoch !== expectedConnectionEpoch)
-      ) {
-        return;
-      }
-    }
-    if (
-      room.engine.getPhase() !== "ACTIVE" ||
-      room.engine.getActivePlayerId() !== playerId
+      !this.isBotPlanContextStillValid(
+        room,
+        playerId,
+        requireDisconnected,
+        expectedRound,
+        expectedTurnNumber,
+        expectedAutomationEpoch,
+        expectedConnectionEpoch,
+      ) ||
+      !room.engine
     ) {
       return;
     }
 
-    const currentSnap = room.engine.getSnapshot();
-    if (
-      currentSnap.round !== expectedRound ||
-      currentSnap.turnNumber !== expectedTurnNumber
-    ) {
-      return;
-    }
-
-    const events: EngineEvent[] = [];
-    const critter = currentSnap.critters.find((c) => c.id === playerId);
+    const preEvents: EngineEvent[] = [];
+    const critter = room.engine.getCritter(playerId);
+    const yaw = Math.atan2(plan.direction.x, plan.direction.z);
+    const pitch = Math.asin(Math.max(-0.95, Math.min(0.95, plan.direction.y)));
 
     if (critter) {
       const dist = Math.hypot(
@@ -1423,9 +1725,14 @@ export class RoomManager {
         plan.moveTarget.y - critter.position.y,
         plan.moveTarget.z - critter.position.z,
       );
-      if (dist > 0.05) {
-        const yaw = Math.atan2(plan.direction.x, plan.direction.z);
-        events.push(...room.engine.applyMove(playerId, plan.moveTarget, yaw, 0));
+      if (
+        dist > 0.05 ||
+        Math.abs(yaw - critter.yaw) > 0.02 ||
+        Math.abs(pitch - critter.pitch) > 0.02
+      ) {
+        preEvents.push(
+          ...room.engine.applyMove(playerId, plan.moveTarget, yaw, pitch),
+        );
       }
     }
 
@@ -1437,14 +1744,25 @@ export class RoomManager {
         ) {
           break;
         }
-        events.push(...room.engine.applyUtility(playerId, util));
+        preEvents.push(...room.engine.applyUtility(playerId, util));
       }
     }
 
-    if (
-      room.engine.getPhase() === "ACTIVE" &&
-      room.engine.getActivePlayerId() === playerId
-    ) {
+    const executeFire = (carriedEvents: EngineEvent[]): void => {
+      if (
+        !this.isBotPlanContextStillValid(
+          room,
+          playerId,
+          requireDisconnected,
+          expectedRound,
+          expectedTurnNumber,
+          expectedAutomationEpoch,
+          expectedConnectionEpoch,
+        ) ||
+        !room.engine
+      ) {
+        return;
+      }
       let fireEvents = room.engine.applyFire(playerId, {
         gadgetId: plan.gadgetId,
         direction: plan.direction,
@@ -1455,10 +1773,89 @@ export class RoomManager {
         const safeFallback = buildSafeBotFallbackFire(plan.direction);
         fireEvents = room.engine.applyFire(playerId, safeFallback);
       }
-      events.push(...fireEvents);
+      this.publishEngineUpdate(room, [...carriedEvents, ...fireEvents]);
+    };
+
+    if (
+      this.botAimDelayMs > 0 &&
+      room.engine.getPhase() === "ACTIVE" &&
+      room.engine.getActivePlayerId() === playerId
+    ) {
+      this.publishEngineUpdate(room, preEvents);
+      room.activeTurnTimer = setTimeout(() => {
+        room.activeTurnTimer = null;
+        executeFire([]);
+      }, this.botAimDelayMs);
+      room.activeTurnTimer.unref?.();
+      return;
     }
 
-    this.publishEngineUpdate(room, events);
+    executeFire(preEvents);
+  }
+
+  private executeBotRetreat(
+    room: RoomRecord,
+    playerId: string,
+    expectedAutomationEpoch: number,
+  ): void {
+    if (
+      this.disposed ||
+      !room.engine ||
+      !this.rooms.has(room.roomCode) ||
+      room.automationEpoch !== expectedAutomationEpoch
+    ) {
+      return;
+    }
+    room.activeTurnTimer = null;
+
+    if (
+      room.engine.getPhase() !== "RETREAT" ||
+      room.engine.getActivePlayerId() !== playerId
+    ) {
+      return;
+    }
+
+    const snap = room.engine.getSnapshot();
+    const bot = snap.critters.find((c) => c.id === playerId);
+    if (!bot || !bot.alive) {
+      return;
+    }
+
+    if (
+      bot.equipped.offense === "burrow_claws" &&
+      !bot.retreatBurrowUsedThisTurn
+    ) {
+      const burrowEvents = room.engine.applyRetreatBurrow(playerId, {
+        x: Math.sin(bot.yaw),
+        y: -0.25,
+        z: Math.cos(bot.yaw),
+      });
+      if (burrowEvents.length > 0) {
+        this.publishEngineUpdate(room, burrowEvents);
+      }
+      return;
+    }
+
+    const centerX = room.engine.world.centerX;
+    const centerZ = room.engine.world.centerZ;
+    const dx = centerX - bot.position.x;
+    const dz = centerZ - bot.position.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 0.5) {
+      const step = Math.min(2.2, dist);
+      const nx = bot.position.x + (dx / dist) * step;
+      const nz = bot.position.z + (dz / dist) * step;
+      const sy = room.engine.world.getSurfaceY(nx, nz);
+      if (sy !== null && sy > snap.waterLevel + 0.6) {
+        const events = room.engine.applyMove(
+          playerId,
+          { x: nx, y: sy, z: nz },
+          Math.atan2(dx, dz),
+          0,
+        );
+        this.publishEngineUpdate(room, events);
+      }
+    }
   }
 
   private executeAutoDraftPick(
@@ -1483,26 +1880,40 @@ export class RoomManager {
 
     const snap = room.engine.getSnapshot();
     const events: EngineEvent[] = [];
-    const targetCritter = snap.critters.find((c) => c.id === playerId);
+    const initialCritter = snap.critters.find((c) => c.id === playerId);
 
-    // Bots shop in the Armory during ROUND_DRAFT before finalizing their mutation pick
-    if (snap.phase === "ROUND_DRAFT" && !requireDisconnected && targetCritter?.isBot) {
-      const purchase = chooseBotShopPurchase(targetCritter);
-      if (purchase) {
-        events.push(
-          ...room.engine.applyBuyAbility(
-            playerId,
-            purchase.gadgetId,
-            purchase.replaceGadgetId,
-          ),
+    // Bots shop in the Armory during ROUND_DRAFT (up to 2 purchases) before finalizing their mutation pick
+    if (
+      snap.phase === "ROUND_DRAFT" &&
+      !requireDisconnected &&
+      initialCritter?.isBot
+    ) {
+      for (let i = 0; i < 2; i++) {
+        const freshBot = room.engine.getCritter(playerId);
+        if (!freshBot) {
+          break;
+        }
+        const purchase = chooseBotShopPurchase(freshBot);
+        if (!purchase) {
+          break;
+        }
+        const buyEvents = room.engine.applyBuyAbility(
+          playerId,
+          purchase.gadgetId,
+          purchase.replaceGadgetId,
         );
+        if (buyEvents.length === 0) {
+          break;
+        }
+        events.push(...buyEvents);
       }
     }
 
+    const updatedCritter = room.engine.getCritter(playerId) ?? initialCritter;
     const draft = snap.pendingDrafts.find((d) => d.playerId === playerId);
     const smartPick =
-      targetCritter && draft
-        ? chooseBotMutationPick(targetCritter, draft.options)
+      updatedCritter && draft
+        ? chooseBotMutationPick(updatedCritter, draft.options)
         : draft?.options[0]
           ? { mutationId: draft.options[0] }
           : null;
@@ -1529,6 +1940,7 @@ export class RoomManager {
       name: h.name,
       species: h.species,
       team: h.team,
+      ...(h.color !== undefined ? { color: h.color } : {}),
       isBot: false,
       connected: h.connected,
       bonusGadget: h.bonusGadget,
@@ -1582,6 +1994,7 @@ export class RoomManager {
       name: p.name,
       species: p.species,
       team: p.team,
+      ...(p.color !== undefined ? { color: p.color } : {}),
       isBot: p.isBot,
       bonusGadget: p.bonusGadget ?? null,
       ...(p.startingLoadout !== undefined
@@ -1605,11 +2018,83 @@ export class RoomManager {
         c.connected = status;
       }
     }
-    room.pendingRerollsByPlayer.clear();
-    for (const draft of snap.pendingDrafts) {
-      room.pendingRerollsByPlayer.set(draft.playerId, draft.rerollsRemaining);
-    }
     return snap;
+  }
+
+  private ensureConnectedHost(room: RoomRecord, preferredId?: string): void {
+    const currentHost = room.humans.find((h) => h.id === room.hostId);
+    if (currentHost && currentHost.connected) {
+      return;
+    }
+    const preferred = preferredId
+      ? room.humans.find((h) => h.id === preferredId && h.connected)
+      : undefined;
+    const nextHost = preferred ?? room.humans.find((h) => h.connected);
+    if (nextHost) {
+      room.hostId = nextHost.id;
+    }
+  }
+
+  private pruneDisconnectedLobbySeats(
+    room: RoomRecord,
+    nowMs: number = Date.now(),
+  ): boolean {
+    if (room.started) {
+      return false;
+    }
+    const beforeCount = room.humans.length;
+    for (let i = room.humans.length - 1; i >= 0; i--) {
+      const h = room.humans[i];
+      if (
+        h &&
+        !h.connected &&
+        h.disconnectedAtMs !== null &&
+        nowMs - h.disconnectedAtMs >= this.lobbyDisconnectGraceMs
+      ) {
+        room.humans.splice(i, 1);
+      }
+    }
+    if (room.humans.length === beforeCount) {
+      return false;
+    }
+    if (
+      room.humans.length > 0 &&
+      !room.humans.some((h) => h.id === room.hostId)
+    ) {
+      const nextHost =
+        room.humans.find((h) => h.connected) ?? room.humans[0];
+      if (nextHost) {
+        room.hostId = nextHost.id;
+      }
+    }
+    return true;
+  }
+
+  private disposeRoomRecord(room: RoomRecord): void {
+    this.clearRoomTimers(room);
+    const socketsToClose: ClientSocketLike[] = [];
+    for (const human of room.humans) {
+      if (human.socket) {
+        this.socketBindings.delete(human.socket);
+        socketsToClose.push(human.socket);
+        human.socket = null;
+        human.connected = false;
+      }
+    }
+    for (const [sock, binding] of Array.from(this.socketBindings.entries())) {
+      if (binding.roomCode === room.roomCode) {
+        this.socketBindings.delete(sock);
+        socketsToClose.push(sock);
+      }
+    }
+    this.rooms.delete(room.roomCode);
+    for (const sock of socketsToClose) {
+      try {
+        sock.close();
+      } catch {
+        // Ignore close errors on already-closed sockets
+      }
+    }
   }
 
   private requireRoomSeat(
@@ -1630,7 +2115,9 @@ export class RoomManager {
       this.sendError(socket, "SEAT_NOT_FOUND", "Player seat not found in room.");
       return null;
     }
-    room.lastActivityMs = Date.now();
+    const nowMs = Date.now();
+    room.lastActivityMs = nowMs;
+    room.lastHumanActivityMs = nowMs;
     return { room, seat };
   }
 
@@ -1650,7 +2137,7 @@ export class RoomManager {
     return { room: base.room, seat: base.seat, engine: base.room.engine };
   }
 
-  private generateUniqueRoomCode(): string {
+  private generateUniqueRoomCode(): string | null {
     for (let attempt = 0; attempt < 1000; attempt++) {
       let code = "";
       for (let i = 0; i < 4; i++) {
@@ -1661,18 +2148,19 @@ export class RoomManager {
         return code;
       }
     }
-    throw new Error("Unable to allocate unique 4-letter room code.");
+    return null;
   }
 
   private broadcastLobby(
     room: RoomRecord,
     excludeSocket?: ClientSocketLike,
+    existingLobby?: LobbyState,
   ): void {
     this.broadcastMessage(
       room,
       {
         type: "LOBBY_UPDATED",
-        lobby: this.buildLobbyState(room),
+        lobby: existingLobby ?? this.buildLobbyState(room),
       },
       excludeSocket,
     );

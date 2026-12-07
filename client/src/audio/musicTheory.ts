@@ -3,7 +3,7 @@ import {
   createSeededRng,
   type ThemeId,
 } from "@critter/shared";
-import { safeClamp } from "./audioUtils.js";
+import { pickSafe as atSafe, safeClamp } from "./audioUtils.js";
 import type {
   BiomePalette,
   ChordVoicing,
@@ -26,15 +26,6 @@ export const MOOD_TARGET_BPM: Readonly<Record<MusicMood, number>> = {
   victory: 80,
   defeat: 68,
 };
-
-function atSafe<T>(arr: readonly T[], index: number, fallback: T): T {
-  const len = arr.length;
-  if (len === 0) {
-    return fallback;
-  }
-  const normalized = ((Math.floor(index) % len) + len) % len;
-  return arr[normalized] ?? fallback;
-}
 
 function transpose(base: number, intervals: readonly number[]): readonly number[] {
   return intervals.map((offset) => base + offset);

@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { SpeciesId } from "@critter/shared";
+import { applyCritterRimShader } from "./vfxShared.js";
 
 /** Resolve normalized Vite BASE_URL with a guaranteed single trailing slash. */
 function resolveBaseUrl(baseOverride?: string): string {
@@ -20,8 +21,19 @@ const CUSTOM_GLB_PATHS: Partial<Record<SpeciesId, string>> = {
   glider_squirrel: "models/glider_squirrel.glb",
 };
 
+/** Handcrafted Blender 5.2.4 LTS set-piece landmark prop identifiers. */
+export type PropLandmarkKind = "watchtower" | "ruin_arch" | "gnarled_pine";
+
+const PROP_GLB_PATHS: Readonly<Record<PropLandmarkKind, string>> = {
+  watchtower: "models/props/watchtower.glb",
+  ruin_arch: "models/props/ruin_arch.glb",
+  gnarled_pine: "models/props/gnarled_pine.glb",
+};
+
 const templateCache = new Map<SpeciesId, Promise<THREE.Group | null>>();
 const resolvedTemplates = new Map<SpeciesId, THREE.Group>();
+const propTemplateCache = new Map<PropLandmarkKind, Promise<THREE.Group | null>>();
+const resolvedPropTemplates = new Map<PropLandmarkKind, THREE.Group>();
 let cacheEpoch = 0;
 let sharedLoader: GLTFLoader | null = null;
 
@@ -44,57 +56,174 @@ const TEXTURE_PROP_KEYS = [
   "lightMap",
 ] as const;
 
-function disposeSingleMaterial(material: THREE.Material): void {
-  const matRecord = material as unknown as Record<string, unknown>;
-  for (const key of TEXTURE_PROP_KEYS) {
-    const tex = matRecord[key];
-    if (tex instanceof THREE.Texture) {
-      tex.dispose();
-    }
-  }
-  material.dispose();
-}
-
-function disposeMaterial(material: THREE.Material | THREE.Material[]): void {
-  if (Array.isArray(material)) {
-    for (const item of material) {
-      disposeSingleMaterial(item);
-    }
-    return;
-  }
-  disposeSingleMaterial(material);
-}
-
 function disposeTemplateTree(root: THREE.Object3D): void {
+  const geos = new Set<THREE.BufferGeometry>();
+  const mats = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+
+  const collectMat = (material: THREE.Material): void => {
+    if (mats.has(material)) {
+      return;
+    }
+    mats.add(material);
+    const matRecord = material as unknown as Record<string, unknown>;
+    for (const key of TEXTURE_PROP_KEYS) {
+      const tex = matRecord[key];
+      if (tex instanceof THREE.Texture) {
+        textures.add(tex);
+      }
+    }
+  };
+
   root.traverse((obj) => {
+    if (obj instanceof THREE.InstancedMesh) {
+      obj.dispose();
+    }
     if (obj instanceof THREE.Mesh) {
-      obj.geometry.dispose();
-      disposeMaterial(obj.material);
+      geos.add(obj.geometry);
+      if (Array.isArray(obj.material)) {
+        for (const item of obj.material) {
+          collectMat(item);
+        }
+      } else {
+        collectMat(obj.material);
+      }
     }
   });
+
+  for (const tex of textures) {
+    tex.dispose();
+  }
+  for (const mat of mats) {
+    mat.dispose();
+  }
+  for (const geo of geos) {
+    geo.dispose();
+  }
 }
 
-function tuneGlbMaterial(material: THREE.Material, isCritter: boolean): void {
+function tuneGlbMaterial(
+  material: THREE.Material,
+  isCritter: boolean,
+  tuned: Set<THREE.Material>,
+): void {
+  if (tuned.has(material)) {
+    return;
+  }
+  tuned.add(material);
   if (material instanceof THREE.MeshStandardMaterial) {
     material.roughness = Math.max(0.48, Math.min(0.92, material.roughness));
     material.metalness = Math.min(0.22, Math.max(0.0, material.metalness));
-    material.envMapIntensity = isCritter ? 1.05 : 0.95;
     if (material.map) {
       material.map.colorSpace = THREE.SRGBColorSpace;
     }
     if (isCritter) {
-      material.customProgramCacheKey = (): string => "critter_glb_rim_v1";
-      material.onBeforeCompile = (shader): void => {
-        shader.fragmentShader = shader.fragmentShader.replace(
-          "#include <opaque_fragment>",
-          `float rimDot = clamp( 1.0 - max( dot( normalize( normal ), normalize( vViewPosition ) ), 0.0 ), 0.0, 1.0 );
-float rim = pow( rimDot, 3.1 ) * 0.24;
-outgoingLight += vec3( 1.0, 0.95, 0.84 ) * rim;
-#include <opaque_fragment>`,
-        );
-      };
+      applyCritterRimShader(material, 1.05);
+    } else {
+      material.envMapIntensity = 0.95;
     }
   }
+}
+
+function normalizeGlbAsset(
+  sceneRoot: THREE.Object3D,
+  wrapperName: string,
+  isCritter: boolean,
+  maxGroundOffset: number,
+): THREE.Group {
+  const wrapper = new THREE.Group();
+  wrapper.name = wrapperName;
+  const tunedMats = new Set<THREE.Material>();
+
+  sceneRoot.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+      obj.frustumCulled = true;
+      if (Array.isArray(obj.material)) {
+        for (const mat of obj.material) {
+          tuneGlbMaterial(mat, isCritter, tunedMats);
+        }
+      } else {
+        tuneGlbMaterial(obj.material, isCritter, tunedMats);
+      }
+    }
+  });
+
+  wrapper.add(sceneRoot);
+  wrapper.updateMatrixWorld(true);
+
+  const box = new THREE.Box3().setFromObject(wrapper);
+  if (
+    Number.isFinite(box.min.y) &&
+    Number.isFinite(box.max.y) &&
+    Math.abs(box.min.y) > 0.002 &&
+    Math.abs(box.min.y) < maxGroundOffset
+  ) {
+    sceneRoot.position.y -= box.min.y;
+    wrapper.updateMatrixWorld(true);
+  }
+
+  return wrapper;
+}
+
+function cloneNormalizedTemplate(template: THREE.Group): THREE.Group {
+  const clone = template.clone(true);
+  clone.userData.isCachedGlbClone = true;
+  clone.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+    }
+  });
+  return clone;
+}
+
+async function loadGlbAsset<K>(
+  key: K,
+  url: string,
+  pendingCache: Map<K, Promise<THREE.Group | null>>,
+  resolvedCache: Map<K, THREE.Group>,
+  normalize: (scene: THREE.Object3D) => THREE.Group,
+): Promise<THREE.Group | null> {
+  if (typeof window === "undefined" || typeof fetch === "undefined") {
+    return null;
+  }
+
+  const reqEpoch = cacheEpoch;
+  let pending = pendingCache.get(key);
+  if (!pending) {
+    const loader = getLoader();
+    const request = loader
+      .loadAsync(url)
+      .then((gltf) => {
+        if (reqEpoch !== cacheEpoch) {
+          disposeTemplateTree(gltf.scene);
+          return null;
+        }
+        const normalized = normalize(gltf.scene);
+        if (reqEpoch !== cacheEpoch) {
+          disposeTemplateTree(normalized);
+          return null;
+        }
+        resolvedCache.set(key, normalized);
+        return normalized;
+      })
+      .catch(() => {
+        if (reqEpoch === cacheEpoch && pendingCache.get(key) === request) {
+          pendingCache.delete(key);
+        }
+        return null;
+      });
+    pending = request;
+    pendingCache.set(key, pending);
+  }
+
+  const template = await pending;
+  if (!template || reqEpoch !== cacheEpoch) {
+    return null;
+  }
+  return cloneNormalizedTemplate(template);
 }
 
 /** Return true if a species has a sculpted GLB hero model in client/public/models/. */
@@ -119,60 +248,13 @@ export function normalizeGlbModel(
   sceneRoot: THREE.Object3D,
   species: SpeciesId,
 ): THREE.Group {
-  const wrapper = new THREE.Group();
-  wrapper.name = `glb_${species}`;
-
-  sceneRoot.traverse((obj) => {
-    if (obj instanceof THREE.Mesh) {
-      obj.castShadow = true;
-      obj.receiveShadow = true;
-      obj.frustumCulled = true;
-      if (Array.isArray(obj.material)) {
-        for (const mat of obj.material) {
-          tuneGlbMaterial(mat, true);
-        }
-      } else {
-        tuneGlbMaterial(obj.material, true);
-      }
-    }
-  });
-
-  wrapper.add(sceneRoot);
-  wrapper.updateMatrixWorld(true);
-
-  const box = new THREE.Box3().setFromObject(wrapper);
-  if (
-    Number.isFinite(box.min.y) &&
-    Number.isFinite(box.max.y) &&
-    Math.abs(box.min.y) > 0.002 &&
-    Math.abs(box.min.y) < 5
-  ) {
-    sceneRoot.position.y -= box.min.y;
-    wrapper.updateMatrixWorld(true);
-  }
-
-  return wrapper;
-}
-
-function cloneNormalizedTemplate(template: THREE.Group): THREE.Group {
-  const clone = template.clone(true);
-  clone.userData.isCachedGlbClone = true;
-  clone.traverse((obj) => {
-    if (obj instanceof THREE.Mesh) {
-      obj.castShadow = true;
-      obj.receiveShadow = true;
-    }
-  });
-  return clone;
+  return normalizeGlbAsset(sceneRoot, `glb_${species}`, true, 5);
 }
 
 /** Synchronously clone an already-cached GLB hero model for `species`, or return null if not yet loaded. */
 export function getCachedSpeciesModel(species: SpeciesId): THREE.Group | null {
   const template = resolvedTemplates.get(species);
-  if (!template) {
-    return null;
-  }
-  return cloneNormalizedTemplate(template);
+  return template ? cloneNormalizedTemplate(template) : null;
 }
 
 /**
@@ -187,59 +269,14 @@ export async function loadSpeciesModel(
   if (!url) {
     return null;
   }
-
-  // Graceful fallback in headless Node Vitest or SSR environments
-  if (typeof window === "undefined" || typeof fetch === "undefined") {
-    return null;
-  }
-
-  const reqEpoch = cacheEpoch;
-  let pending = templateCache.get(species);
-  if (!pending) {
-    const loader = getLoader();
-    const request = loader
-      .loadAsync(url)
-      .then((gltf) => {
-        if (reqEpoch !== cacheEpoch) {
-          disposeTemplateTree(gltf.scene);
-          return null;
-        }
-        const normalized = normalizeGlbModel(gltf.scene, species);
-        if (reqEpoch !== cacheEpoch) {
-          disposeTemplateTree(normalized);
-          return null;
-        }
-        resolvedTemplates.set(species, normalized);
-        return normalized;
-      })
-      .catch(() => {
-        if (reqEpoch === cacheEpoch && templateCache.get(species) === request) {
-          templateCache.delete(species);
-        }
-        return null;
-      });
-    pending = request;
-    templateCache.set(species, pending);
-  }
-
-  const template = await pending;
-  if (!template || reqEpoch !== cacheEpoch) {
-    return null;
-  }
-  return cloneNormalizedTemplate(template);
+  return loadGlbAsset(
+    species,
+    url,
+    templateCache,
+    resolvedTemplates,
+    (scene) => normalizeGlbModel(scene, species),
+  );
 }
-
-/** Handcrafted Blender 5.2.4 LTS set-piece landmark prop identifiers. */
-export type PropLandmarkKind = "watchtower" | "ruin_arch" | "gnarled_pine";
-
-const PROP_GLB_PATHS: Readonly<Record<PropLandmarkKind, string>> = {
-  watchtower: "models/props/watchtower.glb",
-  ruin_arch: "models/props/ruin_arch.glb",
-  gnarled_pine: "models/props/gnarled_pine.glb",
-};
-
-const propTemplateCache = new Map<PropLandmarkKind, Promise<THREE.Group | null>>();
-const resolvedPropTemplates = new Map<PropLandmarkKind, THREE.Group>();
 
 /** Return the static Vite public URL for a handcrafted Blender landmark prop GLB. */
 export function getPropModelUrl(
@@ -257,39 +294,13 @@ export function normalizePropGlbModel(
   sceneRoot: THREE.Object3D,
   kind: PropLandmarkKind,
 ): THREE.Group {
-  const wrapper = new THREE.Group();
-  wrapper.name = `glb_prop_${kind}`;
+  return normalizeGlbAsset(sceneRoot, `glb_prop_${kind}`, false, 12);
+}
 
-  sceneRoot.traverse((obj) => {
-    if (obj instanceof THREE.Mesh) {
-      obj.castShadow = true;
-      obj.receiveShadow = true;
-      obj.frustumCulled = true;
-      if (Array.isArray(obj.material)) {
-        for (const mat of obj.material) {
-          tuneGlbMaterial(mat, false);
-        }
-      } else {
-        tuneGlbMaterial(obj.material, false);
-      }
-    }
-  });
-
-  wrapper.add(sceneRoot);
-  wrapper.updateMatrixWorld(true);
-
-  const box = new THREE.Box3().setFromObject(wrapper);
-  if (
-    Number.isFinite(box.min.y) &&
-    Number.isFinite(box.max.y) &&
-    Math.abs(box.min.y) > 0.002 &&
-    Math.abs(box.min.y) < 12
-  ) {
-    sceneRoot.position.y -= box.min.y;
-    wrapper.updateMatrixWorld(true);
-  }
-
-  return wrapper;
+/** Synchronously clone an already-cached GLB landmark prop for `kind`, or return null if not yet loaded. */
+export function getCachedPropModel(kind: PropLandmarkKind): THREE.Group | null {
+  const template = resolvedPropTemplates.get(kind);
+  return template ? cloneNormalizedTemplate(template) : null;
 }
 
 /**
@@ -299,44 +310,13 @@ export function normalizePropGlbModel(
 export async function loadPropModel(
   kind: PropLandmarkKind,
 ): Promise<THREE.Group | null> {
-  if (typeof window === "undefined" || typeof fetch === "undefined") {
-    return null;
-  }
-
-  const reqEpoch = cacheEpoch;
-  let pending = propTemplateCache.get(kind);
-  if (!pending) {
-    const loader = getLoader();
-    const request = loader
-      .loadAsync(getPropModelUrl(kind))
-      .then((gltf) => {
-        if (reqEpoch !== cacheEpoch) {
-          disposeTemplateTree(gltf.scene);
-          return null;
-        }
-        const normalized = normalizePropGlbModel(gltf.scene, kind);
-        if (reqEpoch !== cacheEpoch) {
-          disposeTemplateTree(normalized);
-          return null;
-        }
-        resolvedPropTemplates.set(kind, normalized);
-        return normalized;
-      })
-      .catch(() => {
-        if (reqEpoch === cacheEpoch && propTemplateCache.get(kind) === request) {
-          propTemplateCache.delete(kind);
-        }
-        return null;
-      });
-    pending = request;
-    propTemplateCache.set(kind, pending);
-  }
-
-  const template = await pending;
-  if (!template || reqEpoch !== cacheEpoch) {
-    return null;
-  }
-  return cloneNormalizedTemplate(template);
+  return loadGlbAsset(
+    kind,
+    getPropModelUrl(kind),
+    propTemplateCache,
+    resolvedPropTemplates,
+    (scene) => normalizePropGlbModel(scene, kind),
+  );
 }
 
 /** Warm the browser cache for all 3 Blender GLB landmark props in the background. */

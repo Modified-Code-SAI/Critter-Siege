@@ -31,7 +31,10 @@ import {
 } from "@critter/shared";
 import type { AnnouncerCaption } from "../audio/announcer.js";
 import type { CameraMode } from "../game/cameraRig.js";
-import { buildDailySiegePuzzle } from "../game/dailySiegePuzzle.js";
+import {
+  buildDailySiegePuzzle,
+  type DailySiegePuzzleSpec,
+} from "../game/dailySiegePuzzle.js";
 import type { DronePlayerMarkerData } from "../game/droneProjection.js";
 import {
   getCompactWeaponCue,
@@ -271,6 +274,7 @@ export interface HudFrameState {
   aimDistanceMeters?: number | null;
   aimTargetLocked?: boolean;
   aimLandsInWater?: boolean;
+  windHaloOverWater?: boolean;
   windDrift?: WindDriftReadout | null;
   windDriftZone?: WindDriftZone | null;
   lastShotPower?: number | null;
@@ -614,7 +618,9 @@ export class HudController {
   private readonly quickStartEl: HTMLDivElement;
   private readonly hotbarListEl: HTMLDivElement;
   private readonly armoryBtnEl: HTMLButtonElement;
+  private readonly armoryBtnCoinsEl: HTMLSpanElement;
   private readonly holdFireBtnEl: HTMLButtonElement;
+  private readonly holdFireBtnLabelEl: HTMLSpanElement;
 
   private readonly broadcastTickerEl: HTMLDivElement;
   private readonly broadcastTagEl: HTMLSpanElement;
@@ -638,19 +644,34 @@ export class HudController {
   private readonly popupLayerEl: HTMLDivElement;
   private readonly damageVignetteEl: HTMLDivElement;
   private readonly onWindowResizeBound: () => void;
+  private readonly onModalKeyDownBound: (event: KeyboardEvent) => void;
 
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private bannerTimer: ReturnType<typeof setTimeout> | null = null;
   private broadcastTimer: ReturnType<typeof setTimeout> | null = null;
   private damageVignetteTimer: ReturnType<typeof setTimeout> | null = null;
   private hitmarkerTimer: ReturnType<typeof setTimeout> | null = null;
+  private bannerRectRafId: number | null = null;
   private readonly popupTimers = new Set<ReturnType<typeof setTimeout>>();
   private readonly combatFeedTimers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly combatFeedRowTimers = new WeakMap<
+    Element,
+    [ReturnType<typeof setTimeout>, ReturnType<typeof setTimeout>]
+  >();
 
   private multiplayerOpen = false;
+  private autoOpenedInviteDrawer = false;
   private shopOpen = false;
   private backupOpen = false;
   private exportedCodePreview = "";
+  private warmupStatus: {
+    state: "idle" | "waking" | "ready" | "offline";
+    detail: string;
+  } = { state: "idle", detail: "" };
+  private cachedDailyPuzzleKey = "";
+  private cachedDailyPuzzle: DailySiegePuzzleSpec | null = null;
+  private activeModalEl: HTMLDivElement | null = null;
+  private previouslyFocusedEl: HTMLElement | null = null;
   private lastChipcamActive = false;
   private loadoutOpen = false;
   private helpOpen = false;
@@ -948,6 +969,12 @@ export class HudController {
     ) as HTMLDivElement | null;
     standingsHeadEl?.addEventListener("click", (e) => {
       e.stopPropagation();
+      const btn = this.standingsPanelEl.querySelector<HTMLButtonElement>(
+        '[data-ref="standings-toggle"]',
+      );
+      if (btn && typeof btn.blur === "function") {
+        btn.blur();
+      }
       this.toggleStandings();
     });
 
@@ -1166,10 +1193,10 @@ export class HudController {
       <div class="cs-dock-row">
         <div class="cs-gadget-dock cs-glass" data-ref="hotbar"></div>
         <button type="button" class="cs-armory-pill-btn cs-glass" data-ref="armory-btn" title="Open Tactical Armory (B)">
-          ${getUiIcon("coin", 16)}<span>0</span><span class="cs-armory-sep">·</span>${getUiIcon("armory", 15)}<span>Armory</span><kbd>B</kbd>
+          ${getUiIcon("coin", 16)}<span data-ref="armory-coins">0</span><span class="cs-armory-sep">·</span>${getUiIcon("armory", 15)}<span>Armory</span><kbd>B</kbd>
         </button>
-        <button type="button" class="cs-hold-fire-btn cs-hidden" data-ref="hold-fire" title="Hold to Charge & Release on Gold Notch (Hold LMB / Enter / R)">
-          ${getUiIcon("fire", 18)}<span>HOLD LAUNCH · 58%</span>
+        <button type="button" tabindex="-1" class="cs-hold-fire-btn cs-hidden" data-ref="hold-fire" title="Hold to Charge & Release on Gold Notch (Hold LMB / Enter / R)">
+          ${getUiIcon("fire", 18)}<span data-ref="hold-fire-label">HOLD LAUNCH · 58%</span>
         </button>
       </div>
     `;
@@ -1228,9 +1255,15 @@ export class HudController {
     this.armoryBtnEl = bottomCenter.querySelector(
       '[data-ref="armory-btn"]',
     ) as HTMLButtonElement;
+    this.armoryBtnCoinsEl = bottomCenter.querySelector(
+      '[data-ref="armory-coins"]',
+    ) as HTMLSpanElement;
     this.holdFireBtnEl = bottomCenter.querySelector(
       '[data-ref="hold-fire"]',
     ) as HTMLButtonElement;
+    this.holdFireBtnLabelEl = bottomCenter.querySelector(
+      '[data-ref="hold-fire-label"]',
+    ) as HTMLSpanElement;
 
     this.arcModeBtnEl.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -1240,6 +1273,10 @@ export class HudController {
 
     this.armoryBtnEl.addEventListener("click", (e) => {
       e.stopPropagation();
+      const target = e.currentTarget as HTMLButtonElement;
+      if (typeof target.blur === "function") {
+        target.blur();
+      }
       this.toggleArmory();
     });
 
@@ -1390,7 +1427,7 @@ export class HudController {
     this.pauseModal.className = "cs-modal-backdrop cs-hidden";
     this.pauseModal.setAttribute("role", "dialog");
     this.pauseModal.setAttribute("aria-modal", "true");
-    this.pauseModal.setAttribute("aria-label", "Match Menu");
+    this.pauseModal.setAttribute("aria-labelledby", "cs-pause-title");
     this.pauseModal.style.zIndex = "46";
     this.pauseModal.addEventListener("click", (e) => {
       if (e.target === this.pauseModal) {
@@ -1407,16 +1444,22 @@ export class HudController {
     this.matchOverModal.setAttribute("aria-label", "Match Over Summary");
     this.root.appendChild(this.matchOverModal);
 
-    // 8. Floating Toast Notification
+    // 8. Floating Toast Notification (kept outside inert modal layers for screen-reader live updates)
     this.toastEl = document.createElement("div");
     this.toastEl.className = "cs-toast cs-hidden";
+    this.toastEl.setAttribute("role", "status");
+    this.toastEl.setAttribute("aria-live", "polite");
     this.root.appendChild(this.toastEl);
 
     this.onWindowResizeBound = () => {
       this.cachedBannerRectDirty = true;
     };
+    this.onModalKeyDownBound = (event: KeyboardEvent) => {
+      this.handleModalFocusTrapKeyDown(event);
+    };
     if (typeof window !== "undefined") {
       window.addEventListener("resize", this.onWindowResizeBound);
+      window.addEventListener("keydown", this.onModalKeyDownBound);
     }
 
     this.updateMuteIcon(false);
@@ -1515,6 +1558,7 @@ export class HudController {
         null;
       this.syncArmoryModal(this.lastMatchState, localCritter);
     }
+    this.syncModalFocusAndInert();
     if (changed) {
       this.callbacks.onArmoryOpenChange?.(open);
     }
@@ -1538,6 +1582,7 @@ export class HudController {
     this.pauseBtnEl.classList.toggle("cs-cam-active", open);
     if (!open) {
       this.pauseModal.classList.add("cs-hidden");
+      this.syncModalFocusAndInert();
       return;
     }
     this.pauseModal.classList.remove("cs-hidden");
@@ -1551,7 +1596,7 @@ export class HudController {
       ? "Tutorial Coach: ON (Turn Off)"
       : "Tutorial Coach: OFF (Turn On)";
     this.pauseModal.innerHTML = `
-      <div class="cs-modal-card cs-glass cs-pause-modal" aria-labelledby="cs-pause-title">
+      <div class="cs-modal-card cs-glass cs-pause-modal">
         <div class="cs-pause-badge">${isOnline ? "MATCH MENU" : "PAUSED"}</div>
         <h2 id="cs-pause-title" class="cs-pause-title">${isOnline ? "Tactical Menu" : "Match Paused"}</h2>
         <p class="cs-pause-sub">${escapeHtml(subtitle)}</p>
@@ -1587,11 +1632,171 @@ export class HudController {
     });
     const lobbyBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="lobby"]');
     lobbyBtn?.addEventListener("click", () => this.callbacks.onBackToLobby());
+    this.syncModalFocusAndInert();
   }
 
   /** Return whether the Pause / Match Menu modal is currently open. */
   public isPauseOpen(): boolean {
     return this.pauseOpen;
+  }
+
+  /** Update the live online server cold-start warmup indicator displayed in the Multiplayer drawer. */
+  public setWarmupStatus(
+    state: "idle" | "waking" | "ready" | "offline",
+    detail = "",
+  ): void {
+    if (this.warmupStatus.state === state && this.warmupStatus.detail === detail) {
+      return;
+    }
+    this.warmupStatus = { state, detail };
+    this.lastLobbySig = "";
+  }
+
+  /** Return the top-most currently visible modal backdrop, if any. */
+  private getTopVisibleModal(): HTMLDivElement | null {
+    const order = [
+      this.pauseModal,
+      this.matchOverModal,
+      this.armoryModal,
+      this.draftModal,
+    ];
+    for (const modal of order) {
+      if (!modal.classList.contains("cs-hidden")) {
+        return modal;
+      }
+    }
+    return null;
+  }
+
+  private getFocusableElements(container: HTMLElement): HTMLElement[] {
+    if (typeof container.querySelectorAll !== "function") {
+      return [];
+    }
+    const nodes = container.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    );
+    const list: HTMLElement[] = [];
+    nodes.forEach((node) => {
+      if (!node.classList.contains("cs-hidden")) {
+        list.push(node);
+      }
+    });
+    return list;
+  }
+
+  private setElementInert(el: HTMLElement | null, inert: boolean): void {
+    if (!el) {
+      return;
+    }
+    if ("inert" in el) {
+      el.inert = inert;
+    }
+    if (typeof el.setAttribute === "function" && typeof el.removeAttribute === "function") {
+      if (inert) {
+        el.setAttribute("inert", "");
+      } else {
+        el.removeAttribute("inert");
+      }
+    }
+  }
+
+  /** Sync background `inert` state and move/restore keyboard focus when any modal opens or closes. */
+  private syncModalFocusAndInert(): void {
+    const nextModal = this.getTopVisibleModal();
+    const appEl =
+      typeof document !== "undefined" && typeof document.getElementById === "function"
+        ? document.getElementById("app")
+        : null;
+    const modalOpen = nextModal !== null;
+
+    this.setElementInert(appEl, modalOpen);
+    this.setElementInert(this.lobbyLayer, modalOpen);
+    this.setElementInert(this.gameLayer, modalOpen);
+    // Keep non-top modals inert when stacked (e.g., Armory or Pause above Draft)
+    for (const modal of [
+      this.draftModal,
+      this.armoryModal,
+      this.matchOverModal,
+      this.pauseModal,
+    ]) {
+      this.setElementInert(modal, modalOpen && modal !== nextModal);
+    }
+
+    if (nextModal === this.activeModalEl) {
+      return;
+    }
+
+    const prevModal = this.activeModalEl;
+    this.activeModalEl = nextModal;
+
+    if (nextModal) {
+      if (!prevModal && typeof document !== "undefined") {
+        const active = document.activeElement;
+        this.previouslyFocusedEl =
+          active && typeof (active as HTMLElement).focus === "function"
+            ? (active as HTMLElement)
+            : null;
+      }
+      const focusables = this.getFocusableElements(nextModal);
+      const first = focusables[0];
+      if (first && typeof first.focus === "function") {
+        first.focus();
+      }
+    } else if (prevModal && this.previouslyFocusedEl) {
+      const target = this.previouslyFocusedEl;
+      this.previouslyFocusedEl = null;
+      const inGameplay = !this.gameLayer.classList.contains("cs-hidden");
+      if (!inGameplay && target.isConnected && typeof target.focus === "function") {
+        target.focus();
+      }
+    }
+  }
+
+  private handleModalFocusTrapKeyDown(event: KeyboardEvent): void {
+    if (event.key !== "Tab" || !this.activeModalEl) {
+      return;
+    }
+    const focusables = this.getFocusableElements(this.activeModalEl);
+    if (focusables.length === 0) {
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (!first || !last) {
+      return;
+    }
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    if (event.shiftKey) {
+      if (active === first || !this.activeModalEl.contains(active)) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (active === last || !this.activeModalEl.contains(active)) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  /** Restart a CSS keyframe class cleanly via Web Animations API without synchronous `offsetWidth` reflows. */
+  private restartCssAnimation(
+    el: HTMLElement,
+    classesToAdd: readonly string[],
+  ): void {
+    el.classList.add(...classesToAdd);
+    if (typeof el.getAnimations === "function") {
+      try {
+        const anims = el.getAnimations();
+        for (let i = 0; i < anims.length; i++) {
+          const anim = anims[i];
+          if (anim) {
+            anim.currentTime = 0;
+            anim.play();
+          }
+        }
+      } catch {
+        // Safe fallback in environments without full WAAPI support
+      }
+    }
   }
 
   /** Toggle the live Final-KO Chipcam broadcast slow-motion pill without 60Hz DOM churn. */
@@ -1613,8 +1818,7 @@ export class HudController {
       clamped.toFixed(2),
     );
     this.damageVignetteEl.classList.remove("cs-vignette-hit");
-    void this.damageVignetteEl.offsetWidth;
-    this.damageVignetteEl.classList.add("cs-vignette-hit");
+    this.restartCssAnimation(this.damageVignetteEl, ["cs-vignette-hit"]);
     if (this.damageVignetteTimer !== null) {
       clearTimeout(this.damageVignetteTimer);
     }
@@ -1674,9 +1878,11 @@ export class HudController {
       "cs-hm-ko",
       "cs-hm-shield",
     );
-    void this.hitmarkerEl.offsetWidth;
     this.hitmarkerLabelEl.textContent = label ?? "";
-    this.hitmarkerEl.classList.add("cs-hm-active", `cs-hm-${kind}`);
+    this.restartCssAnimation(this.hitmarkerEl, [
+      "cs-hm-active",
+      `cs-hm-${kind}`,
+    ]);
     if (this.hitmarkerTimer !== null) {
       clearTimeout(this.hitmarkerTimer);
     }
@@ -1717,7 +1923,19 @@ export class HudController {
     this.combatFeedEl.appendChild(row);
 
     while (this.combatFeedEl.children.length > 4) {
-      this.combatFeedEl.firstElementChild?.remove();
+      const oldest = this.combatFeedEl.firstElementChild;
+      if (!oldest) {
+        break;
+      }
+      const oldestTimers = this.combatFeedRowTimers.get(oldest);
+      if (oldestTimers) {
+        clearTimeout(oldestTimers[0]);
+        clearTimeout(oldestTimers[1]);
+        this.combatFeedTimers.delete(oldestTimers[0]);
+        this.combatFeedTimers.delete(oldestTimers[1]);
+        this.combatFeedRowTimers.delete(oldest);
+      }
+      oldest.remove();
     }
 
     const fadeTimer = setTimeout(() => {
@@ -1726,10 +1944,12 @@ export class HudController {
     const removeTimer = setTimeout(() => {
       this.combatFeedTimers.delete(fadeTimer);
       this.combatFeedTimers.delete(removeTimer);
+      this.combatFeedRowTimers.delete(row);
       row.remove();
     }, 6400);
     this.combatFeedTimers.add(fadeTimer);
     this.combatFeedTimers.add(removeTimer);
+    this.combatFeedRowTimers.set(row, [fadeTimer, removeTimer]);
   }
 
   /** Clear all active entries from the Combat Event Feed cleanly. */
@@ -1760,8 +1980,7 @@ export class HudController {
     this.turnBannerSubEl.classList.toggle("cs-hidden", subtitle.length === 0);
     this.turnBannerEl.dataset.tone = tone;
     this.turnBannerEl.classList.remove("cs-hidden", "cs-banner-anim");
-    void this.turnBannerEl.offsetWidth;
-    this.turnBannerEl.classList.add("cs-banner-anim");
+    this.restartCssAnimation(this.turnBannerEl, ["cs-banner-anim"]);
 
     if (this.bannerTimer !== null) {
       clearTimeout(this.bannerTimer);
@@ -1784,8 +2003,7 @@ export class HudController {
     this.broadcastTextEl.textContent = trimmed;
     this.broadcastTickerEl.dataset.tone = caption.tone;
     this.broadcastTickerEl.classList.remove("cs-hidden", "cs-bt-anim");
-    void this.broadcastTickerEl.offsetWidth;
-    this.broadcastTickerEl.classList.add("cs-bt-anim");
+    this.restartCssAnimation(this.broadcastTickerEl, ["cs-bt-anim"]);
 
     if (this.broadcastTimer !== null) {
       clearTimeout(this.broadcastTimer);
@@ -1801,21 +2019,20 @@ export class HudController {
     }, duration);
   }
 
-  /** Show the minimal floating left-dock Lobby over the full-screen live 3D island. */
-  public showLobby(
-    profile: PlayerProfile,
-    selection: LobbySelectionState,
-    onlineLobby: LobbyViewState | null,
-  ): void {
-    this.lobbyLayer.classList.remove("cs-hidden");
-    this.gameLayer.classList.add("cs-hidden");
+  /** Reset all transient match-only timers, popups, banners, combat feed rows, modals, and cached DOM signatures. */
+  public resetMatchUi(): void {
     this.lastMatchState = null;
     this.lastLocalPlayerId = null;
     this.lastHudHpPct = 100;
+    this.lastHudAvatarSpecies = null;
+    this.lastPointerLocked = null;
+    this.lastArmoryBtnCoins = null;
+    this.lastFireBtnSig = "";
     this.lastStatusSig = "";
     this.lastTopTelemetrySig = "";
     this.lastCompassSig = "";
     this.lastPowerBarModeSig = "";
+    this.lastArcMode = null;
     this.lastPowerFillVal = "";
     this.lastPowerPctText = "";
     this.lastTargetNotchLeft = "";
@@ -1824,8 +2041,16 @@ export class HudController {
     this.lastWindRelSig = "";
     this.lastDroneBadgeText = "";
     this.lastDroneCompassText = "";
+    this.lastTimerIsFlood = null;
+    this.lastHardpointSig = "";
+    this.lastHotbarSig = "";
+    this.lastStandingsSig = "";
+    this.lastDraftSig = "";
+    this.lastArmorySig = "";
+    this.lastMatchOverSig = "";
     this.lastTutorialSig = "";
     this.cachedBannerRectDirty = true;
+
     this.visorOverlay.classList.add("cs-hidden");
     this.droneOverlay.classList.add("cs-hidden");
     this.syncDroneMarkersDom(undefined, false);
@@ -1833,6 +2058,20 @@ export class HudController {
     this.matchOverModal.classList.add("cs-hidden");
     this.floodAlertEl.classList.add("cs-hidden");
     this.setChipcamActive(false);
+
+    if (this.bannerTimer !== null) {
+      clearTimeout(this.bannerTimer);
+      this.bannerTimer = null;
+    }
+    this.turnBannerEl.classList.add("cs-hidden");
+    this.turnBannerEl.classList.remove("cs-banner-anim");
+
+    for (const timer of this.popupTimers) {
+      clearTimeout(timer);
+    }
+    this.popupTimers.clear();
+    this.popupLayerEl.innerHTML = "";
+
     this.broadcastTickerEl.classList.add("cs-hidden");
     this.broadcastTickerEl.classList.remove("cs-bt-anim");
     if (this.broadcastTimer !== null) {
@@ -1866,12 +2105,30 @@ export class HudController {
     } else {
       this.armoryModal.classList.add("cs-hidden");
     }
+    this.syncModalFocusAndInert();
+  }
+
+  /** Show the minimal floating left-dock Lobby over the full-screen live 3D island. */
+  public showLobby(
+    profile: PlayerProfile,
+    selection: LobbySelectionState,
+    onlineLobby: LobbyViewState | null,
+  ): void {
+    this.lobbyLayer.classList.remove("cs-hidden");
+    this.gameLayer.classList.add("cs-hidden");
+    this.resetMatchUi();
 
     const isOnlineRoom =
       onlineLobby !== null &&
       onlineLobby.mode === "online" &&
       onlineLobby.roomCode !== null;
-    if (isOnlineRoom || selection.joinCodeInput.length === 4) {
+    if (isOnlineRoom) {
+      this.multiplayerOpen = true;
+    } else if (
+      selection.joinCodeInput.length === 4 &&
+      !this.autoOpenedInviteDrawer
+    ) {
+      this.autoOpenedInviteDrawer = true;
       this.multiplayerOpen = true;
     }
 
@@ -1884,6 +2141,7 @@ export class HudController {
       backupOpen: this.backupOpen,
       exportedCodePreview: this.exportedCodePreview,
       loadoutOpen: this.loadoutOpen,
+      warmupStatus: this.warmupStatus,
     });
     if (sig === this.lastLobbySig) {
       return;
@@ -2283,11 +2541,11 @@ export class HudController {
       }
     }
 
-    // Glowing Armory Pill Button beside the Hotbar (cached to avoid 60Hz DOM churn)
+    // Glowing Armory Pill Button beside the Hotbar (in-place textContent update — zero SVG churn)
     const coinCount = localCritter ? Math.floor(localCritter.coins) : 0;
     if (coinCount !== this.lastArmoryBtnCoins) {
       this.lastArmoryBtnCoins = coinCount;
-      this.armoryBtnEl.innerHTML = `${getUiIcon("coin", 16)}<span>${coinCount}</span><span class="cs-armory-sep">·</span>${getUiIcon("armory", 15)}<span>Armory</span><kbd>B</kbd>`;
+      this.armoryBtnCoinsEl.textContent = String(coinCount);
     }
     this.armoryBtnEl.disabled = armoryLockedOut;
     this.armoryBtnEl.classList.toggle("cs-active", this.armoryOpen);
@@ -2319,7 +2577,7 @@ export class HudController {
       this.holdFireBtnEl.classList.toggle("cs-overdrive-fire", isOverdriveSelected);
       if (fireLabel !== this.lastFireBtnSig) {
         this.lastFireBtnSig = fireLabel;
-        this.holdFireBtnEl.innerHTML = `${getUiIcon("fire", 18)}<span>${escapeHtml(fireLabel)}</span>`;
+        this.holdFireBtnLabelEl.textContent = fireLabel;
       }
     }
 
@@ -2772,6 +3030,9 @@ export class HudController {
       windDrift: frame.windDrift ?? null,
       aimTargetLocked: Boolean(frame.aimTargetLocked),
       aimLandsInWater: Boolean(frame.aimLandsInWater),
+      ...(frame.windHaloOverWater !== undefined
+        ? { windHaloOverWater: frame.windHaloOverWater }
+        : {}),
       dronePingActive: frame.dronePingActive,
       seekerHomingLocked: Boolean(frame.seekerHomingLocked),
       anyRivalGuarded,
@@ -2819,35 +3080,59 @@ export class HudController {
   public dispose(): void {
     if (typeof window !== "undefined") {
       window.removeEventListener("resize", this.onWindowResizeBound);
+      window.removeEventListener("keydown", this.onModalKeyDownBound);
+      if (
+        this.bannerRectRafId !== null &&
+        typeof window.cancelAnimationFrame === "function"
+      ) {
+        window.cancelAnimationFrame(this.bannerRectRafId);
+        this.bannerRectRafId = null;
+      }
     }
     if (this.toastTimer !== null) {
       clearTimeout(this.toastTimer);
       this.toastTimer = null;
     }
-    if (this.bannerTimer !== null) {
-      clearTimeout(this.bannerTimer);
-      this.bannerTimer = null;
-    }
-    if (this.broadcastTimer !== null) {
-      clearTimeout(this.broadcastTimer);
-      this.broadcastTimer = null;
-    }
-    if (this.damageVignetteTimer !== null) {
-      clearTimeout(this.damageVignetteTimer);
-      this.damageVignetteTimer = null;
-    }
-    if (this.hitmarkerTimer !== null) {
-      clearTimeout(this.hitmarkerTimer);
-      this.hitmarkerTimer = null;
-    }
-    for (const timer of this.popupTimers) {
-      clearTimeout(timer);
-    }
-    this.popupTimers.clear();
-    this.clearCombatFeed();
+    this.resetMatchUi();
     this.droneMarkerEntries.clear();
     this.seenDroneMarkerIds.clear();
+    this.activeModalEl = null;
+    this.previouslyFocusedEl = null;
     this.root.innerHTML = "";
+  }
+
+  private scheduleBannerRectMeasure(vw: number): void {
+    if (
+      this.bannerRectRafId !== null ||
+      typeof window === "undefined" ||
+      typeof window.requestAnimationFrame !== "function"
+    ) {
+      return;
+    }
+    this.bannerRectRafId = window.requestAnimationFrame(() => {
+      this.bannerRectRafId = null;
+      if (this.tutorialBannerEl.classList.contains("cs-hidden")) {
+        return;
+      }
+      const rect = this.tutorialBannerEl.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        this.cachedBannerRect = {
+          left: rect.left - 16,
+          right: rect.right + 16,
+          bottom: rect.bottom + 14,
+        };
+      } else {
+        const isCompact =
+          this.tutorialBannerEl.classList.contains("cs-tut-compact");
+        const fallbackHalfW = isCompact ? 390 : 320;
+        const fallbackBottom = isCompact ? 196 : 338;
+        this.cachedBannerRect = {
+          left: vw * 0.5 - fallbackHalfW,
+          right: vw * 0.5 + fallbackHalfW,
+          bottom: fallbackBottom,
+        };
+      }
+    });
   }
 
   private syncDroneMarkersDom(
@@ -2887,14 +3172,8 @@ export class HudController {
     let bannerBounds: { left: number; right: number; bottom: number } | null = null;
     if (bannerVisible) {
       if (this.cachedBannerRectDirty) {
-        const rect = this.tutorialBannerEl.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          this.cachedBannerRect = {
-            left: rect.left - 16,
-            right: rect.right + 16,
-            bottom: rect.bottom + 14,
-          };
-        } else {
+        this.cachedBannerRectDirty = false;
+        if (!this.cachedBannerRect) {
           const isCompact =
             this.tutorialBannerEl.classList.contains("cs-tut-compact");
           const fallbackHalfW = isCompact ? 390 : 320;
@@ -2905,7 +3184,7 @@ export class HudController {
             bottom: fallbackBottom,
           };
         }
-        this.cachedBannerRectDirty = false;
+        this.scheduleBannerRectMeasure(vw);
       }
       bannerBounds = this.cachedBannerRect;
     }
@@ -3426,6 +3705,11 @@ export class HudController {
       : this.multiplayerOpen
         ? `
         <div class="cs-mp-drawer">
+          ${
+            this.warmupStatus.state !== "idle"
+              ? `<div class="cs-warmup-pill" data-state="${this.warmupStatus.state}"><span class="cs-warmup-dot" aria-hidden="true"></span><span>${escapeHtml(this.warmupStatus.detail || (this.warmupStatus.state === "ready" ? "Online server ready" : this.warmupStatus.state === "waking" ? "Waking online server..." : "Online server unreachable"))}</span></div>`
+              : ""
+          }
           <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-action="create-room">Create 4-Letter Room</button>
           <div class="cs-join-row">
             <input type="text" maxlength="4" class="cs-input cs-code-input" data-ref="join-code" placeholder="CODE" value="${escapeHtml(selection.joinCodeInput)}" />
@@ -3498,7 +3782,13 @@ export class HudController {
       `
       : "";
 
-    const dailyPuzzle = buildDailySiegePuzzle(undefined, profile.displayName);
+    const todayKey = new Date().toISOString().slice(0, 10);
+    const dailyMemoKey = `${todayKey}|${profile.displayName}`;
+    if (!this.cachedDailyPuzzle || this.cachedDailyPuzzleKey !== dailyMemoKey) {
+      this.cachedDailyPuzzleKey = dailyMemoKey;
+      this.cachedDailyPuzzle = buildDailySiegePuzzle(todayKey, profile.displayName);
+    }
+    const dailyPuzzle = this.cachedDailyPuzzle;
     const dailyThemeMeta = THEME_META.find((t) => t.id === dailyPuzzle.theme);
     const dailySpeciesMeta = SPECIES_BADGE_META[dailyPuzzle.playerSpecies];
     const backupSectionHtml = `
@@ -3870,6 +4160,7 @@ export class HudController {
 
     const toggleMpBtn = this.lobbyLayer.querySelector('[data-action="toggle-mp"]');
     toggleMpBtn?.addEventListener("click", () => {
+      this.autoOpenedInviteDrawer = true;
       this.multiplayerOpen = !this.multiplayerOpen;
       this.lastLobbySig = "";
       this.showLobby(profile, selection, onlineLobby);
@@ -4111,6 +4402,9 @@ export class HudController {
       .querySelectorAll<HTMLButtonElement>("[data-gadget]")
       .forEach((btn) => {
         btn.addEventListener("click", () => {
+          if (typeof btn.blur === "function") {
+            btn.blur();
+          }
           const gid = btn.dataset.gadget as GadgetId | undefined;
           if (gid) {
             this.callbacks.onSelectGadget(gid);
@@ -4123,6 +4417,9 @@ export class HudController {
       .forEach((btn) => {
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
+          if (typeof btn.blur === "function") {
+            btn.blur();
+          }
           this.setArmoryOpen(true);
         });
       });
@@ -4139,7 +4436,10 @@ export class HudController {
     localCritter: CritterState | null,
   ): void {
     if (!this.armoryOpen || !localCritter) {
-      this.armoryModal.classList.add("cs-hidden");
+      if (!this.armoryModal.classList.contains("cs-hidden")) {
+        this.armoryModal.classList.add("cs-hidden");
+        this.syncModalFocusAndInert();
+      }
       this.lastArmorySig = "";
       return;
     }
@@ -4364,7 +4664,10 @@ export class HudController {
     const inDraftPhase =
       state.phase === "ROUND_DRAFT" || state.phase === "DRAFT_IF_READY";
     if (!inDraftPhase || !localPlayerId) {
-      this.draftModal.classList.add("cs-hidden");
+      if (!this.draftModal.classList.contains("cs-hidden")) {
+        this.draftModal.classList.add("cs-hidden");
+        this.syncModalFocusAndInert();
+      }
       this.lastDraftSig = "";
       return;
     }
@@ -4395,6 +4698,7 @@ export class HudController {
         this.draftModal
           .querySelector('[data-action="open-draft-armory"]')
           ?.addEventListener("click", () => this.setArmoryOpen(true));
+        this.syncModalFocusAndInert();
       }
       return;
     }
@@ -4495,6 +4799,7 @@ export class HudController {
       '[data-action="open-draft-armory"]',
     );
     armoryBtn?.addEventListener("click", () => this.setArmoryOpen(true));
+    this.syncModalFocusAndInert();
   }
 
   private syncMatchOverModal(
@@ -4503,7 +4808,10 @@ export class HudController {
     breakdown: MatchEssenceBreakdown | null,
   ): void {
     if (state.phase !== "MATCH_OVER") {
-      this.matchOverModal.classList.add("cs-hidden");
+      if (!this.matchOverModal.classList.contains("cs-hidden")) {
+        this.matchOverModal.classList.add("cs-hidden");
+        this.syncModalFocusAndInert();
+      }
       this.lastMatchOverSig = "";
       return;
     }
@@ -4687,5 +4995,6 @@ export class HudController {
     this.matchOverModal
       .querySelector('[data-action="back-lobby"]')
       ?.addEventListener("click", () => this.callbacks.onBackToLobby());
+    this.syncModalFocusAndInert();
   }
 }

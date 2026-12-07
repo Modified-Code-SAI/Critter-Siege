@@ -2,58 +2,31 @@ import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type {
+  RunningServer,
+  StartServerOptions,
+} from "./server/src/index.js";
 
 interface ServerModule {
   startServer: (
     port: number,
-    options?: {
-      host?: string;
-      fallbackHandler?: (req: IncomingMessage, res: ServerResponse) => void;
-      onClose?: () => Promise<void> | void;
-    },
-  ) => Promise<{
-    port: number;
-    close: () => Promise<void>;
-  }>;
+    options?: StartServerOptions,
+  ) => Promise<RunningServer>;
   getServerBanner: () => string;
   createStaticClientHandler: (
     clientDistDir: string,
   ) => (req: IncomingMessage, res: ServerResponse) => void;
+  parseListenPort: (rawPort: string | undefined, fallback?: number) => number;
+  registerGracefulShutdown: (
+    running: Pick<RunningServer, "close">,
+    forceExitTimeoutMs?: number,
+  ) => () => void;
 }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-function registerShutdownHandlers(running: {
-  close: () => Promise<void>;
-}): void {
-  let shuttingDown = false;
-  const shutdown = (): void => {
-    if (shuttingDown) {
-      return;
-    }
-    shuttingDown = true;
-    void running
-      .close()
-      .catch((err: unknown) => {
-        console.error("Error while shutting down Critter Siege server:", err);
-      })
-      .finally(() => {
-        process.exit(0);
-      });
-  };
-  process.once("SIGINT", shutdown);
-  process.once("SIGTERM", shutdown);
-}
-
 async function main(): Promise<void> {
-  const rawPortEnv = process.env.PORT?.trim();
-  const rawPort = rawPortEnv ? Number(rawPortEnv) : 3000;
-  const port =
-    Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535
-      ? rawPort
-      : 3000;
   const host = "0.0.0.0";
-
   const distServerEntry = path.resolve(__dirname, "server/dist/index.js");
   const clientDistDir = path.resolve(__dirname, "client/dist");
   const clientIndexHtml = path.join(clientDistDir, "index.html");
@@ -65,11 +38,11 @@ async function main(): Promise<void> {
         !fs.existsSync(clientIndexHtml)));
 
   if (isDev) {
-    const [{ startServer, getServerBanner }, { createServer: createViteServer }] =
-      await Promise.all([
-        import("./server/src/index.js") as Promise<ServerModule>,
-        import("vite"),
-      ]);
+    const [serverMod, { createServer: createViteServer }] = await Promise.all([
+      import("./server/src/index.js") as Promise<ServerModule>,
+      import("vite"),
+    ]);
+    const port = serverMod.parseListenPort(process.env.PORT, 3000);
 
     const vite = await createViteServer({
       configFile: path.resolve(__dirname, "client/vite.config.ts"),
@@ -81,9 +54,9 @@ async function main(): Promise<void> {
       appType: "spa",
     });
 
-    let running: Awaited<ReturnType<ServerModule["startServer"]>>;
+    let running: RunningServer;
     try {
-      running = await startServer(port, {
+      running = await serverMod.startServer(port, {
         host,
         fallbackHandler: (req: IncomingMessage, res: ServerResponse): void => {
           vite.middlewares(req, res);
@@ -96,10 +69,10 @@ async function main(): Promise<void> {
     }
 
     console.log(
-      `${getServerBanner()} (Vite dev + /ws) on http://${host}:${running.port}`,
+      `${serverMod.getServerBanner()} (Vite dev + /ws) on http://${host}:${running.port}`,
     );
 
-    registerShutdownHandlers(running);
+    serverMod.registerGracefulShutdown(running);
     return;
   }
 
@@ -116,19 +89,19 @@ async function main(): Promise<void> {
     );
   }
 
-  const { startServer, getServerBanner, createStaticClientHandler } =
-    (await import("./server/dist/index.js")) as ServerModule;
+  const serverMod = (await import("./server/dist/index.js")) as ServerModule;
+  const port = serverMod.parseListenPort(process.env.PORT, 3000);
 
-  const running = await startServer(port, {
+  const running = await serverMod.startServer(port, {
     host,
-    fallbackHandler: createStaticClientHandler(clientDistDir),
+    fallbackHandler: serverMod.createStaticClientHandler(clientDistDir),
   });
 
   console.log(
-    `${getServerBanner()} (production + /ws) on http://${host}:${running.port}`,
+    `${serverMod.getServerBanner()} (production + /ws) on http://${host}:${running.port}`,
   );
 
-  registerShutdownHandlers(running);
+  serverMod.registerGracefulShutdown(running);
 }
 
 void main().catch((err: unknown) => {

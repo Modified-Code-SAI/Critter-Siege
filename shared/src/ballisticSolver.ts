@@ -1,5 +1,5 @@
 import { GADGET_CATALOG } from "./catalog.js";
-import { clamp } from "./math.js";
+import { clamp, directionFromYawPitch } from "./math.js";
 import {
   GALE_SCATTER_REACH,
   GRAVITY,
@@ -53,15 +53,6 @@ interface AnalyticalCandidate {
   pitch: number;
   power: number;
   score: number;
-}
-
-function directionFromYawPitch(yaw: number, pitch: number): Vec3 {
-  const cosP = Math.cos(pitch);
-  return {
-    x: Math.sin(yaw) * cosP,
-    y: Math.sin(pitch),
-    z: Math.cos(yaw) * cosP,
-  };
 }
 
 /** Return the clean preset elevation pitch (radians) for a given arc mode and gadget. */
@@ -128,7 +119,7 @@ function evaluateCandidateOnWorld(
   power: number,
 ): { landingPoint: Vec3; errorMeters: number } {
   const dir = directionFromYawPitch(yaw, pitch);
-  const landingPoint = simulateAimLandingPoint(
+  let landingPoint = simulateAimLandingPoint(
     world,
     {
       gadgetId: opts.gadgetId,
@@ -143,6 +134,17 @@ function evaluateCandidateOnWorld(
     opts.shooterId,
     opts.waterLevel,
   );
+  // spore_burst splits in mid-air after bouncing and rains 5 bomblets straight down onto the ground beneath it
+  if (
+    opts.gadgetId === "spore_burst" &&
+    !world.isSolid(landingPoint.x, landingPoint.y, landingPoint.z)
+  ) {
+    const surfY = world.getSurfaceY(landingPoint.x, landingPoint.z);
+    const minWater = opts.waterLevel ?? 1.5;
+    if (surfY !== null && surfY <= landingPoint.y + 0.5 && surfY > minWater) {
+      landingPoint = { x: landingPoint.x, y: surfY + 0.1, z: landingPoint.z };
+    }
+  }
   const errorMeters = Math.hypot(
     landingPoint.x - opts.target.x,
     landingPoint.y - opts.target.y,
@@ -317,7 +319,8 @@ function solveSingleArcMode(
       }
     }
   }
-  if (finalists.length === 0) {
+  const firstFinalist = finalists[0];
+  if (!firstFinalist) {
     // Target is outside ballistic reach — aim wind-compensated maximum-range arc toward target
     const fallbackT = clamp(horizDist / Math.max(12, maxSpd * 0.72), 1.4, maxFlightSec * 0.75);
     const compX = dx - 0.5 * wx * fallbackT * fallbackT;
@@ -340,18 +343,6 @@ function solveSingleArcMode(
     };
   }
 
-  const firstFinalist = finalists[0];
-  if (!firstFinalist) {
-    return {
-      yaw: Math.atan2(dx, dz),
-      pitch: getArcPresetPitch(arcMode, gadgetId),
-      power: SOLVER_MAX_POWER,
-      arcModeUsed: arcMode,
-      landingPoint: { ...origin },
-      errorMeters: horizDist,
-      solved: false,
-    };
-  }
   let bestCand = firstFinalist;
   let bestEval = evaluateCandidateOnWorld(
     world,
@@ -370,51 +361,101 @@ function solveSingleArcMode(
     }
   }
 
-  // Two-pass residual correction to eliminate discrete Euler integration drift (< 0.35m accuracy)
+  // Residual correction to eliminate discrete Euler integration drift (and spore_burst bounce offset)
   let refinedYaw = bestCand.yaw;
   let refinedPitch = bestCand.pitch;
   let refinedPower = bestCand.power;
   let refinedEval = bestEval;
   let virtualTarget: Vec3 = { ...target };
 
-  for (let iter = 0; iter < 2 && refinedEval.errorMeters > 0.25; iter++) {
+  // For spore_burst, also probe shortened pre-bounce landing targets so the post-bounce canister lands on target
+  if (gadgetId === "spore_burst" && refinedEval.errorMeters > SOLVED_ERROR_THRESHOLD_M && horizDist > 6.0) {
+    const ux = dx / horizDist;
+    const uz = dz / horizDist;
+    for (const pullback of [3.5, 6.5, 9.5]) {
+      if (pullback >= horizDist - 2.0) continue;
+      const preTarget: Vec3 = {
+        x: target.x - ux * pullback,
+        y: target.y,
+        z: target.z - uz * pullback,
+      };
+      const preSol = solveAnalyticalForTime(
+        origin,
+        preTarget,
+        bestCand.t,
+        wx,
+        wy,
+        wz,
+        gravity,
+        gadgetId,
+        world.mapScale,
+      );
+      if (!preSol) continue;
+      const preEval = evaluateCandidateOnWorld(
+        world,
+        opts,
+        preSol.yaw,
+        preSol.pitch,
+        preSol.power,
+      );
+      if (preEval.errorMeters < refinedEval.errorMeters) {
+        refinedYaw = preSol.yaw;
+        refinedPitch = preSol.pitch;
+        refinedPower = preSol.power;
+        refinedEval = preEval;
+        virtualTarget = preTarget;
+      }
+    }
+  }
+
+  const maxRefineIters = gadgetId === "spore_burst" ? 5 : 2;
+  const maxRefineResidual = gadgetId === "spore_burst" ? 18.0 : 8.0;
+
+  for (let iter = 0; iter < maxRefineIters && refinedEval.errorMeters > 0.25; iter++) {
     const errX = target.x - refinedEval.landingPoint.x;
     const errY = target.y - refinedEval.landingPoint.y;
     const errZ = target.z - refinedEval.landingPoint.z;
     // Skip residual push if the shell clearly hit an intervening ridge far short of target
-    if (Math.hypot(errX, errY, errZ) > 8.0) {
+    if (Math.hypot(errX, errY, errZ) > maxRefineResidual) {
       break;
     }
-    virtualTarget = {
-      x: virtualTarget.x + errX * 0.85,
-      y: virtualTarget.y + errY * 0.55,
-      z: virtualTarget.z + errZ * 0.85,
-    };
-    const nextSol = solveAnalyticalForTime(
-      origin,
-      virtualTarget,
-      bestCand.t,
-      wx,
-      wy,
-      wz,
-      gravity,
-      gadgetId,
-      world.mapScale,
-    );
-    if (!nextSol) break;
-    const nextEval = evaluateCandidateOnWorld(
-      world,
-      opts,
-      nextSol.yaw,
-      nextSol.pitch,
-      nextSol.power,
-    );
-    if (nextEval.errorMeters < refinedEval.errorMeters) {
-      refinedYaw = nextSol.yaw;
-      refinedPitch = nextSol.pitch;
-      refinedPower = nextSol.power;
-      refinedEval = nextEval;
-    } else {
+    let improved = false;
+    for (const gain of gadgetId === "spore_burst" ? [0.75, 0.4] : [0.85]) {
+      const nextVirtual: Vec3 = {
+        x: virtualTarget.x + errX * gain,
+        y: virtualTarget.y + errY * Math.min(0.55, gain),
+        z: virtualTarget.z + errZ * gain,
+      };
+      const nextSol = solveAnalyticalForTime(
+        origin,
+        nextVirtual,
+        bestCand.t,
+        wx,
+        wy,
+        wz,
+        gravity,
+        gadgetId,
+        world.mapScale,
+      );
+      if (!nextSol) continue;
+      const nextEval = evaluateCandidateOnWorld(
+        world,
+        opts,
+        nextSol.yaw,
+        nextSol.pitch,
+        nextSol.power,
+      );
+      if (nextEval.errorMeters < refinedEval.errorMeters) {
+        refinedYaw = nextSol.yaw;
+        refinedPitch = nextSol.pitch;
+        refinedPower = nextSol.power;
+        refinedEval = nextEval;
+        virtualTarget = nextVirtual;
+        improved = true;
+        break;
+      }
+    }
+    if (!improved) {
       break;
     }
   }

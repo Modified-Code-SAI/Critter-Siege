@@ -205,3 +205,50 @@ export function generatePinkNoiseChannel(
 
   return out;
 }
+
+interface WebkitAudioGlobal {
+  AudioContext?: typeof AudioContext;
+  webkitAudioContext?: typeof AudioContext;
+}
+
+/** Resolve the standard or WebKit AudioContext constructor safely across browser & headless runtimes. */
+export function getAudioContextCtor(): (typeof AudioContext) | null {
+  const scope = globalThis as unknown as WebkitAudioGlobal;
+  return scope.AudioContext ?? scope.webkitAudioContext ?? null;
+}
+
+/** Safely index an array with modulo wrapping, returning `fallback` for empty arrays. */
+export function pickSafe<T>(
+  arr: readonly T[],
+  index: number,
+  fallback: T,
+): T {
+  const len = arr.length;
+  if (len === 0) {
+    return fallback;
+  }
+  const normalized = ((Math.floor(index) % len) + len) % len;
+  return arr[normalized] ?? fallback;
+}
+
+/** Generate a deterministic mono white-noise AudioBuffer using a fast seeded LCG. */
+export function createWhiteNoiseBuffer(
+  ctx: AudioContext,
+  durationSec = 2.0,
+  seed = 0x51a9c3,
+): AudioBuffer | null {
+  try {
+    const sampleRate = getSafeSampleRate(ctx);
+    const length = Math.max(1, Math.floor(sampleRate * durationSec));
+    const buffer = ctx.createBuffer(1, length, sampleRate);
+    const data = buffer.getChannelData(0);
+    let state = seed >>> 0;
+    for (let i = 0; i < length; i++) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      data[i] = (state / 0xffffffff) * 2 - 1;
+    }
+    return buffer;
+  } catch {
+    return null;
+  }
+}

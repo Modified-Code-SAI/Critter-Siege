@@ -92,6 +92,8 @@ export interface LiveShotContext {
   windDrift: WindDriftReadout | null;
   aimTargetLocked: boolean;
   aimLandsInWater: boolean;
+  /** Optional upwind-aware check: true when the wind-drift halo itself lands over water. */
+  windHaloOverWater?: boolean;
   dronePingActive: boolean;
   seekerHomingLocked: boolean;
   anyRivalGuarded: boolean;
@@ -138,7 +140,7 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
   {
     id: "try_lob",
     headline: "TRY HIGH LOB TO CLEAR CLIFFS",
-    subline: "Click the glowing FLAT · C button below to lob shots over hills, or Flat for fast shots.",
+    subline: "Click the glowing Arc button (C) below to switch between High Lob over hills and Flat direct shots.",
     spotlight: "arc_btn",
     pointerLabel: "CLICK HERE",
     action: "toggle_arc",
@@ -180,7 +182,7 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
       { command: "select_mortar", label: "Mortar (1)", primary: false },
       { command: "power_down", label: "− Power", primary: false },
       { command: "power_up", label: "+ Power", primary: false },
-      { command: "fire_now", label: "FIRE SHOT NOW!", primary: true },
+      { command: "fire_now", label: "Quick Fire (No Bonus)", primary: true },
     ],
   },
 ];
@@ -350,10 +352,16 @@ export class TutorialStore {
   public constructor(storage?: TutorialStorageLike | null) {
     if (storage !== undefined) {
       this.storage = storage;
-    } else if (typeof window !== "undefined" && window.localStorage) {
-      this.storage = window.localStorage;
     } else {
-      this.storage = null;
+      let resolved: TutorialStorageLike | null = null;
+      try {
+        if (typeof window !== "undefined" && window.localStorage) {
+          resolved = window.localStorage;
+        }
+      } catch {
+        resolved = null;
+      }
+      this.storage = resolved;
     }
     this.load();
   }
@@ -619,7 +627,11 @@ export function getCompactWeaponCue(ctx: LiveShotContext): CompactWeaponCue {
     };
   }
 
-  if (ctx.aimLandsInWater) {
+  const effectivelyInWater =
+    ctx.windHaloOverWater !== undefined
+      ? ctx.windHaloOverWater
+      : ctx.aimLandsInWater;
+  if (effectivelyInWater) {
     return {
       gadgetId: ctx.gadgetId,
       gadgetName: def.name,
