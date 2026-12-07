@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import { GAME_TITLE } from "@critter/shared";
+import { GAME_TITLE, type PublicRoomSummary } from "@critter/shared";
 import {
   RoomManager,
   type RoomManagerOptions,
@@ -13,6 +13,7 @@ import {
 export {
   RoomManager,
   MIN_PERFECT_LAUNCH_CHARGE_MS,
+  WS_CLOSE_KICKED,
   WS_CLOSE_SESSION_SUPERSEDED,
   type ClientSocketLike,
   type RoomManagerOptions,
@@ -491,6 +492,7 @@ export function resolveClientIp(
 function createHttpHandler(
   startedAtMs: number,
   getActiveConnections: () => number,
+  getPublicRooms: () => PublicRoomSummary[],
   fallbackHandler?: (req: IncomingMessage, res: ServerResponse) => void,
 ): (req: IncomingMessage, res: ServerResponse) => void {
   return (req: IncomingMessage, res: ServerResponse): void => {
@@ -505,7 +507,10 @@ function createHttpHandler(
       "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
     };
 
-    if (method === "OPTIONS" && (urlPath === "/health" || !fallbackHandler)) {
+    if (
+      method === "OPTIONS" &&
+      (urlPath === "/health" || urlPath === "/api/rooms" || !fallbackHandler)
+    ) {
       res.writeHead(204, {
         ...baseHeaders,
         "Access-Control-Expose-Headers": "X-Uptime-Sec, X-Active-Connections",
@@ -522,6 +527,20 @@ function createHttpHandler(
         "Content-Length": String(Buffer.byteLength(body)),
         "X-Uptime-Sec": String(Math.floor((Date.now() - startedAtMs) / 1000)),
         "X-Active-Connections": String(getActiveConnections()),
+      });
+      if (method === "HEAD") {
+        res.end();
+      } else {
+        res.end(body);
+      }
+      return;
+    }
+
+    if ((method === "GET" || method === "HEAD") && urlPath === "/api/rooms") {
+      const body = JSON.stringify({ ok: true, rooms: getPublicRooms() });
+      res.writeHead(200, {
+        ...baseHeaders,
+        "Content-Length": String(Buffer.byteLength(body)),
       });
       if (method === "HEAD") {
         res.end();
@@ -602,6 +621,7 @@ export function startServer(
     createHttpHandler(
       startedAtMs,
       () => wssRef?.clients.size ?? 0,
+      () => manager.listPublicRooms(),
       options?.fallbackHandler,
     ),
   );

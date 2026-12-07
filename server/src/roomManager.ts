@@ -8,6 +8,7 @@ import {
   parseClientMessage,
   planBotTurn,
   resolveMapScale,
+  type BotDifficulty,
   type BotPlan,
   type ClientMessage,
   type EngineEvent,
@@ -18,6 +19,7 @@ import {
   type MapScaleChoice,
   type MatchPlayerSeed,
   type MatchState,
+  type PublicRoomSummary,
   type RoundClockChoice,
   type ServerMessage,
   type SpeciesId,
@@ -34,6 +36,7 @@ export interface RoomManagerOptions {
   maxGracePausePerMatchMs?: number;
   botThinkDelayMs?: number;
   botAimDelayMs?: number;
+  socialCooldownMs?: number;
   roundDurationSec?: number;
   maxRounds?: number;
   floodDurationSec?: number;
@@ -56,6 +59,9 @@ export interface ClientSocketLike {
 /** WebSocket application close code sent when another connection supersedes an active session. */
 export const WS_CLOSE_SESSION_SUPERSEDED = 4001;
 
+/** WebSocket application close code sent when a player is kicked from a room lobby by the host. */
+export const WS_CLOSE_KICKED = 4002;
+
 /** Minimum charge hold duration (ms) required server-side to honor `perfectLaunch` bonus damage. */
 export const MIN_PERFECT_LAUNCH_CHARGE_MS = 150;
 
@@ -65,11 +71,14 @@ const DEFAULT_DISCONNECT_GRACE_MS = 15_000;
 const DEFAULT_LOBBY_DISCONNECT_GRACE_MS = 15_000;
 const DEFAULT_MAX_GRACE_PAUSE_PER_MATCH_MS = 30_000;
 const DEFAULT_BOT_THINK_DELAY_MS = 600;
+const DEFAULT_SOCIAL_COOLDOWN_MS = 1_500;
 const DEFAULT_ROOM_CLEANUP_INTERVAL_MS = 30_000;
 const DEFAULT_FINISHED_ROOM_TTL_MS = 60_000;
 const DEFAULT_IDLE_ROOM_TTL_MS = 300_000;
 const DEFAULT_IDLE_LOBBY_TTL_MS = 30_000;
 const MAX_ROOM_PLAYERS = 4;
+const MAX_ROOM_SPECTATORS = 8;
+const MAX_PUBLIC_ROOMS_LIST = 50;
 const DEFAULT_MAX_ACTIVE_ROOMS = 256;
 const DEFAULT_MAX_ROOMS_PER_IP = 8;
 const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -103,11 +112,21 @@ interface HumanSeat {
   reconnectToken: string;
   socket: ClientSocketLike | null;
   connected: boolean;
+  ready: boolean;
   disconnectedAtMs: number | null;
   connectionEpoch: number;
   chargeStartedAtMs: number | null;
   gracePauseTurnKey: string | null;
   gracePauseUsedMs: number;
+  lastEmoteAtMs: number;
+  lastTeamPingAtMs: number;
+}
+
+interface SpectatorSeat {
+  id: string;
+  name: string;
+  socket: ClientSocketLike;
+  joinedAtMs: number;
 }
 
 interface TurnAutomationState {
@@ -125,11 +144,16 @@ interface RoomRecord {
   theme: ThemeId;
   mode: GameMode;
   botCount: number;
+  botDifficulty: BotDifficulty;
+  isPublic: boolean;
+  createdAtMs: number;
   mapScale?: MapScaleChoice;
   roundClock?: RoundClockChoice;
   started: boolean;
   nextHumanSeq: number;
+  nextSpectatorSeq: number;
   humans: HumanSeat[];
+  spectators: SpectatorSeat[];
   engine: MatchEngine | null;
   tickTimer: ReturnType<typeof setInterval> | null;
   lastTickMs: number;
@@ -147,6 +171,7 @@ interface SocketBinding {
   roomCode: string;
   playerId: string;
   epoch: number;
+  role: "player" | "spectator";
 }
 
 /**
@@ -163,6 +188,7 @@ export class RoomManager {
   private readonly maxGracePausePerMatchMs: number;
   private readonly botThinkDelayMs: number;
   private readonly botAimDelayMs: number;
+  private readonly socialCooldownMs: number;
   private readonly roomCleanupIntervalMs: number;
   private readonly finishedRoomTtlMs: number;
   private readonly idleRoomTtlMs: number;
@@ -206,6 +232,10 @@ export class RoomManager {
         : this.botThinkDelayMs >= 100
           ? Math.min(350, Math.round(this.botThinkDelayMs * 0.5))
           : 0;
+    this.socialCooldownMs =
+      options?.socialCooldownMs !== undefined
+        ? Math.max(0, options.socialCooldownMs)
+        : DEFAULT_SOCIAL_COOLDOWN_MS;
     this.roomCleanupIntervalMs = Math.max(
       10,
       options?.roomCleanupIntervalMs ?? DEFAULT_ROOM_CLEANUP_INTERVAL_MS,
@@ -259,9 +289,50 @@ export class RoomManager {
     return this.rooms.size;
   }
 
-  /** Return true if the given socket is currently bound to an active room seat. */
+  /** Return true if the given socket is currently bound to an active room seat or spectator slot. */
   public isSocketInRoom(socket: ClientSocketLike): boolean {
     return this.socketBindings.has(socket);
+  }
+
+  /** Return sorted summaries of active public rooms (open lobbies first, newest first, capped at 50). */
+  public listPublicRooms(): PublicRoomSummary[] {
+    if (this.disposed) {
+      return [];
+    }
+    this.sweepExpiredRooms();
+    const summaries: PublicRoomSummary[] = [];
+    for (const room of this.rooms.values()) {
+      if (!room.isPublic) {
+        continue;
+      }
+      const hostName =
+        room.humans.find((h) => h.id === room.hostId)?.name ??
+        room.humans[0]?.name ??
+        "Host";
+      summaries.push({
+        roomCode: room.roomCode,
+        hostName,
+        theme: room.theme,
+        mode: room.mode,
+        mapScale: room.mapScale ?? "auto",
+        botDifficulty: room.botDifficulty,
+        humanCount: room.humans.length,
+        maxPlayers: MAX_ROOM_PLAYERS,
+        started: room.started,
+        spectatorCount: room.spectators.length,
+        createdAtMs: room.createdAtMs,
+      });
+    }
+    summaries.sort((a, b) => {
+      if (a.started !== b.started) {
+        return a.started ? 1 : -1;
+      }
+      if (b.createdAtMs !== a.createdAtMs) {
+        return b.createdAtMs - a.createdAtMs;
+      }
+      return a.roomCode.localeCompare(b.roomCode);
+    });
+    return summaries.slice(0, MAX_PUBLIC_ROOMS_LIST);
   }
 
   /**
@@ -375,6 +446,30 @@ export class RoomManager {
       case "CHARGE_START":
         this.handleChargeStart(socket);
         return;
+      case "LIST_PUBLIC_ROOMS":
+        this.handleListPublicRooms(socket);
+        return;
+      case "QUICK_PLAY":
+        this.handleQuickPlay(socket, msg, clientIp);
+        return;
+      case "JOIN_SPECTATOR":
+        this.handleJoinSpectator(socket, msg);
+        return;
+      case "SET_READY":
+        this.handleSetReady(socket, msg);
+        return;
+      case "KICK_PLAYER":
+        this.handleKickPlayer(socket, msg);
+        return;
+      case "TRANSFER_HOST":
+        this.handleTransferHost(socket, msg);
+        return;
+      case "SEND_EMOTE":
+        this.handleSendEmote(socket, msg);
+        return;
+      case "TEAM_PING":
+        this.handleTeamPing(socket, msg);
+        return;
     }
   }
 
@@ -391,6 +486,16 @@ export class RoomManager {
 
     const room = this.rooms.get(binding.roomCode);
     if (!room) {
+      return;
+    }
+
+    if (binding.role === "spectator") {
+      const specIdx = room.spectators.findIndex(
+        (s) => s.id === binding.playerId && s.socket === socket,
+      );
+      if (specIdx !== -1) {
+        room.spectators.splice(specIdx, 1);
+      }
       return;
     }
 
@@ -505,11 +610,14 @@ export class RoomManager {
       reconnectToken,
       socket,
       connected: true,
+      ready: false,
       disconnectedAtMs: null,
       connectionEpoch: 0,
       chargeStartedAtMs: null,
       gracePauseTurnKey: null,
       gracePauseUsedMs: 0,
+      lastEmoteAtMs: 0,
+      lastTeamPingAtMs: 0,
     };
 
     const nowMs = Date.now();
@@ -520,11 +628,16 @@ export class RoomManager {
       theme: msg.theme ?? "emerald_spire",
       mode: msg.mode ?? "ffa",
       botCount: Math.max(0, Math.min(MAX_ROOM_PLAYERS - 1, msg.botCount ?? 0)),
+      botDifficulty: msg.botDifficulty ?? "tactical",
+      isPublic: msg.isPublic === true,
+      createdAtMs: nowMs,
       mapScale: msg.mapScale ?? "auto",
       roundClock: msg.roundClock ?? "blitz",
       started: false,
       nextHumanSeq: 2,
+      nextSpectatorSeq: 1,
       humans: [hostSeat],
+      spectators: [],
       engine: null,
       tickTimer: null,
       lastTickMs: nowMs,
@@ -539,7 +652,12 @@ export class RoomManager {
     };
 
     this.rooms.set(roomCode, room);
-    this.socketBindings.set(socket, { roomCode, playerId: hostId, epoch: 0 });
+    this.socketBindings.set(socket, {
+      roomCode,
+      playerId: hostId,
+      epoch: 0,
+      role: "player",
+    });
 
     const lobby = this.buildLobbyState(room);
     this.sendMessage(socket, {
@@ -583,6 +701,29 @@ export class RoomManager {
       return;
     }
 
+    this.joinExistingRoom(socket, room, {
+      playerName: msg.playerName,
+      species: msg.species,
+      ...(msg.color !== undefined ? { color: msg.color } : {}),
+      ...(msg.bonusGadget !== undefined ? { bonusGadget: msg.bonusGadget } : {}),
+      ...(msg.startingLoadout !== undefined
+        ? { startingLoadout: msg.startingLoadout }
+        : {}),
+    });
+  }
+
+  private joinExistingRoom(
+    socket: ClientSocketLike,
+    room: RoomRecord,
+    params: {
+      playerName: string;
+      species: SpeciesId;
+      color?: string;
+      bonusGadget?: GadgetId | null;
+      startingLoadout?: GadgetId[];
+    },
+  ): void {
+    const nowMs = Date.now();
     const playerId = `p${room.nextHumanSeq}`;
     room.nextHumanSeq += 1;
     const reconnectToken = randomUUID();
@@ -591,22 +732,25 @@ export class RoomManager {
 
     const seat: HumanSeat = {
       id: playerId,
-      name: msg.playerName,
-      species: msg.species,
+      name: params.playerName,
+      species: params.species,
       team: teamA <= teamB ? "A" : "B",
-      ...(msg.color !== undefined ? { color: msg.color } : {}),
-      bonusGadget: msg.bonusGadget ?? null,
-      ...(msg.startingLoadout !== undefined
-        ? { startingLoadout: [...msg.startingLoadout] }
+      ...(params.color !== undefined ? { color: params.color } : {}),
+      bonusGadget: params.bonusGadget ?? null,
+      ...(params.startingLoadout !== undefined
+        ? { startingLoadout: [...params.startingLoadout] }
         : {}),
       reconnectToken,
       socket,
       connected: true,
+      ready: false,
       disconnectedAtMs: null,
       connectionEpoch: 0,
       chargeStartedAtMs: null,
       gracePauseTurnKey: null,
       gracePauseUsedMs: 0,
+      lastEmoteAtMs: 0,
+      lastTeamPingAtMs: 0,
     };
     room.humans.push(seat);
     room.lastActivityMs = nowMs;
@@ -620,6 +764,7 @@ export class RoomManager {
       roomCode: room.roomCode,
       playerId,
       epoch: 0,
+      role: "player",
     });
 
     const lobby = this.buildLobbyState(room);
@@ -632,6 +777,338 @@ export class RoomManager {
       lobby,
     });
     this.broadcastLobby(room, socket, lobby);
+  }
+
+  private handleListPublicRooms(socket: ClientSocketLike): void {
+    this.sendMessage(socket, {
+      type: "PUBLIC_ROOMS",
+      rooms: this.listPublicRooms(),
+    });
+  }
+
+  private handleQuickPlay(
+    socket: ClientSocketLike,
+    msg: Extract<ClientMessage, { type: "QUICK_PLAY" }>,
+    clientIp?: string,
+  ): void {
+    if (this.socketBindings.has(socket)) {
+      this.sendError(socket, "ALREADY_IN_ROOM", "Socket is already in a room.");
+      return;
+    }
+
+    const nowMs = Date.now();
+    this.sweepExpiredRooms(nowMs);
+
+    for (const room of this.rooms.values()) {
+      if (!room.isPublic || room.started) {
+        continue;
+      }
+      if (msg.mode !== undefined && room.mode !== msg.mode) {
+        continue;
+      }
+      this.pruneDisconnectedLobbySeats(room, nowMs);
+      if (room.humans.length > 0 && room.humans.length < MAX_ROOM_PLAYERS) {
+        this.joinExistingRoom(socket, room, {
+          playerName: msg.playerName,
+          species: msg.species,
+          ...(msg.color !== undefined ? { color: msg.color } : {}),
+          ...(msg.bonusGadget !== undefined
+            ? { bonusGadget: msg.bonusGadget }
+            : {}),
+          ...(msg.startingLoadout !== undefined
+            ? { startingLoadout: msg.startingLoadout }
+            : {}),
+        });
+        return;
+      }
+    }
+
+    this.handleCreateRoom(
+      socket,
+      {
+        type: "CREATE_ROOM",
+        playerName: msg.playerName,
+        species: msg.species,
+        ...(msg.color !== undefined ? { color: msg.color } : {}),
+        mode: msg.mode ?? "ffa",
+        botCount: 0,
+        botDifficulty: "tactical",
+        isPublic: true,
+        ...(msg.bonusGadget !== undefined ? { bonusGadget: msg.bonusGadget } : {}),
+        ...(msg.startingLoadout !== undefined
+          ? { startingLoadout: msg.startingLoadout }
+          : {}),
+      },
+      clientIp,
+    );
+  }
+
+  private handleJoinSpectator(
+    socket: ClientSocketLike,
+    msg: Extract<ClientMessage, { type: "JOIN_SPECTATOR" }>,
+  ): void {
+    if (this.socketBindings.has(socket)) {
+      this.sendError(socket, "ALREADY_IN_ROOM", "Socket is already in a room.");
+      return;
+    }
+
+    const room = this.rooms.get(msg.roomCode);
+    if (!room) {
+      this.sendError(socket, "ROOM_NOT_FOUND", `Room ${msg.roomCode} not found.`);
+      return;
+    }
+    if (room.spectators.length >= MAX_ROOM_SPECTATORS) {
+      this.sendError(
+        socket,
+        "SPECTATORS_FULL",
+        `Spectator slots are full (max ${MAX_ROOM_SPECTATORS} spectators per room).`,
+      );
+      return;
+    }
+
+    const spectatorId = `spec-${room.nextSpectatorSeq}`;
+    room.nextSpectatorSeq += 1;
+    const nowMs = Date.now();
+    room.spectators.push({
+      id: spectatorId,
+      name: msg.playerName,
+      socket,
+      joinedAtMs: nowMs,
+    });
+    room.lastActivityMs = nowMs;
+    this.socketBindings.set(socket, {
+      roomCode: room.roomCode,
+      playerId: spectatorId,
+      epoch: 0,
+      role: "spectator",
+    });
+
+    const lobby = this.buildLobbyState(room);
+    const snapshot =
+      room.started && room.engine ? this.buildMatchSnapshot(room) : undefined;
+    this.sendMessage(socket, {
+      type: "SPECTATOR_JOINED",
+      roomCode: room.roomCode,
+      spectatorId,
+      hostId: room.hostId,
+      lobby,
+      ...(snapshot !== undefined ? { state: snapshot } : {}),
+    });
+    if (snapshot !== undefined) {
+      this.sendMessage(socket, {
+        type: "STATE_SNAPSHOT",
+        state: snapshot,
+      });
+    }
+  }
+
+  private handleSetReady(
+    socket: ClientSocketLike,
+    msg: Extract<ClientMessage, { type: "SET_READY" }>,
+  ): void {
+    const context = this.requireRoomSeat(socket);
+    if (!context) return;
+    const { room, seat } = context;
+    if (room.started) {
+      this.sendError(
+        socket,
+        "MATCH_ALREADY_STARTED",
+        "Ready status cannot be changed after match start.",
+      );
+      return;
+    }
+    seat.ready = msg.ready;
+    this.broadcastLobby(room);
+  }
+
+  private handleKickPlayer(
+    socket: ClientSocketLike,
+    msg: Extract<ClientMessage, { type: "KICK_PLAYER" }>,
+  ): void {
+    const context = this.requireRoomSeat(socket);
+    if (!context) return;
+    const { room, seat } = context;
+    if (room.started) {
+      this.sendError(
+        socket,
+        "MATCH_ALREADY_STARTED",
+        "Players cannot be kicked after match start.",
+      );
+      return;
+    }
+    if (seat.id !== room.hostId) {
+      this.sendError(socket, "NOT_HOST", "Only the room host can kick players.");
+      return;
+    }
+    if (msg.targetPlayerId === seat.id) {
+      this.sendError(
+        socket,
+        "INVALID_TARGET",
+        "The room host cannot kick themselves.",
+      );
+      return;
+    }
+    const targetIdx = room.humans.findIndex((h) => h.id === msg.targetPlayerId);
+    if (targetIdx === -1) {
+      this.sendError(
+        socket,
+        "PLAYER_NOT_FOUND",
+        "Target player was not found in this lobby.",
+      );
+      return;
+    }
+    const [removed] = room.humans.splice(targetIdx, 1);
+    if (removed?.socket) {
+      const targetSock = removed.socket;
+      removed.socket = null;
+      removed.connected = false;
+      this.socketBindings.delete(targetSock);
+      this.sendError(
+        targetSock,
+        "KICKED",
+        "You were removed from the lobby by the host.",
+      );
+      try {
+        targetSock.close(WS_CLOSE_KICKED, "Kicked by room host");
+      } catch {
+        // Ignore close errors on already-closed sockets
+      }
+    }
+    this.broadcastLobby(room);
+  }
+
+  private handleTransferHost(
+    socket: ClientSocketLike,
+    msg: Extract<ClientMessage, { type: "TRANSFER_HOST" }>,
+  ): void {
+    const context = this.requireRoomSeat(socket);
+    if (!context) return;
+    const { room, seat } = context;
+    if (room.started) {
+      this.sendError(
+        socket,
+        "MATCH_ALREADY_STARTED",
+        "Host cannot be transferred after match start.",
+      );
+      return;
+    }
+    if (seat.id !== room.hostId) {
+      this.sendError(
+        socket,
+        "NOT_HOST",
+        "Only the room host can transfer host privileges.",
+      );
+      return;
+    }
+    if (msg.targetPlayerId === seat.id) {
+      this.sendError(
+        socket,
+        "INVALID_TARGET",
+        "You are already the room host.",
+      );
+      return;
+    }
+    const target = room.humans.find(
+      (h) => h.id === msg.targetPlayerId && h.connected,
+    );
+    if (!target) {
+      this.sendError(
+        socket,
+        "PLAYER_NOT_FOUND",
+        "Target connected player was not found in this lobby.",
+      );
+      return;
+    }
+    room.hostId = target.id;
+    this.broadcastLobby(room);
+  }
+
+  private handleSendEmote(
+    socket: ClientSocketLike,
+    msg: Extract<ClientMessage, { type: "SEND_EMOTE" }>,
+  ): void {
+    const context = this.requireRoomSeat(socket);
+    if (!context) return;
+    const { room, seat } = context;
+
+    const nowMs = Date.now();
+    if (
+      this.socialCooldownMs > 0 &&
+      seat.lastEmoteAtMs > 0 &&
+      nowMs - seat.lastEmoteAtMs < this.socialCooldownMs
+    ) {
+      this.sendError(
+        socket,
+        "SOCIAL_RATE_LIMITED",
+        "Please wait a moment before sending another emote.",
+      );
+      return;
+    }
+    seat.lastEmoteAtMs = nowMs;
+
+    this.broadcastMessage(room, {
+      type: "EMOTE_EVENT",
+      playerId: seat.id,
+      playerName: seat.name,
+      team: seat.team,
+      emoteId: msg.emoteId,
+      timestampMs: nowMs,
+    });
+  }
+
+  private handleTeamPing(
+    socket: ClientSocketLike,
+    msg: Extract<ClientMessage, { type: "TEAM_PING" }>,
+  ): void {
+    const context = this.requireRoomSeat(socket);
+    if (!context) return;
+    const { room, seat } = context;
+
+    const nowMs = Date.now();
+    if (
+      this.socialCooldownMs > 0 &&
+      seat.lastTeamPingAtMs > 0 &&
+      nowMs - seat.lastTeamPingAtMs < this.socialCooldownMs
+    ) {
+      this.sendError(
+        socket,
+        "SOCIAL_RATE_LIMITED",
+        "Please wait a moment before sending another ping.",
+      );
+      return;
+    }
+    seat.lastTeamPingAtMs = nowMs;
+
+    const label = (msg.label ?? "").trim().slice(0, 24) || "Ping";
+    const eventMsg: ServerMessage = {
+      type: "TEAM_PING_EVENT",
+      playerId: seat.id,
+      playerName: seat.name,
+      team: seat.team,
+      position: {
+        x: msg.position.x,
+        y: msg.position.y,
+        z: msg.position.z,
+      },
+      label,
+      timestampMs: nowMs,
+    };
+    const serialized = JSON.stringify(eventMsg);
+
+    if (room.mode === "2v2") {
+      // Strictly team-private in 2v2: deliver ONLY to allies on same team + read-only spectators
+      for (const human of room.humans) {
+        if (human.team === seat.team && human.socket) {
+          this.sendRawSafe(human.socket, serialized);
+        }
+      }
+      for (const spec of room.spectators) {
+        this.sendRawSafe(spec.socket, serialized);
+      }
+      return;
+    }
+
+    this.broadcastMessage(room, eventMsg);
   }
 
   private handleReconnectRoom(
@@ -695,6 +1172,7 @@ export class RoomManager {
       roomCode: room.roomCode,
       playerId: seat.id,
       epoch: nextEpoch,
+      role: "player",
     });
 
     if (room.activeTurnAutomation?.playerId === seat.id) {
@@ -735,6 +1213,16 @@ export class RoomManager {
 
     const room = this.rooms.get(binding.roomCode);
     if (!room) {
+      return;
+    }
+
+    if (binding.role === "spectator") {
+      const specIdx = room.spectators.findIndex(
+        (s) => s.id === binding.playerId && s.socket === socket,
+      );
+      if (specIdx !== -1) {
+        room.spectators.splice(specIdx, 1);
+      }
       return;
     }
 
@@ -806,6 +1294,8 @@ export class RoomManager {
       msg.theme !== undefined ||
       msg.mode !== undefined ||
       msg.botCount !== undefined ||
+      msg.botDifficulty !== undefined ||
+      msg.isPublic !== undefined ||
       msg.mapScale !== undefined ||
       msg.roundClock !== undefined;
 
@@ -813,7 +1303,7 @@ export class RoomManager {
       this.sendError(
         socket,
         "NOT_HOST",
-        "Only the room host can update mode, theme, bot count, map scale, or round clock.",
+        "Only the room host can update mode, theme, bot count, bot difficulty, room visibility, map scale, or round clock.",
       );
       return;
     }
@@ -838,6 +1328,12 @@ export class RoomManager {
     if (msg.botCount !== undefined) {
       const maxBots = Math.max(0, MAX_ROOM_PLAYERS - room.humans.length);
       room.botCount = Math.max(0, Math.min(maxBots, msg.botCount));
+    }
+    if (msg.botDifficulty !== undefined) {
+      room.botDifficulty = msg.botDifficulty;
+    }
+    if (msg.isPublic !== undefined) {
+      room.isPublic = msg.isPublic;
     }
     if (msg.mapScale !== undefined) {
       room.mapScale = msg.mapScale;
@@ -919,6 +1415,7 @@ export class RoomManager {
       seed,
       theme: room.theme,
       mode: room.mode,
+      botDifficulty: room.botDifficulty,
       mapScale: resolvedMapScale,
       roundClock: room.roundClock ?? "blitz",
       ...(this.roundDurationSec !== undefined
@@ -1595,7 +2092,7 @@ export class RoomManager {
 
     if (this.botPool.isWorkerEnabled()) {
       void this.botPool
-        .planTurnAsync(snap, playerId, room.engine.world)
+        .planTurnAsync(snap, playerId, room.engine.world, room.botDifficulty)
         .then((plan) => {
           this.applyPlannedBotTurn(
             room,
@@ -1635,7 +2132,12 @@ export class RoomManager {
       return;
     }
 
-    const plan = planBotTurn(snap, room.engine.world, playerId);
+    const plan = planBotTurn(
+      snap,
+      room.engine.world,
+      playerId,
+      room.botDifficulty,
+    );
     this.applyPlannedBotTurn(
       room,
       playerId,
@@ -1893,7 +2395,7 @@ export class RoomManager {
         if (!freshBot) {
           break;
         }
-        const purchase = chooseBotShopPurchase(freshBot);
+        const purchase = chooseBotShopPurchase(freshBot, room.botDifficulty);
         if (!purchase) {
           break;
         }
@@ -1913,7 +2415,7 @@ export class RoomManager {
     const draft = snap.pendingDrafts.find((d) => d.playerId === playerId);
     const smartPick =
       updatedCritter && draft
-        ? chooseBotMutationPick(updatedCritter, draft.options)
+        ? chooseBotMutationPick(updatedCritter, draft.options, room.botDifficulty)
         : draft?.options[0]
           ? { mutationId: draft.options[0] }
           : null;
@@ -1943,6 +2445,7 @@ export class RoomManager {
       ...(h.color !== undefined ? { color: h.color } : {}),
       isBot: false,
       connected: h.connected,
+      ready: h.ready,
       bonusGadget: h.bonusGadget,
       ...(h.startingLoadout !== undefined
         ? { startingLoadout: [...h.startingLoadout] }
@@ -1969,6 +2472,7 @@ export class RoomManager {
         team,
         isBot: true,
         connected: true,
+        ready: true,
         bonusGadget: null,
         startingLoadout: chooseBotStartingLoadout(species),
       });
@@ -1980,6 +2484,8 @@ export class RoomManager {
       theme: room.theme,
       mode: room.mode,
       botCount: room.botCount,
+      botDifficulty: room.botDifficulty,
+      isPublic: room.isPublic,
       mapScale: room.mapScale ?? "auto",
       roundClock: room.roundClock ?? "blitz",
       started: room.started,
@@ -2081,6 +2587,11 @@ export class RoomManager {
         human.connected = false;
       }
     }
+    for (const spec of room.spectators) {
+      this.socketBindings.delete(spec.socket);
+      socketsToClose.push(spec.socket);
+    }
+    room.spectators.length = 0;
     for (const [sock, binding] of Array.from(this.socketBindings.entries())) {
       if (binding.roomCode === room.roomCode) {
         this.socketBindings.delete(sock);
@@ -2103,6 +2614,14 @@ export class RoomManager {
     const binding = this.socketBindings.get(socket);
     if (!binding) {
       this.sendError(socket, "NOT_IN_ROOM", "Join or create a room first.");
+      return null;
+    }
+    if (binding.role === "spectator") {
+      this.sendError(
+        socket,
+        "READ_ONLY_SPECTATOR",
+        "Spectators are read-only and cannot perform player actions.",
+      );
       return null;
     }
     const room = this.rooms.get(binding.roomCode);
@@ -2200,6 +2719,11 @@ export class RoomManager {
       const sock = human.socket;
       if (sock && sock !== excludeSocket) {
         this.sendRawSafe(sock, serialized);
+      }
+    }
+    for (const spec of room.spectators) {
+      if (spec.socket !== excludeSocket) {
+        this.sendRawSafe(spec.socket, serialized);
       }
     }
   }

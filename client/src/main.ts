@@ -5,6 +5,7 @@ import "./styles/modals.css";
 import "./styles/responsive.css";
 import * as THREE from "three";
 import {
+  EMOTE_CATALOG,
   GADGET_CATALOG,
   SDF_DIMS,
   SPECIES_CATALOG,
@@ -16,11 +17,15 @@ import {
   sampleGrappleTarget,
   solveBallisticAim,
   type BallisticArcMode,
+  type BotDifficulty,
   type CarveOp,
   type CritterState,
+  type EmoteId,
+  type EngineEvent,
   type GadgetId,
   type GameMode,
   type MapScaleChoice,
+  type MatchConfig,
   type MatchState,
   type OverdriveGadgetId,
   type RoundClockChoice,
@@ -58,7 +63,15 @@ import {
 } from "./game/inputController.js";
 import { LocalMovementController } from "./game/localMovementController.js";
 import { MatchEventDispatcher } from "./game/matchEventDispatcher.js";
-import { ChipcamController } from "./game/replaySystem.js";
+import {
+  ChipcamController,
+  MatchReplayRecorder,
+  ReplayPlaybackController,
+  decodeReplayFromUrlHash,
+  encodeReplayToUrlHash,
+  type CompactMatchReplay,
+  type ReplayProgress,
+} from "./game/replaySystem.js";
 import {
   buildScatterPlaybackState,
   computeScatterBombletPoses,
@@ -268,6 +281,15 @@ class CritterSiegeApp {
   private readonly movement = new LocalMovementController();
   private readonly serverWarmup = new ServerWarmupController();
   private readonly chipcam = new ChipcamController();
+  private readonly replayRecorder = new MatchReplayRecorder();
+  private replayController: ReplayPlaybackController | null = null;
+  private replayProgress: ReplayProgress | null = null;
+  private lastCompletedReplay: CompactMatchReplay | null = null;
+  private teamPingBeacon: {
+    position: Vec3;
+    expiresAtMs: number;
+    label: string;
+  } | null = null;
   private readonly shotController: ShotPlaybackController;
   private readonly eventDispatcher: MatchEventDispatcher;
   private readonly lobbyShowcase: LobbyShowcaseController;
@@ -363,6 +385,8 @@ class CritterSiegeApp {
       mapScale: "auto",
       roundClock: "blitz",
       botCount: 3,
+      botDifficulty: "tactical",
+      isPublic: false,
       bonusGadget: profile.unlockedBonusGadgets[0] ?? null,
       startingLoadout: [...DEFAULT_STARTING_LOADOUT],
       joinCodeInput: readRoomCodeFromUrl(),
@@ -431,7 +455,10 @@ class CritterSiegeApp {
     this.gameClient = new GameClient({
       onLobbyUpdate: (lobby) => this.handleLobbyUpdate(lobby),
       onStateSnapshot: (state) => this.handleStateSnapshot(state),
-      onEngineEvents: (events) => this.eventDispatcher.dispatchBatch(events),
+      onEngineEvents: (events) => {
+        this.recordOnlineRemoteEvents(events);
+        this.eventDispatcher.dispatchBatch(events);
+      },
       onError: (msg) => {
         this.shotController.clearPendingMeta();
         this.hud.showToast(msg, "error");
@@ -441,6 +468,58 @@ class CritterSiegeApp {
           this.hud.showToast(status.message, "info");
         } else if (status.state === "connected" && status.message) {
           this.hud.showToast(status.message, "success");
+        }
+      },
+      onPublicRooms: (rooms) => {
+        this.hud.setPublicRooms(rooms);
+        if (!this.inMatch) {
+          this.refreshLobbyHud();
+        }
+      },
+      onEmoteEvent: (ev) => {
+        const def = EMOTE_CATALOG[ev.emoteId];
+        this.hud.showEmoteCallout(
+          ev.playerName,
+          def?.label ?? ev.emoteId,
+          this.matchState?.mode === "2v2" ? ev.team : null,
+        );
+        this.hud.pushCombatFeed(
+          `${ev.playerName}: "${def?.shortText ?? ev.emoteId}"`,
+          "info",
+        );
+        this.audio.playUiClick();
+      },
+      onTeamPingEvent: (ev) => {
+        this.teamPingBeacon = {
+          position: { ...ev.position },
+          expiresAtMs: performance.now() + 5500,
+          label: ev.label,
+        };
+        this.vfx.setDronePing(ev.position, false);
+        this.spawnWorldPopup(
+          { x: ev.position.x, y: ev.position.y + 1.6, z: ev.position.z },
+          `PING: ${ev.label}`,
+          "event",
+        );
+        this.hud.pushCombatFeed(`${ev.playerName} pinged: ${ev.label}`, "info");
+        this.hud.showToast(`${ev.playerName} pinged: ${ev.label}`, "info");
+        this.audio.playUiClick();
+      },
+      onSpectatorJoined: (info) => {
+        this.hud.showToast(
+          `Spectating room ${info.roomCode} (read-only)`,
+          "info",
+        );
+      },
+      onMatchConfigReady: (config) => {
+        if (!this.replayController) {
+          this.replayRecorder.startMatch(config);
+          this.lastCompletedReplay = null;
+        }
+      },
+      onRecordedAction: (round, turnNumber, actorId, action) => {
+        if (!this.replayController) {
+          this.replayRecorder.recordAction(round, turnNumber, actorId, action);
         }
       },
     });
@@ -588,6 +667,22 @@ class CritterSiegeApp {
         }
         this.refreshLobbyHud();
       },
+      onBotDifficultyChange: (difficulty: BotDifficulty) => {
+        this.audio.playUiClick();
+        this.lobbySelection.botDifficulty = difficulty;
+        if (this.onlineLobby?.mode === "online") {
+          this.gameClient.sendLobbyConfig({ botDifficulty: difficulty });
+        }
+        this.refreshLobbyHud();
+      },
+      onPublicVisibilityChange: (isPublic: boolean) => {
+        this.audio.playUiClick();
+        this.lobbySelection.isPublic = isPublic;
+        if (this.onlineLobby?.mode === "online") {
+          this.gameClient.sendLobbyConfig({ isPublic });
+        }
+        this.refreshLobbyHud();
+      },
       onPlaySandbox: () => this.launchSandboxMatch(),
       onPlayDailyPuzzle: () => this.launchDailyPuzzleMatch(),
       onExportProfileCode: () => this.progression.exportTransferCode(),
@@ -640,6 +735,30 @@ class CritterSiegeApp {
               ? { roundClock: this.lobbySelection.roundClock }
               : {}),
             botCount: this.lobbySelection.botCount,
+            botDifficulty: this.lobbySelection.botDifficulty ?? "tactical",
+            isPublic: Boolean(this.lobbySelection.isPublic),
+            bonusGadget: this.lobbySelection.bonusGadget,
+            ...(this.lobbySelection.startingLoadout !== undefined
+              ? { startingLoadout: [...this.lobbySelection.startingLoadout] }
+              : {}),
+          },
+        );
+      },
+      onQuickPlay: () => {
+        this.audio.playUiClick();
+        const wsUrl = this.resolveAndValidateWsUrl();
+        if (!wsUrl) return;
+        this.ensureRemoteWarmup(wsUrl);
+        this.isDailyPuzzleMatch = false;
+        const p = this.progression.getProfile();
+        this.hud.showToast("Searching open lobbies...", "info");
+        this.gameClient.connectAndQuickPlay(
+          wsUrl,
+          p.displayName,
+          p.selectedSpecies,
+          {
+            mode: this.lobbySelection.gameMode,
+            color: p.selectedColor,
             bonusGadget: this.lobbySelection.bonusGadget,
             ...(this.lobbySelection.startingLoadout !== undefined
               ? { startingLoadout: [...this.lobbySelection.startingLoadout] }
@@ -666,6 +785,78 @@ class CritterSiegeApp {
           this.lobbySelection.startingLoadout,
           p.selectedColor,
         );
+      },
+      onSpectateRoom: (roomCode) => {
+        this.audio.playUiClick();
+        const wsUrl = this.resolveAndValidateWsUrl();
+        if (!wsUrl) return;
+        this.ensureRemoteWarmup(wsUrl);
+        this.isDailyPuzzleMatch = false;
+        const p = this.progression.getProfile();
+        this.gameClient.connectAndSpectate(wsUrl, roomCode, p.displayName);
+      },
+      onRefreshPublicRooms: () => {
+        const wsUrl = resolveWsUrl();
+        if (!wsUrl) return;
+        void this.gameClient.fetchPublicRooms(wsUrl);
+      },
+      onSetReady: (ready) => {
+        this.audio.playUiClick();
+        this.gameClient.sendSetReady(ready);
+      },
+      onKickPlayer: (targetPlayerId) => {
+        this.audio.playUiClick();
+        this.gameClient.sendKickPlayer(targetPlayerId);
+      },
+      onTransferHost: (targetPlayerId) => {
+        this.audio.playUiClick();
+        this.gameClient.sendTransferHost(targetPlayerId);
+      },
+      onSendEmote: (emoteId: EmoteId) => {
+        this.gameClient.sendEmote(emoteId);
+      },
+      onSendTeamPing: () => {
+        this.triggerLocalTeamPing();
+      },
+      onWatchReplay: () => {
+        if (!this.lastCompletedReplay) return;
+        this.audio.playUiClick();
+        this.startReplayPlayback(this.lastCompletedReplay);
+      },
+      onCopyReplayLink: () => this.copyReplayLink(),
+      onReplayTogglePlay: () => {
+        if (!this.replayController) return;
+        this.audio.playUiClick();
+        const prog = this.replayController.getProgress();
+        if (prog.playing) {
+          this.replayController.pause();
+        } else {
+          if (prog.finished) {
+            this.shotController.clear();
+          }
+          this.replayController.play();
+        }
+      },
+      onReplaySpeedChange: (speed) => {
+        if (!this.replayController) return;
+        this.audio.playUiClick();
+        this.replayController.setSpeed(speed);
+      },
+      onReplayStepNext: () => {
+        if (!this.replayController) return;
+        this.audio.playUiClick();
+        this.replayController.pause();
+        this.replayController.stepNext();
+      },
+      onReplayRestart: () => {
+        if (!this.replayController) return;
+        this.audio.playUiClick();
+        this.shotController.clear();
+        this.replayController.restart();
+      },
+      onReplayExit: () => {
+        this.audio.playUiClick();
+        this.returnToLobby();
       },
       onStartOnlineMatch: () => {
         this.audio.playUiClick();
@@ -737,7 +928,13 @@ class CritterSiegeApp {
       onUiFireRelease: () => this.input.releaseUiFireCharge(),
       onUiFireCancel: () => this.input.cancelCharge(),
       onTogglePause: () => {
-        if (!this.inMatch || this.matchState?.phase === "MATCH_OVER") return;
+        if (
+          !this.inMatch ||
+          this.replayController ||
+          this.matchState?.phase === "MATCH_OVER"
+        ) {
+          return;
+        }
         this.audio.playUiClick();
         this.setMatchPaused(!this.paused);
       },
@@ -1023,7 +1220,10 @@ class CritterSiegeApp {
     if (reconnectWsUrl && isRemoteWsUrl(reconnectWsUrl)) {
       this.serverWarmup.startWarmup(reconnectWsUrl);
     }
-    if (queryParams.get("autostart") === "1") {
+    const urlReplay = decodeReplayFromUrlHash(window.location.hash);
+    if (urlReplay) {
+      this.startReplayPlayback(urlReplay);
+    } else if (queryParams.get("autostart") === "1") {
       this.launchSandboxMatch();
     } else if (
       reconnectWsUrl &&
@@ -1100,8 +1300,20 @@ class CritterSiegeApp {
       }
     }
     if (
+      e.shiftKey &&
+      e.code === "KeyP" &&
+      this.inMatch &&
+      !this.gameClient.isSpectator() &&
+      !this.replayController
+    ) {
+      e.preventDefault();
+      this.triggerLocalTeamPing();
+      return;
+    }
+    if (
       e.code === keybinds.pause &&
       this.inMatch &&
+      !this.replayController &&
       this.matchState &&
       this.matchState.phase !== "MATCH_OVER"
     ) {
@@ -1154,9 +1366,19 @@ class CritterSiegeApp {
     } else if (e.code === "KeyK") {
       this.toggleNarratorMute();
     } else if (
+      e.code === "KeyG" &&
+      this.inMatch &&
+      !this.paused &&
+      !this.gameClient.isSpectator() &&
+      !this.replayController
+    ) {
+      this.hud.toggleEmoteBar();
+    } else if (
       e.code === keybinds.openArmory &&
       this.inMatch &&
       !this.paused &&
+      !this.gameClient.isSpectator() &&
+      !this.replayController &&
       this.matchState &&
       this.matchState.phase !== "FINAL_FLOOD" &&
       this.matchState.phase !== "MATCH_OVER"
@@ -1167,7 +1389,9 @@ class CritterSiegeApp {
       }
     } else if (e.code === "Escape") {
       if (e.defaultPrevented) return;
-      if (this.hud.isArmoryOpen()) {
+      if (this.hud.isEmoteBarOpen()) {
+        this.hud.setEmoteBarOpen(false);
+      } else if (this.hud.isArmoryOpen()) {
         this.hud.setArmoryOpen(false);
       } else if (this.hud.isHelpCardOpen()) {
         this.hud.setHelpCardOpen(false);
@@ -1176,6 +1400,7 @@ class CritterSiegeApp {
         this.setMatchPaused(false);
       } else if (
         this.inMatch &&
+        !this.replayController &&
         this.matchState &&
         this.matchState.phase !== "MATCH_OVER" &&
         !this.input.isPointerLocked()
@@ -1234,6 +1459,8 @@ class CritterSiegeApp {
     const active =
       this.inMatch &&
       !this.paused &&
+      !this.gameClient.isSpectator() &&
+      !this.replayController &&
       !this.settingsModal.isOpen() &&
       !this.hud.isArmoryOpen() &&
       !blockingPhase;
@@ -1328,6 +1555,7 @@ class CritterSiegeApp {
 
   private launchSandboxMatch(): void {
     this.audio.playUiClick();
+    this.stopReplayPlayback();
     this.isDailyPuzzleMatch = false;
     const p = this.progression.getProfile();
     this.resetMatchTransientState();
@@ -1345,6 +1573,7 @@ class CritterSiegeApp {
         ? { roundClock: this.lobbySelection.roundClock }
         : {}),
       botCount: Math.max(1, this.lobbySelection.botCount),
+      botDifficulty: this.lobbySelection.botDifficulty ?? "tactical",
       bonusGadget: this.lobbySelection.bonusGadget,
       ...(this.lobbySelection.startingLoadout !== undefined
         ? { startingLoadout: [...this.lobbySelection.startingLoadout] }
@@ -1354,6 +1583,7 @@ class CritterSiegeApp {
 
   private launchDailyPuzzleMatch(): void {
     this.audio.playUiClick();
+    this.stopReplayPlayback();
     this.isDailyPuzzleMatch = true;
     const p = this.progression.getProfile();
     const puzzle = buildDailySiegePuzzle(undefined, p.displayName);
@@ -1371,7 +1601,202 @@ class CritterSiegeApp {
     );
   }
 
+  private clearReplayUrlHash(): void {
+    try {
+      if (
+        typeof window !== "undefined" &&
+        window.location.hash.startsWith("#replay=") &&
+        typeof window.history?.replaceState === "function"
+      ) {
+        window.history.replaceState(
+          null,
+          "",
+          window.location.pathname + window.location.search,
+        );
+      }
+    } catch {
+      // Ignore history errors in restricted/headless environments
+    }
+  }
+
+  private stopReplayPlayback(clearHash = false): void {
+    if (this.replayController) {
+      this.replayController.dispose();
+      this.replayController = null;
+    }
+    this.replayProgress = null;
+    if (clearHash) {
+      this.clearReplayUrlHash();
+    }
+  }
+
+  private startReplayPlayback(replay: CompactMatchReplay): void {
+    this.stopReplayPlayback();
+    this.setMatchPaused(false);
+    this.gameClient.disconnect();
+    this.onlineLobby = null;
+    this.isDailyPuzzleMatch = false;
+    this.lastCompletedReplay = structuredClone(replay);
+    this.resetMatchTransientState();
+    this.activeWorldKey = "";
+    this.appliedCarveCount = 0;
+
+    try {
+      this.replayController = new ReplayPlaybackController(
+        replay,
+        {
+          onStateSnapshot: (state) => this.handleStateSnapshot(state),
+          onEngineEvents: (events) => this.eventDispatcher.dispatchBatch(events),
+          onProgress: (progress) => {
+            this.replayProgress = progress;
+          },
+          onFinished: () => {
+            this.hud.showToast("Replay playback finished.", "info");
+          },
+          canAdvanceStep: () => this.shotController.playback === null,
+        },
+        1150,
+      );
+      this.replayProgress = this.replayController.getProgress();
+      this.replayController.play();
+      this.cameraRig.setSpectatorOverride(true);
+      this.hud.showToast(
+        `Playing match replay (${replay.steps.length} recorded actions)`,
+        "info",
+      );
+    } catch {
+      this.stopReplayPlayback(true);
+      this.returnToLobby();
+      this.hud.showToast("Could not load match replay.", "error");
+    }
+  }
+
+  private copyReplayLink(): void {
+    const replay = this.lastCompletedReplay;
+    if (!replay) {
+      this.hud.showToast("No replay available for this match.", "error");
+      return;
+    }
+    const hash = encodeReplayToUrlHash(replay);
+    const url = `${window.location.origin}${window.location.pathname}${hash}`;
+    if (
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === "function"
+    ) {
+      void navigator.clipboard.writeText(url).then(
+        () => this.hud.showToast("Shareable replay link copied!", "success"),
+        () => this.hud.showToast("Replay link ready in URL hash.", "info"),
+      );
+    } else {
+      window.location.hash = hash;
+      this.hud.showToast("Replay link placed in browser URL bar!", "success");
+    }
+  }
+
+  private triggerLocalTeamPing(): void {
+    if (!this.inMatch || !this.matchState || this.gameClient.isSpectator() || this.replayController) {
+      return;
+    }
+    const localId = this.gameClient.getPlayerId();
+    const localCritter = this.matchState.critters.find((c) => c.id === localId);
+    const targetPos =
+      this.dronePing ??
+      this.trajectoryPreview.getLandingPoint() ??
+      (localCritter ? localCritter.position : null);
+    if (!targetPos) {
+      return;
+    }
+    const label = this.dronePingCritterId
+      ? (this.matchState.critters.find((c) => c.id === this.dronePingCritterId)
+          ?.name ?? "Target")
+      : "Focus Here";
+    this.gameClient.sendTeamPing(targetPos, label);
+  }
+
+  private recordOnlineRemoteEvents(events: readonly EngineEvent[]): void {
+    if (
+      this.replayController ||
+      this.gameClient.getMode() !== "online" ||
+      !this.replayRecorder.isRecording() ||
+      !this.matchState
+    ) {
+      return;
+    }
+    const localId = this.gameClient.getPlayerId();
+    const state = this.matchState;
+    for (const ev of events) {
+      if (ev.type === "SHOT_RESOLVED" && ev.shooterId !== localId) {
+        const path = ev.simulation.path;
+        const p0 = path[0];
+        const p1 = path[1];
+        const shooter = state.critters.find((c) => c.id === ev.shooterId);
+        if (shooter) {
+          this.replayRecorder.recordAction(
+            state.round,
+            state.turnNumber,
+            ev.shooterId,
+            {
+              type: "MOVE_STATE",
+              position: { ...shooter.position },
+              velocity: { x: 0, y: 0, z: 0 },
+              yaw: shooter.yaw,
+              pitch: shooter.pitch,
+            },
+          );
+        }
+        const dir: Vec3 =
+          p0 && p1
+            ? (() => {
+                const dx = p1.x - p0.x;
+                const dy = p1.y - p0.y;
+                const dz = p1.z - p0.z;
+                const len = Math.hypot(dx, dy, dz) || 1;
+                return { x: dx / len, y: dy / len, z: dz / len };
+              })()
+            : { x: 0.7071, y: 0.7071, z: 0 };
+        this.replayRecorder.recordAction(
+          state.round,
+          state.turnNumber,
+          ev.shooterId,
+          {
+            type: "FIRE_ACTION",
+            gadgetId: ev.gadgetId,
+            origin: p0 ?? shooter?.position ?? { x: 0, y: 0, z: 0 },
+            direction: dir,
+            power: 0.65,
+          },
+        );
+      } else if (ev.type === "MUTATION_EQUIPPED" && ev.playerId !== localId) {
+        this.replayRecorder.recordAction(
+          state.round,
+          state.turnNumber,
+          ev.playerId,
+          {
+            type: "PICK_MUTATION",
+            mutationId: ev.mutationId,
+            replaceSlot: ev.slot,
+          },
+        );
+      } else if (ev.type === "ABILITY_PURCHASED" && ev.playerId !== localId) {
+        this.replayRecorder.recordAction(
+          state.round,
+          state.turnNumber,
+          ev.playerId,
+          {
+            type: "BUY_ABILITY",
+            gadgetId: ev.gadgetId,
+            ...(ev.replacedGadgetId !== null
+              ? { replaceGadgetId: ev.replacedGadgetId }
+              : {}),
+          },
+        );
+      }
+    }
+  }
+
   private returnToLobby(): void {
+    this.stopReplayPlayback(true);
+    this.teamPingBeacon = null;
     this.setMatchPaused(false);
     this.input.exitPointerLock();
     this.hud.setArmoryOpen(false);
@@ -1466,6 +1891,12 @@ class CritterSiegeApp {
       if (lobby.mapScale) {
         this.lobbySelection.mapScale = lobby.mapScale;
       }
+      if (lobby.botDifficulty) {
+        this.lobbySelection.botDifficulty = lobby.botDifficulty;
+      }
+      if (lobby.isPublic !== undefined) {
+        this.lobbySelection.isPublic = lobby.isPublic;
+      }
       if (lobby.startingLoadout && lobby.startingLoadout.length > 0) {
         this.lobbySelection.startingLoadout = [...lobby.startingLoadout];
       }
@@ -1496,8 +1927,36 @@ class CritterSiegeApp {
       this.lastActivePlayerName =
         state.critters.find((c) => c.id === state.activePlayerId)?.name ?? "";
       this.shotFiredThisActiveTurn = false;
+      if (!this.replayController && !this.replayRecorder.isRecording()) {
+        const inferredConfig: MatchConfig = {
+          roomCode: state.roomCode,
+          matchId: state.matchId,
+          seed: state.seed,
+          theme: state.theme,
+          mode: state.mode,
+          mapScale: state.mapScale,
+          ...(state.roundClock !== undefined
+            ? { roundClock: state.roundClock }
+            : {}),
+          maxRounds: state.maxRounds,
+          roundDurationSec: state.roundDurationSec,
+          players: state.critters.map((c) => ({
+            id: c.id,
+            name: c.name,
+            species: c.species,
+            team: c.team,
+            isBot: c.isBot,
+            color: c.color,
+            startingLoadout: [...c.loadout],
+          })),
+        };
+        this.replayRecorder.startMatch(inferredConfig);
+        this.lastCompletedReplay = null;
+      }
       this.announcer.preloadMatchClips();
-      this.announcer.announce("match_start", { round: state.round });
+      if (!this.replayController) {
+        this.announcer.announce("match_start", { round: state.round });
+      }
       // Lazy-load only the species participating in this match
       for (const c of state.critters) {
         void loadSpeciesModel(c.species);
@@ -1527,7 +1986,10 @@ class CritterSiegeApp {
     const worldKey = `${state.matchId}:${state.seed}:${state.theme}:${state.mapScale}`;
     let roundSnappedWater = false;
 
-    if (worldKey !== this.activeWorldKey) {
+    if (
+      worldKey !== this.activeWorldKey ||
+      state.carveLog.length < this.appliedCarveCount
+    ) {
       this.activeWorldKey = worldKey;
       this.lastMatchRound = state.round;
       this.activeWorld = new SdfWorld(
@@ -1710,7 +2172,12 @@ class CritterSiegeApp {
 
     if (state.phase === "MATCH_OVER" && this.rewardedMatchId !== state.matchId) {
       this.rewardedMatchId = state.matchId;
-      this.awardEndOfMatchEssence(state, localCritter);
+      if (!this.replayController && !this.gameClient.isSpectator()) {
+        this.awardEndOfMatchEssence(state, localCritter);
+      }
+      if (!this.replayController && this.replayRecorder.isRecording()) {
+        this.lastCompletedReplay = this.replayRecorder.exportReplay();
+      }
     }
   }
 
@@ -2161,6 +2628,15 @@ class CritterSiegeApp {
     );
     this.audio.playUiClick();
     this.tutorialStore.recordAction("drone_target");
+
+    if (
+      this.matchState?.mode === "2v2" &&
+      this.gameClient.getMode() === "online" &&
+      !this.gameClient.isSpectator() &&
+      !this.replayController
+    ) {
+      this.gameClient.sendTeamPing(this.dronePing, targetName ?? "Target");
+    }
 
     const aimed = this.autoAimAtTargetPoint(this.dronePing, targetName);
     if (!aimed) {
@@ -2669,16 +3145,26 @@ class CritterSiegeApp {
       localCritter ??
       null;
 
-    const isMyTurn = localId !== null && state.activePlayerId === localId;
-    const localAlive = Boolean(localCritter?.alive);
+    const isSpectatorOrReplay =
+      this.gameClient.isSpectator() || this.replayController !== null;
+    if (isSpectatorOrReplay) {
+      this.cameraRig.setSpectatorOverride(true);
+    }
+    const isMyTurn =
+      !isSpectatorOrReplay &&
+      localId !== null &&
+      state.activePlayerId === localId;
+    const localAlive = !isSpectatorOrReplay && Boolean(localCritter?.alive);
     const armoryOpen = this.hud.isArmoryOpen();
     const canMove =
+      !isSpectatorOrReplay &&
       !this.paused &&
       !armoryOpen &&
       isMyTurn &&
       localAlive &&
       (state.phase === "ACTIVE" || state.phase === "RETREAT");
     const canFire =
+      !isSpectatorOrReplay &&
       !this.paused &&
       !armoryOpen &&
       isMyTurn &&
@@ -2712,6 +3198,7 @@ class CritterSiegeApp {
     const pad = this.gamepad.poll(dtSec, this.input.isCharging());
     if (
       pad.pausePressed &&
+      !this.replayController &&
       !this.settingsModal.isOpen() &&
       state.phase !== "MATCH_OVER"
     ) {
@@ -2863,13 +3350,16 @@ class CritterSiegeApp {
       }
     }
 
+    if (this.teamPingBeacon && nowMs >= this.teamPingBeacon.expiresAtMs) {
+      this.teamPingBeacon = null;
+    }
     const seekerLocked =
       (this.selectedGadget === "seeker_firefly" && this.dronePing !== null) ||
       this.shotController.playback?.gadgetId === "seeker_firefly";
     const pingTargetPos =
       this.shotController.playback?.gadgetId === "seeker_firefly"
         ? (this.shotController.playback.seekerTargetPos ?? this.dronePing)
-        : this.dronePing;
+        : (this.dronePing ?? this.teamPingBeacon?.position ?? null);
     this.vfx.setDronePing(pingTargetPos, seekerLocked);
 
     // Advance active Vine Grapple glides & prune any critter KO'd mid-glide by a hazard
@@ -3188,6 +3678,9 @@ class CritterSiegeApp {
       ...(droneMarkers ? { droneMarkers } : {}),
       tutorialState,
       tutorialClockFrozen,
+      isSpectator: this.gameClient.isSpectator(),
+      hasReplay: this.lastCompletedReplay !== null && !this.replayController,
+      replayProgress: this.replayProgress,
     });
   }
 
@@ -3282,6 +3775,7 @@ class CritterSiegeApp {
     window.removeEventListener("click", this.onUserGestureUnlockBound);
     window.removeEventListener("touchend", this.onUserGestureUnlockBound);
     window.removeEventListener("keydown", this.onUserGestureUnlockBound);
+    this.stopReplayPlayback();
     this.serverWarmup.stop();
     this.gameClient.disconnect(true);
     this.unsubscribeSettings();
