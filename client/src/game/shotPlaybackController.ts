@@ -131,6 +131,7 @@ export interface ShotPlaybackServices {
   flushDirtyShoreline: (waterLevel: number) => void;
   syncLocalPosAfterHit: (pos: Vec3) => void;
   dispatchDeferredEvent: (ev: DeferredImpactEvent) => void;
+  triggerPostImpactPulse?: (intensity: number) => void;
 }
 
 /**
@@ -954,6 +955,13 @@ export class ShotPlaybackController {
         imp.impactKind === "nuke" ? 10.5 : 6.4,
         imp.impactKind === "nuke" ? 0.5 : 0.32,
       );
+      this.svc.triggerPostImpactPulse?.(
+        imp.impactKind === "nuke"
+          ? 1.25
+          : imp.impactKind === "singularity"
+            ? 0.95
+            : 0.78,
+      );
       if (!pb.superPopupShown && superLabel) {
         pb.superPopupShown = true;
         this.svc.spawnWorldPopup(
@@ -982,6 +990,11 @@ export class ShotPlaybackController {
       this.svc.cameraRig.triggerFovKick(
         Math.min(6.2, blastRadius * 1.85),
         0.25,
+      );
+    }
+    if (blastRadius >= 1.6) {
+      this.svc.triggerPostImpactPulse?.(
+        Math.min(0.8, (blastRadius - 1.15) * 0.35),
       );
     }
     if (blastRadius >= 1.8) {

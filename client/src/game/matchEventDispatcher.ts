@@ -63,6 +63,7 @@ export interface MatchEventStateRefs {
   cameraRig: CameraRig;
   hud: HudController;
   input: InputController;
+  triggerPostImpactPulse?: (intensity: number) => void;
 }
 
 /**
@@ -569,6 +570,7 @@ export class MatchEventDispatcher {
       this.ctx.audio.playExplosion(2.8);
       this.ctx.cameraRig.triggerShake(0.9, 0.38);
       this.ctx.cameraRig.triggerFovKick(5.4, 0.28);
+      this.ctx.triggerPostImpactPulse?.(0.68);
       this.ctx.spawnWorldPopup(
         { x: ev.position.x, y: ev.position.y + 1.5, z: ev.position.z },
         "CHAIN BLAST!",
@@ -590,6 +592,7 @@ export class MatchEventDispatcher {
       this.ctx.audio.playExplosion(2.2);
       this.ctx.cameraRig.triggerShake(0.7, 0.32);
       this.ctx.cameraRig.triggerFovKick(3.4, 0.22);
+      this.ctx.triggerPostImpactPulse?.(0.45);
       this.ctx.spawnWorldPopup(
         { x: ev.position.x, y: ev.position.y + 1.4, z: ev.position.z },
         `ZAP! -${SPARK_MINE_DAMAGE}`,

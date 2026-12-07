@@ -108,6 +108,10 @@ import { VfxSystem, type DroneBeaconInput } from "./scene/vfx.js";
 import { disposeSharedGlowTexture } from "./scene/vfxShared.js";
 import { WorldScene, getThemeAtmosphere } from "./scene/worldScene.js";
 import {
+  getGraphicsPreset,
+  type GraphicsQuality,
+} from "./scene/graphicsConfig.js";
+import {
   DEFAULT_STARTING_LOADOUT,
   HudController,
   type LobbySelectionState,
@@ -347,6 +351,7 @@ class CritterSiegeApp {
 
     this.vfx = new VfxSystem({ isSoftwareGl: this.worldScene.isSoftwareGl });
     this.worldScene.scene.add(this.vfx.group);
+    this.applyGraphicsQuality(this.worldScene.getGraphicsQuality());
 
     this.trajectoryPreview = new TrajectoryPreview();
     this.worldScene.scene.add(this.trajectoryPreview.group);
@@ -811,6 +816,8 @@ class CritterSiegeApp {
       syncLocalPosAfterHit: (pos) => this.movement.snapTo(pos, true),
       dispatchDeferredEvent: (ev) =>
         this.eventDispatcher.executeImmediateImpactEvent(ev),
+      triggerPostImpactPulse: (intensity) =>
+        this.worldScene.triggerPostImpactPulse(intensity),
     });
 
     this.eventDispatcher = new MatchEventDispatcher({
@@ -852,6 +859,8 @@ class CritterSiegeApp {
       cameraRig: this.cameraRig,
       hud: this.hud,
       input: this.input,
+      triggerPostImpactPulse: (intensity) =>
+        this.worldScene.triggerPostImpactPulse(intensity),
     });
 
     this.syncInputGameplayActive();
@@ -1451,6 +1460,7 @@ class CritterSiegeApp {
         this.activeWorld.worldDepth,
       );
       this.worldScene.setTheme(this.activeWorld.theme);
+      this.terrainRenderer.setTheme(this.activeWorld.theme);
       this.terrainRenderer.setSunDirection(
         getThemeSunDirection(this.activeWorld.theme),
       );
@@ -1663,7 +1673,13 @@ class CritterSiegeApp {
       sliceOps,
       dirtyList,
     );
-    this.environmentProps.pruneAfterCarve(this.activeWorld, waterLevel);
+    const collapsed = this.environmentProps.pruneUnderminedProps(
+      this.activeWorld,
+      waterLevel,
+    );
+    if (collapsed.length > 0) {
+      this.vfx.spawnPropCollapseDebris(collapsed);
+    }
     if (dirtyList.some((key) => key.includes(",0,"))) {
       const bakeNowMs = performance.now();
       if (bakeNowMs - this.lastShorelineBakeMs >= SHORELINE_BORE_THROTTLE_MS) {
@@ -1704,7 +1720,13 @@ class CritterSiegeApp {
         appliedOps,
         dirtyList,
       );
-      this.environmentProps.pruneAfterCarve(this.activeWorld, state.waterLevel);
+      const collapsed = this.environmentProps.pruneUnderminedProps(
+        this.activeWorld,
+        state.waterLevel,
+      );
+      if (collapsed.length > 0) {
+        this.vfx.spawnPropCollapseDebris(collapsed);
+      }
       if (dirtyList.some((key) => key.includes(",0,"))) {
         this.worldScene.updateShorelineFromWorld(this.activeWorld, state.waterLevel);
         this.markShorelineBaked(state.waterLevel);
@@ -2284,6 +2306,7 @@ class CritterSiegeApp {
     if (!this.inMatch || !this.matchState) {
       this.elapsedSec += dtSec;
       this.hud.setChipcamActive(false);
+      this.worldScene.setCinematicVignette(0);
       this.worldScene.update(dtSec, this.elapsedSec);
       this.vfx.update(dtSec, this.elapsedSec);
       if (document.body.dataset.state !== "title") {
@@ -2331,6 +2354,13 @@ class CritterSiegeApp {
       }
     }
     this.hud.setChipcamActive(chipcamActive);
+    this.worldScene.setCinematicVignette(
+      chipcamActive
+        ? 0.34
+        : this.cameraRig.getMode() === "first_person"
+          ? 0.24
+          : 0,
+    );
     this.worldScene.update(dtSec, this.elapsedSec);
     this.vfx.update(simDtSec, this.elapsedSec);
 
@@ -2338,6 +2368,13 @@ class CritterSiegeApp {
     this.worldScene.setShadowFocus(this.shadowFocusPos);
     this.worldScene.render(this.cameraRig.camera);
     this.scheduleNextFrame();
+  }
+
+  private applyGraphicsQuality(quality: GraphicsQuality): void {
+    this.worldScene.setGraphicsQuality(quality);
+    const preset = getGraphicsPreset(quality);
+    this.vfx.setMaxExplosionLights(preset.maxExplosionLights);
+    this.vfx.setDebrisMultiplier(preset.debrisMultiplier);
   }
 
   private getCachedLocalStats(

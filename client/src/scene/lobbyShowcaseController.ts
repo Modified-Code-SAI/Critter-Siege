@@ -81,6 +81,7 @@ export class LobbyShowcaseController {
       world.worldDepth,
     );
     this.svc.worldScene.setTheme(world.theme);
+    this.svc.terrainRenderer.setTheme(world.theme);
     this.svc.terrainRenderer.setSunDirection(
       this.svc.getThemeSunDirection(world.theme),
     );
