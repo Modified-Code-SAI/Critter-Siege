@@ -8,6 +8,12 @@ import {
   type Vec3,
 } from "@critter/shared";
 import { disposeObjectTree } from "./vfxShared.js";
+import {
+  getGraphicsPreset,
+  resolveDefaultGraphicsQuality,
+  type GraphicsQuality,
+} from "./graphicsConfig.js";
+import { PostProcessingPipeline } from "./postProcessing.js";
 
 const DEFAULT_WORLD_SPAN_X = SDF_DIMS.nx * SDF_DIMS.voxelSize;
 const DEFAULT_WORLD_SPAN_Y = SDF_DIMS.ny * SDF_DIMS.voxelSize;
@@ -301,6 +307,7 @@ export interface ShorelineScratchBuffers {
 export interface WorldSceneOptions {
   readonly preserveDrawingBuffer?: boolean;
   readonly onContextRestored?: () => void;
+  readonly initialQuality?: GraphicsQuality;
 }
 
 /** Compute ocean, sun-shadow, fog, cloud, and distant-islet metrics for any world width. */
@@ -889,6 +896,11 @@ export class WorldScene {
     outRgba: new Uint8Array(SHORELINE_TEX_RES * SHORELINE_TEX_RES * 4),
   };
 
+  private readonly postProcessing: PostProcessingPipeline;
+  private graphicsQuality: GraphicsQuality;
+  private currentShadowMapSize: number = SHADOW_MAP_SIZE;
+  private viewportWidth = 1280;
+  private viewportHeight = 720;
   private activeTheme: ThemeId = "emerald_spire";
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private persistentShoreTex: THREE.DataTexture | null = null;
@@ -949,19 +961,29 @@ export class WorldScene {
       );
     }
 
+    this.graphicsQuality =
+      options?.initialQuality ?? resolveDefaultGraphicsQuality(this.isSoftwareGl);
+    const initialPreset = getGraphicsPreset(this.graphicsQuality);
+    this.currentShadowMapSize = initialPreset.shadowMapSize;
+
+    const initialShadows = !this.isSoftwareGl && initialPreset.shadowsEnabled;
+    const initialDpr =
+      typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+    const initialPixelRatio = this.isSoftwareGl
+      ? 1
+      : Math.min(initialDpr, initialPreset.maxPixelRatio);
+
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.enabled = initialShadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl
-        ? 1
-        : Math.min(typeof window !== "undefined" ? window.devicePixelRatio : 1, 2),
-    );
+    this.renderer.setPixelRatio(initialPixelRatio);
 
     const width = Math.max(1, container.clientWidth || 1280);
     const height = Math.max(1, container.clientHeight || 720);
+    this.viewportWidth = width;
+    this.viewportHeight = height;
     this.renderer.setSize(width, height, true);
 
     if (!isCanvas) {
@@ -1012,8 +1034,11 @@ export class WorldScene {
     const initialSunOffset = this.computeSunOffsetVector(initialAtm);
     this.sunLight.position.copy(this.islandCenter).add(initialSunOffset);
     this.sunLight.target.position.copy(this.islandCenter);
-    this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+    this.sunLight.castShadow = initialShadows;
+    this.sunLight.shadow.mapSize.set(
+      this.currentShadowMapSize,
+      this.currentShadowMapSize,
+    );
     this.sunLight.shadow.camera.near = 4;
     this.sunLight.shadow.camera.far = Math.max(140, initialMetrics.worldSize * 3.2);
     this.sunLight.shadow.camera.left = -initialMetrics.shadowHalf;
@@ -1159,6 +1184,70 @@ export class WorldScene {
 
     // Build procedural PMREM sky-ground IBL for realistic sunlit specular/ambient fill
     this.rebuildEnvironmentMap(initialAtm, sunDir);
+
+    // Defensive post-processing pipeline (selective bloom + cinematic grade & impact punch)
+    this.postProcessing = new PostProcessingPipeline(
+      this.renderer,
+      this.scene,
+      initialPreset,
+      this.viewportWidth,
+      this.viewportHeight,
+      initialPixelRatio,
+      this.isSoftwareGl,
+    );
+  }
+
+  /** Apply a GraphicsQuality preset to pixel ratio, directional shadows, and post-processing. */
+  public setGraphicsQuality(quality: GraphicsQuality): void {
+    this.graphicsQuality = quality;
+    const preset = getGraphicsPreset(quality);
+
+    const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+    const targetPixelRatio = this.isSoftwareGl
+      ? 1
+      : Math.min(dpr, preset.maxPixelRatio);
+    this.renderer.setPixelRatio(targetPixelRatio);
+
+    const shadowsEnabled = !this.isSoftwareGl && preset.shadowsEnabled;
+    this.renderer.shadowMap.enabled = shadowsEnabled;
+    this.sunLight.castShadow = shadowsEnabled;
+
+    if (this.currentShadowMapSize !== preset.shadowMapSize) {
+      if (this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+      this.currentShadowMapSize = preset.shadowMapSize;
+      this.sunLight.shadow.mapSize.set(
+        preset.shadowMapSize,
+        preset.shadowMapSize,
+      );
+      this.sunLight.shadow.needsUpdate = true;
+      this.shadowDirty = true;
+    }
+    this.renderer.shadowMap.needsUpdate = true;
+
+    this.postProcessing.applyPreset(
+      preset,
+      this.viewportWidth,
+      this.viewportHeight,
+      targetPixelRatio,
+    );
+  }
+
+  /** Return the currently active GraphicsQuality tier. */
+  public getGraphicsQuality(): GraphicsQuality {
+    return this.graphicsQuality;
+  }
+
+  /** Trigger a decaying radial chromatic aberration punch on heavy impacts or Overdrives. */
+  public triggerPostImpactPulse(intensity: number): void {
+    this.postProcessing.triggerImpactPulse(intensity);
+  }
+
+  /** Smoothly adjust extra cinematic vignette strength (e.g. Optic Visor or Final-KO Chipcam). */
+  public setCinematicVignette(amount: number): void {
+    this.postProcessing.setCinematicVignette(amount);
   }
 
   /** Register or clear a callback invoked whenever WebGL context is restored. */
@@ -1271,7 +1360,7 @@ export class WorldScene {
     let shadowHalf: number;
     if (this.worldHalf > 40) {
       shadowHalf = GRAND_FOCUS_SHADOW_HALF;
-      const texelSize = (shadowHalf * 2) / SHADOW_MAP_SIZE;
+      const texelSize = (shadowHalf * 2) / Math.max(256, this.currentShadowMapSize);
 
       // Build stable orthonormal light-space basis and snap target to exact shadow texel grid
       this.lightRightScratch.crossVectors(this.worldUp, sunDir);
@@ -1487,14 +1576,17 @@ export class WorldScene {
     this.applyAtmosphere();
   }
 
-  /** Resize renderer viewport cleanly. */
+  /** Resize renderer viewport and post-processing targets cleanly. */
   public resize(width: number, height: number): void {
     const safeW = Math.max(1, Math.floor(Number.isFinite(width) ? width : 1));
     const safeH = Math.max(1, Math.floor(Number.isFinite(height) ? height : 1));
+    this.viewportWidth = safeW;
+    this.viewportHeight = safeH;
     this.renderer.setSize(safeW, safeH, true);
+    this.postProcessing.resize(safeW, safeH, this.renderer.getPixelRatio());
   }
 
-  /** Animate GLSL sky cirrus, ocean waves, smooth rising water level, distant islets, and drifting clouds. */
+  /** Animate GLSL sky cirrus, ocean waves, smooth rising water level, distant islets, drifting clouds, and post-FX. */
   public update(dtSec: number, elapsedSec: number): void {
     const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0;
     const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
@@ -1502,6 +1594,8 @@ export class WorldScene {
     if (safeDt === 0) {
       return;
     }
+
+    this.postProcessing.update(safeDt);
 
     // Smoothly interpolate vertical water elevation toward targetWaterLevel at 60 FPS
     if (Math.abs(this.targetWaterLevel - this.waterLevel) > 1e-4) {
@@ -1547,10 +1641,12 @@ export class WorldScene {
     this.sunOrbGroup.position
       .copy(camera.position)
       .addScaledVector(this.currentSunDir, BASE_SKY_RADIUS * this.skyScale * 0.84);
-    this.renderer.render(this.scene, camera);
+    if (!this.postProcessing.render(camera)) {
+      this.renderer.render(this.scene, camera);
+    }
   }
 
-  /** Dispose all scene geometries, materials, textures, PMREM IBL, shadow maps, and WebGL resources. */
+  /** Dispose all scene geometries, materials, textures, PMREM IBL, post-processing, shadow maps, and WebGL resources. */
   public dispose(): void {
     this.renderer.domElement.removeEventListener(
       "webglcontextlost",
@@ -1561,6 +1657,7 @@ export class WorldScene {
       this.onContextRestoredBound,
     );
     this.onContextRestoredCb = null;
+    this.postProcessing.dispose();
     if (this.envRenderTarget) {
       this.scene.environment = null;
       this.envRenderTarget.dispose();

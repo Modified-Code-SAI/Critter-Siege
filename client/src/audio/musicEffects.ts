@@ -26,6 +26,7 @@ export interface StudioAudioBus {
   readonly hasCompressor: boolean;
   setMusicMuted(muted: boolean): void;
   setMasterMuted(muted: boolean): void;
+  setUserVolume(volume: number): void;
   setFilterCutoff(hz: number, timeConstantSec?: number): void;
   setReverbWet(wet: number, timeConstantSec?: number): void;
   duck(depth?: number, durationSec?: number): void;
@@ -397,6 +398,7 @@ export function createStudioAudioBus(
 
   let musicMuted = false;
   let masterMuted = false;
+  let userVolume = 1.0;
   let disposed = false;
 
   const applyMuteState = (): void => {
@@ -404,12 +406,11 @@ export function createStudioAudioBus(
       return;
     }
     const now = getSafeCurrentTime(ctx);
-    const targetMusic = masterMuted || musicMuted ? 0 : BASE_MUSIC_GAIN;
+    const vol = clamp(Number.isFinite(userVolume) ? userVolume : 1.0, 0, 1);
+    const targetMusic = masterMuted || musicMuted ? 0 : BASE_MUSIC_GAIN * vol;
     const targetAmbience = masterMuted
       ? 0
-      : musicMuted
-        ? AMBIENCE_MUSIC_MUTED_GAIN
-        : AMBIENCE_UNMUTED_GAIN;
+      : (musicMuted ? AMBIENCE_MUSIC_MUTED_GAIN : AMBIENCE_UNMUTED_GAIN) * vol;
 
     setParamSmooth(musicMuteGain.gain, targetMusic, now, 0.035);
     setParamSmooth(ambienceMuteGain.gain, targetAmbience, now, 0.055);
@@ -442,6 +443,14 @@ export function createStudioAudioBus(
         return;
       }
       masterMuted = muted;
+      applyMuteState();
+    },
+
+    setUserVolume(volume: number): void {
+      if (disposed) {
+        return;
+      }
+      userVolume = safeClamp(volume, 0, 1, 1.0);
       applyMuteState();
     },
 

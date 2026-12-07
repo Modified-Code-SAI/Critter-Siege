@@ -63,6 +63,8 @@ export interface MatchEventStateRefs {
   cameraRig: CameraRig;
   hud: HudController;
   input: InputController;
+  triggerPostImpactPulse?: (intensity: number) => void;
+  onVisualSoundCue?: (label: string, worldPos?: Vec3) => void;
 }
 
 /**
@@ -164,6 +166,7 @@ export class MatchEventDispatcher {
           if (ev.gadgetId === "acorn_nuke") {
             this.ctx.audio.playNukeKlaxon();
           }
+          this.ctx.onVisualSoundCue?.("Overdrive Alarm");
           this.ctx.hud.showTurnBanner(
             "FINAL MINUTE · OVERDRIVE!",
             `${weapon} ready in Slot [7] — Aim & Launch!`,
@@ -399,6 +402,7 @@ export class MatchEventDispatcher {
         case "FINAL_FLOOD_STARTED": {
           this.ctx.audio.playFloodRumble();
           this.ctx.audio.playStinger("flood_alarm");
+          this.ctx.onVisualSoundCue?.("Flood Rising");
           this.ctx.cameraRig.triggerShake(1.1, 1.0);
           this.ctx.hud.setArmoryOpen(false);
           this.ctx.input.exitPointerLock();
@@ -420,7 +424,7 @@ export class MatchEventDispatcher {
             y: ev.waterLevel,
             z: ev.position.z,
           });
-          this.ctx.audio.playSplash();
+          this.ctx.audio.playSplash({ x: ev.position.x, y: ev.waterLevel, z: ev.position.z });
           this.ctx.audio.playStinger("ko");
           this.ctx.spawnWorldPopup(
             { x: ev.position.x, y: ev.waterLevel + 1.4, z: ev.position.z },
@@ -430,6 +434,9 @@ export class MatchEventDispatcher {
           const victim = this.ctx
             .getMatchState()
             ?.critters.find((c) => c.id === ev.playerId);
+          if (victim) {
+            this.ctx.audio.playSpeciesBark?.(victim.species, "ko", ev.position);
+          }
           const who = victim ? victim.name : "Critter";
           this.ctx.hud.showToast(
             `${who} was engulfed by the rising ocean!`,
@@ -445,6 +452,7 @@ export class MatchEventDispatcher {
         }
         case "WATER_ROSE": {
           this.ctx.audio.playSplash();
+          this.ctx.onVisualSoundCue?.("Water Rising");
           this.ctx.hud.showToast("Sudden Death! Ocean tide is rising!", "error");
           break;
         }
@@ -458,6 +466,7 @@ export class MatchEventDispatcher {
         }
         case "ROUND_ENDED": {
           this.ctx.audio.playStinger("round_end");
+          this.playVictoryBark(ev.winnerLabel);
           this.ctx.hud.showToast(
             `Round ${ev.round} winner: ${ev.winnerLabel}`,
             "success",
@@ -469,6 +478,7 @@ export class MatchEventDispatcher {
           break;
         }
         case "MATCH_ENDED": {
+          this.playVictoryBark(ev.winnerLabel);
           const reason = this.ctx.getMatchState()?.matchEndReason;
           if (reason === "ko_limit") {
             this.ctx.hud.showToast(
@@ -527,12 +537,13 @@ export class MatchEventDispatcher {
         this.ctx.grappleGlides.delete(ev.playerId);
         this.ctx.vfx.setGrappleTether(ev.playerId, null);
       }
-      this.ctx.vfx.spawnSplash({
+      const splashPos: Vec3 = {
         x: ev.position.x,
         y: state?.waterLevel ?? 1.8,
         z: ev.position.z,
-      });
-      this.ctx.audio.playSplash();
+      };
+      this.ctx.vfx.spawnSplash(splashPos);
+      this.ctx.audio.playSplash(splashPos);
       this.ctx.audio.playSplashBoing();
       this.ctx.spawnWorldPopup(
         { x: ev.position.x, y: ev.position.y + 1.4, z: ev.position.z },
@@ -540,6 +551,9 @@ export class MatchEventDispatcher {
         "damage",
       );
       const rescued = state?.critters.find((c) => c.id === ev.playerId);
+      if (rescued) {
+        this.ctx.audio.playSpeciesBark?.(rescued.species, "hit", ev.position);
+      }
       const who = rescued ? rescued.name : "Critter";
       this.ctx.announcer.announce("water_rescue", {
         actor: who,
@@ -566,9 +580,11 @@ export class MatchEventDispatcher {
         state?.critters.find((c) => c.id === barrelActorId)?.name ??
         "Contender";
       this.ctx.vfx.spawnBarrelExplosion(ev.position, 2.8);
-      this.ctx.audio.playExplosion(2.8);
+      this.ctx.audio.playExplosion(2.8, ev.position);
+      this.ctx.onVisualSoundCue?.("Barrel Explosion", ev.position);
       this.ctx.cameraRig.triggerShake(0.9, 0.38);
       this.ctx.cameraRig.triggerFovKick(5.4, 0.28);
+      this.ctx.triggerPostImpactPulse?.(0.68);
       this.ctx.spawnWorldPopup(
         { x: ev.position.x, y: ev.position.y + 1.5, z: ev.position.z },
         "CHAIN BLAST!",
@@ -581,15 +597,25 @@ export class MatchEventDispatcher {
       });
       for (const affectedId of ev.affectedCritterIds) {
         this.ctx.rigSync.get(affectedId)?.triggerHitFlash(1.25);
+        const affected = state?.critters.find((c) => c.id === affectedId);
+        if (affected) {
+          this.ctx.audio.playSpeciesBark?.(
+            affected.species,
+            affected.alive ? "hit" : "ko",
+            ev.position,
+          );
+        }
         if (localId && affectedId === localId) {
           this.ctx.hud.triggerDamageVignette(0.92);
         }
       }
     } else if (ev.hazardType === "spark_mine") {
       this.ctx.vfx.spawnBarrelExplosion(ev.position, 2.2);
-      this.ctx.audio.playExplosion(2.2);
+      this.ctx.audio.playExplosion(2.2, ev.position);
+      this.ctx.onVisualSoundCue?.("Spark Mine Blast", ev.position);
       this.ctx.cameraRig.triggerShake(0.7, 0.32);
       this.ctx.cameraRig.triggerFovKick(3.4, 0.22);
+      this.ctx.triggerPostImpactPulse?.(0.45);
       this.ctx.spawnWorldPopup(
         { x: ev.position.x, y: ev.position.y + 1.4, z: ev.position.z },
         `ZAP! -${SPARK_MINE_DAMAGE}`,
@@ -605,13 +631,21 @@ export class MatchEventDispatcher {
       );
       for (const affectedId of ev.affectedCritterIds) {
         this.ctx.rigSync.get(affectedId)?.triggerHitFlash(1.1);
+        const affected = state?.critters.find((c) => c.id === affectedId);
+        if (affected) {
+          this.ctx.audio.playSpeciesBark?.(
+            affected.species,
+            affected.alive ? "hit" : "ko",
+            ev.position,
+          );
+        }
         if (localId && affectedId === localId) {
           this.ctx.hud.triggerDamageVignette(0.85);
         }
       }
     } else if (ev.hazardType === "steam_geyser") {
       this.ctx.vfx.spawnGeyserBurst(ev.position);
-      this.ctx.audio.playLaunch("vine_grapple");
+      this.ctx.audio.playLaunch("vine_grapple", ev.position);
       this.ctx.spawnWorldPopup(
         { x: ev.position.x, y: ev.position.y + 1.6, z: ev.position.z },
         "GEYSER!",
@@ -623,7 +657,7 @@ export class MatchEventDispatcher {
       this.ctx.hud.showToast("WHOOSH! Thermal Geyser launch!", "info");
     } else if (ev.hazardType === "thorn_patch") {
       this.ctx.vfx.spawnExplosion(ev.position, 0.85, false);
-      this.ctx.audio.playLaunch("quake_club");
+      this.ctx.audio.playLaunch("quake_club", ev.position);
       this.ctx.spawnWorldPopup(
         { x: ev.position.x, y: ev.position.y + 1.3, z: ev.position.z },
         `THORNS! -${THORN_DAMAGE}`,
@@ -639,10 +673,42 @@ export class MatchEventDispatcher {
       );
       for (const affectedId of ev.affectedCritterIds) {
         this.ctx.rigSync.get(affectedId)?.triggerHitFlash(0.75);
+        const affected = state?.critters.find((c) => c.id === affectedId);
+        if (affected) {
+          this.ctx.audio.playSpeciesBark?.(
+            affected.species,
+            affected.alive ? "hit" : "ko",
+            ev.position,
+          );
+        }
         if (localId && affectedId === localId) {
           this.ctx.hud.triggerDamageVignette(0.6);
         }
       }
+    }
+  }
+
+  private playVictoryBark(winnerLabel: string): void {
+    const state = this.ctx.getMatchState();
+    if (!state || state.critters.length === 0) {
+      return;
+    }
+    const lowerLabel = winnerLabel.toLowerCase();
+    const winner =
+      state.critters.find((c) => c.name.toLowerCase() === lowerLabel) ??
+      state.critters.find(
+        (c) =>
+          (lowerLabel.includes("team a") && c.team === "A") ||
+          (lowerLabel.includes("team b") && c.team === "B"),
+      ) ??
+      state.critters.find((c) => c.alive) ??
+      state.critters[0];
+    if (winner) {
+      this.ctx.audio.playSpeciesBark?.(
+        winner.species,
+        "victory",
+        this.ctx.rigSync.getLivePosition(winner),
+      );
     }
   }
 }

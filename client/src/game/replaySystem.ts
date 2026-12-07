@@ -1,11 +1,295 @@
 import {
+  BOT_DIFFICULTIES,
+  GADGET_CATALOG,
   KO_WIN_TARGET,
+  MAX_LOADOUT_SLOTS,
+  MatchEngine,
+  SPECIES_CATALOG,
+  THEME_IDS,
   clamp,
+  parseClientMessage,
+  type BotDifficulty,
   type ClientMessage,
   type CritterState,
+  type EngineEvent,
+  type GadgetId,
   type GameMode,
+  type MapScaleChoice,
   type MatchConfig,
+  type MatchPlayerSeed,
+  type MatchState,
+  type RoundClockChoice,
+  type SpeciesId,
+  type ThemeId,
 } from "@critter/shared";
+
+/** Maximum permitted encoded `#replay=` URL token length (64 KiB). */
+export const MAX_REPLAY_TOKEN_LENGTH = 64 * 1024;
+
+/** Maximum permitted recorded steps in a decoded replay payload. */
+export const MAX_REPLAY_STEPS = 2000;
+
+const VALID_THEME_SET = new Set<string>(THEME_IDS);
+const VALID_BOT_DIFF_SET = new Set<string>(BOT_DIFFICULTIES);
+const VALID_MAP_SCALE_SET = new Set<string>(["auto", "duel", "grand"]);
+const VALID_ROUND_CLOCK_SET = new Set<string>(["blitz", "standard", "classic"]);
+const REPLAYABLE_ACTION_TYPES = new Set<ClientMessage["type"]>([
+  "MOVE_STATE",
+  "FIRE_ACTION",
+  "UTILITY_ACTION",
+  "BUY_ABILITY",
+  "RETREAT_BURROW",
+  "DRONE_NUDGE",
+  "PICK_MUTATION",
+  "REROLL_DRAFT",
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNum(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function validateReplayPlayer(raw: unknown): MatchPlayerSeed | null {
+  if (!isRecord(raw)) return null;
+  if (
+    typeof raw.id !== "string" ||
+    raw.id.trim().length === 0 ||
+    raw.id.length > 64
+  ) {
+    return null;
+  }
+  if (
+    typeof raw.name !== "string" ||
+    raw.name.trim().length === 0 ||
+    raw.name.length > 32
+  ) {
+    return null;
+  }
+  if (
+    typeof raw.species !== "string" ||
+    !Object.prototype.hasOwnProperty.call(SPECIES_CATALOG, raw.species)
+  ) {
+    return null;
+  }
+
+  const player: MatchPlayerSeed = {
+    id: raw.id,
+    name: raw.name.trim(),
+    species: raw.species as SpeciesId,
+  };
+
+  if (raw.team !== undefined) {
+    if (
+      raw.team !== null &&
+      raw.team !== "A" &&
+      raw.team !== "B" &&
+      raw.team !== 0 &&
+      raw.team !== 1
+    ) {
+      return null;
+    }
+    player.team = raw.team;
+  }
+  if (raw.color !== undefined) {
+    if (typeof raw.color !== "string" || raw.color.length > 16) {
+      return null;
+    }
+    player.color = raw.color;
+  }
+  if (raw.isBot !== undefined) {
+    if (typeof raw.isBot !== "boolean") {
+      return null;
+    }
+    player.isBot = raw.isBot;
+  }
+  if (raw.bonusGadget !== undefined) {
+    if (
+      raw.bonusGadget !== null &&
+      (typeof raw.bonusGadget !== "string" ||
+        !Object.prototype.hasOwnProperty.call(GADGET_CATALOG, raw.bonusGadget))
+    ) {
+      return null;
+    }
+    player.bonusGadget = raw.bonusGadget as GadgetId | null;
+  }
+  if (raw.startingLoadout !== undefined) {
+    if (
+      !Array.isArray(raw.startingLoadout) ||
+      raw.startingLoadout.length > MAX_LOADOUT_SLOTS
+    ) {
+      return null;
+    }
+    const loadout: GadgetId[] = [];
+    for (const gid of raw.startingLoadout) {
+      if (
+        typeof gid !== "string" ||
+        !Object.prototype.hasOwnProperty.call(GADGET_CATALOG, gid)
+      ) {
+        return null;
+      }
+      loadout.push(gid as GadgetId);
+    }
+    player.startingLoadout = loadout;
+  }
+  return player;
+}
+
+function validateReplayMatchConfig(raw: unknown): MatchConfig | null {
+  if (!isRecord(raw)) return null;
+  if (!isFiniteNum(raw.seed)) return null;
+  if (typeof raw.theme !== "string" || !VALID_THEME_SET.has(raw.theme)) {
+    return null;
+  }
+  if (raw.mode !== "ffa" && raw.mode !== "2v2") {
+    return null;
+  }
+  if (
+    !Array.isArray(raw.players) ||
+    raw.players.length < 2 ||
+    raw.players.length > 4
+  ) {
+    return null;
+  }
+
+  const players: MatchPlayerSeed[] = [];
+  for (const rawPlayer of raw.players) {
+    const validated = validateReplayPlayer(rawPlayer);
+    if (!validated) return null;
+    players.push(validated);
+  }
+
+  const config: MatchConfig = {
+    seed: raw.seed,
+    theme: raw.theme as ThemeId,
+    mode: raw.mode,
+    players,
+  };
+
+  if (raw.roomCode !== undefined) {
+    if (
+      typeof raw.roomCode !== "string" ||
+      raw.roomCode.length === 0 ||
+      raw.roomCode.length > 16
+    ) {
+      return null;
+    }
+    config.roomCode = raw.roomCode;
+  }
+  if (raw.matchId !== undefined) {
+    if (
+      typeof raw.matchId !== "string" ||
+      raw.matchId.length === 0 ||
+      raw.matchId.length > 128
+    ) {
+      return null;
+    }
+    config.matchId = raw.matchId;
+  }
+  if (raw.mapScale !== undefined) {
+    if (
+      typeof raw.mapScale !== "string" ||
+      !VALID_MAP_SCALE_SET.has(raw.mapScale)
+    ) {
+      return null;
+    }
+    config.mapScale = raw.mapScale as MapScaleChoice;
+  }
+  if (raw.roundClock !== undefined) {
+    if (
+      typeof raw.roundClock !== "string" ||
+      !VALID_ROUND_CLOCK_SET.has(raw.roundClock)
+    ) {
+      return null;
+    }
+    config.roundClock = raw.roundClock as RoundClockChoice;
+  }
+  if (raw.botDifficulty !== undefined) {
+    if (
+      typeof raw.botDifficulty !== "string" ||
+      !VALID_BOT_DIFF_SET.has(raw.botDifficulty)
+    ) {
+      return null;
+    }
+    config.botDifficulty = raw.botDifficulty as BotDifficulty;
+  }
+  if (raw.maxRounds !== undefined) {
+    if (
+      !isFiniteNum(raw.maxRounds) ||
+      !Number.isInteger(raw.maxRounds) ||
+      raw.maxRounds < 1 ||
+      raw.maxRounds > 10
+    ) {
+      return null;
+    }
+    config.maxRounds = raw.maxRounds;
+  }
+  if (raw.roundCount !== undefined) {
+    if (
+      !isFiniteNum(raw.roundCount) ||
+      !Number.isInteger(raw.roundCount) ||
+      raw.roundCount < 1 ||
+      raw.roundCount > 10
+    ) {
+      return null;
+    }
+    config.roundCount = raw.roundCount;
+  }
+  if (raw.roundDurationSec !== undefined) {
+    if (
+      !isFiniteNum(raw.roundDurationSec) ||
+      raw.roundDurationSec < 15 ||
+      raw.roundDurationSec > 600
+    ) {
+      return null;
+    }
+    config.roundDurationSec = raw.roundDurationSec;
+  }
+  if (raw.startingCoins !== undefined) {
+    if (
+      !isFiniteNum(raw.startingCoins) ||
+      raw.startingCoins < 0 ||
+      raw.startingCoins > 2000
+    ) {
+      return null;
+    }
+    config.startingCoins = raw.startingCoins;
+  }
+  if (raw.floodDurationSec !== undefined) {
+    if (
+      !isFiniteNum(raw.floodDurationSec) ||
+      raw.floodDurationSec < 0.5 ||
+      raw.floodDurationSec > 120
+    ) {
+      return null;
+    }
+    config.floodDurationSec = raw.floodDurationSec;
+  }
+  if (raw.turnDurationMs !== undefined) {
+    if (
+      !isFiniteNum(raw.turnDurationMs) ||
+      raw.turnDurationMs < 1000 ||
+      raw.turnDurationMs > 120000
+    ) {
+      return null;
+    }
+    config.turnDurationMs = raw.turnDurationMs;
+  }
+  if (raw.retreatDurationMs !== undefined) {
+    if (
+      !isFiniteNum(raw.retreatDurationMs) ||
+      raw.retreatDurationMs < 500 ||
+      raw.retreatDurationMs > 30000
+    ) {
+      return null;
+    }
+    config.retreatDurationMs = raw.retreatDurationMs;
+  }
+
+  return config;
+}
 
 export interface RecordedTurnStep {
   turnNumber: number;
@@ -80,6 +364,19 @@ export class MatchReplayRecorder {
     });
   }
 
+  public clear(): void {
+    this.config = null;
+    this.steps.length = 0;
+  }
+
+  public isRecording(): boolean {
+    return this.config !== null;
+  }
+
+  public getStepCount(): number {
+    return this.steps.length;
+  }
+
   public exportReplay(): CompactMatchReplay | null {
     if (!this.config) {
       return null;
@@ -93,6 +390,340 @@ export class MatchReplayRecorder {
   }
 }
 
+/** Supported playback speed multipliers for ReplayPlaybackController. */
+export type ReplayPlaybackSpeed = 1 | 2 | 4;
+
+/** Progress snapshot reported by ReplayPlaybackController for HUD controls. */
+export interface ReplayProgress {
+  currentStep: number;
+  totalSteps: number;
+  playing: boolean;
+  speed: ReplayPlaybackSpeed;
+  finished: boolean;
+}
+
+/** Callbacks driven by ReplayPlaybackController to animate the live 3D scene and HUD. */
+export interface ReplayPlaybackCallbacks {
+  onStateSnapshot: (state: MatchState) => void;
+  onEngineEvents: (events: EngineEvent[]) => void;
+  onProgress?: (progress: ReplayProgress) => void;
+  onFinished?: () => void;
+  /** Optional gate (e.g. pause step timer while a 3D projectile flight animation is playing). */
+  canAdvanceStep?: () => boolean;
+}
+
+/**
+ * Deterministic match replay driver that instantiates a fresh shared `MatchEngine`
+ * from `replay.config` and replays recorded `ClientMessage` steps at 1x/2x/4x speed
+ * with play, pause, single-step, and restart controls.
+ */
+export class ReplayPlaybackController {
+  private readonly replay: CompactMatchReplay;
+  private readonly callbacks: ReplayPlaybackCallbacks;
+  private readonly baseStepIntervalMs: number;
+
+  private engine: MatchEngine;
+  private currentStep = 0;
+  private playing = false;
+  private speed: ReplayPlaybackSpeed = 1;
+  private finished: boolean;
+  private emittedInitial = false;
+  private stepTimer: ReturnType<typeof setTimeout> | null = null;
+
+  public constructor(
+    replay: CompactMatchReplay,
+    callbacks: ReplayPlaybackCallbacks,
+    baseStepIntervalMs = 1200,
+  ) {
+    this.replay = structuredClone(replay);
+    this.callbacks = callbacks;
+    this.baseStepIntervalMs = Math.max(50, Math.round(baseStepIntervalMs));
+    this.engine = new MatchEngine(this.replay.config);
+    this.finished = this.replay.steps.length === 0;
+  }
+
+  /** Return the current deterministic engine MatchState snapshot. */
+  public getState(): MatchState {
+    return this.engine.getSnapshot();
+  }
+
+  /** Return a cloned copy of the replay payload being played back. */
+  public getReplay(): CompactMatchReplay {
+    return structuredClone(this.replay);
+  }
+
+  /** Return current playback progress and transport state. */
+  public getProgress(): ReplayProgress {
+    return {
+      currentStep: this.currentStep,
+      totalSteps: this.replay.steps.length,
+      playing: this.playing,
+      speed: this.speed,
+      finished: this.finished,
+    };
+  }
+
+  /** Emit the initial frame snapshot once if not yet pushed to scene/HUD callbacks. */
+  public emitInitialState(): void {
+    if (this.emittedInitial) {
+      return;
+    }
+    this.emittedInitial = true;
+    this.callbacks.onStateSnapshot(this.engine.getSnapshot());
+    this.emitProgress();
+  }
+
+  /** Start or resume timed replay playback. Restarts from step 0 if already finished. */
+  public play(): void {
+    if (this.replay.steps.length === 0) {
+      this.emitInitialState();
+      this.finished = true;
+      this.playing = false;
+      this.emitProgress();
+      return;
+    }
+    if (this.finished) {
+      this.playing = true;
+      this.restart();
+      return;
+    }
+    this.emitInitialState();
+    if (this.playing) {
+      return;
+    }
+    this.playing = true;
+    this.emitProgress();
+    this.scheduleNextTick();
+  }
+
+  /** Pause timed replay playback without losing current step position. */
+  public pause(): void {
+    if (!this.playing && this.stepTimer === null) {
+      return;
+    }
+    this.playing = false;
+    this.clearStepTimer();
+    this.emitProgress();
+  }
+
+  /** Update playback speed multiplier (1x, 2x, or 4x) and reschedule timer if playing. */
+  public setSpeed(speed: ReplayPlaybackSpeed): void {
+    if (this.speed === speed) {
+      return;
+    }
+    this.speed = speed;
+    this.emitProgress();
+    if (this.playing) {
+      this.clearStepTimer();
+      this.scheduleNextTick();
+    }
+  }
+
+  /** Advance exactly one recorded replay step deterministically. Returns true if a step ran. */
+  public stepNext(): boolean {
+    this.emitInitialState();
+    if (this.finished || this.currentStep >= this.replay.steps.length) {
+      this.finished = true;
+      this.playing = false;
+      this.clearStepTimer();
+      this.emitProgress();
+      return false;
+    }
+
+    const step = this.replay.steps[this.currentStep];
+    this.currentStep += 1;
+    const collectedEvents: EngineEvent[] = [];
+
+    if (step) {
+      collectedEvents.push(...this.advancePhaseForAction(step));
+      collectedEvents.push(...this.applyRecordedStep(step));
+    }
+
+    if (collectedEvents.length > 0) {
+      this.callbacks.onEngineEvents(collectedEvents);
+    }
+    const snap = this.engine.getSnapshot();
+    this.callbacks.onStateSnapshot(snap);
+
+    if (
+      this.currentStep >= this.replay.steps.length ||
+      snap.phase === "MATCH_OVER"
+    ) {
+      this.finished = true;
+      this.playing = false;
+      this.clearStepTimer();
+      this.emitProgress();
+      this.callbacks.onFinished?.();
+    } else {
+      this.emitProgress();
+    }
+    return true;
+  }
+
+  /** Reset the replay back to step 0 with a fresh deterministic MatchEngine instance. */
+  public restart(): void {
+    const resumePlaying = this.playing;
+    this.clearStepTimer();
+    this.engine = new MatchEngine(this.replay.config);
+    this.currentStep = 0;
+    this.finished = this.replay.steps.length === 0;
+    this.emittedInitial = true;
+    this.playing = resumePlaying && !this.finished;
+    this.callbacks.onStateSnapshot(this.engine.getSnapshot());
+    this.emitProgress();
+    if (this.playing) {
+      this.scheduleNextTick();
+    }
+  }
+
+  /** Clear timers cleanly when exiting replay mode. */
+  public dispose(): void {
+    this.playing = false;
+    this.clearStepTimer();
+  }
+
+  private scheduleNextTick(overrideDelayMs?: number): void {
+    this.clearStepTimer();
+    if (!this.playing || this.finished) {
+      return;
+    }
+    const delayMs =
+      overrideDelayMs !== undefined
+        ? overrideDelayMs
+        : Math.max(40, Math.round(this.baseStepIntervalMs / this.speed));
+    this.stepTimer = setTimeout(() => {
+      this.stepTimer = null;
+      if (!this.playing || this.finished) {
+        return;
+      }
+      if (this.callbacks.canAdvanceStep && !this.callbacks.canAdvanceStep()) {
+        this.scheduleNextTick(120);
+        return;
+      }
+      this.stepNext();
+      if (this.playing && !this.finished) {
+        this.scheduleNextTick();
+      }
+    }, delayMs);
+  }
+
+  private clearStepTimer(): void {
+    if (this.stepTimer !== null) {
+      clearTimeout(this.stepTimer);
+      this.stepTimer = null;
+    }
+  }
+
+  private emitProgress(): void {
+    this.callbacks.onProgress?.(this.getProgress());
+  }
+
+  private advancePhaseForAction(step: RecordedTurnStep): EngineEvent[] {
+    const events: EngineEvent[] = [];
+    const actionType = step.action.type;
+    const isPhaseReady = (): boolean => {
+      const phase = this.engine.getPhase();
+      if (phase === "MATCH_OVER") {
+        return true;
+      }
+      if (actionType === "RETREAT_BURROW") {
+        return phase === "RETREAT";
+      }
+      if (actionType === "PICK_MUTATION" || actionType === "REROLL_DRAFT") {
+        return phase === "DRAFT_IF_READY" || phase === "ROUND_DRAFT";
+      }
+      if (actionType === "BUY_ABILITY" || actionType === "DRONE_NUDGE") {
+        return phase !== "RESOLVING" && phase !== "FINAL_FLOOD";
+      }
+      if (actionType === "MOVE_STATE") {
+        if (phase !== "ACTIVE" && phase !== "RETREAT") {
+          return false;
+        }
+        return (
+          step.actorId === null || this.engine.getActivePlayerId() === step.actorId
+        );
+      }
+      // FIRE_ACTION / UTILITY_ACTION
+      if (phase !== "ACTIVE") {
+        return false;
+      }
+      return (
+        step.actorId === null || this.engine.getActivePlayerId() === step.actorId
+      );
+    };
+
+    for (let i = 0; i < 180 && !isPhaseReady(); i++) {
+      const tickEvents = this.engine.tick(0.25);
+      if (tickEvents.length > 0) {
+        events.push(...tickEvents);
+      }
+      if (this.engine.getPhase() === "MATCH_OVER") {
+        break;
+      }
+    }
+    return events;
+  }
+
+  private applyRecordedStep(step: RecordedTurnStep): EngineEvent[] {
+    const actorId = step.actorId ?? this.engine.getActivePlayerId();
+    if (!actorId) {
+      return [];
+    }
+    const action = step.action;
+    switch (action.type) {
+      case "MOVE_STATE":
+        return this.engine.applyMove(
+          actorId,
+          action.position,
+          action.yaw,
+          action.pitch ?? 0,
+        );
+      case "FIRE_ACTION":
+        return this.engine.applyFire(actorId, {
+          gadgetId: action.gadgetId,
+          direction: action.direction,
+          power: action.power,
+          ...(action.targetPing ? { droneTarget: action.targetPing } : {}),
+          ...(action.perfectLaunch ? { perfectLaunch: true } : {}),
+        });
+      case "UTILITY_ACTION":
+        if (
+          action.gadgetId !== "vine_grapple" &&
+          action.gadgetId !== "prism_wall" &&
+          action.gadgetId !== "mend_brew" &&
+          action.gadgetId !== "sky_bomber_drop"
+        ) {
+          return [];
+        }
+        return this.engine.applyUtility(actorId, {
+          gadgetId: action.gadgetId,
+          direction: action.direction,
+          ...(action.target ? { target: action.target } : {}),
+        });
+      case "BUY_ABILITY":
+        return this.engine.applyBuyAbility(
+          actorId,
+          action.gadgetId,
+          action.replaceGadgetId,
+        );
+      case "RETREAT_BURROW":
+        return this.engine.applyRetreatBurrow(actorId, action.direction);
+      case "DRONE_NUDGE":
+        return this.engine.applyDroneNudge(actorId, action.windDelta);
+      case "PICK_MUTATION":
+        return this.engine.applyMutationPick(
+          actorId,
+          action.mutationId,
+          action.replaceSlot,
+        );
+      case "REROLL_DRAFT":
+        return this.engine.applyRerollDraft(actorId);
+      default:
+        return [];
+    }
+  }
+}
+
 export function encodeReplayToUrlHash(replay: CompactMatchReplay): string {
   return `#replay=${toBase64Url(JSON.stringify(replay))}`;
 }
@@ -101,45 +732,76 @@ export function decodeReplayFromUrlHash(hash: string): CompactMatchReplay | null
   const cleaned = hash.startsWith("#") ? hash.slice(1) : hash;
   const params = new URLSearchParams(cleaned);
   const token = params.get("replay");
-  if (!token) {
+  if (!token || token.length > MAX_REPLAY_TOKEN_LENGTH) {
     return null;
   }
   try {
-    const parsed = JSON.parse(fromBase64Url(token)) as Partial<CompactMatchReplay>;
+    const parsed: unknown = JSON.parse(fromBase64Url(token));
+    if (!isRecord(parsed) || parsed.v !== 1) {
+      return null;
+    }
     if (
-      parsed.v !== 1 ||
-      !parsed.config ||
-      typeof parsed.config !== "object" ||
-      typeof parsed.config.seed !== "number" ||
-      !Number.isFinite(parsed.config.seed) ||
-      (parsed.config.mode !== "ffa" && parsed.config.mode !== "2v2") ||
-      !Array.isArray(parsed.config.players) ||
-      parsed.config.players.length < 2 ||
-      !parsed.config.players.every(
-        (p) =>
-          typeof p === "object" &&
-          p !== null &&
-          typeof p.id === "string" &&
-          p.id.length > 0 &&
-          typeof p.species === "string",
-      ) ||
-      !Array.isArray(parsed.steps) ||
-      !parsed.steps.every(
-        (s) =>
-          typeof s === "object" &&
-          s !== null &&
-          typeof s.round === "number" &&
-          Number.isFinite(s.round) &&
-          typeof s.turnNumber === "number" &&
-          Number.isFinite(s.turnNumber) &&
-          typeof s.action === "object" &&
-          s.action !== null &&
-          typeof (s.action as { type?: unknown }).type === "string",
-      )
+      typeof parsed.createdAtIso !== "string" ||
+      parsed.createdAtIso.length > 64
     ) {
       return null;
     }
-    return parsed as CompactMatchReplay;
+    const config = validateReplayMatchConfig(parsed.config);
+    if (!config) {
+      return null;
+    }
+    if (
+      !Array.isArray(parsed.steps) ||
+      parsed.steps.length > MAX_REPLAY_STEPS
+    ) {
+      return null;
+    }
+
+    const steps: RecordedTurnStep[] = [];
+    for (const rawStep of parsed.steps) {
+      if (!isRecord(rawStep)) {
+        return null;
+      }
+      if (
+        !isFiniteNum(rawStep.round) ||
+        !Number.isInteger(rawStep.round) ||
+        rawStep.round < 1
+      ) {
+        return null;
+      }
+      if (
+        !isFiniteNum(rawStep.turnNumber) ||
+        !Number.isInteger(rawStep.turnNumber) ||
+        rawStep.turnNumber < 0
+      ) {
+        return null;
+      }
+      if (
+        rawStep.actorId !== null &&
+        (typeof rawStep.actorId !== "string" ||
+          rawStep.actorId.length === 0 ||
+          rawStep.actorId.length > 64)
+      ) {
+        return null;
+      }
+      const parsedAction = parseClientMessage(rawStep.action);
+      if (!parsedAction || !REPLAYABLE_ACTION_TYPES.has(parsedAction.type)) {
+        return null;
+      }
+      steps.push({
+        round: rawStep.round,
+        turnNumber: rawStep.turnNumber,
+        actorId: rawStep.actorId,
+        action: parsedAction,
+      });
+    }
+
+    return {
+      v: 1,
+      createdAtIso: parsed.createdAtIso,
+      config,
+      steps,
+    };
   } catch {
     return null;
   }

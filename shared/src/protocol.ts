@@ -1,4 +1,6 @@
 import {
+  BOT_DIFFICULTIES,
+  EMOTE_CATALOG,
   GADGET_CATALOG,
   HARDPOINT_SLOTS,
   MAX_LOADOUT_SLOTS,
@@ -7,6 +9,8 @@ import {
   THEME_IDS,
 } from "./catalog.js";
 import type {
+  BotDifficulty,
+  EmoteId,
   EngineEvent,
   GadgetId,
   GameMode,
@@ -16,6 +20,7 @@ import type {
   MapScaleChoice,
   MatchState,
   MutationId,
+  PublicRoomSummary,
   RoundClockChoice,
   SpeciesId,
   TeamId,
@@ -33,6 +38,8 @@ export type ClientMessage =
       theme?: ThemeId;
       mode?: GameMode;
       botCount?: number;
+      botDifficulty?: BotDifficulty;
+      isPublic?: boolean;
       mapScale?: MapScaleChoice;
       roundClock?: RoundClockChoice;
       bonusGadget?: GadgetId | null;
@@ -107,6 +114,44 @@ export type ClientMessage =
   | {
       type: "CHARGE_START";
       gadgetId?: GadgetId;
+    }
+  | {
+      type: "LIST_PUBLIC_ROOMS";
+    }
+  | {
+      type: "QUICK_PLAY";
+      playerName: string;
+      species: SpeciesId;
+      mode?: GameMode;
+      color?: string;
+      bonusGadget?: GadgetId | null;
+      startingLoadout?: GadgetId[];
+    }
+  | {
+      type: "JOIN_SPECTATOR";
+      roomCode: string;
+      playerName: string;
+    }
+  | {
+      type: "SET_READY";
+      ready: boolean;
+    }
+  | {
+      type: "KICK_PLAYER";
+      targetPlayerId: string;
+    }
+  | {
+      type: "TRANSFER_HOST";
+      targetPlayerId: string;
+    }
+  | {
+      type: "SEND_EMOTE";
+      emoteId: EmoteId;
+    }
+  | {
+      type: "TEAM_PING";
+      position: Vec3;
+      label?: string;
     };
 
 /** Messages pushed from the authoritative room server to connected clients. */
@@ -132,12 +177,42 @@ export type ServerMessage =
       events: EngineEvent[];
     }
   | {
+      type: "PUBLIC_ROOMS";
+      rooms: PublicRoomSummary[];
+    }
+  | {
+      type: "SPECTATOR_JOINED";
+      roomCode: string;
+      spectatorId: string;
+      hostId: string;
+      lobby: LobbyState;
+      state?: MatchState;
+    }
+  | {
+      type: "EMOTE_EVENT";
+      playerId: string;
+      playerName: string;
+      team: TeamId;
+      emoteId: EmoteId;
+      timestampMs: number;
+    }
+  | {
+      type: "TEAM_PING_EVENT";
+      playerId: string;
+      playerName: string;
+      team: TeamId;
+      position: Vec3;
+      label: string;
+      timestampMs: number;
+    }
+  | {
       type: "ERROR";
       code: string;
       message: string;
     };
 
 const THEME_SET = new Set<string>(THEME_IDS);
+const BOT_DIFFICULTY_SET = new Set<string>(BOT_DIFFICULTIES);
 const SLOT_SET = new Set<string>(HARDPOINT_SLOTS);
 const MODE_SET = new Set<string>(["ffa", "2v2"]);
 const TEAM_SET = new Set<string>(["A", "B"]);
@@ -359,6 +434,21 @@ function parseBotCount(value: unknown): number | null {
   return value;
 }
 
+function parseBotDifficulty(value: unknown): BotDifficulty | null {
+  if (typeof value !== "string" || !BOT_DIFFICULTY_SET.has(value)) return null;
+  return value as BotDifficulty;
+}
+
+function parseEmoteId(value: unknown): EmoteId | null {
+  if (
+    typeof value !== "string" ||
+    !Object.prototype.hasOwnProperty.call(EMOTE_CATALOG, value)
+  ) {
+    return null;
+  }
+  return value as EmoteId;
+}
+
 function parseCreateRoom(raw: Record<string, unknown>): ClientMessage | null {
   const playerName = parseNonEmptyString(raw.playerName, 24);
   const species = parseSpeciesId(raw.species);
@@ -384,6 +474,15 @@ function parseCreateRoom(raw: Record<string, unknown>): ClientMessage | null {
     const botCount = parseBotCount(raw.botCount);
     if (botCount === null) return null;
     msg.botCount = botCount;
+  }
+  if (raw.botDifficulty !== undefined) {
+    const botDifficulty = parseBotDifficulty(raw.botDifficulty);
+    if (!botDifficulty) return null;
+    msg.botDifficulty = botDifficulty;
+  }
+  if (raw.isPublic !== undefined) {
+    if (typeof raw.isPublic !== "boolean") return null;
+    msg.isPublic = raw.isPublic;
   }
   if (raw.mapScale !== undefined) {
     const mapScale = parseMapScaleChoice(raw.mapScale);
@@ -481,6 +580,15 @@ function parseLobbyConfig(raw: Record<string, unknown>): ClientMessage | null {
     const botCount = parseBotCount(raw.botCount);
     if (botCount === null) return null;
     msg.botCount = botCount;
+  }
+  if (raw.botDifficulty !== undefined) {
+    const botDifficulty = parseBotDifficulty(raw.botDifficulty);
+    if (!botDifficulty) return null;
+    msg.botDifficulty = botDifficulty;
+  }
+  if (raw.isPublic !== undefined) {
+    if (typeof raw.isPublic !== "boolean") return null;
+    msg.isPublic = raw.isPublic;
   }
   if (raw.mapScale !== undefined) {
     const mapScale = parseMapScaleChoice(raw.mapScale);
@@ -651,6 +759,76 @@ function parsePickMutation(raw: Record<string, unknown>): ClientMessage | null {
   return msg;
 }
 
+function parseQuickPlay(raw: Record<string, unknown>): ClientMessage | null {
+  const playerName = parseNonEmptyString(raw.playerName, 24);
+  const species = parseSpeciesId(raw.species);
+  if (!playerName || !species) return null;
+
+  const msg: Extract<ClientMessage, { type: "QUICK_PLAY" }> = {
+    type: "QUICK_PLAY",
+    playerName,
+    species,
+  };
+
+  if (raw.mode !== undefined) {
+    const mode = parseGameMode(raw.mode);
+    if (!mode) return null;
+    msg.mode = mode;
+  }
+  const color = parseOptionalHexColor(raw.color);
+  if (!color.ok) return null;
+  if (color.value !== undefined) {
+    msg.color = color.value;
+  }
+  const bonus = parseOptionalBonusGadget(raw.bonusGadget);
+  if (!bonus.ok) return null;
+  if (bonus.value !== undefined) {
+    msg.bonusGadget = bonus.value;
+  }
+  const loadout = parseOptionalStartingLoadout(raw.startingLoadout);
+  if (!loadout.ok) return null;
+  if (loadout.value !== undefined) {
+    msg.startingLoadout = loadout.value;
+  }
+  return msg;
+}
+
+function parseJoinSpectator(
+  raw: Record<string, unknown>,
+): ClientMessage | null {
+  const roomCode = parseRoomCode(raw.roomCode);
+  const playerName = parseNonEmptyString(raw.playerName, 24);
+  if (!roomCode || !playerName) return null;
+  return {
+    type: "JOIN_SPECTATOR",
+    roomCode,
+    playerName,
+  };
+}
+
+function parseTeamPing(raw: Record<string, unknown>): ClientMessage | null {
+  const position = parseVec3(raw.position);
+  if (!position) return null;
+
+  const msg: Extract<ClientMessage, { type: "TEAM_PING" }> = {
+    type: "TEAM_PING",
+    position,
+  };
+  if (raw.label !== undefined) {
+    if (typeof raw.label !== "string" || hasControlChar(raw.label)) {
+      return null;
+    }
+    const trimmed = raw.label.trim();
+    if (trimmed.length > 24) {
+      return null;
+    }
+    if (trimmed.length > 0) {
+      msg.label = trimmed;
+    }
+  }
+  return msg;
+}
+
 /**
  * Strictly validates an untrusted JSON-decoded payload into a typed ClientMessage.
  * Never throws on malformed or non-object inputs; returns `null` when invalid.
@@ -708,9 +886,61 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       }
       return { type: "CHARGE_START" };
     }
+    case "LIST_PUBLIC_ROOMS":
+      return { type: "LIST_PUBLIC_ROOMS" };
+    case "QUICK_PLAY":
+      return parseQuickPlay(raw);
+    case "JOIN_SPECTATOR":
+      return parseJoinSpectator(raw);
+    case "SET_READY":
+      return typeof raw.ready === "boolean"
+        ? { type: "SET_READY", ready: raw.ready }
+        : null;
+    case "KICK_PLAYER": {
+      const targetPlayerId = parseNonEmptyString(raw.targetPlayerId, 64);
+      return targetPlayerId
+        ? { type: "KICK_PLAYER", targetPlayerId }
+        : null;
+    }
+    case "TRANSFER_HOST": {
+      const targetPlayerId = parseNonEmptyString(raw.targetPlayerId, 64);
+      return targetPlayerId
+        ? { type: "TRANSFER_HOST", targetPlayerId }
+        : null;
+    }
+    case "SEND_EMOTE": {
+      const emoteId = parseEmoteId(raw.emoteId);
+      return emoteId ? { type: "SEND_EMOTE", emoteId } : null;
+    }
+    case "TEAM_PING":
+      return parseTeamPing(raw);
     default:
       return null;
   }
+}
+
+function isValidPublicRoomSummary(value: unknown): value is PublicRoomSummary {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.roomCode === "string" &&
+    value.roomCode.length > 0 &&
+    typeof value.hostName === "string" &&
+    parseThemeId(value.theme) !== null &&
+    parseGameMode(value.mode) !== null &&
+    parseMapScaleChoice(value.mapScale) !== null &&
+    parseBotDifficulty(value.botDifficulty) !== null &&
+    isFiniteNumber(value.humanCount) &&
+    Number.isInteger(value.humanCount) &&
+    value.humanCount >= 0 &&
+    isFiniteNumber(value.maxPlayers) &&
+    Number.isInteger(value.maxPlayers) &&
+    value.maxPlayers >= 1 &&
+    typeof value.started === "boolean" &&
+    isFiniteNumber(value.spectatorCount) &&
+    Number.isInteger(value.spectatorCount) &&
+    value.spectatorCount >= 0 &&
+    isFiniteNumber(value.createdAtMs)
+  );
 }
 
 function isValidLobbyState(value: unknown): value is LobbyState {
@@ -725,6 +955,9 @@ function isValidLobbyState(value: unknown): value is LobbyState {
     !isFiniteNumber(value.botCount) ||
     !Number.isInteger(value.botCount) ||
     value.botCount < 0 ||
+    (value.botDifficulty !== undefined &&
+      parseBotDifficulty(value.botDifficulty) === null) ||
+    (value.isPublic !== undefined && typeof value.isPublic !== "boolean") ||
     typeof value.started !== "boolean" ||
     !Array.isArray(value.players)
   ) {
@@ -739,7 +972,8 @@ function isValidLobbyState(value: unknown): value is LobbyState {
       parseSpeciesId(p.species) === null ||
       parseTeamId(p.team) === null ||
       typeof p.isBot !== "boolean" ||
-      typeof p.connected !== "boolean"
+      typeof p.connected !== "boolean" ||
+      (p.ready !== undefined && typeof p.ready !== "boolean")
     ) {
       return false;
     }
@@ -859,6 +1093,88 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
       return {
         type: "ENGINE_EVENTS",
         events: raw.events,
+      };
+    }
+    case "PUBLIC_ROOMS": {
+      if (
+        !Array.isArray(raw.rooms) ||
+        !raw.rooms.every((r) => isValidPublicRoomSummary(r))
+      ) {
+        return null;
+      }
+      return {
+        type: "PUBLIC_ROOMS",
+        rooms: raw.rooms,
+      };
+    }
+    case "SPECTATOR_JOINED": {
+      if (
+        typeof raw.roomCode !== "string" ||
+        raw.roomCode.length === 0 ||
+        typeof raw.spectatorId !== "string" ||
+        raw.spectatorId.length === 0 ||
+        typeof raw.hostId !== "string" ||
+        raw.hostId.length === 0 ||
+        !isValidLobbyState(raw.lobby)
+      ) {
+        return null;
+      }
+      if (raw.state !== undefined && !isValidMatchState(raw.state)) {
+        return null;
+      }
+      return {
+        type: "SPECTATOR_JOINED",
+        roomCode: raw.roomCode,
+        spectatorId: raw.spectatorId,
+        hostId: raw.hostId,
+        lobby: raw.lobby,
+        ...(raw.state !== undefined ? { state: raw.state } : {}),
+      };
+    }
+    case "EMOTE_EVENT": {
+      const emoteId = parseEmoteId(raw.emoteId);
+      const team = parseTeamId(raw.team);
+      if (
+        typeof raw.playerId !== "string" ||
+        raw.playerId.length === 0 ||
+        typeof raw.playerName !== "string" ||
+        !team ||
+        !emoteId ||
+        !isFiniteNumber(raw.timestampMs)
+      ) {
+        return null;
+      }
+      return {
+        type: "EMOTE_EVENT",
+        playerId: raw.playerId,
+        playerName: raw.playerName,
+        team,
+        emoteId,
+        timestampMs: raw.timestampMs,
+      };
+    }
+    case "TEAM_PING_EVENT": {
+      const team = parseTeamId(raw.team);
+      const position = parseVec3(raw.position);
+      if (
+        typeof raw.playerId !== "string" ||
+        raw.playerId.length === 0 ||
+        typeof raw.playerName !== "string" ||
+        !team ||
+        !position ||
+        typeof raw.label !== "string" ||
+        !isFiniteNumber(raw.timestampMs)
+      ) {
+        return null;
+      }
+      return {
+        type: "TEAM_PING_EVENT",
+        playerId: raw.playerId,
+        playerName: raw.playerName,
+        team,
+        position,
+        label: raw.label,
+        timestampMs: raw.timestampMs,
       };
     }
     case "ERROR": {

@@ -387,3 +387,207 @@ export class TransientBlastLight {
     this.light.dispose();
   }
 }
+
+interface ExplosionLightSlot {
+  readonly light: THREE.PointLight;
+  active: boolean;
+  remainingSec: number;
+  durationSec: number;
+  peakIntensity: number;
+  triggerSeq: number;
+}
+
+/**
+ * Multi-light dynamic PointLight pool (1..4 concurrent lights) for illuminating
+ * simultaneous crater blasts, Meteor Swarm impacts, Scatter Bombs, and Blast Barrel chains.
+ * When all active slots are occupied, recycles the dimmest (ties broken by oldest) slot.
+ */
+export class ExplosionLightPool {
+  public static readonly MAX_CAPACITY = 4;
+
+  public readonly group: THREE.Group;
+  public readonly lights: readonly THREE.PointLight[];
+
+  private readonly slots: ExplosionLightSlot[] = [];
+  private maxLights: number;
+  private nextTriggerSeq = 1;
+
+  public constructor(initialMaxLights = 3) {
+    this.group = new THREE.Group();
+    this.group.name = "vfx_explosion_light_pool";
+    this.maxLights = ExplosionLightPool.clampLightCount(initialMaxLights);
+
+    const lights: THREE.PointLight[] = [];
+    for (let i = 0; i < ExplosionLightPool.MAX_CAPACITY; i++) {
+      const light = new THREE.PointLight(0xff9b38, 0, 18, 2);
+      light.name = i === 0 ? "vfx_blast_point_light" : `vfx_blast_point_light_${i}`;
+      light.visible = false;
+      this.group.add(light);
+      lights.push(light);
+      this.slots.push({
+        light,
+        active: false,
+        remainingSec: 0,
+        durationSec: 0.45,
+        peakIntensity: 0,
+        triggerSeq: 0,
+      });
+    }
+    this.lights = lights;
+  }
+
+  private static clampLightCount(count: number): number {
+    if (!Number.isFinite(count)) {
+      return 3;
+    }
+    return Math.max(
+      1,
+      Math.min(ExplosionLightPool.MAX_CAPACITY, Math.floor(count)),
+    );
+  }
+
+  /** Set the active concurrent PointLight budget (clamped to 1..4). Immediately disables excess slots. */
+  public setMaxLights(count: number): void {
+    this.maxLights = ExplosionLightPool.clampLightCount(count);
+    for (let i = this.maxLights; i < this.slots.length; i++) {
+      const slot = this.slots[i];
+      if (slot && slot.active) {
+        this.resetSlot(slot);
+      }
+    }
+  }
+
+  /** Return the current active PointLight budget (1..4). */
+  public getMaxLights(): number {
+    return this.maxLights;
+  }
+
+  /** Count how many pooled PointLights are currently illuminated. */
+  public getActiveLightCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.maxLights; i++) {
+      if (this.slots[i]?.active) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  /** Trigger a dynamic blast light, stealing the dimmest/oldest slot when all budgeted slots are busy. */
+  public trigger(
+    x: number,
+    y: number,
+    z: number,
+    colorHex: number,
+    peakIntensity: number,
+    distance: number,
+    durationSec: number,
+  ): void {
+    if (
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(z)
+    ) {
+      return;
+    }
+
+    let chosen: ExplosionLightSlot | null = null;
+    for (let i = 0; i < this.maxLights; i++) {
+      const slot = this.slots[i];
+      if (slot && !slot.active) {
+        chosen = slot;
+        break;
+      }
+    }
+
+    if (!chosen) {
+      // Recycle the dimmest active slot (break ties by oldest triggerSeq)
+      for (let i = 0; i < this.maxLights; i++) {
+        const slot = this.slots[i];
+        if (!slot) continue;
+        if (!chosen) {
+          chosen = slot;
+          continue;
+        }
+        const curI = slot.light.intensity;
+        const bestI = chosen.light.intensity;
+        if (
+          curI < bestI - 1e-4 ||
+          (Math.abs(curI - bestI) <= 1e-4 && slot.triggerSeq < chosen.triggerSeq)
+        ) {
+          chosen = slot;
+        }
+      }
+    }
+
+    if (!chosen) {
+      return;
+    }
+
+    chosen.active = true;
+    chosen.triggerSeq = this.nextTriggerSeq++;
+    chosen.light.position.set(x, y, z);
+    chosen.light.color.setHex(colorHex);
+    chosen.light.distance = Math.max(
+      4,
+      Number.isFinite(distance) ? distance : 16,
+    );
+    chosen.peakIntensity = Math.max(
+      0.5,
+      Number.isFinite(peakIntensity) ? peakIntensity : 4.0,
+    );
+    chosen.durationSec = Math.max(
+      0.08,
+      Number.isFinite(durationSec) ? durationSec : 0.42,
+    );
+    chosen.remainingSec = chosen.durationSec;
+    chosen.light.intensity = chosen.peakIntensity;
+    chosen.light.visible = true;
+  }
+
+  /** Advance quadratic decay across all active blast PointLights. */
+  public update(dtSec: number): void {
+    if (!Number.isFinite(dtSec) || dtSec <= 0) {
+      return;
+    }
+    for (let i = 0; i < this.slots.length; i++) {
+      const slot = this.slots[i];
+      if (!slot || !slot.active) {
+        continue;
+      }
+      slot.remainingSec = Math.max(0, slot.remainingSec - dtSec);
+      const frac = slot.remainingSec / slot.durationSec;
+      const intensity = slot.peakIntensity * frac * frac;
+      if (intensity <= 0.01) {
+        this.resetSlot(slot);
+      } else {
+        slot.light.intensity = intensity;
+      }
+    }
+  }
+
+  /** Turn off and reset all pooled PointLights immediately. */
+  public reset(): void {
+    for (const slot of this.slots) {
+      this.resetSlot(slot);
+    }
+  }
+
+  /** Reset and dispose all pooled PointLights cleanly. */
+  public dispose(): void {
+    for (const slot of this.slots) {
+      this.resetSlot(slot);
+      slot.light.dispose();
+    }
+    this.group.clear();
+  }
+
+  private resetSlot(slot: ExplosionLightSlot): void {
+    slot.active = false;
+    slot.remainingSec = 0;
+    slot.peakIntensity = 0;
+    slot.light.intensity = 0;
+    slot.light.visible = false;
+  }
+}
+

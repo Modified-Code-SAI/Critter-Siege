@@ -10,17 +10,21 @@ import {
   parseServerMessage,
   planBotTurn,
   SDF_DIMS,
+  type BotDifficulty,
   type BotPlan,
   type ClientMessage,
+  type EmoteId,
   type EngineEvent,
   type GadgetId,
   type GameMode,
   type HardpointSlot,
   type LobbyState,
   type MapScaleChoice,
+  type MatchConfig,
   type MatchPlayerSeed,
   type MatchState,
   type MutationId,
+  type PublicRoomSummary,
   type RoundClockChoice,
   type ServerMessage,
   type SpeciesId,
@@ -40,12 +44,15 @@ export const NON_RETRYABLE_WS_CLOSE_CODES: ReadonlySet<number> = new Set([
   1008,
   1009,
   4001,
+  4002,
 ]);
 
 const TERMINAL_JOIN_ERROR_CODES: ReadonlySet<string> = new Set([
   "ROOM_NOT_FOUND",
   "INVALID_RECONNECT_TOKEN",
   "ROOM_FULL",
+  "SPECTATORS_FULL",
+  "KICKED",
   "MATCH_ALREADY_STARTED",
   "SERVER_BUSY",
   "TOO_MANY_ROOMS",
@@ -74,6 +81,9 @@ export interface LobbyViewState {
   mapScale?: MapScaleChoice;
   roundClock?: RoundClockChoice;
   botCount: number;
+  botDifficulty?: BotDifficulty;
+  isPublic?: boolean;
+  isSpectator?: boolean;
   players: Array<{
     id: string;
     name: string;
@@ -82,12 +92,22 @@ export interface LobbyViewState {
     color: string;
     isBot: boolean;
     connected: boolean;
+    ready?: boolean;
   }>;
   bonusGadget: GadgetId | null;
   startingLoadout?: GadgetId[];
   connected: boolean;
   error: string | null;
 }
+
+/** Emote callout payload delivered by GameClient callbacks. */
+export type EmoteEventPayload = Extract<ServerMessage, { type: "EMOTE_EVENT" }>;
+
+/** Team ping payload delivered by GameClient callbacks. */
+export type TeamPingEventPayload = Extract<
+  ServerMessage,
+  { type: "TEAM_PING_EVENT" }
+>;
 
 /** Event hooks raised by GameClient for HUD and 3D scene synchronization. */
 export interface GameClientCallbacks {
@@ -96,6 +116,21 @@ export interface GameClientCallbacks {
   onEngineEvents: (events: EngineEvent[]) => void;
   onError: (msg: string) => void;
   onConnectionStatus?: (status: ConnectionStatusEvent) => void;
+  onPublicRooms?: (rooms: PublicRoomSummary[]) => void;
+  onEmoteEvent?: (event: EmoteEventPayload) => void;
+  onTeamPingEvent?: (event: TeamPingEventPayload) => void;
+  onSpectatorJoined?: (info: {
+    roomCode: string;
+    spectatorId: string;
+    lobby: LobbyViewState;
+  }) => void;
+  onMatchConfigReady?: (config: MatchConfig) => void;
+  onRecordedAction?: (
+    round: number,
+    turnNumber: number,
+    actorId: string | null,
+    action: ClientMessage,
+  ) => void;
 }
 
 /** Configuration payload for starting an instant local Play-vs-Bots sandbox match. */
@@ -108,6 +143,7 @@ export interface SandboxConfig {
   mapScale?: MapScaleChoice;
   roundClock?: RoundClockChoice;
   botCount: number;
+  botDifficulty?: BotDifficulty;
   bonusGadget: GadgetId | null;
   startingLoadout?: GadgetId[];
 }
@@ -119,6 +155,8 @@ export interface LobbyConfigUpdate {
   mapScale?: MapScaleChoice;
   roundClock?: RoundClockChoice;
   botCount?: number;
+  botDifficulty?: BotDifficulty;
+  isPublic?: boolean;
   species?: SpeciesId;
   team?: 0 | 1 | TeamId;
   color?: string;
@@ -206,11 +244,32 @@ function decodeServerWireMessage(raw: string): ServerMessage | null {
   }
 }
 
+/** Derive the HTTP(S) `/api/rooms` endpoint URL from a WebSocket room server URL. */
+export function deriveRoomsApiUrlFromWs(wsUrl: string): string | null {
+  try {
+    const parsed = new URL(wsUrl);
+    if (parsed.protocol === "wss:") {
+      parsed.protocol = "https:";
+    } else if (parsed.protocol === "ws:") {
+      parsed.protocol = "http:";
+    } else if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+    parsed.pathname = "/api/rooms";
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 function mapLobbyToView(
   lobby: LobbyState,
   playerId: string | null,
   connected: boolean,
   error: string | null,
+  isSpectator = false,
 ): LobbyViewState {
   const localPlayer = lobby.players.find((p) => p.id === playerId);
   return {
@@ -223,6 +282,9 @@ function mapLobbyToView(
     mapScale: lobby.mapScale ?? "auto",
     roundClock: lobby.roundClock ?? "blitz",
     botCount: lobby.botCount,
+    botDifficulty: lobby.botDifficulty ?? "tactical",
+    isPublic: lobby.isPublic ?? false,
+    isSpectator,
     players: lobby.players.map((p, idx) => ({
       id: p.id,
       name: p.name,
@@ -234,6 +296,7 @@ function mapLobbyToView(
         "#f97316",
       isBot: p.isBot,
       connected: p.connected,
+      ready: p.ready ?? p.isBot,
     })),
     bonusGadget: localPlayer?.bonusGadget ?? null,
     ...(localPlayer?.startingLoadout !== undefined
@@ -258,6 +321,7 @@ export class GameClient {
 
   // Local Sandbox runtime
   private sandboxEngine: MatchEngine | null = null;
+  private sandboxBotDifficulty: BotDifficulty = "tactical";
   private sandboxTickTimer: ReturnType<typeof setInterval> | null = null;
   private sandboxLastTickMs = 0;
   private sandboxLastSnapMs = 0;
@@ -281,6 +345,7 @@ export class GameClient {
   private ws: WebSocket | null = null;
   private wsConnected = false;
   private onlineWsUrl: string | null = null;
+  private spectatorMode = false;
   private explicitDisconnect = false;
   private hasJoinedCurrentSession = false;
   private isReconnectAttempt = false;
@@ -296,6 +361,11 @@ export class GameClient {
   /** Return the local player's seat ID (`p1` in sandbox or assigned server seat ID). */
   public getPlayerId(): string | null {
     return this.playerId;
+  }
+
+  /** Return true when connected as a read-only live match spectator. */
+  public isSpectator(): boolean {
+    return this.spectatorMode;
   }
 
   /** Return the active session mode (`sandbox`, `online`, or `null` when idle). */
@@ -425,15 +495,19 @@ export class GameClient {
     }
 
     const seed = Math.floor(Math.random() * 0x7ffffffe) + 1;
-    this.sandboxEngine = new MatchEngine({
+    this.sandboxBotDifficulty = config.botDifficulty ?? "tactical";
+    const matchConfig: MatchConfig = {
       roomCode: "BOTS",
       seed,
       theme: config.theme,
       mode: config.gameMode,
+      botDifficulty: this.sandboxBotDifficulty,
       ...(config.mapScale !== undefined ? { mapScale: config.mapScale } : {}),
       ...(config.roundClock !== undefined ? { roundClock: config.roundClock } : {}),
       players,
-    });
+    };
+    this.sandboxEngine = new MatchEngine(matchConfig);
+    this.callbacks.onMatchConfigReady?.(matchConfig);
 
     this.lobbyView = {
       mode: "sandbox",
@@ -445,6 +519,7 @@ export class GameClient {
       mapScale: config.mapScale ?? "auto",
       roundClock: config.roundClock ?? "blitz",
       botCount: clampedBots,
+      botDifficulty: this.sandboxBotDifficulty,
       players: players.map((p, idx) => ({
         id: p.id,
         name: p.name,
@@ -456,6 +531,7 @@ export class GameClient {
           "#f97316",
         isBot: Boolean(p.isBot),
         connected: true,
+        ready: true,
       })),
       bonusGadget: config.bonusGadget,
       ...(config.startingLoadout !== undefined
@@ -516,10 +592,13 @@ export class GameClient {
       },
     );
 
-    this.sandboxEngine = new MatchEngine({
+    this.sandboxBotDifficulty = puzzle.matchConfig.botDifficulty ?? "tactical";
+    const dailyConfig: MatchConfig = {
       ...puzzle.matchConfig,
       players: seededPlayers,
-    });
+    };
+    this.sandboxEngine = new MatchEngine(dailyConfig);
+    this.callbacks.onMatchConfigReady?.(dailyConfig);
 
     this.lobbyView = {
       mode: "sandbox",
@@ -575,6 +654,8 @@ export class GameClient {
       mapScale?: MapScaleChoice;
       roundClock?: RoundClockChoice;
       botCount?: number;
+      botDifficulty?: BotDifficulty;
+      isPublic?: boolean;
       bonusGadget?: GadgetId | null;
       startingLoadout?: GadgetId[];
     },
@@ -594,6 +675,10 @@ export class GameClient {
       ...(options?.botCount !== undefined
         ? { botCount: Math.max(0, Math.min(3, Math.floor(options.botCount))) }
         : {}),
+      ...(options?.botDifficulty !== undefined
+        ? { botDifficulty: options.botDifficulty }
+        : {}),
+      ...(options?.isPublic !== undefined ? { isPublic: options.isPublic } : {}),
       ...(options?.bonusGadget !== undefined
         ? { bonusGadget: options.bonusGadget }
         : {}),
@@ -634,6 +719,89 @@ export class GameClient {
     this.openOnlineSocket(wsUrl, joinMsg);
   }
 
+  /** Open a WebSocket connection and auto-join an open public room or create one via Quick Play. */
+  public connectAndQuickPlay(
+    wsUrl: string,
+    playerName: string,
+    species: SpeciesId,
+    options?: {
+      mode?: GameMode;
+      color?: string;
+      bonusGadget?: GadgetId | null;
+      startingLoadout?: GadgetId[];
+    },
+  ): void {
+    const safeName = playerName.trim().slice(0, 20) || "Critter";
+    const quickMsg: Extract<ClientMessage, { type: "QUICK_PLAY" }> = {
+      type: "QUICK_PLAY",
+      playerName: safeName,
+      species,
+      ...(options?.mode !== undefined ? { mode: options.mode } : {}),
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+      ...(options?.bonusGadget !== undefined
+        ? { bonusGadget: options.bonusGadget }
+        : {}),
+      ...(options?.startingLoadout !== undefined
+        ? { startingLoadout: [...options.startingLoadout] }
+        : {}),
+    };
+    this.openOnlineSocket(wsUrl, quickMsg);
+  }
+
+  /** Open a WebSocket connection and join an existing room as a read-only live spectator. */
+  public connectAndSpectate(
+    wsUrl: string,
+    roomCode: string,
+    playerName: string,
+  ): void {
+    const cleanedCode = roomCode.trim().toUpperCase();
+    if (!/^[A-Z]{4}$/.test(cleanedCode)) {
+      this.callbacks.onError("Enter a valid 4-letter room code.");
+      return;
+    }
+    const safeName = playerName.trim().slice(0, 20) || "Spectator";
+    const spectateMsg: Extract<ClientMessage, { type: "JOIN_SPECTATOR" }> = {
+      type: "JOIN_SPECTATOR",
+      roomCode: cleanedCode,
+      playerName: safeName,
+    };
+    this.openOnlineSocket(wsUrl, spectateMsg);
+  }
+
+  /** Request public rooms over the active WebSocket connection (if open). */
+  public sendListPublicRooms(): void {
+    if (this.mode !== "online") {
+      return;
+    }
+    this.sendWsMessage({ type: "LIST_PUBLIC_ROOMS" });
+  }
+
+  /** Fetch public rooms over HTTP `GET /api/rooms` derived from `wsUrl`, notifying `onPublicRooms`. */
+  public async fetchPublicRooms(wsUrl: string): Promise<PublicRoomSummary[]> {
+    const apiUrl = deriveRoomsApiUrlFromWs(wsUrl);
+    if (!apiUrl || typeof fetch !== "function") {
+      return [];
+    }
+    try {
+      const res = await fetch(apiUrl, { method: "GET", cache: "no-store" });
+      if (!res.ok) {
+        return [];
+      }
+      const data = (await res.json()) as { ok?: unknown; rooms?: unknown };
+      const parsed = parseServerMessage({
+        type: "PUBLIC_ROOMS",
+        rooms: data.rooms,
+      });
+      if (parsed && parsed.type === "PUBLIC_ROOMS") {
+        this.callbacks.onPublicRooms?.(parsed.rooms);
+        return parsed.rooms;
+      }
+    } catch {
+      // Ignore network errors while browsing public rooms
+    }
+    return [];
+  }
+
   /**
    * Attempt automatic room reconnect using credentials persisted in sessionStorage.
    * Returns `true` if a reconnect attempt was initiated.
@@ -657,9 +825,9 @@ export class GameClient {
     return true;
   }
 
-  /** Update lobby settings (theme, mode, mapScale, bot count, species, team, color, bonus gadget, starting loadout). */
+  /** Update lobby settings (theme, mode, mapScale, bot count/difficulty, visibility, species, team, color, bonus gadget, starting loadout). */
   public sendLobbyConfig(config: LobbyConfigUpdate): void {
-    if (this.mode !== "online") {
+    if (this.mode !== "online" || this.spectatorMode) {
       return;
     }
     const team: TeamId | undefined =
@@ -680,6 +848,10 @@ export class GameClient {
       ...(config.botCount !== undefined
         ? { botCount: Math.max(0, Math.min(3, Math.floor(config.botCount))) }
         : {}),
+      ...(config.botDifficulty !== undefined
+        ? { botDifficulty: config.botDifficulty }
+        : {}),
+      ...(config.isPublic !== undefined ? { isPublic: config.isPublic } : {}),
       ...(config.species !== undefined ? { species: config.species } : {}),
       ...(team !== undefined ? { team } : {}),
       ...(config.color !== undefined ? { color: config.color } : {}),
@@ -693,9 +865,84 @@ export class GameClient {
     this.sendWsMessage(msg);
   }
 
+  /** Toggle the local player's lobby ready state. */
+  public sendSetReady(ready: boolean): void {
+    if (this.mode !== "online" || this.spectatorMode) {
+      return;
+    }
+    this.sendWsMessage({ type: "SET_READY", ready });
+  }
+
+  /** Kick another player from the online lobby (host only). */
+  public sendKickPlayer(targetPlayerId: string): void {
+    if (this.mode !== "online" || this.spectatorMode) {
+      return;
+    }
+    this.sendWsMessage({ type: "KICK_PLAYER", targetPlayerId });
+  }
+
+  /** Transfer host privileges to another connected lobby player (host only). */
+  public sendTransferHost(targetPlayerId: string): void {
+    if (this.mode !== "online" || this.spectatorMode) {
+      return;
+    }
+    this.sendWsMessage({ type: "TRANSFER_HOST", targetPlayerId });
+  }
+
+  /** Broadcast a curated quick-emote to the current online room (or locally in sandbox). */
+  public sendEmote(emoteId: EmoteId): void {
+    if (this.spectatorMode) {
+      return;
+    }
+    if (this.mode === "online") {
+      this.sendWsMessage({ type: "SEND_EMOTE", emoteId });
+      return;
+    }
+    if (this.mode === "sandbox" && this.playerId) {
+      const local = this.lastState?.critters.find((c) => c.id === this.playerId);
+      this.callbacks.onEmoteEvent?.({
+        type: "EMOTE_EVENT",
+        playerId: this.playerId,
+        playerName: local?.name ?? "You",
+        team: local?.team ?? "A",
+        emoteId,
+        timestampMs: Date.now(),
+      });
+    }
+  }
+
+  /** Share a 3D tactical team ping (teammates-only in 2v2 online, room-wide in FFA). */
+  public sendTeamPing(position: Vec3, label?: string): void {
+    if (this.spectatorMode) {
+      return;
+    }
+    const cleanPos = { x: position.x, y: position.y, z: position.z };
+    const cleanLabel = label?.trim().slice(0, 24);
+    if (this.mode === "online") {
+      this.sendWsMessage({
+        type: "TEAM_PING",
+        position: cleanPos,
+        ...(cleanLabel ? { label: cleanLabel } : {}),
+      });
+      return;
+    }
+    if (this.mode === "sandbox" && this.playerId) {
+      const local = this.lastState?.critters.find((c) => c.id === this.playerId);
+      this.callbacks.onTeamPingEvent?.({
+        type: "TEAM_PING_EVENT",
+        playerId: this.playerId,
+        playerName: local?.name ?? "You",
+        team: local?.team ?? "A",
+        position: cleanPos,
+        label: cleanLabel || "Ping",
+        timestampMs: Date.now(),
+      });
+    }
+  }
+
   /** Request the room server to launch the match (host only). */
   public startOnlineMatch(): void {
-    if (this.mode !== "online") {
+    if (this.mode !== "online" || this.spectatorMode) {
       return;
     }
     this.sendWsMessage({ type: "START_MATCH" });
@@ -708,6 +955,9 @@ export class GameClient {
     pitch: number,
     velocity?: Vec3,
   ): void {
+    if (this.spectatorMode) {
+      return;
+    }
     if (this.mode === "sandbox" && this.sandboxEngine && this.playerId) {
       const events = this.sandboxEngine.applyMove(this.playerId, pos, yaw, pitch);
       this.publishSandboxResult(events, true);
@@ -732,6 +982,17 @@ export class GameClient {
     dir: Vec3,
     target?: Vec3,
   ): void {
+    if (this.spectatorMode) {
+      return;
+    }
+    const origin = this.getLocalAimOrigin();
+    const recordMsg: ClientMessage = {
+      type: "UTILITY_ACTION",
+      gadgetId,
+      origin,
+      direction: { x: dir.x, y: dir.y, z: dir.z },
+      ...(target ? { target: { x: target.x, y: target.y, z: target.z } } : {}),
+    };
     if (this.mode === "sandbox" && this.sandboxEngine && this.playerId) {
       if (
         gadgetId !== "vine_grapple" &&
@@ -741,49 +1002,56 @@ export class GameClient {
       ) {
         return;
       }
+      this.recordLocalPositionBeforeAction();
       const events = this.sandboxEngine.applyUtility(this.playerId, {
         gadgetId,
         direction: dir,
         ...(target ? { target } : {}),
       });
+      if (events.length > 0) {
+        this.emitRecordedAction(this.playerId, recordMsg);
+      }
       this.publishSandboxResult(events, true);
       return;
     }
     if (this.mode === "online") {
-      const origin = this.getLocalAimOrigin();
-      this.sendWsMessage({
-        type: "UTILITY_ACTION",
-        gadgetId,
-        origin,
-        direction: { x: dir.x, y: dir.y, z: dir.z },
-        ...(target ? { target: { x: target.x, y: target.y, z: target.z } } : {}),
-      });
+      this.recordLocalPositionBeforeAction();
+      this.emitRecordedAction(this.playerId, recordMsg);
+      this.sendWsMessage(recordMsg);
     }
   }
 
   /** Purchase, refill, or trade-in swap an ability in the Anytime Armory using Siege Coins. */
   public sendBuyAbility(gadgetId: GadgetId, replaceGadgetId?: GadgetId): void {
+    if (this.spectatorMode) {
+      return;
+    }
+    const recordMsg: ClientMessage = {
+      type: "BUY_ABILITY",
+      gadgetId,
+      ...(replaceGadgetId !== undefined ? { replaceGadgetId } : {}),
+    };
     if (this.mode === "sandbox" && this.sandboxEngine && this.playerId) {
       const events = this.sandboxEngine.applyBuyAbility(
         this.playerId,
         gadgetId,
         replaceGadgetId,
       );
+      if (events.length > 0) {
+        this.emitRecordedAction(this.playerId, recordMsg);
+      }
       this.publishSandboxResult(events, true);
       return;
     }
     if (this.mode === "online") {
-      this.sendWsMessage({
-        type: "BUY_ABILITY",
-        gadgetId,
-        ...(replaceGadgetId !== undefined ? { replaceGadgetId } : {}),
-      });
+      this.emitRecordedAction(this.playerId, recordMsg);
+      this.sendWsMessage(recordMsg);
     }
   }
 
   /** Notify the authoritative room server when a player begins holding fire charge. */
   public sendChargeStart(gadgetId?: GadgetId): void {
-    if (this.mode !== "online") {
+    if (this.mode !== "online" || this.spectatorMode) {
       return;
     }
     this.sendWsMessage({
@@ -800,8 +1068,30 @@ export class GameClient {
     droneTarget?: Vec3,
     perfectLaunch?: boolean,
   ): void {
+    if (this.spectatorMode) {
+      return;
+    }
     const safePower = Math.max(0.1, Math.min(1.0, Number.isFinite(power) ? power : 0.5));
+    const origin = this.getLocalAimOrigin();
+    const recordMsg: ClientMessage = {
+      type: "FIRE_ACTION",
+      gadgetId,
+      origin,
+      direction: { x: dir.x, y: dir.y, z: dir.z },
+      power: safePower,
+      ...(droneTarget
+        ? {
+            targetPing: {
+              x: droneTarget.x,
+              y: droneTarget.y,
+              z: droneTarget.z,
+            },
+          }
+        : {}),
+      ...(perfectLaunch === true ? { perfectLaunch: true } : {}),
+    };
     if (this.mode === "sandbox" && this.sandboxEngine && this.playerId) {
+      this.recordLocalPositionBeforeAction();
       const events = this.sandboxEngine.applyFire(this.playerId, {
         gadgetId,
         direction: dir,
@@ -809,58 +1099,62 @@ export class GameClient {
         ...(droneTarget ? { droneTarget } : {}),
         ...(perfectLaunch === true ? { perfectLaunch: true } : {}),
       });
+      if (events.length > 0) {
+        this.emitRecordedAction(this.playerId, recordMsg);
+      }
       this.publishSandboxResult(events, true);
       return;
     }
     if (this.mode === "online") {
-      const origin = this.getLocalAimOrigin();
-      this.sendWsMessage({
-        type: "FIRE_ACTION",
-        gadgetId,
-        origin,
-        direction: { x: dir.x, y: dir.y, z: dir.z },
-        power: safePower,
-        ...(droneTarget
-          ? {
-              targetPing: {
-                x: droneTarget.x,
-                y: droneTarget.y,
-                z: droneTarget.z,
-              },
-            }
-          : {}),
-        ...(perfectLaunch === true ? { perfectLaunch: true } : {}),
-      });
+      this.recordLocalPositionBeforeAction();
+      this.emitRecordedAction(this.playerId, recordMsg);
+      this.sendWsMessage(recordMsg);
     }
   }
 
   /** Trigger Burrow Claws retreat foxhole carve during RETREAT. */
   public sendRetreatBurrow(dir: Vec3): void {
+    if (this.spectatorMode) {
+      return;
+    }
+    const recordMsg: ClientMessage = {
+      type: "RETREAT_BURROW",
+      direction: { x: dir.x, y: dir.y, z: dir.z },
+    };
     if (this.mode === "sandbox" && this.sandboxEngine && this.playerId) {
       const events = this.sandboxEngine.applyRetreatBurrow(this.playerId, dir);
+      if (events.length > 0) {
+        this.emitRecordedAction(this.playerId, recordMsg);
+      }
       this.publishSandboxResult(events, true);
       return;
     }
     if (this.mode === "online") {
-      this.sendWsMessage({
-        type: "RETREAT_BURROW",
-        direction: { x: dir.x, y: dir.y, z: dir.z },
-      });
+      this.emitRecordedAction(this.playerId, recordMsg);
+      this.sendWsMessage(recordMsg);
     }
   }
 
   /** Trigger a KO'd Spectator Drone wind nudge. */
   public sendDroneNudge(delta: Vec3): void {
+    if (this.spectatorMode) {
+      return;
+    }
+    const recordMsg: ClientMessage = {
+      type: "DRONE_NUDGE",
+      windDelta: { x: delta.x, y: delta.y, z: delta.z },
+    };
     if (this.mode === "sandbox" && this.sandboxEngine && this.playerId) {
       const events = this.sandboxEngine.applyDroneNudge(this.playerId, delta);
+      if (events.length > 0) {
+        this.emitRecordedAction(this.playerId, recordMsg);
+      }
       this.publishSandboxResult(events, true);
       return;
     }
     if (this.mode === "online") {
-      this.sendWsMessage({
-        type: "DRONE_NUDGE",
-        windDelta: { x: delta.x, y: delta.y, z: delta.z },
-      });
+      this.emitRecordedAction(this.playerId, recordMsg);
+      this.sendWsMessage(recordMsg);
     }
   }
 
@@ -869,34 +1163,79 @@ export class GameClient {
     mutationId: MutationId,
     replaceSlot?: HardpointSlot,
   ): void {
+    if (this.spectatorMode) {
+      return;
+    }
+    const recordMsg: ClientMessage = {
+      type: "PICK_MUTATION",
+      mutationId,
+      ...(replaceSlot !== undefined ? { replaceSlot } : {}),
+    };
     if (this.mode === "sandbox" && this.sandboxEngine && this.playerId) {
       const events = this.sandboxEngine.applyMutationPick(
         this.playerId,
         mutationId,
         replaceSlot,
       );
+      if (events.length > 0) {
+        this.emitRecordedAction(this.playerId, recordMsg);
+      }
       this.publishSandboxResult(events, true);
       return;
     }
     if (this.mode === "online") {
-      this.sendWsMessage({
-        type: "PICK_MUTATION",
-        mutationId,
-        ...(replaceSlot !== undefined ? { replaceSlot } : {}),
-      });
+      this.emitRecordedAction(this.playerId, recordMsg);
+      this.sendWsMessage(recordMsg);
     }
   }
 
   /** Spend a trailing-player free comeback reroll during mutation draft. */
   public sendRerollDraft(): void {
+    if (this.spectatorMode) {
+      return;
+    }
+    const recordMsg: ClientMessage = { type: "REROLL_DRAFT" };
     if (this.mode === "sandbox" && this.sandboxEngine && this.playerId) {
       const events = this.sandboxEngine.applyRerollDraft(this.playerId);
+      this.emitRecordedAction(this.playerId, recordMsg);
       this.publishSandboxResult(events, true);
       return;
     }
     if (this.mode === "online") {
-      this.sendWsMessage({ type: "REROLL_DRAFT" });
+      this.emitRecordedAction(this.playerId, recordMsg);
+      this.sendWsMessage(recordMsg);
     }
+  }
+
+  private emitRecordedAction(
+    actorId: string | null,
+    action: ClientMessage,
+  ): void {
+    if (!this.callbacks.onRecordedAction) {
+      return;
+    }
+    const snap = this.sandboxEngine?.getSnapshot() ?? this.lastState;
+    const round = snap?.round ?? 1;
+    const turnNumber = snap?.turnNumber ?? 1;
+    this.callbacks.onRecordedAction(round, turnNumber, actorId, action);
+  }
+
+  private recordLocalPositionBeforeAction(): void {
+    if (!this.callbacks.onRecordedAction || !this.playerId) {
+      return;
+    }
+    const snap = this.sandboxEngine?.getSnapshot() ?? this.lastState;
+    const local = snap?.critters.find((c) => c.id === this.playerId);
+    if (!local) {
+      return;
+    }
+    this.emitRecordedAction(this.playerId, {
+      type: "MOVE_STATE",
+      position: { ...local.position },
+      velocity: { x: 0, y: 0, z: 0 },
+      yaw: local.yaw,
+      pitch: local.pitch,
+    });
   }
 
   /**
@@ -1005,11 +1344,12 @@ export class GameClient {
     ): void => {
       const stored = readReconnectSession();
       const isNonRetryable = NON_RETRYABLE_WS_CLOSE_CODES.has(closeCode);
-      if (closeCode === 4001) {
+      if (closeCode === 4001 || closeCode === 4002) {
         clearReconnectSession();
       }
       const eligibleForRetry =
-        this.hasJoinedCurrentSession || this.isReconnectAttempt;
+        !this.spectatorMode &&
+        (this.hasJoinedCurrentSession || this.isReconnectAttempt);
       const canAutoReconnect =
         !this.explicitDisconnect &&
         !isNonRetryable &&
@@ -1182,7 +1522,10 @@ export class GameClient {
       if (
         msg.type === "CREATE_ROOM" ||
         msg.type === "JOIN_ROOM" ||
-        msg.type === "RECONNECT_ROOM"
+        msg.type === "RECONNECT_ROOM" ||
+        msg.type === "QUICK_PLAY" ||
+        msg.type === "JOIN_SPECTATOR" ||
+        msg.type === "LIST_PUBLIC_ROOMS"
       ) {
         this.pendingOpenMessages.push(msg);
       }
@@ -1197,6 +1540,7 @@ export class GameClient {
 
     switch (msg.type) {
       case "ROOM_JOINED": {
+        this.spectatorMode = false;
         this.playerId = msg.playerId;
         this.hasJoinedCurrentSession = true;
         this.isReconnectAttempt = false;
@@ -1207,9 +1551,48 @@ export class GameClient {
           playerId: msg.playerId,
           reconnectToken: msg.reconnectToken,
         });
-        this.lobbyView = mapLobbyToView(msg.lobby, this.playerId, true, null);
+        this.lobbyView = mapLobbyToView(
+          msg.lobby,
+          this.playerId,
+          true,
+          null,
+          false,
+        );
         this.callbacks.onLobbyUpdate(this.lobbyView);
         this.callbacks.onConnectionStatus?.({ state: "connected" });
+        return;
+      }
+      case "SPECTATOR_JOINED": {
+        this.spectatorMode = true;
+        this.playerId = null;
+        this.hasJoinedCurrentSession = true;
+        this.isReconnectAttempt = false;
+        this.reconnectAttempts = 0;
+        this.clearReconnectTimer();
+        this.lobbyView = mapLobbyToView(msg.lobby, null, true, null, true);
+        this.callbacks.onLobbyUpdate(this.lobbyView);
+        this.callbacks.onSpectatorJoined?.({
+          roomCode: msg.roomCode,
+          spectatorId: msg.spectatorId,
+          lobby: this.lobbyView,
+        });
+        this.callbacks.onConnectionStatus?.({ state: "connected" });
+        if (msg.state) {
+          this.lastState = msg.state;
+          this.callbacks.onStateSnapshot(msg.state);
+        }
+        return;
+      }
+      case "PUBLIC_ROOMS": {
+        this.callbacks.onPublicRooms?.(msg.rooms);
+        return;
+      }
+      case "EMOTE_EVENT": {
+        this.callbacks.onEmoteEvent?.(msg);
+        return;
+      }
+      case "TEAM_PING_EVENT": {
+        this.callbacks.onTeamPingEvent?.(msg);
         return;
       }
       case "LOBBY_UPDATED": {
@@ -1218,6 +1601,7 @@ export class GameClient {
           this.playerId,
           this.wsConnected,
           null,
+          this.spectatorMode,
         );
         this.callbacks.onLobbyUpdate(this.lobbyView);
         return;
@@ -1239,7 +1623,8 @@ export class GameClient {
       case "ERROR": {
         const clearsCredentials =
           msg.code === "ROOM_NOT_FOUND" ||
-          msg.code === "INVALID_RECONNECT_TOKEN";
+          msg.code === "INVALID_RECONNECT_TOKEN" ||
+          msg.code === "KICKED";
         const isTerminal =
           clearsCredentials ||
           TERMINAL_JOIN_ERROR_CODES.has(msg.code) ||
@@ -1250,6 +1635,7 @@ export class GameClient {
         }
         if (isTerminal) {
           this.hasJoinedCurrentSession = false;
+          this.spectatorMode = false;
           this.isReconnectAttempt = false;
           this.reconnectAttempts = 0;
           this.clearReconnectTimer();
@@ -1465,6 +1851,10 @@ export class GameClient {
       }
       this.sandboxBotMovedTurnKey = null;
       this.sandboxBotPendingPlan = null;
+      let usedGadget: GadgetId = plan.gadgetId;
+      let usedDir = plan.direction;
+      let usedPower = plan.power;
+      let usedDroneTarget = plan.droneTarget;
       let fireEvents = this.sandboxEngine.applyFire(botId, {
         gadgetId: plan.gadgetId,
         direction: plan.direction,
@@ -1473,7 +1863,28 @@ export class GameClient {
       });
       if (fireEvents.length === 0) {
         const safeFallback = buildSafeBotFallbackFire(plan.direction);
+        usedGadget = safeFallback.gadgetId;
+        usedDir = safeFallback.direction;
+        usedPower = safeFallback.power;
+        usedDroneTarget = undefined;
         fireEvents = this.sandboxEngine.applyFire(botId, safeFallback);
+      }
+      if (fireEvents.length > 0) {
+        const botState = this.sandboxEngine.getCritter(botId);
+        this.emitRecordedAction(botId, {
+          type: "FIRE_ACTION",
+          gadgetId: usedGadget,
+          origin: botState
+            ? {
+                x: botState.position.x,
+                y: botState.position.y + 0.6,
+                z: botState.position.z,
+              }
+            : { x: 0, y: 0, z: 0 },
+          direction: usedDir,
+          power: usedPower,
+          ...(usedDroneTarget ? { targetPing: usedDroneTarget } : {}),
+        });
       }
       this.publishSandboxResult(fireEvents, true);
     }, 450);
@@ -1492,7 +1903,12 @@ export class GameClient {
       return;
     }
 
-    const plan = planBotTurn(snap, this.sandboxEngine.world, botId);
+    const plan = planBotTurn(
+      snap,
+      this.sandboxEngine.world,
+      botId,
+      this.sandboxBotDifficulty,
+    );
     const yaw = Math.atan2(plan.direction.x, plan.direction.z);
     const pitch = Math.asin(Math.max(-0.95, Math.min(0.95, plan.direction.y)));
 
@@ -1505,6 +1921,13 @@ export class GameClient {
       yaw,
       pitch,
     );
+    this.emitRecordedAction(botId, {
+      type: "MOVE_STATE",
+      position: { ...plan.moveTarget },
+      velocity: { x: 0, y: 0, z: 0 },
+      yaw,
+      pitch,
+    });
     this.publishSandboxResult(moveEvents, true);
 
     if (plan.preUtilities && plan.preUtilities.length > 0) {
@@ -1519,6 +1942,12 @@ export class GameClient {
         }
         const utilEvents = this.sandboxEngine.applyUtility(botId, util);
         if (utilEvents.length > 0) {
+          this.emitRecordedAction(botId, {
+            type: "UTILITY_ACTION",
+            gadgetId: util.gadgetId,
+            origin: { ...plan.moveTarget },
+            direction: { ...util.direction },
+          });
           this.publishSandboxResult(utilEvents, true);
         }
       }
@@ -1554,11 +1983,18 @@ export class GameClient {
       bot.equipped.offense === "burrow_claws" &&
       !bot.retreatBurrowUsedThisTurn
     ) {
-      const burrowEvents = this.sandboxEngine.applyRetreatBurrow(botId, {
+      const dir = {
         x: Math.sin(bot.yaw),
         y: -0.25,
         z: Math.cos(bot.yaw),
-      });
+      };
+      const burrowEvents = this.sandboxEngine.applyRetreatBurrow(botId, dir);
+      if (burrowEvents.length > 0) {
+        this.emitRecordedAction(botId, {
+          type: "RETREAT_BURROW",
+          direction: dir,
+        });
+      }
       this.publishSandboxResult(burrowEvents, true);
       return;
     }
@@ -1607,7 +2043,10 @@ export class GameClient {
         if (!freshBot) {
           break;
         }
-        const purchase = chooseBotShopPurchase(freshBot);
+        const purchase = chooseBotShopPurchase(
+          freshBot,
+          this.sandboxBotDifficulty,
+        );
         if (!purchase) {
           break;
         }
@@ -1619,12 +2058,23 @@ export class GameClient {
         if (buyEvents.length === 0) {
           break;
         }
+        this.emitRecordedAction(botId, {
+          type: "BUY_ABILITY",
+          gadgetId: purchase.gadgetId,
+          ...(purchase.replaceGadgetId !== undefined
+            ? { replaceGadgetId: purchase.replaceGadgetId }
+            : {}),
+        });
         collectedEvents.push(...buyEvents);
       }
     }
 
     const updatedBot = this.sandboxEngine.getCritter(botId) ?? bot;
-    const smartPick = chooseBotMutationPick(updatedBot, draft.options);
+    const smartPick = chooseBotMutationPick(
+      updatedBot,
+      draft.options,
+      this.sandboxBotDifficulty,
+    );
     if (!smartPick) {
       if (collectedEvents.length > 0) {
         this.publishSandboxResult(collectedEvents, true);
@@ -1637,6 +2087,15 @@ export class GameClient {
       smartPick.mutationId,
       smartPick.replaceSlot,
     );
+    if (pickEvents.length > 0) {
+      this.emitRecordedAction(botId, {
+        type: "PICK_MUTATION",
+        mutationId: smartPick.mutationId,
+        ...(smartPick.replaceSlot !== undefined
+          ? { replaceSlot: smartPick.replaceSlot }
+          : {}),
+      });
+    }
     this.publishSandboxResult([...collectedEvents, ...pickEvents], true);
   }
 
@@ -1707,6 +2166,7 @@ export class GameClient {
     this.clearConnectTimer();
     this.closeActiveSocketOnly();
     this.onlineWsUrl = null;
+    this.spectatorMode = false;
     this.hasJoinedCurrentSession = false;
     this.isReconnectAttempt = false;
     this.reconnectAttempts = 0;

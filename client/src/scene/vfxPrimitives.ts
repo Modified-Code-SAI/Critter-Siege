@@ -2,7 +2,7 @@ import * as THREE from "three";
 import {
   emitInstanceFromPool,
   emitSpriteFromPool,
-  type TransientBlastLight,
+  type ExplosionLightPool,
 } from "./vfxPools.js";
 import type {
   DynamicParticle,
@@ -48,7 +48,7 @@ export interface VfxPrimitiveContext {
   readonly dropletPool: InstancedParticlePool;
   readonly glowSpritePool: SpriteParticlePool;
   readonly smokeSpritePool: SpriteParticlePool;
-  readonly blastLight: TransientBlastLight;
+  readonly blastLight: ExplosionLightPool;
   readonly dummyObj: THREE.Object3D;
   readonly scratchColor: THREE.Color;
   readonly tempVec: THREE.Vector3;

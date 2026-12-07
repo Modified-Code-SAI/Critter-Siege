@@ -16,14 +16,13 @@ describe("modelLoader", () => {
     clearModelCache();
   });
 
-  it("maps the 4 Hunyuan3D starter species to /models/<species>.glb and leaves unlockables procedural", () => {
+  it("maps all 6 species (starters + unlockables) to /models/<species>.glb", () => {
     expect(hasCustomGlbSpecies("mole")).toBe(true);
     expect(hasCustomGlbSpecies("norway_rat")).toBe(true);
     expect(hasCustomGlbSpecies("badger")).toBe(true);
     expect(hasCustomGlbSpecies("glider_squirrel")).toBe(true);
-
-    expect(hasCustomGlbSpecies("hedgehog")).toBe(false);
-    expect(hasCustomGlbSpecies("armadillo")).toBe(false);
+    expect(hasCustomGlbSpecies("hedgehog")).toBe(true);
+    expect(hasCustomGlbSpecies("armadillo")).toBe(true);
 
     expect(getSpeciesModelUrl("mole")).toBe("/models/mole.glb");
     expect(getSpeciesModelUrl("norway_rat")).toBe("/models/norway_rat.glb");
@@ -31,13 +30,14 @@ describe("modelLoader", () => {
     expect(getSpeciesModelUrl("glider_squirrel")).toBe(
       "/models/glider_squirrel.glb",
     );
-    expect(getSpeciesModelUrl("hedgehog")).toBeNull();
-    expect(getSpeciesModelUrl("armadillo")).toBeNull();
+    expect(getSpeciesModelUrl("hedgehog")).toBe("/models/hedgehog.glb");
+    expect(getSpeciesModelUrl("armadillo")).toBe("/models/armadillo.glb");
   });
 
   it("falls back gracefully to null in headless Node environments without throwing", async () => {
     await expect(loadSpeciesModel("mole")).resolves.toBeNull();
     await expect(loadSpeciesModel("hedgehog")).resolves.toBeNull();
+    await expect(loadSpeciesModel("armadillo")).resolves.toBeNull();
   });
 
   it("normalizes GLB meshes with shadows, grounded y=0 feet, +Z forward orientation, and sunlit PBR roughness", () => {

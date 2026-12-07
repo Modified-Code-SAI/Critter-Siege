@@ -1,6 +1,8 @@
 import {
   APEX_CATALOG,
   DEFAULT_STARTING_COINS,
+  EMOTE_CATALOG,
+  EMOTE_IDS,
   GADGET_CATALOG,
   STANDARD_GADGET_IDS,
   GAME_TITLE,
@@ -13,7 +15,9 @@ import {
   SPECIES_IDS,
   validateAndBuildStartingLoadout,
   type BallisticArcMode,
+  type BotDifficulty,
   type CritterState,
+  type EmoteId,
   type GadgetId,
   type GameMode,
   type HardpointSlot,
@@ -22,9 +26,11 @@ import {
   type MutationId,
   type OverdriveGadgetId,
   type PendingDraftState,
+  type PublicRoomSummary,
   type RoundClockChoice,
   type SpeciesId,
   type StandardGadgetId,
+  type TeamId,
   type ThemeId,
   type WindDriftReadout,
   type WindDriftZone,
@@ -36,6 +42,10 @@ import {
   type DailySiegePuzzleSpec,
 } from "../game/dailySiegePuzzle.js";
 import type { DronePlayerMarkerData } from "../game/droneProjection.js";
+import type {
+  ReplayPlaybackSpeed,
+  ReplayProgress,
+} from "../game/replaySystem.js";
 import {
   getCompactWeaponCue,
   TUTORIAL_STEPS,
@@ -211,12 +221,29 @@ export interface HudCallbacks {
   onMapScaleChange?: (mapScale: MapScaleChoice) => void;
   onRoundClockChange?: (clock: RoundClockChoice) => void;
   onBotCountChange: (count: number) => void;
+  onBotDifficultyChange?: (difficulty: BotDifficulty) => void;
+  onPublicVisibilityChange?: (isPublic: boolean) => void;
   onPlaySandbox: () => void;
   onPlayDailyPuzzle?: () => void;
   onExportProfileCode?: () => string;
   onImportProfileCode?: (code: string) => void;
   onCreateRoom: () => void;
+  onQuickPlay?: () => void;
   onJoinRoom: (roomCode: string) => void;
+  onSpectateRoom?: (roomCode: string) => void;
+  onRefreshPublicRooms?: () => void;
+  onSetReady?: (ready: boolean) => void;
+  onKickPlayer?: (targetPlayerId: string) => void;
+  onTransferHost?: (targetPlayerId: string) => void;
+  onSendEmote?: (emoteId: EmoteId) => void;
+  onSendTeamPing?: () => void;
+  onWatchReplay?: () => void;
+  onCopyReplayLink?: () => void;
+  onReplayTogglePlay?: () => void;
+  onReplaySpeedChange?: (speed: ReplayPlaybackSpeed) => void;
+  onReplayStepNext?: () => void;
+  onReplayRestart?: () => void;
+  onReplayExit?: () => void;
   onStartOnlineMatch: () => void;
   onLeaveRoom: () => void;
   onCopyInviteLink: () => void;
@@ -249,7 +276,16 @@ export interface HudCallbacks {
   onTutorialReplay?: () => void;
   onTutorialPrevStep?: () => void;
   onTutorialNextStep?: () => void;
+  onOpenSettings?: () => void;
 }
+
+/** Directional indicator for accessible Visual Sound Cues captions. */
+export type VisualSoundCueDirection =
+  | "left"
+  | "right"
+  | "ahead"
+  | "behind"
+  | "center";
 
 /** Visual style of the viewport-center AAA hit-confirm marker. */
 export type HitmarkerKind = "hit" | "big" | "ko" | "shield";
@@ -296,6 +332,9 @@ export interface HudFrameState {
   droneMarkers?: readonly DronePlayerMarkerData[];
   tutorialState?: TutorialState;
   tutorialClockFrozen?: boolean;
+  isSpectator?: boolean;
+  hasReplay?: boolean;
+  replayProgress?: ReplayProgress | null;
 }
 
 /** Local lobby selection state managed between HudController and main.ts. */
@@ -305,11 +344,24 @@ export interface LobbySelectionState {
   mapScale?: MapScaleChoice;
   roundClock?: RoundClockChoice;
   botCount: number;
+  botDifficulty?: BotDifficulty;
+  isPublic?: boolean;
   bonusGadget: GadgetId | null;
   startingLoadout: GadgetId[];
   joinCodeInput: string;
   tutorialEnabled?: boolean;
 }
+
+const BOT_DIFFICULTY_META: ReadonlyArray<{
+  id: BotDifficulty;
+  label: string;
+  title: string;
+}> = [
+  { id: "casual", label: "Casual", title: "Relaxed aim & no pre-shot utilities" },
+  { id: "tactical", label: "Tactical", title: "Balanced wind reading & tactics" },
+  { id: "veteran", label: "Veteran", title: "Tighter aim & proactive cover/heals" },
+  { id: "grandmaster", label: "GM", title: "Grandmaster pinpoint aim & hazard chains" },
+];
 
 const THEME_META: ReadonlyArray<{ id: ThemeId; shortLabel: string; label: string }> = [
   { id: "emerald_spire", shortLabel: "Emerald", label: "Emerald Spire" },
@@ -539,6 +591,9 @@ export class HudController {
   private readonly pauseModal: HTMLDivElement;
   private readonly matchOverModal: HTMLDivElement;
   private readonly toastEl: HTMLDivElement;
+  private readonly soundCueContainerEl: HTMLDivElement;
+  private visualSoundCuesEnabled = false;
+  private readonly soundCueTimers = new Set<ReturnType<typeof setTimeout>>();
 
   // Fast-updated In-Game HUD references
   private readonly topRoundEl: HTMLSpanElement;
@@ -567,9 +622,15 @@ export class HudController {
   private readonly musicMuteBtnEl: HTMLButtonElement;
   private readonly narratorMuteBtnEl: HTMLButtonElement;
   private readonly muteBtnEl: HTMLButtonElement;
+  private readonly emoteToggleBtnEl: HTMLButtonElement;
+  private readonly settingsBtnEl: HTMLButtonElement;
   private readonly pauseBtnEl: HTMLButtonElement;
   private readonly floodAlertEl: HTMLDivElement;
   private readonly chipcamBadgeEl: HTMLDivElement;
+  private readonly spectatorBadgeEl: HTMLDivElement;
+  private readonly emoteBarEl: HTMLDivElement;
+  private readonly emoteCalloutEl: HTMLDivElement;
+  private readonly replayBarEl: HTMLDivElement;
 
   private readonly turnBannerEl: HTMLDivElement;
   private readonly turnBannerAvatarEl: HTMLImageElement;
@@ -649,6 +710,7 @@ export class HudController {
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private bannerTimer: ReturnType<typeof setTimeout> | null = null;
   private broadcastTimer: ReturnType<typeof setTimeout> | null = null;
+  private emoteCalloutTimer: ReturnType<typeof setTimeout> | null = null;
   private damageVignetteTimer: ReturnType<typeof setTimeout> | null = null;
   private hitmarkerTimer: ReturnType<typeof setTimeout> | null = null;
   private bannerRectRafId: number | null = null;
@@ -664,6 +726,7 @@ export class HudController {
   private shopOpen = false;
   private backupOpen = false;
   private exportedCodePreview = "";
+  private publicRooms: PublicRoomSummary[] = [];
   private warmupStatus: {
     state: "idle" | "waking" | "ready" | "offline";
     detail: string;
@@ -675,9 +738,11 @@ export class HudController {
   private lastChipcamActive = false;
   private loadoutOpen = false;
   private helpOpen = false;
+  private emoteBarOpen = false;
   private standingsOpen = true;
   private armoryOpen = false;
   private pauseOpen = false;
+  private lastReplayBarSig = "";
   private pendingSwapTarget: GadgetId | null = null;
   private lastMatchState: MatchState | null = null;
   private lastLocalPlayerId: string | null = null;
@@ -790,10 +855,12 @@ export class HudController {
           <span>Tutorial</span>
           <kbd>T</kbd>
         </button>
+        <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-emote-btn" data-ref="emote-toggle" title="Quick Emotes &amp; Team Ping (G)" aria-label="Quick Emotes">${getUiIcon("broadcast_mic", 16)}</button>
         <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-help-btn" data-ref="help-toggle" title="Controls Quick Guide (?)" aria-label="Controls Quick Guide">${getUiIcon("help", 17)}</button>
         <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-music-btn" data-ref="music-mute" title="Toggle Music (N)" aria-label="Toggle Music"></button>
         <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-narrator-btn" data-ref="narrator-mute" title="Toggle Sarcastic Announcer (K)" aria-label="Toggle Sarcastic Announcer"></button>
         <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn" data-ref="mute" title="Toggle Audio (M)" aria-label="Toggle Audio"></button>
+        <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-settings-btn" data-ref="settings-btn" title="Settings" aria-label="Open Settings">${getUiIcon("settings", 16)}</button>
         <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-pause-btn" data-ref="pause-btn" title="Pause / Match Menu (P / Esc)" aria-label="Pause Match">${getUiIcon("pause", 16)}</button>
         <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn" data-ref="exit-lobby" title="Return to Lobby" aria-label="Return to Lobby">
           ${getUiIcon("home", 16)}
@@ -817,10 +884,12 @@ export class HudController {
     this.camVisorBtn = topBar.querySelector('[data-cam="first_person"]') as HTMLButtonElement;
     this.camDroneBtn = topBar.querySelector('[data-cam="drone_recon"]') as HTMLButtonElement;
     this.tutorialToggleBtnEl = topBar.querySelector('[data-ref="tutorial-toggle"]') as HTMLButtonElement;
+    this.emoteToggleBtnEl = topBar.querySelector('[data-ref="emote-toggle"]') as HTMLButtonElement;
     this.helpBtnEl = topBar.querySelector('[data-ref="help-toggle"]') as HTMLButtonElement;
     this.musicMuteBtnEl = topBar.querySelector('[data-ref="music-mute"]') as HTMLButtonElement;
     this.narratorMuteBtnEl = topBar.querySelector('[data-ref="narrator-mute"]') as HTMLButtonElement;
     this.muteBtnEl = topBar.querySelector('[data-ref="mute"]') as HTMLButtonElement;
+    this.settingsBtnEl = topBar.querySelector('[data-ref="settings-btn"]') as HTMLButtonElement;
     this.pauseBtnEl = topBar.querySelector('[data-ref="pause-btn"]') as HTMLButtonElement;
 
     // Non-blocking Round 5 Cataclysm Flood Alert Banner
@@ -833,6 +902,92 @@ export class HudController {
     this.chipcamBadgeEl.className = "cs-chipcam-badge cs-glass cs-hidden";
     this.chipcamBadgeEl.innerHTML = `<span class="cs-chipcam-dot" aria-hidden="true"></span><span>CHIPCAM · FINAL KO · SLOW-MO</span>`;
     this.gameLayer.appendChild(this.chipcamBadgeEl);
+
+    this.spectatorBadgeEl = document.createElement("div");
+    this.spectatorBadgeEl.className = "cs-spectator-badge cs-glass cs-hidden";
+    this.spectatorBadgeEl.innerHTML = `${getUiIcon("cam_drone", 15)}<span>LIVE SPECTATOR · READ-ONLY</span>`;
+    this.gameLayer.appendChild(this.spectatorBadgeEl);
+
+    // Quick-Emote & Team Ping Bar (toggled via [G] or top-right button)
+    this.emoteBarEl = document.createElement("div");
+    this.emoteBarEl.className = "cs-emote-bar cs-glass cs-hidden";
+    this.emoteBarEl.setAttribute("role", "group");
+    this.emoteBarEl.setAttribute("aria-label", "Quick Emotes and Team Ping");
+    this.emoteBarEl.innerHTML = `
+      <div class="cs-emote-bar-head">
+        <span>Quick Callouts <kbd>G</kbd></span>
+        <button type="button" class="cs-mini-pill-btn cs-emote-ping-btn" data-emote-ping="1" title="Share Team Ping (Shift+P)">${getUiIcon("cam_drone", 12)}<span>Ping</span></button>
+      </div>
+      <div class="cs-emote-grid">
+        ${EMOTE_IDS.map(
+          (id) =>
+            `<button type="button" class="cs-emote-chip" data-emote-id="${id}">${escapeHtml(EMOTE_CATALOG[id].label)}</button>`,
+        ).join("")}
+      </div>
+    `;
+    this.gameLayer.appendChild(this.emoteBarEl);
+    this.emoteBarEl.addEventListener("mousedown", (e) => e.stopPropagation());
+    this.emoteBarEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const target = e.target as HTMLElement | null;
+      const emoteBtn = target?.closest<HTMLButtonElement>("[data-emote-id]");
+      if (emoteBtn) {
+        emoteBtn.blur();
+        const emoteId = emoteBtn.dataset.emoteId as EmoteId | undefined;
+        if (emoteId) {
+          this.callbacks.onSendEmote?.(emoteId);
+          this.setEmoteBarOpen(false);
+        }
+        return;
+      }
+      const pingBtn = target?.closest<HTMLButtonElement>("[data-emote-ping]");
+      if (pingBtn) {
+        pingBtn.blur();
+        this.callbacks.onSendTeamPing?.();
+        this.setEmoteBarOpen(false);
+      }
+    });
+
+    // Animated incoming Quick-Emote callout pill
+    this.emoteCalloutEl = document.createElement("div");
+    this.emoteCalloutEl.className = "cs-emote-callout cs-glass cs-hidden";
+    this.emoteCalloutEl.setAttribute("role", "status");
+    this.emoteCalloutEl.setAttribute("aria-live", "polite");
+    this.gameLayer.appendChild(this.emoteCalloutEl);
+
+    // Deterministic Match Replay Control Bar (visible during #replay= or post-match replay)
+    this.replayBarEl = document.createElement("div");
+    this.replayBarEl.className = "cs-replay-bar cs-glass cs-hidden";
+    this.replayBarEl.setAttribute("role", "region");
+    this.replayBarEl.setAttribute("aria-label", "Match Replay Controls");
+    this.gameLayer.appendChild(this.replayBarEl);
+    this.replayBarEl.addEventListener("mousedown", (e) => e.stopPropagation());
+    this.replayBarEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const target = e.target as HTMLElement | null;
+      const speedBtn = target?.closest<HTMLButtonElement>("[data-replay-speed]");
+      if (speedBtn) {
+        speedBtn.blur();
+        const spd = Number(speedBtn.dataset.replaySpeed);
+        if (spd === 1 || spd === 2 || spd === 4) {
+          this.callbacks.onReplaySpeedChange?.(spd);
+        }
+        return;
+      }
+      const actBtn = target?.closest<HTMLButtonElement>("[data-replay-action]");
+      if (!actBtn) return;
+      actBtn.blur();
+      const act = actBtn.dataset.replayAction;
+      if (act === "toggle-play") {
+        this.callbacks.onReplayTogglePlay?.();
+      } else if (act === "step-next") {
+        this.callbacks.onReplayStepNext?.();
+      } else if (act === "restart") {
+        this.callbacks.onReplayRestart?.();
+      } else if (act === "exit") {
+        this.callbacks.onReplayExit?.();
+      }
+    });
 
     // Sleek Quick-Reference Controls Card toggled by `?`
     this.helpCardEl = document.createElement("div");
@@ -994,6 +1149,10 @@ export class HudController {
       (e.currentTarget as HTMLButtonElement).blur();
       this.callbacks.onToggleTutorial?.();
     });
+    this.emoteToggleBtnEl.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.toggleEmoteBar();
+    });
     this.helpBtnEl.addEventListener("click", (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
       this.toggleHelpCard();
@@ -1013,6 +1172,10 @@ export class HudController {
     this.muteBtnEl.addEventListener("click", (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
       this.callbacks.onToggleMute();
+    });
+    this.settingsBtnEl.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.callbacks.onOpenSettings?.();
     });
     this.pauseBtnEl.addEventListener("click", (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
@@ -1451,6 +1614,14 @@ export class HudController {
     this.toastEl.setAttribute("aria-live", "polite");
     this.root.appendChild(this.toastEl);
 
+    // 9. Accessible Visual Sound Cues overlay (directional captions for explosions, alarms, collapses, flood)
+    this.soundCueContainerEl = document.createElement("div");
+    this.soundCueContainerEl.className = "cs-sound-cues cs-hidden";
+    this.soundCueContainerEl.setAttribute("role", "status");
+    this.soundCueContainerEl.setAttribute("aria-live", "polite");
+    this.soundCueContainerEl.setAttribute("aria-atomic", "false");
+    this.root.appendChild(this.soundCueContainerEl);
+
     this.onWindowResizeBound = () => {
       this.cachedBannerRectDirty = true;
     };
@@ -1483,6 +1654,51 @@ export class HudController {
   /** Whether the `?` quick-reference controls card is currently visible. */
   public isHelpCardOpen(): boolean {
     return this.helpOpen;
+  }
+
+  /** Toggle the in-match Quick-Emote & Team Ping bar (`G` key). */
+  public toggleEmoteBar(): void {
+    this.setEmoteBarOpen(!this.emoteBarOpen);
+  }
+
+  /** Explicitly open or close the in-match Quick-Emote & Team Ping bar. */
+  public setEmoteBarOpen(open: boolean): void {
+    this.emoteBarOpen = open;
+    this.emoteBarEl.classList.toggle("cs-hidden", !open);
+    this.emoteToggleBtnEl.classList.toggle("cs-cam-active", open);
+  }
+
+  /** Return whether the in-match Quick-Emote bar is currently visible. */
+  public isEmoteBarOpen(): boolean {
+    return this.emoteBarOpen;
+  }
+
+  /** Display a brief animated Quick-Emote callout pill from a player (XSS-safe). */
+  public showEmoteCallout(
+    playerName: string,
+    text: string,
+    team?: TeamId | null,
+  ): void {
+    const cleanText = text.trim();
+    if (!cleanText) return;
+    const prefix = team ? `[T${team}] ${playerName}` : playerName;
+    this.emoteCalloutEl.textContent = `${prefix}: "${cleanText}"`;
+    this.emoteCalloutEl.classList.remove("cs-hidden", "cs-emote-anim");
+    this.restartCssAnimation(this.emoteCalloutEl, ["cs-emote-anim"]);
+    if (this.emoteCalloutTimer !== null) {
+      clearTimeout(this.emoteCalloutTimer);
+    }
+    this.emoteCalloutTimer = setTimeout(() => {
+      this.emoteCalloutEl.classList.add("cs-hidden");
+      this.emoteCalloutEl.classList.remove("cs-emote-anim");
+      this.emoteCalloutTimer = null;
+    }, 3200);
+  }
+
+  /** Update the public open-lobbies browser list displayed inside the Multiplayer drawer. */
+  public setPublicRooms(rooms: readonly PublicRoomSummary[]): void {
+    this.publicRooms = rooms.map((r) => ({ ...r }));
+    this.lastLobbySig = "";
   }
 
   /** Immediately reflect tutorial ON/OFF state on toggle button, banner, pause modal, and spotlights without waiting for next frame. */
@@ -1603,6 +1819,7 @@ export class HudController {
         <div class="cs-pause-actions">
           <button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-pause-action="resume">Resume Battle</button>
           ${restartBtnHtml}
+          <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-pause-action="settings">Settings</button>
           <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-pause-action="toggle-tutorial">${tutorialLabel}</button>
           <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-pause-action="help">Controls Quick Guide</button>
           <button type="button" class="cs-btn cs-btn-secondary cs-danger-pill cs-btn-full" data-pause-action="lobby">Return to Lobby</button>
@@ -1614,6 +1831,8 @@ export class HudController {
     resumeBtn?.addEventListener("click", () => this.callbacks.onResumeMatch?.());
     const restartBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="restart"]');
     restartBtn?.addEventListener("click", () => this.callbacks.onRestartMatch?.());
+    const settingsBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="settings"]');
+    settingsBtn?.addEventListener("click", () => this.callbacks.onOpenSettings?.());
     const tutorialBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="toggle-tutorial"]');
     tutorialBtn?.addEventListener("click", () => {
       const nextFallback = !this.lastTutorialEnabled;
@@ -1756,6 +1975,13 @@ export class HudController {
     if (event.key !== "Tab" || !this.activeModalEl) {
       return;
     }
+    if (
+      typeof document !== "undefined" &&
+      typeof document.querySelector === "function" &&
+      document.querySelector("dialog[open]")
+    ) {
+      return;
+    }
     const focusables = this.getFocusableElements(this.activeModalEl);
     if (focusables.length === 0) {
       return;
@@ -1838,6 +2064,69 @@ export class HudController {
       this.toastEl.classList.add("cs-hidden");
       this.toastTimer = null;
     }, 3000);
+  }
+
+  /** Enable or disable the accessible Visual Sound Cues HUD overlay. */
+  public setVisualSoundCuesEnabled(enabled: boolean): void {
+    this.visualSoundCuesEnabled = Boolean(enabled);
+    if (!this.visualSoundCuesEnabled) {
+      this.clearVisualSoundCues();
+    }
+  }
+
+  /** Display a brief directional Visual Sound Cue pill when accessibility visual cues are enabled. */
+  public showVisualSoundCue(
+    label: string,
+    direction: VisualSoundCueDirection = "center",
+  ): void {
+    if (!this.visualSoundCuesEnabled) {
+      return;
+    }
+    const clean = label.trim();
+    if (!clean) {
+      return;
+    }
+    this.soundCueContainerEl.classList.remove("cs-hidden");
+    const doc = this.soundCueContainerEl.ownerDocument ?? document;
+    const badge = doc.createElement("div");
+    badge.className = "cs-sound-cue-pill cs-glass";
+    badge.setAttribute("data-dir", direction);
+
+    let prefix = "";
+    let suffix = "";
+    if (direction === "left") {
+      prefix = "◀ ";
+    } else if (direction === "right") {
+      suffix = " ▶";
+    } else if (direction === "ahead") {
+      prefix = "▲ ";
+    } else if (direction === "behind") {
+      prefix = "▼ ";
+    }
+    badge.textContent = `${prefix}${clean}${suffix}`;
+    this.soundCueContainerEl.appendChild(badge);
+
+    while (this.soundCueContainerEl.children.length > 4) {
+      this.soundCueContainerEl.firstElementChild?.remove();
+    }
+
+    const timer = setTimeout(() => {
+      this.soundCueTimers.delete(timer);
+      badge.remove();
+      if (this.soundCueContainerEl.children.length === 0) {
+        this.soundCueContainerEl.classList.add("cs-hidden");
+      }
+    }, 2400);
+    this.soundCueTimers.add(timer);
+  }
+
+  private clearVisualSoundCues(): void {
+    for (const timer of this.soundCueTimers) {
+      clearTimeout(timer);
+    }
+    this.soundCueTimers.clear();
+    this.soundCueContainerEl.innerHTML = "";
+    this.soundCueContainerEl.classList.add("cs-hidden");
   }
 
   /**
@@ -2065,6 +2354,7 @@ export class HudController {
     }
     this.turnBannerEl.classList.add("cs-hidden");
     this.turnBannerEl.classList.remove("cs-banner-anim");
+    this.clearVisualSoundCues();
 
     for (const timer of this.popupTimers) {
       clearTimeout(timer);
@@ -2097,6 +2387,15 @@ export class HudController {
     this.clearCombatFeed();
     this.damageVignetteEl.classList.remove("cs-vignette-hit", "cs-vignette-critical");
     this.setHelpCardOpen(false);
+    this.setEmoteBarOpen(false);
+    if (this.emoteCalloutTimer !== null) {
+      clearTimeout(this.emoteCalloutTimer);
+      this.emoteCalloutTimer = null;
+    }
+    this.emoteCalloutEl.classList.add("cs-hidden");
+    this.spectatorBadgeEl.classList.add("cs-hidden");
+    this.replayBarEl.classList.add("cs-hidden");
+    this.lastReplayBarSig = "";
     this.tutorialBannerEl.classList.add("cs-hidden");
     this.clearTutorialSpotlights();
     this.setPauseOpen(false);
@@ -2136,6 +2435,7 @@ export class HudController {
       profile,
       selection,
       onlineLobby,
+      publicRooms: this.publicRooms,
       multiplayerOpen: this.multiplayerOpen,
       shopOpen: this.shopOpen,
       backupOpen: this.backupOpen,
@@ -2772,14 +3072,43 @@ export class HudController {
     // Live Collapsible 5-Round Standings Panel
     this.syncStandingsDom(matchState, localPlayerId);
 
+    // Live Spectator badge & Replay Control Bar
+    const isSpectator = Boolean(frame.isSpectator);
+    const replayProgress = frame.replayProgress ?? null;
+    const isReplayMode = replayProgress !== null;
+    this.spectatorBadgeEl.classList.toggle(
+      "cs-hidden",
+      !isSpectator || isReplayMode,
+    );
+    this.emoteToggleBtnEl.classList.toggle(
+      "cs-hidden",
+      isSpectator || isReplayMode,
+    );
+    if (isSpectator || isReplayMode) {
+      if (this.emoteBarOpen) {
+        this.setEmoteBarOpen(false);
+      }
+      this.armoryBtnEl.classList.add("cs-hidden");
+      this.hotbarListEl.classList.add("cs-hidden");
+    } else {
+      this.armoryBtnEl.classList.remove("cs-hidden");
+      this.hotbarListEl.classList.remove("cs-hidden");
+    }
+    this.syncReplayBarDom(replayProgress);
+
     // Mutation Draft Modal, Anytime Armory Modal & Match Over Summary Modal
     // Hold round-end / match-over overlays until active shot & Final-KO Chipcam finish!
-    if (frame.shotPlaybackActive) {
+    if (frame.shotPlaybackActive || isReplayMode) {
       this.draftModal.classList.add("cs-hidden");
       this.matchOverModal.classList.add("cs-hidden");
     } else {
       this.syncDraftModal(matchState, localPlayerId);
-      this.syncMatchOverModal(matchState, localPlayerId, frame.essenceBreakdown);
+      this.syncMatchOverModal(
+        matchState,
+        localPlayerId,
+        frame.essenceBreakdown,
+        Boolean(frame.hasReplay),
+      );
     }
     this.syncArmoryModal(matchState, localCritter);
     this.syncTutorialBanner(frame, matchState, localCritter, isMyTurn, windSpeed);
@@ -2791,6 +3120,44 @@ export class HudController {
       spotlightNearestRival,
       this.activeSpotlightLabel,
     );
+  }
+
+  private syncReplayBarDom(progress: ReplayProgress | null): void {
+    if (!progress) {
+      if (this.lastReplayBarSig !== "") {
+        this.lastReplayBarSig = "";
+        this.replayBarEl.classList.add("cs-hidden");
+      }
+      return;
+    }
+    const sig = `${progress.currentStep}/${progress.totalSteps}|${progress.playing ? 1 : 0}|${progress.speed}|${progress.finished ? 1 : 0}`;
+    if (sig === this.lastReplayBarSig) {
+      return;
+    }
+    this.lastReplayBarSig = sig;
+    this.replayBarEl.classList.remove("cs-hidden");
+
+    const playLabel = progress.finished
+      ? "Replay"
+      : progress.playing
+        ? "Pause"
+        : "Play";
+    const speeds: readonly ReplayPlaybackSpeed[] = [1, 2, 4];
+    const speedBtnsHtml = speeds
+      .map(
+        (spd) =>
+          `<button type="button" class="cs-replay-btn ${progress.speed === spd ? "cs-active" : ""}" data-replay-speed="${spd}">${spd}x</button>`,
+      )
+      .join("");
+
+    this.replayBarEl.innerHTML = `
+      <span class="cs-replay-tag">REPLAY · ${progress.currentStep}/${progress.totalSteps}</span>
+      <button type="button" class="cs-replay-btn cs-replay-primary" data-replay-action="toggle-play">${playLabel}</button>
+      <div class="cs-replay-speeds" role="group" aria-label="Playback Speed">${speedBtnsHtml}</div>
+      <button type="button" class="cs-replay-btn" data-replay-action="step-next" ${progress.finished ? "disabled" : ""}>Step</button>
+      <button type="button" class="cs-replay-btn" data-replay-action="restart">Restart</button>
+      <button type="button" class="cs-replay-btn cs-danger-pill" data-replay-action="exit">Exit</button>
+    `;
   }
 
   private clearTutorialSpotlights(): void {
@@ -3512,11 +3879,20 @@ export class HudController {
       ? (onlineLobby.roundClock ?? "blitz")
       : (selection.roundClock ?? "blitz");
     const activeBots = onlineLobby ? onlineLobby.botCount : selection.botCount;
+    const activeBotDifficulty: BotDifficulty = onlineLobby
+      ? (onlineLobby.botDifficulty ?? "tactical")
+      : (selection.botDifficulty ?? "tactical");
+    const activeIsPublic = onlineLobby
+      ? Boolean(onlineLobby.isPublic)
+      : Boolean(selection.isPublic);
     const isOnlineRoom =
       onlineLobby !== null &&
       onlineLobby.mode === "online" &&
       onlineLobby.roomCode !== null;
-    const isHost = !isOnlineRoom || onlineLobby.hostId === onlineLobby.playerId;
+    const isSpectator = Boolean(onlineLobby?.isSpectator);
+    const isHost =
+      !isOnlineRoom ||
+      (!isSpectator && onlineLobby.hostId === onlineLobby.playerId);
 
     const validatedLoadout = validateAndBuildStartingLoadout(
       selection.startingLoadout ?? DEFAULT_STARTING_LOADOUT,
@@ -3601,6 +3977,14 @@ export class HudController {
       )
       .join("");
 
+    const botDiffPillsHtml = BOT_DIFFICULTY_META.map(
+      (d) => `
+        <button type="button" class="cs-chip-btn ${activeBotDifficulty === d.id ? "cs-active" : ""}" data-bot-difficulty="${d.id}" title="${escapeHtml(d.title)}" ${isHost ? "" : "disabled"}>
+          ${escapeHtml(d.label)}
+        </button>
+      `,
+    ).join("");
+
     const colorSwatchesHtml = PLAYER_COLOR_PALETTE.map(
       (hex) => `
         <button type="button" class="cs-swatch ${profile.selectedColor.toLowerCase() === hex.toLowerCase() ? "cs-selected" : ""}" data-color="${hex}" style="background:${hex}" aria-label="Color ${hex}"></button>
@@ -3671,16 +4055,50 @@ export class HudController {
       `
       : "";
 
+    const localLobbyPlayer = isOnlineRoom
+      ? onlineLobby.players.find((p) => p.id === onlineLobby.playerId)
+      : undefined;
+    const localReady = Boolean(localLobbyPlayer?.ready);
+
+    const publicRoomsListHtml =
+      this.publicRooms.length > 0
+        ? this.publicRooms
+            .slice(0, 6)
+            .map((r) => {
+              const canJoin = !r.started && r.humanCount < r.maxPlayers;
+              return `
+                <div class="cs-room-browser-row">
+                  <div class="cs-rb-info">
+                    <span class="cs-rb-code">${escapeHtml(r.roomCode)}</span>
+                    <span class="cs-rb-host">${escapeHtml(r.hostName)}</span>
+                    <span class="cs-rb-meta">${r.mode.toUpperCase()} · ${r.humanCount}/${r.maxPlayers} · ${r.started ? "LIVE" : "OPEN"}</span>
+                  </div>
+                  <div class="cs-rb-actions">
+                    ${canJoin ? `<button type="button" class="cs-mini-pill-btn" data-browser-join="${escapeHtml(r.roomCode)}">Join</button>` : ""}
+                    <button type="button" class="cs-mini-pill-btn" data-browser-watch="${escapeHtml(r.roomCode)}" title="Watch Live as Spectator">Watch</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")
+        : `<div class="cs-rb-empty">No open public lobbies yet. Use Quick Play or create a Public room!</div>`;
+
     const multiplayerDrawerHtml = isOnlineRoom
       ? `
         <div class="cs-mp-drawer">
           <div class="cs-room-top">
             <span class="cs-room-code">${escapeHtml(onlineLobby.roomCode ?? "")}</span>
             <div class="cs-room-actions">
+              ${
+                isHost
+                  ? `<button type="button" class="cs-mini-pill-btn ${activeIsPublic ? "cs-vis-public" : ""}" data-action="toggle-visibility" title="Toggle Public Room Browser Visibility">${activeIsPublic ? "Public" : "Private"}</button>`
+                  : `<span class="cs-team-chip">${activeIsPublic ? "PUBLIC" : "PRIVATE"}</span>`
+              }
               <button type="button" class="cs-mini-pill-btn" data-action="copy-invite" title="Copy Invite Link">Invite</button>
               <button type="button" class="cs-mini-pill-btn cs-danger-pill" data-action="leave-room">Leave</button>
             </div>
           </div>
+          ${isSpectator ? `<div class="cs-wait-note">Watching as live Spectator (read-only)</div>` : ""}
           <div class="cs-roster">
             ${onlineLobby.players
               .map(
@@ -3690,16 +4108,36 @@ export class HudController {
                 <span class="cs-roster-name">${escapeHtml(p.name)}${p.id === onlineLobby.hostId ? ` ${getUiIcon("essence", 11)}` : ""}</span>
                 <span class="cs-roster-species">${escapeHtml(SPECIES_BADGE_META[p.species].shortName)}</span>
                 ${activeMode === "2v2" ? `<span class="cs-team-chip">T${p.team === 0 ? "A" : "B"}</span>` : ""}
+                ${
+                  p.isBot
+                    ? `<span class="cs-ready-chip cs-ready-bot">BOT</span>`
+                    : `<span class="cs-ready-chip ${p.ready ? "cs-ready-yes" : ""}">${p.ready ? "READY" : "WAIT"}</span>`
+                }
+                ${
+                  isHost && !p.isBot && p.id !== onlineLobby.hostId
+                    ? `<button type="button" class="cs-host-act-btn" data-transfer-host="${escapeHtml(p.id)}" title="Promote to Host">★</button>
+                       <button type="button" class="cs-host-act-btn cs-danger-pill" data-kick-player="${escapeHtml(p.id)}" title="Kick Player">✕</button>`
+                    : ""
+                }
               </div>
             `,
               )
               .join("")}
           </div>
-          ${
-            isHost
-              ? `<button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-action="start-online" ${onlineLobby.players.length < 2 ? "disabled" : ""}>Launch Match (${onlineLobby.players.length})</button>`
-              : `<div class="cs-wait-note">Waiting for host...</div>`
-          }
+          <div class="cs-room-bottom-actions">
+            ${
+              !isSpectator
+                ? `<button type="button" class="cs-btn cs-btn-secondary ${localReady ? "cs-btn-open" : ""}" data-action="toggle-ready">${localReady ? "✓ Ready" : "Ready Up"}</button>`
+                : ""
+            }
+            ${
+              isHost
+                ? `<button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-action="start-online" ${onlineLobby.players.length < 2 ? "disabled" : ""}>Launch Match (${onlineLobby.players.length})</button>`
+                : !isSpectator
+                  ? `<div class="cs-wait-note">Waiting for host...</div>`
+                  : ""
+            }
+          </div>
         </div>
       `
       : this.multiplayerOpen
@@ -3710,10 +4148,22 @@ export class HudController {
               ? `<div class="cs-warmup-pill" data-state="${this.warmupStatus.state}"><span class="cs-warmup-dot" aria-hidden="true"></span><span>${escapeHtml(this.warmupStatus.detail || (this.warmupStatus.state === "ready" ? "Online server ready" : this.warmupStatus.state === "waking" ? "Waking online server..." : "Online server unreachable"))}</span></div>`
               : ""
           }
-          <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-action="create-room">Create 4-Letter Room</button>
-          <div class="cs-join-row">
+          <button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-action="quick-play">Quick Play Matchmaking</button>
+          <div class="cs-mp-create-row">
+            <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-action="create-room">Create Room</button>
+            <button type="button" class="cs-mini-pill-btn ${activeIsPublic ? "cs-vis-public" : ""}" data-action="toggle-visibility" title="List room in Public Open Lobbies">${activeIsPublic ? "Public" : "Private"}</button>
+          </div>
+          <div class="cs-join-row cs-join-row-3">
             <input type="text" maxlength="4" class="cs-input cs-code-input" data-ref="join-code" placeholder="CODE" value="${escapeHtml(selection.joinCodeInput)}" />
             <button type="button" class="cs-btn cs-btn-secondary" data-action="join-room">Join</button>
+            <button type="button" class="cs-btn cs-btn-secondary" data-action="spectate-room" title="Watch room as live Spectator">Watch</button>
+          </div>
+          <div class="cs-room-browser">
+            <div class="cs-rb-head">
+              <span>Open Lobbies (${this.publicRooms.length})</span>
+              <button type="button" class="cs-mini-pill-btn" data-action="refresh-rooms">Refresh</button>
+            </div>
+            <div class="cs-rb-list">${publicRoomsListHtml}</div>
           </div>
         </div>
       `
@@ -3896,6 +4346,10 @@ export class HudController {
               </div>
             </div>
             <div class="cs-setting-line">
+              <span class="cs-set-label">AI Skill</span>
+              <div class="cs-chip-group">${botDiffPillsHtml}</div>
+            </div>
+            <div class="cs-setting-line">
               <span class="cs-set-label">Tutorial</span>
               <div class="cs-chip-group">
                 <button type="button" class="cs-chip-btn ${selection.tutorialEnabled !== false ? "cs-active" : ""}" data-tutorial-toggle="on" aria-pressed="${selection.tutorialEnabled !== false ? "true" : "false"}">On</button>
@@ -3923,6 +4377,9 @@ export class HudController {
               <div class="cs-swatches">${colorSwatchesHtml}</div>
             </div>
             <div class="cs-footer-actions">
+              <button type="button" class="cs-shop-toggle cs-settings-lobby-btn" data-action="open-settings" title="Graphics, Audio, Controls &amp; Accessibility Settings" aria-label="Open Settings">
+                ${getUiIcon("settings", 14)}<span>Settings</span>
+              </button>
               <button type="button" class="cs-shop-toggle cs-backup-toggle ${this.backupOpen ? "cs-active" : ""}" data-action="toggle-backup" title="Export or Restore Profile Save Code">
                 <span>Backup</span>
               </button>
@@ -4027,6 +4484,15 @@ export class HudController {
         btn.addEventListener("click", () => {
           const count = Number(btn.dataset.bots);
           if (Number.isInteger(count)) this.callbacks.onBotCountChange(count);
+        });
+      });
+
+    this.lobbyLayer
+      .querySelectorAll<HTMLButtonElement>("[data-bot-difficulty]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const diff = btn.dataset.botDifficulty as BotDifficulty | undefined;
+          if (diff) this.callbacks.onBotDifficultyChange?.(diff);
         });
       });
 
@@ -4162,6 +4628,9 @@ export class HudController {
     toggleMpBtn?.addEventListener("click", () => {
       this.autoOpenedInviteDrawer = true;
       this.multiplayerOpen = !this.multiplayerOpen;
+      if (this.multiplayerOpen) {
+        this.callbacks.onRefreshPublicRooms?.();
+      }
       this.lastLobbySig = "";
       this.showLobby(profile, selection, onlineLobby);
     });
@@ -4184,6 +4653,11 @@ export class HudController {
       this.shopOpen = false;
       this.lastLobbySig = "";
       this.showLobby(profile, selection, onlineLobby);
+    });
+
+    const openSettingsBtn = this.lobbyLayer.querySelector('[data-action="open-settings"]');
+    openSettingsBtn?.addEventListener("click", () => {
+      this.callbacks.onOpenSettings?.();
     });
 
     const toggleBackupBtn = this.lobbyLayer.querySelector('[data-action="toggle-backup"]');
@@ -4253,14 +4727,76 @@ export class HudController {
     const playBtn = this.lobbyLayer.querySelector('[data-action="play-sandbox"]');
     playBtn?.addEventListener("click", () => this.callbacks.onPlaySandbox());
 
+    const quickPlayBtn = this.lobbyLayer.querySelector('[data-action="quick-play"]');
+    quickPlayBtn?.addEventListener("click", () => this.callbacks.onQuickPlay?.());
+
     const createBtn = this.lobbyLayer.querySelector('[data-action="create-room"]');
     createBtn?.addEventListener("click", () => this.callbacks.onCreateRoom());
+
+    const visBtn = this.lobbyLayer.querySelector('[data-action="toggle-visibility"]');
+    visBtn?.addEventListener("click", () => {
+      const cur = onlineLobby ? Boolean(onlineLobby.isPublic) : Boolean(selection.isPublic);
+      this.callbacks.onPublicVisibilityChange?.(!cur);
+    });
 
     const joinBtn = this.lobbyLayer.querySelector('[data-action="join-room"]');
     joinBtn?.addEventListener("click", () => {
       const code = codeInput?.value ?? selection.joinCodeInput;
       this.callbacks.onJoinRoom(code);
     });
+
+    const spectateBtn = this.lobbyLayer.querySelector('[data-action="spectate-room"]');
+    spectateBtn?.addEventListener("click", () => {
+      const code = codeInput?.value ?? selection.joinCodeInput;
+      this.callbacks.onSpectateRoom?.(code);
+    });
+
+    const refreshRoomsBtn = this.lobbyLayer.querySelector('[data-action="refresh-rooms"]');
+    refreshRoomsBtn?.addEventListener("click", () => {
+      this.callbacks.onRefreshPublicRooms?.();
+    });
+
+    this.lobbyLayer
+      .querySelectorAll<HTMLButtonElement>("[data-browser-join]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const code = btn.dataset.browserJoin;
+          if (code) this.callbacks.onJoinRoom(code);
+        });
+      });
+
+    this.lobbyLayer
+      .querySelectorAll<HTMLButtonElement>("[data-browser-watch]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const code = btn.dataset.browserWatch;
+          if (code) this.callbacks.onSpectateRoom?.(code);
+        });
+      });
+
+    const readyBtn = this.lobbyLayer.querySelector('[data-action="toggle-ready"]');
+    readyBtn?.addEventListener("click", () => {
+      const me = onlineLobby?.players.find((p) => p.id === onlineLobby.playerId);
+      this.callbacks.onSetReady?.(!me?.ready);
+    });
+
+    this.lobbyLayer
+      .querySelectorAll<HTMLButtonElement>("[data-kick-player]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const pid = btn.dataset.kickPlayer;
+          if (pid) this.callbacks.onKickPlayer?.(pid);
+        });
+      });
+
+    this.lobbyLayer
+      .querySelectorAll<HTMLButtonElement>("[data-transfer-host]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const pid = btn.dataset.transferHost;
+          if (pid) this.callbacks.onTransferHost?.(pid);
+        });
+      });
 
     const startOnlineBtn = this.lobbyLayer.querySelector(
       '[data-action="start-online"]',
@@ -4806,6 +5342,7 @@ export class HudController {
     state: MatchState,
     localPlayerId: string | null,
     breakdown: MatchEssenceBreakdown | null,
+    hasReplay = false,
   ): void {
     if (state.phase !== "MATCH_OVER") {
       if (!this.matchOverModal.classList.contains("cs-hidden")) {
@@ -4816,7 +5353,7 @@ export class HudController {
       return;
     }
 
-    let sig = `${state.winnerId ?? ""}|${state.winnerTeam ?? ""}|${state.matchEndReason ?? ""}|${breakdown ? `${breakdown.totalEarned}:${breakdown.newBalance}` : ""}`;
+    let sig = `${state.winnerId ?? ""}|${state.winnerTeam ?? ""}|${state.matchEndReason ?? ""}|${hasReplay ? 1 : 0}|${breakdown ? `${breakdown.totalEarned}:${breakdown.newBalance}` : ""}`;
     for (let i = 0; i < state.critters.length; i++) {
       const c = state.critters[i];
       if (!c) continue;
@@ -4983,12 +5520,24 @@ export class HudController {
         </table>
         ${essenceHtml}
         <div class="cs-modal-actions">
+          ${
+            hasReplay
+              ? `<button type="button" class="cs-btn cs-btn-secondary" data-action="watch-replay">Watch Replay</button>
+                 <button type="button" class="cs-btn cs-btn-secondary" data-action="copy-replay-link">Copy Replay Link</button>`
+              : ""
+          }
           <button type="button" class="cs-btn cs-btn-primary" data-action="play-again" data-start="true">Play Again</button>
           <button type="button" class="cs-btn cs-btn-secondary" data-action="back-lobby">Lobby</button>
         </div>
       </div>
     `;
 
+    this.matchOverModal
+      .querySelector('[data-action="watch-replay"]')
+      ?.addEventListener("click", () => this.callbacks.onWatchReplay?.());
+    this.matchOverModal
+      .querySelector('[data-action="copy-replay-link"]')
+      ?.addEventListener("click", () => this.callbacks.onCopyReplayLink?.());
     this.matchOverModal
       .querySelector('[data-action="play-again"]')
       ?.addEventListener("click", () => this.callbacks.onPlayAgain());

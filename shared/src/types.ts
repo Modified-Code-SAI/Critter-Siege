@@ -84,6 +84,40 @@ export type GameMode = "ffa" | "2v2";
 /** Team assignment identifier (used in 2v2 and lobby setup). */
 export type TeamId = "A" | "B";
 
+/** Selectable AI bot tactical skill tier. */
+export type BotDifficulty = "casual" | "tactical" | "veteran" | "grandmaster";
+
+/** Curated tactical quick-emote identifiers. */
+export type EmoteId =
+  | "nice_shot"
+  | "watch_wind"
+  | "focus_target"
+  | "gg"
+  | "incoming"
+  | "tactical_genius";
+
+/** Static metadata for a curated Critter Siege quick-emote. */
+export interface EmoteDefinition {
+  id: EmoteId;
+  label: string;
+  shortText: string;
+}
+
+/** Public multiplayer room listing entry returned by the room browser & HTTP directory. */
+export interface PublicRoomSummary {
+  roomCode: string;
+  hostName: string;
+  theme: ThemeId;
+  mode: GameMode;
+  mapScale: MapScaleChoice;
+  botDifficulty: BotDifficulty;
+  humanCount: number;
+  maxPlayers: number;
+  started: boolean;
+  spectatorCount: number;
+  createdAtMs: number;
+}
+
 /** Authoritative state-machine turn phases. */
 export type TurnPhase =
   | "LOBBY"
@@ -353,6 +387,8 @@ export interface LobbyConfigMessage {
   theme?: ThemeId;
   mode?: GameMode;
   botCount?: number;
+  botDifficulty?: BotDifficulty;
+  isPublic?: boolean;
   mapScale?: MapScaleChoice;
   roundClock?: RoundClockChoice;
   species?: SpeciesId;
@@ -371,6 +407,7 @@ export interface LobbyPlayer {
   color?: string;
   isBot: boolean;
   connected: boolean;
+  ready?: boolean;
   bonusGadget?: GadgetId | null;
   startingLoadout?: GadgetId[];
 }
@@ -382,6 +419,8 @@ export interface LobbyState {
   theme: ThemeId;
   mode: GameMode;
   botCount: number;
+  botDifficulty?: BotDifficulty;
+  isPublic?: boolean;
   mapScale?: MapScaleChoice;
   roundClock?: RoundClockChoice;
   started: boolean;
@@ -411,6 +450,7 @@ export interface MatchConfig {
   seed: number;
   theme: ThemeId;
   mode: GameMode;
+  botDifficulty?: BotDifficulty;
   mapScale?: MapScaleChoice;
   roundClock?: RoundClockChoice;
   maxRounds?: number;

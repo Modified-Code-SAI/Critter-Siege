@@ -1028,3 +1028,144 @@
   background: currentColor;
   flex-shrink: 0;
 }
+
+/* Public Room Browser, Ready-Check & Host Controls */
+.cs-mp-create-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.cs-join-row-3 {
+  grid-template-columns: 1fr auto auto;
+}
+
+.cs-vis-public {
+  border-color: rgba(52, 211, 153, 0.7);
+  background: rgba(16, 185, 129, 0.24);
+  color: #a7f3d0;
+}
+
+.cs-room-browser {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.cs-rb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.cs-rb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 128px;
+  overflow-y: auto;
+}
+
+.cs-room-browser-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.cs-rb-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.cs-rb-code {
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: var(--cyan);
+}
+
+.cs-rb-host {
+  font-weight: 700;
+  color: #ffffff;
+  max-width: 82px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cs-rb-meta {
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
+.cs-rb-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.cs-rb-empty {
+  font-size: 11px;
+  color: var(--text-dim);
+  padding: 6px 4px;
+  text-align: center;
+}
+
+.cs-ready-chip {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.18);
+  color: var(--text-dim);
+}
+
+.cs-ready-chip.cs-ready-yes {
+  background: rgba(16, 185, 129, 0.28);
+  color: #a7f3d0;
+}
+
+.cs-ready-chip.cs-ready-bot {
+  background: rgba(56, 189, 248, 0.18);
+  color: #bae6fd;
+}
+
+.cs-host-act-btn {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fde68a;
+  border-radius: 6px;
+  padding: 2px 5px;
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.cs-host-act-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.cs-room-bottom-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+

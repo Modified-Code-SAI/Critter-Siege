@@ -9,13 +9,13 @@ import {
   type Vec3,
 } from "@critter/shared";
 import {
+  ExplosionLightPool,
   GLOW_SPRITE_POOL_CAPACITY_HW,
   GLOW_SPRITE_POOL_CAPACITY_SW,
   INSTANCE_POOL_CAPACITY_HW,
   INSTANCE_POOL_CAPACITY_SW,
   SMOKE_SPRITE_POOL_CAPACITY_HW,
   SMOKE_SPRITE_POOL_CAPACITY_SW,
-  TransientBlastLight,
   clearInstancedPool,
   clearSpritePool,
   createInstancedPool,
@@ -25,6 +25,7 @@ import {
   updateInstancedPool,
   updateSpritePool,
 } from "./vfxPools.js";
+import type { CollapsedPropInfo } from "./environmentProps.js";
 import {
   ROCK_SHARD_PALETTE,
   spawnEnergyBeam,
@@ -164,7 +165,8 @@ export class VfxSystem {
   private readonly dropletPool: InstancedParticlePool;
   private readonly glowSpritePool: SpriteParticlePool;
   private readonly smokeSpritePool: SpriteParticlePool;
-  private readonly blastLight: TransientBlastLight;
+  private readonly blastLight: ExplosionLightPool;
+  private debrisMultiplier: number;
 
   private readonly windRibbonMaterial: THREE.MeshBasicMaterial;
   private readonly windRibbonInstanced: THREE.InstancedMesh;
@@ -385,8 +387,9 @@ export class VfxSystem {
       this.poolGroup,
     );
 
-    this.blastLight = new TransientBlastLight();
-    this.group.add(this.blastLight.light);
+    this.blastLight = new ExplosionLightPool(isSoftwareGl ? 1 : 3);
+    this.debrisMultiplier = isSoftwareGl ? 0.5 : 1.0;
+    this.group.add(this.blastLight.group);
 
     const randBound = (): number => this.nextRand();
     this.primCtx = {
@@ -610,6 +613,285 @@ export class VfxSystem {
     this.group.add(this.droneBeaconGroup);
   }
 
+  /** Configure the active dynamic PointLight pool budget (clamped to 1..4). */
+  public setMaxExplosionLights(count: number): void {
+    this.blastLight.setMaxLights(count);
+  }
+
+  /** Return the currently configured concurrent dynamic blast light budget. */
+  public getMaxExplosionLights(): number {
+    return this.blastLight.getMaxLights();
+  }
+
+  /** Return how many dynamic blast PointLights are currently illuminated. */
+  public getActiveExplosionLightCount(): number {
+    return this.blastLight.getActiveLightCount();
+  }
+
+  /** Scale procedural debris shard/collapse counts (clamped to 0.25..2.0). */
+  public setDebrisMultiplier(mult: number): void {
+    if (!Number.isFinite(mult)) {
+      return;
+    }
+    this.debrisMultiplier = Math.max(0.25, Math.min(2.0, mult));
+  }
+
+  /** Return the current debris particle multiplier. */
+  public getDebrisMultiplier(): number {
+    return this.debrisMultiplier;
+  }
+
+  /**
+   * Spawn physical collapse debris (tumbling wooden timbers, foliage clusters, fractured
+   * masonry stones, and dust bursts) for scenery props undermined by terrain carving.
+   */
+  public spawnPropCollapseDebris(collapsed: readonly CollapsedPropInfo[]): void {
+    if (collapsed.length === 0) {
+      return;
+    }
+    const mult = this.debrisMultiplier;
+    const maxProps = Math.max(1, Math.min(12, Math.round(10 * mult)));
+    const limit = Math.min(collapsed.length, maxProps);
+
+    const timberPalette: readonly number[] = [0x8c5935, 0x6e4226, 0xa66e43, 0x5c3720];
+    const roofPalette: readonly number[] = [0x9b3c2d, 0xb85239, 0x823023];
+    const masonryPalette: readonly number[] = [0xd6cbb8, 0xb5ab9a, 0x8e877e, 0x706c66];
+
+    for (let pIdx = 0; pIdx < limit; pIdx++) {
+      const prop = collapsed[pIdx];
+      if (!prop || !isFiniteVec3(prop.position)) {
+        continue;
+      }
+      const s =
+        Number.isFinite(prop.scale) && prop.scale > 0
+          ? Math.min(2.2, Math.max(0.45, prop.scale))
+          : 1.0;
+      const basePos = prop.position;
+      const propColor = Number.isFinite(prop.color) ? prop.color : 0x88aa66;
+
+      if (prop.kind === "tree") {
+        const timberCount = Math.max(2, Math.round(5 * mult));
+        spawnRadialShardBurst(this.primCtx, {
+          x: basePos.x,
+          y: basePos.y + 0.9 * s,
+          z: basePos.z,
+          count: timberCount,
+          offsetR: 0.25 * s,
+          yJitter: 0.7 * s,
+          elevMin: 0.35,
+          elevRange: 0.75,
+          speedMin: 2.2,
+          speedRange: 3.4,
+          vyBoost: 1.6,
+          spinRange: 10,
+          gravity: 16.5,
+          maxAgeMin: 0.95,
+          maxAgeRange: 0.5,
+          startScale: 1.0 * s,
+          endScale: 0.22 * s,
+          sxMin: 0.35,
+          sxRange: 0.22,
+          syMin: 1.45,
+          syRange: 0.75,
+          szMin: 0.35,
+          szRange: 0.22,
+          poolAt: () => this.dodecaShardPool,
+          colorAt: (i) => timberPalette[i % timberPalette.length] ?? 0x8c5935,
+        });
+
+        const leafCount = Math.max(3, Math.round(8 * mult));
+        spawnRadialShardBurst(this.primCtx, {
+          x: basePos.x,
+          y: basePos.y + 1.85 * s,
+          z: basePos.z,
+          count: leafCount,
+          offsetR: 0.45 * s,
+          yJitter: 0.85 * s,
+          elevMin: 0.15,
+          elevRange: 0.85,
+          speedMin: 1.8,
+          speedRange: 3.6,
+          vyBoost: 1.2,
+          spinRange: 14,
+          gravity: 8.5,
+          maxAgeMin: 1.0,
+          maxAgeRange: 0.65,
+          startScale: 1.15 * s,
+          endScale: 0.18 * s,
+          sxMin: 0.7,
+          sxRange: 0.55,
+          syMin: 0.45,
+          syRange: 0.35,
+          szMin: 0.7,
+          szRange: 0.55,
+          poolAt: () => this.tetraShardPool,
+          colorAt: (i) => (i % 3 === 0 ? 0x6ab458 : propColor),
+        });
+
+        spawnRadialSmokeBurst(this.primCtx, {
+          x: basePos.x,
+          y: basePos.y + 0.5 * s,
+          z: basePos.z,
+          count: Math.max(1, Math.round(3 * mult)),
+          spreadMin: 0.2,
+          spreadRange: 0.45 * s,
+          yJitter: 0.4,
+          horizSpeedMin: 0.5,
+          horizSpeedRange: 0.8,
+          vyMin: 0.8,
+          vyRange: 0.9,
+          gravity: -0.25,
+          maxAgeMin: 0.7,
+          maxAgeRange: 0.35,
+          startScale: 0.65 * s,
+          endScale: 1.9 * s,
+          baseOpacity: 0.4,
+          rotSpeedRange: 1.0,
+          colorAt: () => 0xcbbda8,
+        });
+      } else if (prop.kind === "watchtower") {
+        const beamCount = Math.max(4, Math.round(9 * mult));
+        spawnRadialShardBurst(this.primCtx, {
+          x: basePos.x,
+          y: basePos.y + 1.3 * s,
+          z: basePos.z,
+          count: beamCount,
+          offsetR: 0.45 * s,
+          yJitter: 1.2 * s,
+          elevMin: 0.28,
+          elevRange: 0.8,
+          speedMin: 2.6,
+          speedRange: 4.2,
+          vyBoost: 2.0,
+          spinRange: 12,
+          gravity: 17.5,
+          maxAgeMin: 1.05,
+          maxAgeRange: 0.55,
+          startScale: 1.15 * s,
+          endScale: 0.24 * s,
+          sxMin: 0.38,
+          sxRange: 0.24,
+          syMin: 1.65,
+          syRange: 0.95,
+          szMin: 0.38,
+          szRange: 0.24,
+          poolAt: (i) => (i % 4 === 0 ? this.tetraShardPool : this.dodecaShardPool),
+          colorAt: (i) =>
+            i % 3 === 0
+              ? (roofPalette[i % roofPalette.length] ?? 0x9b3c2d)
+              : (timberPalette[i % timberPalette.length] ?? 0x8c5935),
+        });
+
+        spawnRadialSmokeBurst(this.primCtx, {
+          x: basePos.x,
+          y: basePos.y + 0.7 * s,
+          z: basePos.z,
+          count: Math.max(2, Math.round(5 * mult)),
+          spreadMin: 0.3,
+          spreadRange: 0.65 * s,
+          yJitter: 0.6,
+          horizSpeedMin: 0.7,
+          horizSpeedRange: 1.1,
+          vyMin: 1.0,
+          vyRange: 1.2,
+          gravity: -0.35,
+          maxAgeMin: 0.85,
+          maxAgeRange: 0.45,
+          startScale: 0.85 * s,
+          endScale: 2.6 * s,
+          baseOpacity: 0.48,
+          rotSpeedRange: 1.2,
+          colorAt: (i) => (i % 2 === 0 ? 0xd8cab6 : 0xb5a694),
+        });
+      } else if (prop.kind === "ruin_arch" || prop.kind === "boulder") {
+        const isArch = prop.kind === "ruin_arch";
+        const stoneCount = Math.max(3, Math.round((isArch ? 10 : 6) * mult));
+        spawnRadialShardBurst(this.primCtx, {
+          x: basePos.x,
+          y: basePos.y + (isArch ? 1.15 : 0.42) * s,
+          z: basePos.z,
+          count: stoneCount,
+          offsetR: (isArch ? 0.55 : 0.3) * s,
+          yJitter: (isArch ? 1.1 : 0.35) * s,
+          elevMin: 0.25,
+          elevRange: 0.8,
+          speedMin: 2.2,
+          speedRange: 4.0,
+          vyBoost: isArch ? 1.8 : 1.3,
+          spinRange: 11,
+          gravity: 19.0,
+          maxAgeMin: 0.9,
+          maxAgeRange: 0.5,
+          startScale: (isArch ? 1.18 : 0.92) * s,
+          endScale: 0.2 * s,
+          sxMin: 0.65,
+          sxRange: 0.65,
+          syMin: 0.55,
+          syRange: 0.55,
+          szMin: 0.65,
+          szRange: 0.65,
+          poolAt: (i) => (i % 3 === 0 ? this.tetraShardPool : this.dodecaShardPool),
+          colorAt: (i) =>
+            i % 2 === 0
+              ? propColor
+              : (masonryPalette[i % masonryPalette.length] ?? 0xb5ab9a),
+        });
+
+        spawnRadialSmokeBurst(this.primCtx, {
+          x: basePos.x,
+          y: basePos.y + 0.35 * s,
+          z: basePos.z,
+          count: Math.max(1, Math.round((isArch ? 5 : 3) * mult)),
+          spreadMin: 0.22,
+          spreadRange: (isArch ? 0.65 : 0.4) * s,
+          yJitter: 0.4,
+          horizSpeedMin: 0.65,
+          horizSpeedRange: 1.0,
+          vyMin: 0.85,
+          vyRange: 1.1,
+          gravity: -0.3,
+          maxAgeMin: 0.8,
+          maxAgeRange: 0.4,
+          startScale: (isArch ? 0.85 : 0.58) * s,
+          endScale: (isArch ? 2.5 : 1.75) * s,
+          baseOpacity: 0.46,
+          rotSpeedRange: 1.1,
+          colorAt: (i) => (i % 2 === 0 ? 0xdad2c4 : 0xb2aba0),
+        });
+      } else {
+        // Shrub / grass tuft
+        const bitCount = Math.max(2, Math.round(4 * mult));
+        spawnRadialShardBurst(this.primCtx, {
+          x: basePos.x,
+          y: basePos.y + 0.28 * s,
+          z: basePos.z,
+          count: bitCount,
+          offsetR: 0.2 * s,
+          yJitter: 0.2 * s,
+          elevMin: 0.3,
+          elevRange: 0.8,
+          speedMin: 1.6,
+          speedRange: 2.8,
+          vyBoost: 1.2,
+          spinRange: 15,
+          gravity: 10.0,
+          maxAgeMin: 0.65,
+          maxAgeRange: 0.4,
+          startScale: 0.72 * s,
+          endScale: 0.12 * s,
+          sxMin: 0.55,
+          sxRange: 0.45,
+          syMin: 0.38,
+          syRange: 0.32,
+          szMin: 0.55,
+          szRange: 0.45,
+          poolAt: () => this.tetraShardPool,
+          colorAt: (i) => (i % 2 === 0 ? propColor : 0x76c25e),
+        });
+      }
+    }
+  }
+
   /**
    * Spawn a stylized blast with an expanding shockwave ring, luminous additive glow flash,
    * soft billowing smoke billboards, dynamic blast light, and 22-30 pooled tumbling rock shards.
@@ -707,11 +989,19 @@ export class VfxSystem {
 
     const speedMult = Math.min(1.6, safeRadius * 0.65);
     const horizMult = isPull ? -0.4 : 1;
+    const primaryShardCount = Math.max(
+      4,
+      Math.round((14 + Math.floor(this.nextRand() * 9)) * this.debrisMultiplier),
+    );
+    const secondaryShardCount = Math.max(
+      2,
+      Math.round(8 * this.debrisMultiplier),
+    );
     spawnRadialShardBurst(this.primCtx, {
       x: position.x,
       y: position.y + 0.12,
       z: position.z,
-      count: 14 + Math.floor(this.nextRand() * 9),
+      count: primaryShardCount,
       offsetR: 0.25,
       yJitter: 0.25,
       elevMin: 0.35,
@@ -741,7 +1031,7 @@ export class VfxSystem {
       x: position.x,
       y: position.y + 0.14,
       z: position.z,
-      count: 8,
+      count: secondaryShardCount,
       offsetR: 0.2,
       yJitter: 0.25,
       elevMin: 0.4,

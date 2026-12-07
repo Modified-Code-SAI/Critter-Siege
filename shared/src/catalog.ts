@@ -1,8 +1,11 @@
 import type {
   ApexDefinition,
   ApexId,
+  BotDifficulty,
   ComputedCritterStats,
   CritterState,
+  EmoteDefinition,
+  EmoteId,
   GadgetDefinition,
   GadgetId,
   GameMode,
@@ -81,6 +84,58 @@ export const THEME_IDS: readonly ThemeId[] = [
   "twin_pillars",
   "mountain_spine",
 ] as const;
+
+/** Ordered selectable AI bot difficulty tiers. */
+export const BOT_DIFFICULTIES: readonly BotDifficulty[] = [
+  "casual",
+  "tactical",
+  "veteran",
+  "grandmaster",
+] as const;
+
+/** Ordered curated Critter Siege quick-emote identifiers. */
+export const EMOTE_IDS: readonly EmoteId[] = [
+  "nice_shot",
+  "watch_wind",
+  "focus_target",
+  "gg",
+  "incoming",
+  "tactical_genius",
+] as const;
+
+/** Curated Critter Siege quick-emote catalog. */
+export const EMOTE_CATALOG: Readonly<Record<EmoteId, EmoteDefinition>> = {
+  nice_shot: {
+    id: "nice_shot",
+    label: "Nice Shot!",
+    shortText: "Nice shot!",
+  },
+  watch_wind: {
+    id: "watch_wind",
+    label: "Watch the Wind!",
+    shortText: "Watch wind!",
+  },
+  focus_target: {
+    id: "focus_target",
+    label: "Focus Target!",
+    shortText: "Focus target!",
+  },
+  gg: {
+    id: "gg",
+    label: "Good Game!",
+    shortText: "GG!",
+  },
+  incoming: {
+    id: "incoming",
+    label: "Incoming!",
+    shortText: "Incoming!",
+  },
+  tactical_genius: {
+    id: "tactical_genius",
+    label: "Tactical Genius!",
+    shortText: "Calculated!",
+  },
+};
 
 /** Default player color palette shared across lobby seats, sandbox, and engine state. */
 export const PLAYER_COLOR_PALETTE: readonly string[] = [

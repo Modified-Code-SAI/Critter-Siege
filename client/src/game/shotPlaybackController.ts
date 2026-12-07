@@ -131,6 +131,8 @@ export interface ShotPlaybackServices {
   flushDirtyShoreline: (waterLevel: number) => void;
   syncLocalPosAfterHit: (pos: Vec3) => void;
   dispatchDeferredEvent: (ev: DeferredImpactEvent) => void;
+  triggerPostImpactPulse?: (intensity: number) => void;
+  onVisualSoundCue?: (label: string, worldPos?: Vec3) => void;
 }
 
 /**
@@ -182,11 +184,6 @@ export class ShotPlaybackController {
     const world = this.svc.getWorld();
     const localId = this.svc.getLocalPlayerId();
 
-    this.svc.audio.playLaunch(gadgetId);
-    this.svc.rigSync
-      .get(shooterId)
-      ?.triggerFireRecoil(GADGET_CATALOG[gadgetId].isOverdrive ? 1.45 : 1.0);
-
     const drownedPositions = sim.hits
       .filter((h) => h.drowned)
       .map((h) => ({ ...h.newPosition }));
@@ -199,6 +196,15 @@ export class ShotPlaybackController {
       y: 10,
       z: world.centerZ,
     };
+
+    const launchShooter = matchState?.critters.find((c) => c.id === shooterId);
+    this.svc.audio.playLaunch(gadgetId, origin);
+    if (launchShooter) {
+      this.svc.audio.playSpeciesBark?.(launchShooter.species, "fire", origin);
+    }
+    this.svc.rigSync
+      .get(shooterId)
+      ?.triggerFireRecoil(GADGET_CATALOG[gadgetId].isOverdrive ? 1.45 : 1.0);
 
     if (
       localId !== null &&
@@ -493,7 +499,7 @@ export class ShotPlaybackController {
         const nowMs = performance.now();
         if (nowMs - cap.lastGrindMs >= 70) {
           cap.lastGrindMs = nowMs;
-          this.svc.audio.playDrillGrindTick();
+          this.svc.audio.playDrillGrindTick(lastSliceEnd);
         }
       }
     }
@@ -517,7 +523,7 @@ export class ShotPlaybackController {
         ) {
           scatter.bounceTriggered = true;
           this.svc.vfx.spawnScatterBounceSpark(scatter.bouncePos);
-          this.svc.audio.playScatterBounce();
+          this.svc.audio.playScatterBounce(scatter.bouncePos);
         }
         this.svc.vfx.setProjectileVisual(
           currentPos,
@@ -535,7 +541,7 @@ export class ShotPlaybackController {
           scatter.splitTriggered = true;
           this.svc.vfx.setProjectileVisual(null);
           this.svc.vfx.spawnScatterSplit(scatter.splitOrigin);
-          this.svc.audio.playScatterSplit();
+          this.svc.audio.playScatterSplit(scatter.splitOrigin);
           this.svc.cameraRig.triggerShake(0.24, 0.16);
         }
         const bombletPoses = computeScatterBombletPoses(
@@ -592,7 +598,7 @@ export class ShotPlaybackController {
             y: state.waterLevel,
             z: lastPt.z,
           });
-          this.svc.audio.playSplash();
+          this.svc.audio.playSplash({ x: lastPt.x, y: state.waterLevel, z: lastPt.z });
           this.svc.cameraRig.triggerShake(0.22, 0.2);
         }
       }
@@ -600,7 +606,7 @@ export class ShotPlaybackController {
       this.announceShotOutcome(pb, state);
       for (const dp of pb.drownedPositions) {
         this.svc.vfx.spawnSplash({ x: dp.x, y: state.waterLevel, z: dp.z });
-        this.svc.audio.playSplash();
+        this.svc.audio.playSplash({ x: dp.x, y: state.waterLevel, z: dp.z });
       }
     }
 
@@ -804,11 +810,11 @@ export class ShotPlaybackController {
       }
     }
 
-    for (const hit of pb.hits) {
+    // Prioritize KO vocalization over non-KO hit barks across multi-hit AoE bursts
+    // so an earlier non-KO target cannot consume the global bark cooldown and suppress a KO bark.
+    const resolveHitAnchor = (hit: ShotHitPopup): Vec3 => {
       const rig = this.svc.rigSync.get(hit.critterId);
-      const targetName =
-        state.critters.find((c) => c.id === hit.critterId)?.name ?? "Rival";
-      const anchor = rig
+      return rig
         ? {
             x: rig.root.position.x,
             y: rig.root.position.y + 1.5,
@@ -819,6 +825,42 @@ export class ShotPlaybackController {
             y: hit.newPosition.y + 1.5,
             z: hit.newPosition.z,
           };
+    };
+    const prioritizedKoHit = pb.hits.find((h) => h.knockedOut);
+    if (prioritizedKoHit) {
+      const koCritter = state.critters.find(
+        (c) => c.id === prioritizedKoHit.critterId,
+      );
+      if (koCritter) {
+        this.svc.audio.playSpeciesBark?.(
+          koCritter.species,
+          "ko",
+          resolveHitAnchor(prioritizedKoHit),
+        );
+      }
+    } else {
+      const firstDamageHit = pb.hits.find(
+        (h) => h.damage > 0 && !h.shieldAbsorbed,
+      );
+      if (firstDamageHit) {
+        const hitCritter = state.critters.find(
+          (c) => c.id === firstDamageHit.critterId,
+        );
+        if (hitCritter) {
+          this.svc.audio.playSpeciesBark?.(
+            hitCritter.species,
+            "hit",
+            resolveHitAnchor(firstDamageHit),
+          );
+        }
+      }
+    }
+
+    for (const hit of pb.hits) {
+      const rig = this.svc.rigSync.get(hit.critterId);
+      const targetCritter = state.critters.find((c) => c.id === hit.critterId);
+      const targetName = targetCritter?.name ?? "Rival";
+      const anchor = resolveHitAnchor(hit);
       if (hit.shieldAbsorbed) {
         this.svc.spawnWorldPopup(anchor, "SHIELD!", "shield");
         this.svc.hud.pushCombatFeed(
@@ -948,11 +990,22 @@ export class ShotPlaybackController {
           shakeDur = 0.85;
           break;
       }
-      this.svc.audio.playSuperImpact(imp.impactKind, blastRadius);
+      this.svc.audio.playSuperImpact(imp.impactKind, blastRadius, imp.position);
+      this.svc.onVisualSoundCue?.(
+        superLabel ? superLabel.replace(/!+$/, "") : "Super Impact",
+        imp.position,
+      );
       this.svc.cameraRig.triggerShake(shakeAmp, shakeDur);
       this.svc.cameraRig.triggerFovKick(
         imp.impactKind === "nuke" ? 10.5 : 6.4,
         imp.impactKind === "nuke" ? 0.5 : 0.32,
+      );
+      this.svc.triggerPostImpactPulse?.(
+        imp.impactKind === "nuke"
+          ? 1.25
+          : imp.impactKind === "singularity"
+            ? 0.95
+            : 0.78,
       );
       if (!pb.superPopupShown && superLabel) {
         pb.superPopupShown = true;
@@ -973,7 +1026,8 @@ export class ShotPlaybackController {
     }
 
     this.svc.vfx.spawnExplosion(imp.position, blastRadius, Boolean(imp.isPull));
-    this.svc.audio.playExplosion(blastRadius);
+    this.svc.audio.playExplosion(blastRadius, imp.position);
+    this.svc.onVisualSoundCue?.("Explosion", imp.position);
     this.svc.cameraRig.triggerShake(
       Math.min(1.15, 0.25 + blastRadius * 0.22),
       0.34,
@@ -982,6 +1036,11 @@ export class ShotPlaybackController {
       this.svc.cameraRig.triggerFovKick(
         Math.min(6.2, blastRadius * 1.85),
         0.25,
+      );
+    }
+    if (blastRadius >= 1.6) {
+      this.svc.triggerPostImpactPulse?.(
+        Math.min(0.8, (blastRadius - 1.15) * 0.35),
       );
     }
     if (blastRadius >= 1.8) {

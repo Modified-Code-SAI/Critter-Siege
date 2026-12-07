@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { clone as cloneSkeleton } from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { SpeciesId } from "@critter/shared";
-import { applyCritterRimShader } from "./vfxShared.js";
+import { applyCritterRimShader, disposeSkeletons } from "./vfxShared.js";
 
 /** Resolve normalized Vite BASE_URL with a guaranteed single trailing slash. */
 function resolveBaseUrl(baseOverride?: string): string {
@@ -13,12 +14,14 @@ function resolveBaseUrl(baseOverride?: string): string {
   return trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
 }
 
-/** Starter species backed by sculpted Hunyuan3D-2 + Blender GLB hero models. */
-const CUSTOM_GLB_PATHS: Partial<Record<SpeciesId, string>> = {
+/** Complete 6-species roster backed by rigged & animated sculpted GLB hero models. */
+const CUSTOM_GLB_PATHS: Readonly<Record<SpeciesId, string>> = {
   mole: "models/mole.glb",
   norway_rat: "models/norway_rat.glb",
   badger: "models/badger.glb",
   glider_squirrel: "models/glider_squirrel.glb",
+  hedgehog: "models/hedgehog.glb",
+  armadillo: "models/armadillo.glb",
 };
 
 /** Handcrafted Blender 5.2.4 LTS set-piece landmark prop identifiers. */
@@ -91,6 +94,7 @@ function disposeTemplateTree(root: THREE.Object3D): void {
     }
   });
 
+  disposeSkeletons(root);
   for (const tex of textures) {
     tex.dispose();
   }
@@ -130,6 +134,7 @@ function normalizeGlbAsset(
   wrapperName: string,
   isCritter: boolean,
   maxGroundOffset: number,
+  animations?: readonly THREE.AnimationClip[],
 ): THREE.Group {
   const wrapper = new THREE.Group();
   wrapper.name = wrapperName;
@@ -164,12 +169,58 @@ function normalizeGlbAsset(
     wrapper.updateMatrixWorld(true);
   }
 
+  if (animations && animations.length > 0) {
+    wrapper.userData.animations = [...animations];
+  }
+
   return wrapper;
 }
 
-function cloneNormalizedTemplate(template: THREE.Group): THREE.Group {
-  const clone = template.clone(true);
+function hasSkinnedHierarchy(root: THREE.Object3D): boolean {
+  let skinned = false;
+  root.traverse((obj) => {
+    if (obj instanceof THREE.SkinnedMesh || obj instanceof THREE.Bone) {
+      skinned = true;
+    }
+  });
+  return skinned;
+}
+
+/**
+ * Retrieve preserved {@link THREE.AnimationClip}s attached to a loaded species GLB group.
+ */
+export function getSpeciesAnimations(
+  group: THREE.Object3D,
+): THREE.AnimationClip[] {
+  const raw: unknown = group.userData?.animations;
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const clips: THREE.AnimationClip[] = [];
+  for (const item of raw) {
+    if (item instanceof THREE.AnimationClip) {
+      clips.push(item);
+    }
+  }
+  return clips;
+}
+
+/**
+ * Clone a normalized GLB template safely, using {@link SkeletonUtils.clone} whenever
+ * the hierarchy contains a {@link THREE.SkinnedMesh} or {@link THREE.Bone} so each
+ * instance owns an independent skeleton & bone transform tree.
+ */
+export function cloneSpeciesTemplate(template: THREE.Group): THREE.Group {
+  const clone = (
+    hasSkinnedHierarchy(template)
+      ? cloneSkeleton(template)
+      : template.clone(true)
+  ) as THREE.Group;
   clone.userData.isCachedGlbClone = true;
+  const anims = getSpeciesAnimations(template);
+  if (anims.length > 0) {
+    clone.userData.animations = [...anims];
+  }
   clone.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
       obj.castShadow = true;
@@ -179,12 +230,19 @@ function cloneNormalizedTemplate(template: THREE.Group): THREE.Group {
   return clone;
 }
 
+function cloneNormalizedTemplate(template: THREE.Group): THREE.Group {
+  return cloneSpeciesTemplate(template);
+}
+
 async function loadGlbAsset<K>(
   key: K,
   url: string,
   pendingCache: Map<K, Promise<THREE.Group | null>>,
   resolvedCache: Map<K, THREE.Group>,
-  normalize: (scene: THREE.Object3D) => THREE.Group,
+  normalize: (
+    scene: THREE.Object3D,
+    animations: readonly THREE.AnimationClip[],
+  ) => THREE.Group,
 ): Promise<THREE.Group | null> {
   if (typeof window === "undefined" || typeof fetch === "undefined") {
     return null;
@@ -201,7 +259,7 @@ async function loadGlbAsset<K>(
           disposeTemplateTree(gltf.scene);
           return null;
         }
-        const normalized = normalize(gltf.scene);
+        const normalized = normalize(gltf.scene, gltf.animations ?? []);
         if (reqEpoch !== cacheEpoch) {
           disposeTemplateTree(normalized);
           return null;
@@ -247,8 +305,9 @@ export function getSpeciesModelUrl(
 export function normalizeGlbModel(
   sceneRoot: THREE.Object3D,
   species: SpeciesId,
+  animations?: readonly THREE.AnimationClip[],
 ): THREE.Group {
-  return normalizeGlbAsset(sceneRoot, `glb_${species}`, true, 5);
+  return normalizeGlbAsset(sceneRoot, `glb_${species}`, true, 5, animations);
 }
 
 /** Synchronously clone an already-cached GLB hero model for `species`, or return null if not yet loaded. */
@@ -258,9 +317,9 @@ export function getCachedSpeciesModel(species: SpeciesId): THREE.Group | null {
 }
 
 /**
- * Load and cache a sculpted GLB hero model for the requested species.
- * Returns a ready-to-attach cloned THREE.Group, or null in headless Node / offline
- * environments or for procedural-only species (hedgehog, armadillo).
+ * Load and cache a sculpted rigged GLB hero model for the requested species.
+ * Returns a skeleton-safe cloned THREE.Group with animations attached via `userData.animations`,
+ * or null in headless Node / offline environments.
  */
 export async function loadSpeciesModel(
   species: SpeciesId,
@@ -274,7 +333,7 @@ export async function loadSpeciesModel(
     url,
     templateCache,
     resolvedTemplates,
-    (scene) => normalizeGlbModel(scene, species),
+    (scene, animations) => normalizeGlbModel(scene, species, animations),
   );
 }
 
@@ -334,7 +393,7 @@ export function preloadAllPropModels(): void {
   }
 }
 
-/** Warm the browser cache for all 4 sculpted GLB hero critters in the background. */
+/** Warm the browser cache for all 6 sculpted rigged GLB hero critters in the background. */
 export function preloadAllSpeciesModels(): void {
   if (typeof window === "undefined" || typeof fetch === "undefined") {
     return;
@@ -344,6 +403,8 @@ export function preloadAllSpeciesModels(): void {
     "norway_rat",
     "badger",
     "glider_squirrel",
+    "hedgehog",
+    "armadillo",
   ];
   for (const species of speciesList) {
     void loadSpeciesModel(species);

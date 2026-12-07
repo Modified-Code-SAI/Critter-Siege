@@ -77,6 +77,7 @@ describe("client upgrades: tamper-signed progression, replay codec, chipcam, dai
     recorder.recordAction(1, 1, "p1", {
       type: "FIRE_ACTION",
       gadgetId: "gale_mortar",
+      origin: { x: 24, y: 10, z: 24 },
       direction: { x: 0.6, y: 0.7, z: 0.38 },
       power: 0.72,
     });

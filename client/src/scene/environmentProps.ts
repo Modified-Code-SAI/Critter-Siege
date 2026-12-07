@@ -26,9 +26,22 @@ interface InstancedBinding {
   savedMatrix?: THREE.Matrix4;
 }
 
+/** Metadata describing a scenery prop undermined when its supporting terrain is carved away. */
+export interface CollapsedPropInfo {
+  kind: "tree" | "watchtower" | "ruin_arch" | "boulder" | "shrub";
+  position: Vec3;
+  scale: number;
+  color: number;
+  rotationY: number;
+}
+
 interface TrackedPropAnchor {
   category: "tree" | "flora" | "boulder" | "landmark";
+  collapseKind: CollapsedPropInfo["kind"];
   pos: Vec3;
+  scale: number;
+  color: number;
+  rotationY: number;
   visible: boolean;
   aimHidden?: boolean;
   bindings: InstancedBinding[];
@@ -1092,11 +1105,30 @@ export class EnvironmentProps {
   }
 
   /**
+   * Hide any scenery prop whose supporting terrain was carved away or submerged,
+   * returning CollapsedPropInfo entries for every prop undermined by terrain carving.
+   */
+  public pruneUnderminedProps(
+    world: SdfWorld,
+    waterLevel: number,
+  ): CollapsedPropInfo[] {
+    return this.pruneInternal(world, waterLevel).collapsed;
+  }
+
+  /**
    * Hide any scenery prop whose supporting terrain was carved away or submerged
    * so no tree, shrub, boulder, or ruin ever floats in mid-air.
    */
   public pruneAfterCarve(world: SdfWorld, waterLevel: number): number {
+    return this.pruneInternal(world, waterLevel).totalPruned;
+  }
+
+  private pruneInternal(
+    world: SdfWorld,
+    waterLevel: number,
+  ): { totalPruned: number; collapsed: CollapsedPropInfo[] } {
     let pruned = 0;
+    const collapsed: CollapsedPropInfo[] = [];
     const dirtyMeshes = this.pruneDirtyMeshes;
     dirtyMeshes.clear();
 
@@ -1112,6 +1144,15 @@ export class EnvironmentProps {
         anchor.visible = false;
         anchor.aimHidden = false;
         pruned += 1;
+        if (supportLost) {
+          collapsed.push({
+            kind: anchor.collapseKind,
+            position: { ...anchor.pos },
+            scale: anchor.scale,
+            color: anchor.color,
+            rotationY: anchor.rotationY,
+          });
+        }
         if (anchor.category === "tree") {
           this.treeCount = Math.max(0, this.treeCount - 1);
         } else if (anchor.category === "flora") {
@@ -1138,7 +1179,7 @@ export class EnvironmentProps {
       mesh.instanceMatrix.needsUpdate = true;
     }
 
-    return pruned;
+    return { totalPruned: pruned, collapsed };
   }
 
   /**
@@ -1448,7 +1489,11 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
 
       this.registerAnchor({
         category: "tree",
+        collapseKind: "tree",
         pos: { ...sp.pos },
+        scale: s,
+        color: color.getHex(),
+        rotationY: sp.rotY,
         visible: true,
         bindings: [
           { mesh: trunks, index: i },
@@ -1567,7 +1612,11 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
 
       this.registerAnchor({
         category: "tree",
+        collapseKind: "tree",
         pos: { ...sp.pos },
+        scale: s,
+        color: color.getHex(),
+        rotationY: sp.rotY,
         visible: true,
         bindings: [
           { mesh: trunks, index: i },
@@ -1677,7 +1726,11 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
 
       this.registerAnchor({
         category: "boulder",
+        collapseKind: "boulder",
         pos: { ...sp.pos },
+        scale: (sp.sx + sp.sy + sp.sz) / 3,
+        color: color.getHex(),
+        rotationY: sp.rotY,
         visible: true,
         bindings,
       });
@@ -1840,7 +1893,11 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
 
       this.registerAnchor({
         category: "flora",
+        collapseKind: "shrub",
         pos: { ...sp.pos },
+        scale: s,
+        color: sp.kind === "shrub" ? color.getHex() : 0x62b844,
+        rotationY: sp.rotY,
         visible: true,
         bindings,
       });
@@ -2058,10 +2115,28 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
         group.add(base, shaft, collar, cap);
       }
 
+      const collapseKind: CollapsedPropInfo["kind"] =
+        sp.kind === "watchtower" || sp.kind === "lantern"
+          ? "watchtower"
+          : sp.kind === "gnarled_pine"
+            ? "tree"
+            : "ruin_arch";
+      const collapseColor =
+        sp.kind === "watchtower"
+          ? 0xb98a64
+          : sp.kind === "lantern"
+            ? 0xb48562
+            : sp.kind === "gnarled_pine"
+              ? 0x529264
+              : 0xd9cebc;
       this.sceneryGroup.add(group);
       const anchor: TrackedPropAnchor = {
         category: "landmark",
+        collapseKind,
         pos: { ...sp.pos },
+        scale: 1.0,
+        color: collapseColor,
+        rotationY: sp.rotY,
         visible: true,
         bindings: [],
         landmarkGroup: group,

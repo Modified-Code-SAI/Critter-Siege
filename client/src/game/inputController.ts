@@ -1,6 +1,10 @@
 import { clamp, isUtilityGadget } from "@critter/shared";
 import * as THREE from "three";
 import type { GadgetId, Vec3 } from "@critter/shared";
+import {
+  BINDABLE_ACTIONS,
+  type KeybindMap,
+} from "../profile/settingsStore.js";
 
 /** Callbacks invoked by InputController for discrete gameplay actions. */
 export interface InputCallbacks {
@@ -242,6 +246,22 @@ export class InputController {
   private pointerDownY = 0;
   private pointerDragDist = 0;
 
+  private sensitivityMult = 1.0;
+  private invertY = false;
+  private keybinds: KeybindMap = {
+    moveForward: "KeyW",
+    moveBack: "KeyS",
+    moveLeft: "KeyA",
+    moveRight: "KeyD",
+    jump: "Space",
+    fire: "Enter",
+    toggleDrone: "Tab",
+    toggleArc: "KeyC",
+    retreatBurrow: "KeyF",
+    openArmory: "KeyB",
+    pause: "KeyP",
+  };
+
   private disposed = false;
 
   private readonly onCanvasMouseDownBound: EventListener;
@@ -367,9 +387,75 @@ export class InputController {
     }
   }
 
+  /** Adjust manual aim distance power by a delta (used by Gamepad D-pad / Touch controls). */
+  public adjustAimPower(deltaPower: number): void {
+    if (!Number.isFinite(deltaPower) || deltaPower === 0 || this.chargeActive) {
+      return;
+    }
+    this.aimPower = clamp(this.aimPower + deltaPower, MIN_AIM_POWER, MAX_AIM_POWER);
+  }
+
+  /** Set pointer/mouse aim sensitivity multiplier (clamped to 0.3..2.5). */
+  public setSensitivity(mult: number): void {
+    if (Number.isFinite(mult)) {
+      this.sensitivityMult = clamp(mult, 0.3, 2.5);
+    }
+  }
+
+  /** Return the current mouse sensitivity multiplier. */
+  public getSensitivity(): number {
+    return this.sensitivityMult;
+  }
+
+  /** Enable or disable vertical pitch inversion for mouse aiming. */
+  public setInvertY(invert: boolean): void {
+    this.invertY = Boolean(invert);
+  }
+
+  /** Return whether vertical pitch inversion is enabled. */
+  public isInvertY(): boolean {
+    return this.invertY;
+  }
+
+  /** Apply a new custom keyboard binding map while preserving Arrow-key & mouse defaults. */
+  public setKeybinds(keybinds: KeybindMap): void {
+    this.keybinds = { ...keybinds };
+  }
+
+  /** Return a defensive copy of the active keyboard binding map. */
+  public getKeybinds(): KeybindMap {
+    return { ...this.keybinds };
+  }
+
+  /** Apply an external yaw/pitch aim delta (e.g. from Gamepad right stick or Touch drag pad). */
+  public applyExternalAimDelta(deltaYaw: number, deltaPitch: number): void {
+    if (this.disposed || !this.gameplayActive) {
+      return;
+    }
+    if (this.isDroneMode) {
+      const dYaw = Number.isFinite(deltaYaw) ? deltaYaw : 0;
+      const dPitch = Number.isFinite(deltaPitch) ? deltaPitch : 0;
+      if (dYaw !== 0 || dPitch !== 0) {
+        this.droneOrbitHandler?.(dYaw, -dPitch, 0);
+      }
+      return;
+    }
+    if (Number.isFinite(deltaYaw)) {
+      this.yaw += deltaYaw;
+    }
+    if (Number.isFinite(deltaPitch)) {
+      this.pitch = clamp(this.pitch + deltaPitch, MIN_PITCH, MAX_PITCH);
+    }
+  }
+
   /** Return true when Optic Visor is active via sticky `V` toggle or Hold-RMB zoom. */
   public isFirstPersonActive(): boolean {
     return !this.isDroneMode && (this.firstPersonToggled || this.rmbZoomActive);
+  }
+
+  /** Pure read-only check for whether a ballistic Charge-to-Notch sweep is currently active. */
+  public isCharging(): boolean {
+    return this.chargeActive;
   }
 
   /** Fire the currently selected gadget immediately for automated/tutorial one-click fire (never awards Perfect Launch). */
@@ -516,9 +602,12 @@ export class InputController {
       }
     }
 
-    // Smooth Q (left) / E (right) keyboard camera turning for accessible keyboard-only play
+    // Smooth Q (left) / E (right) keyboard camera turning (only when not rebound to a gameplay action)
+    const canTurnQ = !this.isCodeBound("KeyQ");
+    const canTurnE = !this.isCodeBound("KeyE");
     const turnDir =
-      (this.keysHeld.has("KeyQ") ? 1 : 0) - (this.keysHeld.has("KeyE") ? 1 : 0);
+      (canTurnQ && this.keysHeld.has("KeyQ") ? 1 : 0) -
+      (canTurnE && this.keysHeld.has("KeyE") ? 1 : 0);
     if (turnDir !== 0 && safeDt > 0) {
       if (this.isDroneMode) {
         this.droneOrbitHandler?.(turnDir * KEY_TURN_SPEED_RAD * safeDt, 0, 0);
@@ -533,17 +622,17 @@ export class InputController {
     let distanceAdjustDir: -1 | 0 | 1 = 0;
 
     if (this.canFire && this.isDroneMode && safeDt > 0) {
-      // Tactical Drone Recon shot fine-tuning: A/D or Left/Right yaw, W/S pitch, Up/Down or [/] or +/- power
+      // Tactical Drone Recon shot fine-tuning: Move Left/Right yaw, Move Forward/Back pitch, Up/Down or [/] or +/- power
       const fineYawDir =
-        (this.keysHeld.has("KeyA") || this.keysHeld.has("ArrowLeft") ? 1 : 0) -
-        (this.keysHeld.has("KeyD") || this.keysHeld.has("ArrowRight") ? 1 : 0);
+        (this.keysHeld.has(this.keybinds.moveLeft) || this.keysHeld.has("ArrowLeft") ? 1 : 0) -
+        (this.keysHeld.has(this.keybinds.moveRight) || this.keysHeld.has("ArrowRight") ? 1 : 0);
       if (fineYawDir !== 0) {
         this.yaw += fineYawDir * DRONE_FINE_YAW_RATE * safeDt;
       }
 
       const finePitchDir =
-        (this.keysHeld.has("KeyW") ? 1 : 0) -
-        (this.keysHeld.has("KeyS") ? 1 : 0);
+        (this.keysHeld.has(this.keybinds.moveForward) ? 1 : 0) -
+        (this.keysHeld.has(this.keybinds.moveBack) ? 1 : 0);
       if (finePitchDir !== 0) {
         this.pitch = clamp(
           this.pitch + finePitchDir * DRONE_FINE_PITCH_RATE * safeDt,
@@ -660,23 +749,35 @@ export class InputController {
     let glideHeld = false;
 
     if (this.canMove && !this.isDroneMode) {
-      if (this.keysHeld.has("KeyW") || this.keysHeld.has("ArrowUp")) {
+      if (
+        this.keysHeld.has(this.keybinds.moveForward) ||
+        this.keysHeld.has("ArrowUp")
+      ) {
         forward += 1;
       }
-      if (this.keysHeld.has("KeyS") || this.keysHeld.has("ArrowDown")) {
+      if (
+        this.keysHeld.has(this.keybinds.moveBack) ||
+        this.keysHeld.has("ArrowDown")
+      ) {
         forward -= 1;
       }
-      if (this.keysHeld.has("KeyD") || this.keysHeld.has("ArrowRight")) {
+      if (
+        this.keysHeld.has(this.keybinds.moveRight) ||
+        this.keysHeld.has("ArrowRight")
+      ) {
         right += 1;
       }
-      if (this.keysHeld.has("KeyA") || this.keysHeld.has("ArrowLeft")) {
+      if (
+        this.keysHeld.has(this.keybinds.moveLeft) ||
+        this.keysHeld.has("ArrowLeft")
+      ) {
         right -= 1;
       }
       jumpPressed = this.jumpQueued;
       backflipPressed = this.backflipQueued;
       this.jumpQueued = false;
       this.backflipQueued = false;
-      glideHeld = this.keysHeld.has("Space");
+      glideHeld = this.keysHeld.has(this.keybinds.jump);
     } else {
       this.jumpQueued = false;
       this.backflipQueued = false;
@@ -873,12 +974,21 @@ export class InputController {
     }
   }
 
+  private isCodeBound(code: string): boolean {
+    for (const action of BINDABLE_ACTIONS) {
+      if (this.keybinds[action] === code) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private hasDirectionalMoveHeld(): boolean {
     return (
-      this.keysHeld.has("KeyW") ||
-      this.keysHeld.has("KeyS") ||
-      this.keysHeld.has("KeyA") ||
-      this.keysHeld.has("KeyD") ||
+      this.keysHeld.has(this.keybinds.moveForward) ||
+      this.keysHeld.has(this.keybinds.moveBack) ||
+      this.keysHeld.has(this.keybinds.moveLeft) ||
+      this.keysHeld.has(this.keybinds.moveRight) ||
       this.keysHeld.has("ArrowUp") ||
       this.keysHeld.has("ArrowDown") ||
       this.keysHeld.has("ArrowLeft") ||
@@ -1075,9 +1185,10 @@ export class InputController {
     }
 
     if (this.isDroneMode) {
+      const orbitSens = DRONE_ORBIT_SENSITIVITY * this.sensitivityMult;
       this.droneOrbitHandler?.(
-        -dx * DRONE_ORBIT_SENSITIVITY,
-        dy * DRONE_ORBIT_SENSITIVITY,
+        -dx * orbitSens,
+        (this.invertY ? -dy : dy) * orbitSens,
         0,
       );
       return;
@@ -1090,9 +1201,11 @@ export class InputController {
 
     const sens =
       AIM_SENSITIVITY *
+      this.sensitivityMult *
       (this.isFirstPersonActive() ? VISOR_AIM_SENSITIVITY_MULT : 1.0);
+    const pitchDelta = this.invertY ? dy * sens : -dy * sens;
     this.yaw -= dx * sens;
-    this.pitch = clamp(this.pitch - dy * sens, MIN_PITCH, MAX_PITCH);
+    this.pitch = clamp(this.pitch + pitchDelta, MIN_PITCH, MAX_PITCH);
   }
 
   private handleWindowMouseUp(event: Event): void {
@@ -1221,7 +1334,7 @@ export class InputController {
       return;
     }
 
-    if (code === "Tab") {
+    if (code === this.keybinds.toggleDrone) {
       if (typeof key.preventDefault === "function") {
         key.preventDefault();
       }
@@ -1232,7 +1345,8 @@ export class InputController {
     }
 
     if (
-      (code === "Space" ||
+      (code === this.keybinds.jump ||
+        code === "Space" ||
         code === "ArrowUp" ||
         code === "ArrowDown" ||
         code === "ArrowLeft" ||
@@ -1244,7 +1358,7 @@ export class InputController {
     }
 
     if (
-      code === "Enter" &&
+      code === this.keybinds.fire &&
       this.canFire &&
       typeof key.preventDefault === "function"
     ) {
@@ -1270,7 +1384,7 @@ export class InputController {
       return;
     }
 
-    if (code === "Space") {
+    if (code === this.keybinds.jump) {
       if (this.isDroneMode) {
         if (this.canFire && this.selectedGadget === "seeker_firefly") {
           this.fireCurrentGadget();
@@ -1290,7 +1404,10 @@ export class InputController {
       return;
     }
 
-    if (code === "Enter" || code === "KeyR") {
+    if (
+      code === this.keybinds.fire ||
+      (code === "KeyR" && !this.isCodeBound("KeyR"))
+    ) {
       if (!this.canFire) {
         return;
       }
@@ -1308,7 +1425,10 @@ export class InputController {
       return;
     }
 
-    if (code === "KeyC") {
+    if (
+      code === this.keybinds.toggleArc ||
+      (code === "KeyC" && !this.isCodeBound("KeyC"))
+    ) {
       if (this.canFire) {
         if (this.chargeActive) {
           this.clearChargeState();
@@ -1321,7 +1441,14 @@ export class InputController {
       return;
     }
 
-    if (code === "KeyV") {
+    if (code === this.keybinds.retreatBurrow || (code === "KeyF" && !this.isCodeBound("KeyF"))) {
+      if (this.canMove && !this.isDroneMode) {
+        this.callbacks.onRetreatBurrow();
+      }
+      return;
+    }
+
+    if (code === "KeyV" && !this.isCodeBound("KeyV")) {
       if (this.isDroneMode) {
         return;
       }
@@ -1334,19 +1461,12 @@ export class InputController {
     }
 
     const gadgetIdx = DIGIT_TO_INDEX[code];
-    if (gadgetIdx !== undefined) {
+    if (gadgetIdx !== undefined && !this.isCodeBound(code)) {
       this.callbacks.onSelectGadgetIndex(gadgetIdx);
       return;
     }
 
-    if (code === "KeyF") {
-      if (this.canMove && !this.isDroneMode) {
-        this.callbacks.onRetreatBurrow();
-      }
-      return;
-    }
-
-    if (code === "KeyX") {
+    if (code === "KeyX" && !this.isCodeBound("KeyX")) {
       this.callbacks.onDroneNudge({
         x: Math.sin(this.yaw),
         y: 0,
@@ -1355,7 +1475,7 @@ export class InputController {
       return;
     }
 
-    if (code === "KeyG") {
+    if (code === "KeyG" && !this.isCodeBound("KeyG")) {
       if (this.canFire) {
         if (this.chargeActive) {
           this.clearChargeState();

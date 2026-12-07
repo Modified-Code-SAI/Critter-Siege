@@ -3,6 +3,7 @@ import {
   SdfWorld,
   buildSafeBotFallbackFire,
   planBotTurn,
+  type BotDifficulty,
   type BotPlan,
   type MatchState,
 } from "@critter/shared";
@@ -11,6 +12,7 @@ interface BotPlanTaskRequest {
   taskId: number;
   match: MatchState;
   botCritterId: string;
+  difficulty?: BotDifficulty;
   carveRev?: number;
 }
 
@@ -177,7 +179,12 @@ if (!isMainThread && parentPort) {
   port.on("message", (msg: BotPlanTaskRequest) => {
     try {
       const world = syncCachedWorkerWorld(workerCache, msg.match, msg.carveRev);
-      const plan = planBotTurn(msg.match, world, msg.botCritterId);
+      const plan = planBotTurn(
+        msg.match,
+        world,
+        msg.botCritterId,
+        msg.difficulty ?? "tactical",
+      );
       const response: BotPlanTaskResponse = {
         taskId: msg.taskId,
         plan,
@@ -312,17 +319,22 @@ export class BotWorkerPool {
     match: MatchState,
     botCritterId: string,
     fallbackWorld: SdfWorld,
+    difficulty: BotDifficulty = "tactical",
   ): Promise<BotPlan> {
     if (this.disposed) {
       return Promise.resolve(buildDisposedFallbackPlan(match, botCritterId));
     }
     if (!this.isWorkerEnabled()) {
-      return Promise.resolve(planBotTurn(match, fallbackWorld, botCritterId));
+      return Promise.resolve(
+        planBotTurn(match, fallbackWorld, botCritterId, difficulty),
+      );
     }
 
     const idleWorker = this.idleWorkers.pop();
     if (!idleWorker && this.queue.length >= this.maxQueueSize) {
-      return Promise.resolve(planBotTurn(match, fallbackWorld, botCritterId));
+      return Promise.resolve(
+        planBotTurn(match, fallbackWorld, botCritterId, difficulty),
+      );
     }
 
     const taskId = this.nextTaskId++;
@@ -332,6 +344,7 @@ export class BotWorkerPool {
           taskId,
           match,
           botCritterId,
+          difficulty,
           carveRev: fallbackWorld.carveRev,
         },
         settled: false,
@@ -353,7 +366,7 @@ export class BotWorkerPool {
             resolve(buildDisposedFallbackPlan(match, botCritterId));
             return;
           }
-          resolve(planBotTurn(match, fallbackWorld, botCritterId));
+          resolve(planBotTurn(match, fallbackWorld, botCritterId, difficulty));
         },
       };
 

@@ -5,6 +5,7 @@ import "./styles/modals.css";
 import "./styles/responsive.css";
 import * as THREE from "three";
 import {
+  EMOTE_CATALOG,
   GADGET_CATALOG,
   SDF_DIMS,
   SPECIES_CATALOG,
@@ -16,11 +17,15 @@ import {
   sampleGrappleTarget,
   solveBallisticAim,
   type BallisticArcMode,
+  type BotDifficulty,
   type CarveOp,
   type CritterState,
+  type EmoteId,
+  type EngineEvent,
   type GadgetId,
   type GameMode,
   type MapScaleChoice,
+  type MatchConfig,
   type MatchState,
   type OverdriveGadgetId,
   type RoundClockChoice,
@@ -50,6 +55,7 @@ import {
   stepGrappleAnim,
   type GrappleAnimState,
 } from "./game/grappleAnimation.js";
+import { GamepadController } from "./game/gamepadController.js";
 import {
   InputController,
   isEditableTarget,
@@ -57,7 +63,15 @@ import {
 } from "./game/inputController.js";
 import { LocalMovementController } from "./game/localMovementController.js";
 import { MatchEventDispatcher } from "./game/matchEventDispatcher.js";
-import { ChipcamController } from "./game/replaySystem.js";
+import {
+  ChipcamController,
+  MatchReplayRecorder,
+  ReplayPlaybackController,
+  decodeReplayFromUrlHash,
+  encodeReplayToUrlHash,
+  type CompactMatchReplay,
+  type ReplayProgress,
+} from "./game/replaySystem.js";
 import {
   buildScatterPlaybackState,
   computeScatterBombletPoses,
@@ -94,9 +108,16 @@ import {
   COSMETIC_ACCENT_CATALOG,
   ProgressionStore,
 } from "./profile/progression.js";
+import {
+  SettingsStore,
+  type UserSettings,
+} from "./profile/settingsStore.js";
 import { disposeSharedCritterTextures } from "./scene/critterMesh.js";
 import { CritterRigSync } from "./scene/critterRigSync.js";
-import { EnvironmentProps } from "./scene/environmentProps.js";
+import {
+  EnvironmentProps,
+  type CollapsedPropInfo,
+} from "./scene/environmentProps.js";
 import { LobbyShowcaseController } from "./scene/lobbyShowcaseController.js";
 import {
   clearModelCache,
@@ -108,12 +129,22 @@ import { VfxSystem, type DroneBeaconInput } from "./scene/vfx.js";
 import { disposeSharedGlowTexture } from "./scene/vfxShared.js";
 import { WorldScene, getThemeAtmosphere } from "./scene/worldScene.js";
 import {
+  getGraphicsPreset,
+  type GraphicsQuality,
+} from "./scene/graphicsConfig.js";
+import {
   DEFAULT_STARTING_LOADOUT,
   HudController,
   type LobbySelectionState,
   type MatchEssenceBreakdown,
   type SelectableCameraMode,
+  type VisualSoundCueDirection,
 } from "./ui/hud.js";
+import {
+  SettingsModal,
+  applyAccessibilitySettingsToDom,
+} from "./ui/settingsModal.js";
+import { TouchControls } from "./ui/touchControls.js";
 
 export {
   WS_SERVER_STORAGE_KEY,
@@ -236,15 +267,29 @@ class CritterSiegeApp {
   private readonly audio: SynthAudio;
   private readonly announcer: SarcasticAnnouncer;
   private readonly progression: ProgressionStore;
+  private readonly settingsStore: SettingsStore;
+  private readonly settingsModal: SettingsModal;
+  private readonly unsubscribeSettings: () => void;
   private readonly tutorialStore = new TutorialStore();
   private readonly hud: HudController;
   private readonly gameClient: GameClient;
   private readonly input: InputController;
+  private readonly gamepad = new GamepadController();
+  private readonly touchControls: TouchControls;
 
   private readonly rigSync = new CritterRigSync();
   private readonly movement = new LocalMovementController();
   private readonly serverWarmup = new ServerWarmupController();
   private readonly chipcam = new ChipcamController();
+  private readonly replayRecorder = new MatchReplayRecorder();
+  private replayController: ReplayPlaybackController | null = null;
+  private replayProgress: ReplayProgress | null = null;
+  private lastCompletedReplay: CompactMatchReplay | null = null;
+  private teamPingBeacon: {
+    position: Vec3;
+    expiresAtMs: number;
+    label: string;
+  } | null = null;
   private readonly shotController: ShotPlaybackController;
   private readonly eventDispatcher: MatchEventDispatcher;
   private readonly lobbyShowcase: LobbyShowcaseController;
@@ -284,6 +329,11 @@ class CritterSiegeApp {
   private dronePingCritterId: string | null = null;
 
   private readonly popupProjVec = new THREE.Vector3();
+  private readonly audioForwardVec = new THREE.Vector3();
+  private readonly audioUpVec = new THREE.Vector3();
+  private readonly audioRightVec = new THREE.Vector3();
+  private gamepadVisorActive = false;
+  private touchJumpQueued = false;
   private readonly grappleGlides = new Map<string, GrappleAnimState>();
   private readonly frameGlidePositions = new Map<string, Vec3>();
   private readonly frameCompletedGlides: string[] = [];
@@ -335,6 +385,8 @@ class CritterSiegeApp {
       mapScale: "auto",
       roundClock: "blitz",
       botCount: 3,
+      botDifficulty: "tactical",
+      isPublic: false,
       bonusGadget: profile.unlockedBonusGadgets[0] ?? null,
       startingLoadout: [...DEFAULT_STARTING_LOADOUT],
       joinCodeInput: readRoomCodeFromUrl(),
@@ -344,6 +396,11 @@ class CritterSiegeApp {
     // 3D Scene setup
     this.worldScene = new WorldScene(this.appContainer);
     this.worldScene.scene.add(this.rigSync.root);
+
+    this.settingsStore = new SettingsStore(
+      undefined,
+      this.worldScene.getGraphicsQuality(),
+    );
 
     this.vfx = new VfxSystem({ isSoftwareGl: this.worldScene.isSoftwareGl });
     this.worldScene.scene.add(this.vfx.group);
@@ -398,7 +455,10 @@ class CritterSiegeApp {
     this.gameClient = new GameClient({
       onLobbyUpdate: (lobby) => this.handleLobbyUpdate(lobby),
       onStateSnapshot: (state) => this.handleStateSnapshot(state),
-      onEngineEvents: (events) => this.eventDispatcher.dispatchBatch(events),
+      onEngineEvents: (events) => {
+        this.recordOnlineRemoteEvents(events);
+        this.eventDispatcher.dispatchBatch(events);
+      },
       onError: (msg) => {
         this.shotController.clearPendingMeta();
         this.hud.showToast(msg, "error");
@@ -408,6 +468,72 @@ class CritterSiegeApp {
           this.hud.showToast(status.message, "info");
         } else if (status.state === "connected" && status.message) {
           this.hud.showToast(status.message, "success");
+        }
+      },
+      onPublicRooms: (rooms) => {
+        this.hud.setPublicRooms(rooms);
+        if (!this.inMatch) {
+          this.refreshLobbyHud();
+        }
+      },
+      onEmoteEvent: (ev) => {
+        const def = EMOTE_CATALOG[ev.emoteId];
+        this.hud.showEmoteCallout(
+          ev.playerName,
+          def?.label ?? ev.emoteId,
+          this.matchState?.mode === "2v2" ? ev.team : null,
+        );
+        this.hud.pushCombatFeed(
+          `${ev.playerName}: "${def?.shortText ?? ev.emoteId}"`,
+          "info",
+        );
+        const sender = this.matchState?.critters.find(
+          (c) => c.id === ev.playerId,
+        );
+        if (sender) {
+          this.audio.playSpeciesBark(
+            sender.species,
+            "emote",
+            this.rigSync.getLivePosition(sender),
+          );
+        } else {
+          this.audio.playSpeciesBark(
+            this.progression.getProfile().selectedSpecies,
+            "emote",
+          );
+        }
+      },
+      onTeamPingEvent: (ev) => {
+        this.teamPingBeacon = {
+          position: { ...ev.position },
+          expiresAtMs: performance.now() + 5500,
+          label: ev.label,
+        };
+        this.vfx.setDronePing(ev.position, false);
+        this.spawnWorldPopup(
+          { x: ev.position.x, y: ev.position.y + 1.6, z: ev.position.z },
+          `PING: ${ev.label}`,
+          "event",
+        );
+        this.hud.pushCombatFeed(`${ev.playerName} pinged: ${ev.label}`, "info");
+        this.hud.showToast(`${ev.playerName} pinged: ${ev.label}`, "info");
+        this.audio.playUiClick();
+      },
+      onSpectatorJoined: (info) => {
+        this.hud.showToast(
+          `Spectating room ${info.roomCode} (read-only)`,
+          "info",
+        );
+      },
+      onMatchConfigReady: (config) => {
+        if (!this.replayController) {
+          this.replayRecorder.startMatch(config);
+          this.lastCompletedReplay = null;
+        }
+      },
+      onRecordedAction: (round, turnNumber, actorId, action) => {
+        if (!this.replayController) {
+          this.replayRecorder.recordAction(round, turnNumber, actorId, action);
         }
       },
     });
@@ -555,6 +681,22 @@ class CritterSiegeApp {
         }
         this.refreshLobbyHud();
       },
+      onBotDifficultyChange: (difficulty: BotDifficulty) => {
+        this.audio.playUiClick();
+        this.lobbySelection.botDifficulty = difficulty;
+        if (this.onlineLobby?.mode === "online") {
+          this.gameClient.sendLobbyConfig({ botDifficulty: difficulty });
+        }
+        this.refreshLobbyHud();
+      },
+      onPublicVisibilityChange: (isPublic: boolean) => {
+        this.audio.playUiClick();
+        this.lobbySelection.isPublic = isPublic;
+        if (this.onlineLobby?.mode === "online") {
+          this.gameClient.sendLobbyConfig({ isPublic });
+        }
+        this.refreshLobbyHud();
+      },
       onPlaySandbox: () => this.launchSandboxMatch(),
       onPlayDailyPuzzle: () => this.launchDailyPuzzleMatch(),
       onExportProfileCode: () => this.progression.exportTransferCode(),
@@ -607,6 +749,30 @@ class CritterSiegeApp {
               ? { roundClock: this.lobbySelection.roundClock }
               : {}),
             botCount: this.lobbySelection.botCount,
+            botDifficulty: this.lobbySelection.botDifficulty ?? "tactical",
+            isPublic: Boolean(this.lobbySelection.isPublic),
+            bonusGadget: this.lobbySelection.bonusGadget,
+            ...(this.lobbySelection.startingLoadout !== undefined
+              ? { startingLoadout: [...this.lobbySelection.startingLoadout] }
+              : {}),
+          },
+        );
+      },
+      onQuickPlay: () => {
+        this.audio.playUiClick();
+        const wsUrl = this.resolveAndValidateWsUrl();
+        if (!wsUrl) return;
+        this.ensureRemoteWarmup(wsUrl);
+        this.isDailyPuzzleMatch = false;
+        const p = this.progression.getProfile();
+        this.hud.showToast("Searching open lobbies...", "info");
+        this.gameClient.connectAndQuickPlay(
+          wsUrl,
+          p.displayName,
+          p.selectedSpecies,
+          {
+            mode: this.lobbySelection.gameMode,
+            color: p.selectedColor,
             bonusGadget: this.lobbySelection.bonusGadget,
             ...(this.lobbySelection.startingLoadout !== undefined
               ? { startingLoadout: [...this.lobbySelection.startingLoadout] }
@@ -633,6 +799,78 @@ class CritterSiegeApp {
           this.lobbySelection.startingLoadout,
           p.selectedColor,
         );
+      },
+      onSpectateRoom: (roomCode) => {
+        this.audio.playUiClick();
+        const wsUrl = this.resolveAndValidateWsUrl();
+        if (!wsUrl) return;
+        this.ensureRemoteWarmup(wsUrl);
+        this.isDailyPuzzleMatch = false;
+        const p = this.progression.getProfile();
+        this.gameClient.connectAndSpectate(wsUrl, roomCode, p.displayName);
+      },
+      onRefreshPublicRooms: () => {
+        const wsUrl = resolveWsUrl();
+        if (!wsUrl) return;
+        void this.gameClient.fetchPublicRooms(wsUrl);
+      },
+      onSetReady: (ready) => {
+        this.audio.playUiClick();
+        this.gameClient.sendSetReady(ready);
+      },
+      onKickPlayer: (targetPlayerId) => {
+        this.audio.playUiClick();
+        this.gameClient.sendKickPlayer(targetPlayerId);
+      },
+      onTransferHost: (targetPlayerId) => {
+        this.audio.playUiClick();
+        this.gameClient.sendTransferHost(targetPlayerId);
+      },
+      onSendEmote: (emoteId: EmoteId) => {
+        this.gameClient.sendEmote(emoteId);
+      },
+      onSendTeamPing: () => {
+        this.triggerLocalTeamPing();
+      },
+      onWatchReplay: () => {
+        if (!this.lastCompletedReplay) return;
+        this.audio.playUiClick();
+        this.startReplayPlayback(this.lastCompletedReplay);
+      },
+      onCopyReplayLink: () => this.copyReplayLink(),
+      onReplayTogglePlay: () => {
+        if (!this.replayController) return;
+        this.audio.playUiClick();
+        const prog = this.replayController.getProgress();
+        if (prog.playing) {
+          this.replayController.pause();
+        } else {
+          if (prog.finished) {
+            this.shotController.clear();
+          }
+          this.replayController.play();
+        }
+      },
+      onReplaySpeedChange: (speed) => {
+        if (!this.replayController) return;
+        this.audio.playUiClick();
+        this.replayController.setSpeed(speed);
+      },
+      onReplayStepNext: () => {
+        if (!this.replayController) return;
+        this.audio.playUiClick();
+        this.replayController.pause();
+        this.replayController.stepNext();
+      },
+      onReplayRestart: () => {
+        if (!this.replayController) return;
+        this.audio.playUiClick();
+        this.shotController.clear();
+        this.replayController.restart();
+      },
+      onReplayExit: () => {
+        this.audio.playUiClick();
+        this.returnToLobby();
       },
       onStartOnlineMatch: () => {
         this.audio.playUiClick();
@@ -704,7 +942,13 @@ class CritterSiegeApp {
       onUiFireRelease: () => this.input.releaseUiFireCharge(),
       onUiFireCancel: () => this.input.cancelCharge(),
       onTogglePause: () => {
-        if (!this.inMatch || this.matchState?.phase === "MATCH_OVER") return;
+        if (
+          !this.inMatch ||
+          this.replayController ||
+          this.matchState?.phase === "MATCH_OVER"
+        ) {
+          return;
+        }
         this.audio.playUiClick();
         this.setMatchPaused(!this.paused);
       },
@@ -744,6 +988,19 @@ class CritterSiegeApp {
         this.audio.playUiClick();
         this.tutorialStore.nextStep();
       },
+      onOpenSettings: () => {
+        this.audio.playUiClick();
+        this.input.exitPointerLock();
+        this.settingsModal.open();
+      },
+    });
+
+    this.settingsModal = new SettingsModal(this.hudRoot, {
+      store: this.settingsStore,
+      onOpenChange: () => {
+        this.syncInputGameplayActive();
+      },
+      onPlayUiClick: () => this.audio.playUiClick(),
     });
 
     // Gameplay Input Controller
@@ -788,6 +1045,33 @@ class CritterSiegeApp {
     );
     this.input.setRaycastTargets([this.terrainRenderer.group]);
 
+    this.touchControls = new TouchControls(this.hudRoot, {
+      onAimDelta: (dYaw, dPitch) => this.input.applyExternalAimDelta(dYaw, dPitch),
+      onJump: () => {
+        this.touchJumpQueued = true;
+      },
+      onToggleVisor: () => {
+        if (!this.inMatch) return;
+        const next = !this.input.isFirstPersonActive();
+        this.cameraRig.exitDroneRecon();
+        this.cameraRig.setFirstPerson(next);
+        this.input.syncFirstPerson(next);
+      },
+      onToggleDrone: () => {
+        if (!this.inMatch) return;
+        this.cameraRig.toggleDroneRecon();
+      },
+      onFireChargeStart: () => this.input.startUiFireCharge(),
+      onFireChargeRelease: () => this.input.releaseUiFireCharge(),
+      onFireChargeCancel: () => this.input.cancelCharge(),
+    });
+
+    // Apply persisted settings across Graphics, Audio, Controls, and Accessibility
+    this.applyUserSettings(this.settingsStore.get());
+    this.unsubscribeSettings = this.settingsStore.subscribe((next) => {
+      this.applyUserSettings(next);
+    });
+
     // Shot Playback & Event Dispatcher controllers
     this.shotController = new ShotPlaybackController({
       getWorld: () => this.activeWorld,
@@ -811,6 +1095,10 @@ class CritterSiegeApp {
       syncLocalPosAfterHit: (pos) => this.movement.snapTo(pos, true),
       dispatchDeferredEvent: (ev) =>
         this.eventDispatcher.executeImmediateImpactEvent(ev),
+      triggerPostImpactPulse: (intensity) =>
+        this.worldScene.triggerPostImpactPulse(intensity),
+      onVisualSoundCue: (label, worldPos) =>
+        this.triggerVisualSoundCue(label, worldPos),
     });
 
     this.eventDispatcher = new MatchEventDispatcher({
@@ -852,6 +1140,10 @@ class CritterSiegeApp {
       cameraRig: this.cameraRig,
       hud: this.hud,
       input: this.input,
+      triggerPostImpactPulse: (intensity) =>
+        this.worldScene.triggerPostImpactPulse(intensity),
+      onVisualSoundCue: (label, worldPos) =>
+        this.triggerVisualSoundCue(label, worldPos),
     });
 
     this.syncInputGameplayActive();
@@ -942,7 +1234,10 @@ class CritterSiegeApp {
     if (reconnectWsUrl && isRemoteWsUrl(reconnectWsUrl)) {
       this.serverWarmup.startWarmup(reconnectWsUrl);
     }
-    if (queryParams.get("autostart") === "1") {
+    const urlReplay = decodeReplayFromUrlHash(window.location.hash);
+    if (urlReplay) {
+      this.startReplayPlayback(urlReplay);
+    } else if (queryParams.get("autostart") === "1") {
       this.launchSandboxMatch();
     } else if (
       reconnectWsUrl &&
@@ -993,9 +1288,17 @@ class CritterSiegeApp {
   }
 
   private handleGlobalKeyDown(e: KeyboardEvent): void {
-    if (isEditableTarget(e.target) || e.repeat || e.ctrlKey || e.metaKey || e.altKey) {
+    if (
+      this.settingsModal.isOpen() ||
+      isEditableTarget(e.target) ||
+      e.repeat ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey
+    ) {
       return;
     }
+    const keybinds = this.settingsStore.get().keybinds;
     if (
       !this.inMatch &&
       (e.code === "Enter" || e.code === "Space") &&
@@ -1011,8 +1314,20 @@ class CritterSiegeApp {
       }
     }
     if (
+      e.shiftKey &&
       e.code === "KeyP" &&
       this.inMatch &&
+      !this.gameClient.isSpectator() &&
+      !this.replayController
+    ) {
+      e.preventDefault();
+      this.triggerLocalTeamPing();
+      return;
+    }
+    if (
+      e.code === keybinds.pause &&
+      this.inMatch &&
+      !this.replayController &&
       this.matchState &&
       this.matchState.phase !== "MATCH_OVER"
     ) {
@@ -1065,9 +1380,19 @@ class CritterSiegeApp {
     } else if (e.code === "KeyK") {
       this.toggleNarratorMute();
     } else if (
-      e.code === "KeyB" &&
+      e.code === "KeyG" &&
       this.inMatch &&
       !this.paused &&
+      !this.gameClient.isSpectator() &&
+      !this.replayController
+    ) {
+      this.hud.toggleEmoteBar();
+    } else if (
+      e.code === keybinds.openArmory &&
+      this.inMatch &&
+      !this.paused &&
+      !this.gameClient.isSpectator() &&
+      !this.replayController &&
       this.matchState &&
       this.matchState.phase !== "FINAL_FLOOD" &&
       this.matchState.phase !== "MATCH_OVER"
@@ -1078,7 +1403,9 @@ class CritterSiegeApp {
       }
     } else if (e.code === "Escape") {
       if (e.defaultPrevented) return;
-      if (this.hud.isArmoryOpen()) {
+      if (this.hud.isEmoteBarOpen()) {
+        this.hud.setEmoteBarOpen(false);
+      } else if (this.hud.isArmoryOpen()) {
         this.hud.setArmoryOpen(false);
       } else if (this.hud.isHelpCardOpen()) {
         this.hud.setHelpCardOpen(false);
@@ -1087,6 +1414,7 @@ class CritterSiegeApp {
         this.setMatchPaused(false);
       } else if (
         this.inMatch &&
+        !this.replayController &&
         this.matchState &&
         this.matchState.phase !== "MATCH_OVER" &&
         !this.input.isPointerLocked()
@@ -1145,6 +1473,9 @@ class CritterSiegeApp {
     const active =
       this.inMatch &&
       !this.paused &&
+      !this.gameClient.isSpectator() &&
+      !this.replayController &&
+      !this.settingsModal.isOpen() &&
       !this.hud.isArmoryOpen() &&
       !blockingPhase;
     this.input.setGameplayActive(active);
@@ -1238,6 +1569,7 @@ class CritterSiegeApp {
 
   private launchSandboxMatch(): void {
     this.audio.playUiClick();
+    this.stopReplayPlayback();
     this.isDailyPuzzleMatch = false;
     const p = this.progression.getProfile();
     this.resetMatchTransientState();
@@ -1255,6 +1587,7 @@ class CritterSiegeApp {
         ? { roundClock: this.lobbySelection.roundClock }
         : {}),
       botCount: Math.max(1, this.lobbySelection.botCount),
+      botDifficulty: this.lobbySelection.botDifficulty ?? "tactical",
       bonusGadget: this.lobbySelection.bonusGadget,
       ...(this.lobbySelection.startingLoadout !== undefined
         ? { startingLoadout: [...this.lobbySelection.startingLoadout] }
@@ -1264,6 +1597,7 @@ class CritterSiegeApp {
 
   private launchDailyPuzzleMatch(): void {
     this.audio.playUiClick();
+    this.stopReplayPlayback();
     this.isDailyPuzzleMatch = true;
     const p = this.progression.getProfile();
     const puzzle = buildDailySiegePuzzle(undefined, p.displayName);
@@ -1281,7 +1615,202 @@ class CritterSiegeApp {
     );
   }
 
+  private clearReplayUrlHash(): void {
+    try {
+      if (
+        typeof window !== "undefined" &&
+        window.location.hash.startsWith("#replay=") &&
+        typeof window.history?.replaceState === "function"
+      ) {
+        window.history.replaceState(
+          null,
+          "",
+          window.location.pathname + window.location.search,
+        );
+      }
+    } catch {
+      // Ignore history errors in restricted/headless environments
+    }
+  }
+
+  private stopReplayPlayback(clearHash = false): void {
+    if (this.replayController) {
+      this.replayController.dispose();
+      this.replayController = null;
+    }
+    this.replayProgress = null;
+    if (clearHash) {
+      this.clearReplayUrlHash();
+    }
+  }
+
+  private startReplayPlayback(replay: CompactMatchReplay): void {
+    this.stopReplayPlayback();
+    this.setMatchPaused(false);
+    this.gameClient.disconnect();
+    this.onlineLobby = null;
+    this.isDailyPuzzleMatch = false;
+    this.lastCompletedReplay = structuredClone(replay);
+    this.resetMatchTransientState();
+    this.activeWorldKey = "";
+    this.appliedCarveCount = 0;
+
+    try {
+      this.replayController = new ReplayPlaybackController(
+        replay,
+        {
+          onStateSnapshot: (state) => this.handleStateSnapshot(state),
+          onEngineEvents: (events) => this.eventDispatcher.dispatchBatch(events),
+          onProgress: (progress) => {
+            this.replayProgress = progress;
+          },
+          onFinished: () => {
+            this.hud.showToast("Replay playback finished.", "info");
+          },
+          canAdvanceStep: () => this.shotController.playback === null,
+        },
+        1150,
+      );
+      this.replayProgress = this.replayController.getProgress();
+      this.replayController.play();
+      this.cameraRig.setSpectatorOverride(true);
+      this.hud.showToast(
+        `Playing match replay (${replay.steps.length} recorded actions)`,
+        "info",
+      );
+    } catch {
+      this.stopReplayPlayback(true);
+      this.returnToLobby();
+      this.hud.showToast("Could not load match replay.", "error");
+    }
+  }
+
+  private copyReplayLink(): void {
+    const replay = this.lastCompletedReplay;
+    if (!replay) {
+      this.hud.showToast("No replay available for this match.", "error");
+      return;
+    }
+    const hash = encodeReplayToUrlHash(replay);
+    const url = `${window.location.origin}${window.location.pathname}${hash}`;
+    if (
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === "function"
+    ) {
+      void navigator.clipboard.writeText(url).then(
+        () => this.hud.showToast("Shareable replay link copied!", "success"),
+        () => this.hud.showToast("Replay link ready in URL hash.", "info"),
+      );
+    } else {
+      window.location.hash = hash;
+      this.hud.showToast("Replay link placed in browser URL bar!", "success");
+    }
+  }
+
+  private triggerLocalTeamPing(): void {
+    if (!this.inMatch || !this.matchState || this.gameClient.isSpectator() || this.replayController) {
+      return;
+    }
+    const localId = this.gameClient.getPlayerId();
+    const localCritter = this.matchState.critters.find((c) => c.id === localId);
+    const targetPos =
+      this.dronePing ??
+      this.trajectoryPreview.getLandingPoint() ??
+      (localCritter ? localCritter.position : null);
+    if (!targetPos) {
+      return;
+    }
+    const label = this.dronePingCritterId
+      ? (this.matchState.critters.find((c) => c.id === this.dronePingCritterId)
+          ?.name ?? "Target")
+      : "Focus Here";
+    this.gameClient.sendTeamPing(targetPos, label);
+  }
+
+  private recordOnlineRemoteEvents(events: readonly EngineEvent[]): void {
+    if (
+      this.replayController ||
+      this.gameClient.getMode() !== "online" ||
+      !this.replayRecorder.isRecording() ||
+      !this.matchState
+    ) {
+      return;
+    }
+    const localId = this.gameClient.getPlayerId();
+    const state = this.matchState;
+    for (const ev of events) {
+      if (ev.type === "SHOT_RESOLVED" && ev.shooterId !== localId) {
+        const path = ev.simulation.path;
+        const p0 = path[0];
+        const p1 = path[1];
+        const shooter = state.critters.find((c) => c.id === ev.shooterId);
+        if (shooter) {
+          this.replayRecorder.recordAction(
+            state.round,
+            state.turnNumber,
+            ev.shooterId,
+            {
+              type: "MOVE_STATE",
+              position: { ...shooter.position },
+              velocity: { x: 0, y: 0, z: 0 },
+              yaw: shooter.yaw,
+              pitch: shooter.pitch,
+            },
+          );
+        }
+        const dir: Vec3 =
+          p0 && p1
+            ? (() => {
+                const dx = p1.x - p0.x;
+                const dy = p1.y - p0.y;
+                const dz = p1.z - p0.z;
+                const len = Math.hypot(dx, dy, dz) || 1;
+                return { x: dx / len, y: dy / len, z: dz / len };
+              })()
+            : { x: 0.7071, y: 0.7071, z: 0 };
+        this.replayRecorder.recordAction(
+          state.round,
+          state.turnNumber,
+          ev.shooterId,
+          {
+            type: "FIRE_ACTION",
+            gadgetId: ev.gadgetId,
+            origin: p0 ?? shooter?.position ?? { x: 0, y: 0, z: 0 },
+            direction: dir,
+            power: 0.65,
+          },
+        );
+      } else if (ev.type === "MUTATION_EQUIPPED" && ev.playerId !== localId) {
+        this.replayRecorder.recordAction(
+          state.round,
+          state.turnNumber,
+          ev.playerId,
+          {
+            type: "PICK_MUTATION",
+            mutationId: ev.mutationId,
+            replaceSlot: ev.slot,
+          },
+        );
+      } else if (ev.type === "ABILITY_PURCHASED" && ev.playerId !== localId) {
+        this.replayRecorder.recordAction(
+          state.round,
+          state.turnNumber,
+          ev.playerId,
+          {
+            type: "BUY_ABILITY",
+            gadgetId: ev.gadgetId,
+            ...(ev.replacedGadgetId !== null
+              ? { replaceGadgetId: ev.replacedGadgetId }
+              : {}),
+          },
+        );
+      }
+    }
+  }
+
   private returnToLobby(): void {
+    this.stopReplayPlayback(true);
+    this.teamPingBeacon = null;
     this.setMatchPaused(false);
     this.input.exitPointerLock();
     this.hud.setArmoryOpen(false);
@@ -1376,6 +1905,12 @@ class CritterSiegeApp {
       if (lobby.mapScale) {
         this.lobbySelection.mapScale = lobby.mapScale;
       }
+      if (lobby.botDifficulty) {
+        this.lobbySelection.botDifficulty = lobby.botDifficulty;
+      }
+      if (lobby.isPublic !== undefined) {
+        this.lobbySelection.isPublic = lobby.isPublic;
+      }
       if (lobby.startingLoadout && lobby.startingLoadout.length > 0) {
         this.lobbySelection.startingLoadout = [...lobby.startingLoadout];
       }
@@ -1406,8 +1941,36 @@ class CritterSiegeApp {
       this.lastActivePlayerName =
         state.critters.find((c) => c.id === state.activePlayerId)?.name ?? "";
       this.shotFiredThisActiveTurn = false;
+      if (!this.replayController && !this.replayRecorder.isRecording()) {
+        const inferredConfig: MatchConfig = {
+          roomCode: state.roomCode,
+          matchId: state.matchId,
+          seed: state.seed,
+          theme: state.theme,
+          mode: state.mode,
+          mapScale: state.mapScale,
+          ...(state.roundClock !== undefined
+            ? { roundClock: state.roundClock }
+            : {}),
+          maxRounds: state.maxRounds,
+          roundDurationSec: state.roundDurationSec,
+          players: state.critters.map((c) => ({
+            id: c.id,
+            name: c.name,
+            species: c.species,
+            team: c.team,
+            isBot: c.isBot,
+            color: c.color,
+            startingLoadout: [...c.loadout],
+          })),
+        };
+        this.replayRecorder.startMatch(inferredConfig);
+        this.lastCompletedReplay = null;
+      }
       this.announcer.preloadMatchClips();
-      this.announcer.announce("match_start", { round: state.round });
+      if (!this.replayController) {
+        this.announcer.announce("match_start", { round: state.round });
+      }
       // Lazy-load only the species participating in this match
       for (const c of state.critters) {
         void loadSpeciesModel(c.species);
@@ -1437,7 +2000,10 @@ class CritterSiegeApp {
     const worldKey = `${state.matchId}:${state.seed}:${state.theme}:${state.mapScale}`;
     let roundSnappedWater = false;
 
-    if (worldKey !== this.activeWorldKey) {
+    if (
+      worldKey !== this.activeWorldKey ||
+      state.carveLog.length < this.appliedCarveCount
+    ) {
       this.activeWorldKey = worldKey;
       this.lastMatchRound = state.round;
       this.activeWorld = new SdfWorld(
@@ -1451,6 +2017,7 @@ class CritterSiegeApp {
         this.activeWorld.worldDepth,
       );
       this.worldScene.setTheme(this.activeWorld.theme);
+      this.terrainRenderer.setTheme(this.activeWorld.theme);
       this.terrainRenderer.setSunDirection(
         getThemeSunDirection(this.activeWorld.theme),
       );
@@ -1619,7 +2186,12 @@ class CritterSiegeApp {
 
     if (state.phase === "MATCH_OVER" && this.rewardedMatchId !== state.matchId) {
       this.rewardedMatchId = state.matchId;
-      this.awardEndOfMatchEssence(state, localCritter);
+      if (!this.replayController && !this.gameClient.isSpectator()) {
+        this.awardEndOfMatchEssence(state, localCritter);
+      }
+      if (!this.replayController && this.replayRecorder.isRecording()) {
+        this.lastCompletedReplay = this.replayRecorder.exportReplay();
+      }
     }
   }
 
@@ -1663,7 +2235,14 @@ class CritterSiegeApp {
       sliceOps,
       dirtyList,
     );
-    this.environmentProps.pruneAfterCarve(this.activeWorld, waterLevel);
+    const collapsed = this.environmentProps.pruneUnderminedProps(
+      this.activeWorld,
+      waterLevel,
+    );
+    if (collapsed.length > 0) {
+      this.vfx.spawnPropCollapseDebris(collapsed);
+      this.playCollapsedPropFoley(collapsed);
+    }
     if (dirtyList.some((key) => key.includes(",0,"))) {
       const bakeNowMs = performance.now();
       if (bakeNowMs - this.lastShorelineBakeMs >= SHORELINE_BORE_THROTTLE_MS) {
@@ -1704,7 +2283,14 @@ class CritterSiegeApp {
         appliedOps,
         dirtyList,
       );
-      this.environmentProps.pruneAfterCarve(this.activeWorld, state.waterLevel);
+      const collapsed = this.environmentProps.pruneUnderminedProps(
+        this.activeWorld,
+        state.waterLevel,
+      );
+      if (collapsed.length > 0) {
+        this.vfx.spawnPropCollapseDebris(collapsed);
+        this.playCollapsedPropFoley(collapsed);
+      }
       if (dirtyList.some((key) => key.includes(",0,"))) {
         this.worldScene.updateShorelineFromWorld(this.activeWorld, state.waterLevel);
         this.markShorelineBaked(state.waterLevel);
@@ -2057,6 +2643,15 @@ class CritterSiegeApp {
     this.audio.playUiClick();
     this.tutorialStore.recordAction("drone_target");
 
+    if (
+      this.matchState?.mode === "2v2" &&
+      this.gameClient.getMode() === "online" &&
+      !this.gameClient.isSpectator() &&
+      !this.replayController
+    ) {
+      this.gameClient.sendTeamPing(this.dronePing, targetName ?? "Target");
+    }
+
     const aimed = this.autoAimAtTargetPoint(this.dronePing, targetName);
     if (!aimed) {
       if (
@@ -2284,6 +2879,7 @@ class CritterSiegeApp {
     if (!this.inMatch || !this.matchState) {
       this.elapsedSec += dtSec;
       this.hud.setChipcamActive(false);
+      this.worldScene.setCinematicVignette(0);
       this.worldScene.update(dtSec, this.elapsedSec);
       this.vfx.update(dtSec, this.elapsedSec);
       if (document.body.dataset.state !== "title") {
@@ -2296,6 +2892,8 @@ class CritterSiegeApp {
         this.lobbyPointerX,
         this.lobbyPointerY,
       );
+      this.touchControls.setVisible(false);
+      this.syncAudioListener();
       this.worldScene.setShadowFocus(this.shadowFocusPos);
       this.worldScene.render(this.cameraRig.camera);
       this.scheduleNextFrame();
@@ -2314,6 +2912,13 @@ class CritterSiegeApp {
 
     if (this.paused && this.gameClient.getMode() === "sandbox") {
       this.input.setCanAct(false, false, false);
+      this.touchControls.setVisible(false);
+      const pausedPad = this.gamepad.poll(dtSec, false);
+      if (pausedPad.pausePressed && !this.settingsModal.isOpen()) {
+        this.audio.playUiClick();
+        this.setMatchPaused(false);
+      }
+      this.syncAudioListener();
       this.worldScene.render(this.cameraRig.camera);
       this.scheduleNextFrame();
       return;
@@ -2331,13 +2936,192 @@ class CritterSiegeApp {
       }
     }
     this.hud.setChipcamActive(chipcamActive);
+    this.worldScene.setCinematicVignette(
+      chipcamActive
+        ? 0.34
+        : this.cameraRig.getMode() === "first_person"
+          ? 0.24
+          : 0,
+    );
     this.worldScene.update(dtSec, this.elapsedSec);
     this.vfx.update(simDtSec, this.elapsedSec);
 
     this.updateActiveMatchFrame(dtSec, nowMs, simDtSec);
+    this.syncAudioListener();
     this.worldScene.setShadowFocus(this.shadowFocusPos);
     this.worldScene.render(this.cameraRig.camera);
     this.scheduleNextFrame();
+  }
+
+  private applyGraphicsQuality(
+    quality: GraphicsQuality,
+    reducedEffects = false,
+  ): void {
+    this.worldScene.setGraphicsQuality(quality);
+    const preset = getGraphicsPreset(quality);
+    this.vfx.setMaxExplosionLights(
+      reducedEffects ? Math.min(1, preset.maxExplosionLights) : preset.maxExplosionLights,
+    );
+    this.vfx.setDebrisMultiplier(
+      reducedEffects ? preset.debrisMultiplier * 0.45 : preset.debrisMultiplier,
+    );
+  }
+
+  private applyUserSettings(settings: UserSettings): void {
+    this.applyGraphicsQuality(settings.graphicsQuality, settings.reducedEffects);
+    this.cameraRig.setBaseFov(settings.fov);
+    this.cameraRig.setShakeScale(settings.screenShakeScale);
+
+    this.audio.setMasterVolume(settings.masterVolume);
+    this.audio.setSfxVolume(settings.sfxVolume);
+    this.audio.setMusicVolume(settings.musicVolume);
+    this.audio.setAnnouncerVolume(settings.announcerVolume);
+    this.audio.setSpatialAudioEnabled(settings.spatialAudioEnabled);
+    this.announcer.setVolume(settings.masterVolume * settings.announcerVolume);
+
+    this.input.setSensitivity(settings.mouseSensitivity);
+    this.input.setInvertY(settings.invertY);
+    this.input.setKeybinds(settings.keybinds);
+
+    this.gamepad.setDeadzone(settings.gamepadDeadzone);
+    this.gamepad.setSensitivity(settings.mouseSensitivity);
+    this.gamepad.setInvertY(settings.invertY);
+
+    this.touchControls.setSensitivity(settings.mouseSensitivity);
+    this.touchControls.setInvertY(settings.invertY);
+
+    this.hud.setVisualSoundCuesEnabled(settings.visualSoundCues);
+    applyAccessibilitySettingsToDom(settings);
+  }
+
+  private syncAudioListener(): void {
+    const cam = this.cameraRig.camera;
+    cam.getWorldDirection(this.audioForwardVec);
+    this.audioUpVec.set(0, 1, 0).applyQuaternion(cam.quaternion).normalize();
+    this.audio.updateListenerTransform(
+      { x: cam.position.x, y: cam.position.y, z: cam.position.z },
+      {
+        x: this.audioForwardVec.x,
+        y: this.audioForwardVec.y,
+        z: this.audioForwardVec.z,
+      },
+      { x: this.audioUpVec.x, y: this.audioUpVec.y, z: this.audioUpVec.z },
+    );
+
+    if (this.inMatch) {
+      const px = cam.position.x;
+      const py = cam.position.y;
+      const pz = cam.position.z;
+      let solidHits = 0;
+      const probes: ReadonlyArray<readonly [number, number, number]> = [
+        [0, 2.2, 0],
+        [0, 4.2, 0],
+        [2.6, 0.5, 0],
+        [-2.6, 0.5, 0],
+        [0, 0.5, 2.6],
+        [0, 0.5, -2.6],
+      ];
+      for (const [dx, dy, dz] of probes) {
+        if (this.activeWorld.isSolid(px + dx, py + dy, pz + dz)) {
+          solidHits += 1;
+        }
+      }
+      this.audio.setListenerSubterranean(solidHits / probes.length);
+    } else {
+      this.audio.setListenerSubterranean(0);
+    }
+  }
+
+  private playCollapsedPropFoley(collapsed: readonly CollapsedPropInfo[]): void {
+    const maxVoices = Math.min(3, collapsed.length);
+    for (let i = 0; i < maxVoices; i++) {
+      const prop = collapsed[i];
+      if (!prop) continue;
+      const foleyKind: "wood" | "stone" | "foliage" =
+        prop.kind === "tree" || prop.kind === "watchtower"
+          ? "wood"
+          : prop.kind === "shrub"
+            ? "foliage"
+            : "stone";
+      this.audio.playPropCollapse(foleyKind, prop.position);
+    }
+    const first = collapsed[0];
+    if (first) {
+      this.triggerVisualSoundCue("Structure Collapse", first.position);
+    }
+  }
+
+  private triggerVisualSoundCue(label: string, worldPos?: Vec3): void {
+    if (!worldPos) {
+      this.hud.showVisualSoundCue(label, "center");
+      return;
+    }
+    const cam = this.cameraRig.camera;
+    const dx = worldPos.x - cam.position.x;
+    const dz = worldPos.z - cam.position.z;
+    const horizDist = Math.hypot(dx, dz);
+    if (horizDist < 2.5) {
+      this.hud.showVisualSoundCue(label, "center");
+      return;
+    }
+    cam.getWorldDirection(this.audioForwardVec);
+    this.audioUpVec.set(0, 1, 0);
+    this.audioRightVec.crossVectors(this.audioForwardVec, this.audioUpVec);
+    const rightLen = Math.hypot(this.audioRightVec.x, this.audioRightVec.z);
+    const fwdLen = Math.hypot(this.audioForwardVec.x, this.audioForwardVec.z);
+    if (rightLen < 1e-4 || fwdLen < 1e-4) {
+      this.hud.showVisualSoundCue(label, "center");
+      return;
+    }
+    const nx = dx / horizDist;
+    const nz = dz / horizDist;
+    const rightDot =
+      (nx * this.audioRightVec.x + nz * this.audioRightVec.z) / rightLen;
+    const fwdDot =
+      (nx * this.audioForwardVec.x + nz * this.audioForwardVec.z) / fwdLen;
+
+    let direction: VisualSoundCueDirection = "center";
+    if (Math.abs(rightDot) >= 0.42) {
+      direction = rightDot > 0 ? "right" : "left";
+    } else if (fwdDot < -0.35) {
+      direction = "behind";
+    } else {
+      direction = "ahead";
+    }
+    this.hud.showVisualSoundCue(label, direction);
+  }
+
+  private cycleHotbarGadget(delta: -1 | 1): void {
+    if (!this.matchState) return;
+    const localId = this.gameClient.getPlayerId();
+    const localCritter = this.matchState.critters.find((c) => c.id === localId);
+    if (!localCritter) return;
+
+    const available: GadgetId[] = [];
+    for (const gid of localCritter.loadout) {
+      const charges = localCritter.gadgetCharges[gid];
+      if (charges === null || charges > 0) {
+        available.push(gid);
+      }
+    }
+    if (localCritter.overdriveGadget) {
+      const odCharges = localCritter.gadgetCharges[localCritter.overdriveGadget];
+      if (odCharges !== null && odCharges > 0) {
+        available.push(localCritter.overdriveGadget);
+      }
+    }
+    if (available.length <= 1) return;
+
+    const curIdx = available.indexOf(this.selectedGadget);
+    const nextIdx =
+      curIdx < 0
+        ? 0
+        : (curIdx + delta + available.length) % available.length;
+    const nextGadget = available[nextIdx];
+    if (!nextGadget || nextGadget === this.selectedGadget) return;
+    this.audio.playUiClick();
+    this.selectedGadget = nextGadget;
+    this.input.setSelectedGadget(nextGadget);
   }
 
   private getCachedLocalStats(
@@ -2375,16 +3159,26 @@ class CritterSiegeApp {
       localCritter ??
       null;
 
-    const isMyTurn = localId !== null && state.activePlayerId === localId;
-    const localAlive = Boolean(localCritter?.alive);
+    const isSpectatorOrReplay =
+      this.gameClient.isSpectator() || this.replayController !== null;
+    if (isSpectatorOrReplay) {
+      this.cameraRig.setSpectatorOverride(true);
+    }
+    const isMyTurn =
+      !isSpectatorOrReplay &&
+      localId !== null &&
+      state.activePlayerId === localId;
+    const localAlive = !isSpectatorOrReplay && Boolean(localCritter?.alive);
     const armoryOpen = this.hud.isArmoryOpen();
     const canMove =
+      !isSpectatorOrReplay &&
       !this.paused &&
       !armoryOpen &&
       isMyTurn &&
       localAlive &&
       (state.phase === "ACTIVE" || state.phase === "RETREAT");
     const canFire =
+      !isSpectatorOrReplay &&
       !this.paused &&
       !armoryOpen &&
       isMyTurn &&
@@ -2402,7 +3196,95 @@ class CritterSiegeApp {
     this.input.setSeekerLocked(
       this.selectedGadget === "seeker_firefly" && this.dronePing !== null,
     );
+    const blockingModal =
+      this.paused ||
+      armoryOpen ||
+      this.settingsModal.isOpen() ||
+      state.phase === "ROUND_DRAFT" ||
+      state.phase === "DRAFT_IF_READY" ||
+      state.phase === "MATCH_OVER";
+    this.touchControls.setEnabledForGameplay(
+      !blockingModal,
+      canMove && !isDroneMode,
+      canFire,
+    );
+
+    const pad = this.gamepad.poll(dtSec, this.input.isCharging());
+    if (
+      pad.pausePressed &&
+      !this.replayController &&
+      !this.settingsModal.isOpen() &&
+      state.phase !== "MATCH_OVER"
+    ) {
+      this.audio.playUiClick();
+      this.setMatchPaused(!this.paused);
+    }
+
+    if (pad.connected && !blockingModal) {
+      if (pad.aimDeltaYaw !== 0 || pad.aimDeltaPitch !== 0) {
+        this.input.applyExternalAimDelta(pad.aimDeltaYaw, pad.aimDeltaPitch);
+      }
+      if (pad.powerDelta !== 0 && canFire && !isInstantFireGadget(this.selectedGadget)) {
+        this.input.adjustAimPower(pad.powerDelta);
+      }
+      if (pad.gadgetCycleDelta !== 0 && canFire) {
+        this.cycleHotbarGadget(pad.gadgetCycleDelta);
+      }
+      if (pad.toggleDronePressed) {
+        this.cameraRig.toggleDroneRecon();
+      }
+      if (pad.cancelChargePressed) {
+        this.input.cancelCharge();
+      } else if (pad.retreatBurrowPressed && canMove && !isDroneMode) {
+        this.handleRetreatBurrow();
+      }
+      if (pad.fireChargeStarted && canFire) {
+        this.input.startUiFireCharge();
+      }
+      if (pad.fireChargeReleased) {
+        this.input.releaseUiFireCharge();
+      }
+      if (pad.visorHeld !== this.gamepadVisorActive) {
+        this.gamepadVisorActive = pad.visorHeld;
+        if (!isDroneMode) {
+          this.cameraRig.setFirstPerson(pad.visorHeld);
+          this.input.syncFirstPerson(pad.visorHeld);
+        }
+      }
+    } else if (this.gamepadVisorActive) {
+      this.gamepadVisorActive = false;
+      this.cameraRig.setFirstPerson(false);
+      this.input.syncFirstPerson(false);
+    }
+
     const moveInput = this.input.update(dtSec);
+
+    // Merge Gamepad & Touch movement cleanly without interfering with keyboard/mouse when idle
+    if (canMove && !isDroneMode && !blockingModal) {
+      const touchMove = this.touchControls.getMovement();
+      if (Math.abs(pad.moveForward) > 0.001) {
+        moveInput.forward = Math.max(-1, Math.min(1, moveInput.forward + pad.moveForward));
+      }
+      if (Math.abs(pad.moveRight) > 0.001) {
+        moveInput.right = Math.max(-1, Math.min(1, moveInput.right + pad.moveRight));
+      }
+      if (Math.abs(touchMove.forward) > 0.001) {
+        moveInput.forward = Math.max(-1, Math.min(1, moveInput.forward + touchMove.forward));
+      }
+      if (Math.abs(touchMove.right) > 0.001) {
+        moveInput.right = Math.max(-1, Math.min(1, moveInput.right + touchMove.right));
+      }
+      if (pad.jumpPressed || this.touchJumpQueued) {
+        moveInput.jumpPressed = true;
+      }
+      if (pad.backflipPressed) {
+        moveInput.backflipPressed = true;
+      }
+      if (pad.glideHeld || touchMove.glideHeld) {
+        moveInput.glideHeld = true;
+      }
+    }
+    this.touchJumpQueued = false;
 
     if (moveInput.inSweetSpot && !this.wasInSweetSpot) {
       this.audio.playSweetSpotCue();
@@ -2482,13 +3364,16 @@ class CritterSiegeApp {
       }
     }
 
+    if (this.teamPingBeacon && nowMs >= this.teamPingBeacon.expiresAtMs) {
+      this.teamPingBeacon = null;
+    }
     const seekerLocked =
       (this.selectedGadget === "seeker_firefly" && this.dronePing !== null) ||
       this.shotController.playback?.gadgetId === "seeker_firefly";
     const pingTargetPos =
       this.shotController.playback?.gadgetId === "seeker_firefly"
         ? (this.shotController.playback.seekerTargetPos ?? this.dronePing)
-        : this.dronePing;
+        : (this.dronePing ?? this.teamPingBeacon?.position ?? null);
     this.vfx.setDronePing(pingTargetPos, seekerLocked);
 
     // Advance active Vine Grapple glides & prune any critter KO'd mid-glide by a hazard
@@ -2507,7 +3392,7 @@ class CritterSiegeApp {
         const frame = stepGrappleAnim(glide, dtSec);
         if (frame.justLatched) {
           this.vfx.spawnGrappleLatchSpark(glide.to);
-          this.audio.playGrappleLatch();
+          this.audio.playGrappleLatch(glide.to);
         }
         activeGlidePositions.set(id, frame.critterPos);
         if (id === localId) {
@@ -2554,8 +3439,24 @@ class CritterSiegeApp {
             this.gameClient.sendMove(pos, yaw, pitch, vel),
           onSpawnSplash: (pos) => this.vfx.spawnSplash(pos),
           onPlaySplash: () => this.audio.playSplash(),
-          onPlayJump: () => this.audio.playUiClick(),
-          onPlayBackflip: () => this.audio.playLaunch("vine_grapple"),
+          onPlayJump: () => {
+            this.audio.playUiClick();
+            this.rigSync.get(localCritter.id)?.triggerJump();
+            this.audio.playSpeciesBark(localCritter.species, "jump", {
+              x: this.movement.pos.x,
+              y: this.movement.pos.y,
+              z: this.movement.pos.z,
+            });
+          },
+          onPlayBackflip: () => {
+            this.audio.playLaunch("vine_grapple");
+            this.rigSync.get(localCritter.id)?.triggerJump();
+            this.audio.playSpeciesBark(localCritter.species, "jump", {
+              x: this.movement.pos.x,
+              y: this.movement.pos.y,
+              z: this.movement.pos.z,
+            });
+          },
           onTriggerBackflipAnim: (id) => this.rigSync.get(id)?.triggerBackflip(),
           onTriggerLandingSquash: (id, intensity) =>
             this.rigSync.get(id)?.triggerLandingSquash(intensity),
@@ -2807,6 +3708,9 @@ class CritterSiegeApp {
       ...(droneMarkers ? { droneMarkers } : {}),
       tutorialState,
       tutorialClockFrozen,
+      isSpectator: this.gameClient.isSpectator(),
+      hasReplay: this.lastCompletedReplay !== null && !this.replayController,
+      replayProgress: this.replayProgress,
     });
   }
 
@@ -2901,8 +3805,12 @@ class CritterSiegeApp {
     window.removeEventListener("click", this.onUserGestureUnlockBound);
     window.removeEventListener("touchend", this.onUserGestureUnlockBound);
     window.removeEventListener("keydown", this.onUserGestureUnlockBound);
+    this.stopReplayPlayback();
     this.serverWarmup.stop();
     this.gameClient.disconnect(true);
+    this.unsubscribeSettings();
+    this.settingsModal.dispose();
+    this.touchControls.dispose();
     this.input.dispose();
     this.hud.dispose();
     this.rigSync.clear();

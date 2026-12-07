@@ -90,6 +90,7 @@ export interface AnnouncerAudioPlayer {
     onStarted?: (actualDurationSec: number) => void,
   ): void;
   stop(): void;
+  setVolume?(volume: number): void;
   preload?(urls: readonly string[]): void;
   dispose?(): void;
   isPlaying?(): boolean;
@@ -834,13 +835,14 @@ function getDefaultUtteranceFactory(): UtteranceFactory | null {
 function createBrowserAudioPlayer(): AnnouncerAudioPlayer {
   const cache = new Map<string, HTMLAudioElement>();
   let activeAudio: HTMLAudioElement | null = null;
+  let userVolume = 1.0;
 
   const getOrCreateAudio = (url: string): HTMLAudioElement => {
     let el = cache.get(url);
     if (!el) {
       el = new Audio(url);
       el.preload = "auto";
-      el.volume = 0.98;
+      el.volume = Math.max(0, Math.min(1, 0.98 * userVolume));
       cache.set(url, el);
     }
     return el;
@@ -866,7 +868,7 @@ function createBrowserAudioPlayer(): AnnouncerAudioPlayer {
       stop();
       try {
         const el = getOrCreateAudio(url);
-        el.volume = 0.98;
+        el.volume = Math.max(0, Math.min(1, 0.98 * userVolume));
         try {
           el.currentTime = 0;
         } catch {
@@ -893,6 +895,26 @@ function createBrowserAudioPlayer(): AnnouncerAudioPlayer {
       }
     },
     stop,
+    setVolume(volume: number): void {
+      userVolume = Number.isFinite(volume)
+        ? Math.max(0, Math.min(1, volume))
+        : 1.0;
+      const effective = Math.max(0, Math.min(1, 0.98 * userVolume));
+      if (activeAudio) {
+        try {
+          activeAudio.volume = effective;
+        } catch {
+          // Safe fallback in restricted browser contexts
+        }
+      }
+      for (const el of cache.values()) {
+        try {
+          el.volume = effective;
+        } catch {
+          // Safe fallback in restricted browser contexts
+        }
+      }
+    },
     preload(urls: readonly string[]): void {
       for (const url of urls) {
         try {
@@ -1020,6 +1042,7 @@ export class SarcasticAnnouncer {
   private rngState: number;
   private muted = false;
   private masterMuted = false;
+  private volume = 1.0;
   private disposed = false;
   private lastEmitMs = Number.NEGATIVE_INFINITY;
   private activeSpeechUntilMs = Number.NEGATIVE_INFINITY;
@@ -1116,6 +1139,19 @@ export class SarcasticAnnouncer {
   /** Return whether global master mute is currently silencing spoken commentary. */
   public isMasterMuted(): boolean {
     return this.masterMuted;
+  }
+
+  /** Set announcer volume (0..1) for both neural audio clips and fallback TTS utterances. */
+  public setVolume(volume: number): void {
+    this.volume = Number.isFinite(volume)
+      ? Math.max(0, Math.min(1, volume))
+      : 1.0;
+    this.audioPlayer?.setVolume?.(this.volume);
+  }
+
+  /** Return current announcer volume scalar (0..1). */
+  public getVolume(): number {
+    return this.volume;
   }
 
   /** Stop any currently playing announcer clip or Web Speech utterance immediately. */
@@ -1378,7 +1414,7 @@ export class SarcasticAnnouncer {
       const settings = TONE_SPEECH_SETTINGS[tone];
       utterance.rate = settings.rate;
       utterance.pitch = settings.pitch;
-      utterance.volume = 1.0;
+      utterance.volume = this.volume;
 
       const voice = this.selectPreferredVoice();
       if (voice) {

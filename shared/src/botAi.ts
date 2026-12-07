@@ -31,6 +31,7 @@ import {
 } from "./physics.js";
 import type { SdfWorld } from "./sdf.js";
 import type {
+  BotDifficulty,
   CritterState,
   GadgetId,
   HardpointSlot,
@@ -139,6 +140,7 @@ export function buildSafeBotFallbackFire(planDirection?: Vec3): {
 export function chooseBotMutationPick(
   critter: Pick<CritterState, "species" | "equipped" | "apex">,
   options: readonly MutationId[],
+  difficulty: BotDifficulty = "tactical",
 ): { mutationId: MutationId; replaceSlot?: HardpointSlot } | null {
   if (options.length === 0) {
     return null;
@@ -147,6 +149,23 @@ export function chooseBotMutationPick(
   const currentApex = critter.apex ?? computeApexSynergy(critter.equipped);
   const hasNamedApex = currentApex !== null && currentApex !== "apex_hybrid";
   const affinities = BOT_SPECIES_MUTATION_AFFINITY[critter.species] ?? [];
+
+  const apexBonus =
+    difficulty === "casual"
+      ? 15
+      : difficulty === "veteran"
+        ? 80
+        : difficulty === "grandmaster"
+          ? 95
+          : 65;
+  const affinityWeight =
+    difficulty === "casual"
+      ? 3
+      : difficulty === "veteran"
+        ? 10
+        : difficulty === "grandmaster"
+          ? 12
+          : 8;
 
   let bestMutation: MutationId | null = null;
   let bestScore = -Infinity;
@@ -176,7 +195,7 @@ export function chooseBotMutationPick(
 
     // Completing a named 2-piece Apex synergy is highest value
     if (!hasNamedApex && nextNamedApex) {
-      score += 65;
+      score += apexBonus;
     } else if (nextApex === "apex_hybrid" && currentApex === null) {
       score += 25;
     }
@@ -188,7 +207,7 @@ export function chooseBotMutationPick(
 
     const affinityIdx = affinities.indexOf(candidate);
     if (affinityIdx !== -1) {
-      score += (affinities.length - affinityIdx) * 8;
+      score += (affinities.length - affinityIdx) * affinityWeight;
     }
 
     // Slight deterministic tie-break favoring earlier card index
@@ -216,14 +235,41 @@ export function chooseBotMutationPick(
  */
 export function chooseBotShopPurchase(
   critter: CritterState,
+  difficulty: BotDifficulty = "tactical",
 ): { gadgetId: GadgetId; replaceGadgetId?: GadgetId } | null {
+  const coinReserve = difficulty === "casual" ? 25 : 0;
+  const priorityOrder: readonly GadgetId[] =
+    difficulty === "veteran" || difficulty === "grandmaster"
+      ? critter.hp <= critter.maxHp * 0.72
+        ? [
+            "mend_brew",
+            "prism_wall",
+            "spore_burst",
+            "burrow_bore",
+            "seeker_firefly",
+            "shock_magnet",
+            "gravity_mine",
+            "quake_club",
+          ]
+        : [
+            "spore_burst",
+            "burrow_bore",
+            "seeker_firefly",
+            "prism_wall",
+            "mend_brew",
+            "shock_magnet",
+            "gravity_mine",
+            "quake_club",
+          ]
+      : BOT_SHOP_PRIORITY;
+
   if (critter.loadout.length < MAX_LOADOUT_SLOTS) {
-    for (const candidate of BOT_SHOP_PRIORITY) {
+    for (const candidate of priorityOrder) {
       if (critter.loadout.includes(candidate)) {
         continue;
       }
       const def = GADGET_CATALOG[candidate];
-      if (critter.coins >= def.shopCost) {
+      if (critter.coins >= def.shopCost + coinReserve) {
         return { gadgetId: candidate };
       }
     }
@@ -237,7 +283,7 @@ export function chooseBotShopPurchase(
       def.refillCost > 0 &&
       charges !== null &&
       charges <= 0 &&
-      critter.coins >= def.refillCost
+      critter.coins >= def.refillCost + coinReserve
     ) {
       return { gadgetId: ownedId };
     }
@@ -454,9 +500,17 @@ function deterministicSignedUnit(seed: number): number {
   return (x / 0xffffffff) * 2 - 1;
 }
 
+const BOT_DIFFICULTY_DISPERSION_MULT: Readonly<Record<BotDifficulty, number>> = {
+  casual: 1.85,
+  tactical: 1.0,
+  veteran: 0.55,
+  grandmaster: 0.22,
+};
+
 /**
  * Compute deterministic human-like yaw/power dispersion for AI bot ranged ballistic shots:
  * - Distance-scaled angular yaw jitter (`±0.025..0.055 rad`) and power jitter (`±0.03..0.065`)
+ * - Scaled cleanly by selectable `difficulty` tier (`casual`, `tactical`, `veteran`, `grandmaster`)
  * - Cut in half when `hasOpticVisor` is equipped
  * - Tightens smoothly by up to 40% across later turns in a round so bots bracket naturally
  */
@@ -467,6 +521,7 @@ export function computeBotAimDispersion(
   dist: number,
   hasOpticVisor: boolean,
   isGrand: boolean,
+  difficulty: BotDifficulty = "tactical",
 ): BotAimDispersion {
   const safeDist = Number.isFinite(dist) ? Math.max(0, dist) : 0;
   const safeTurn = Number.isFinite(turnNumber)
@@ -488,8 +543,9 @@ export function computeBotAimDispersion(
 
   const turnTighten = 1 - Math.min(0.4, (safeTurn - 1) * 0.05);
   const visorMult = hasOpticVisor ? 0.5 : 1.0;
-  const maxYawRad = baseYawAmp * turnTighten * visorMult;
-  const maxPowerOffset = basePowerAmp * turnTighten * visorMult;
+  const diffMult = BOT_DIFFICULTY_DISPERSION_MULT[difficulty] ?? 1.0;
+  const maxYawRad = baseYawAmp * turnTighten * visorMult * diffMult;
+  const maxPowerOffset = basePowerAmp * turnTighten * visorMult * diffMult;
 
   const distBucket = Math.round(safeDist * 10);
   const yawSeed =
@@ -956,6 +1012,7 @@ export function planBotTurn(
   state: MatchState,
   world: SdfWorld,
   botId: string,
+  difficulty: BotDifficulty = "tactical",
 ): BotPlan {
   const bot = state.critters.find((c) => c.id === botId);
   if (!bot) {
@@ -980,7 +1037,12 @@ export function planBotTurn(
     };
   }
 
-  // Pick nearest / weakest / killable enemy using deterministic composite score
+  const activeBarrels =
+    difficulty === "grandmaster"
+      ? (state.hazards ?? []).filter((h) => h.active && h.type === "blast_barrel")
+      : [];
+
+  // Pick nearest / weakest / killable enemy using difficulty-tuned deterministic composite score
   let target = enemies[0] ?? null;
   let bestScore = Infinity;
   for (const enemy of enemies) {
@@ -990,9 +1052,44 @@ export function planBotTurn(
       enemy.position.z - bot.position.z,
     );
     const hpRatio = enemy.maxHp > 0 ? enemy.hp / enemy.maxHp : 1;
-    // Strongly prioritize finishing enemies within 1-shot lethal range (~65 HP)
-    const lethalBonus = enemy.hp <= 65 ? -10.0 : enemy.hp <= 95 ? -4.0 : 0;
-    const score = dist * 0.75 + hpRatio * 8.0 + lethalBonus;
+
+    let distWeight = 0.75;
+    let hpWeight = 8.0;
+    let lethalBonus = enemy.hp <= 65 ? -10.0 : enemy.hp <= 95 ? -4.0 : 0;
+    let tacticalBonus = 0;
+
+    if (difficulty === "casual") {
+      distWeight = 0.9;
+      hpWeight = 4.0;
+      lethalBonus = enemy.hp <= 40 ? -3.0 : 0;
+    } else if (difficulty === "veteran") {
+      distWeight = 0.7;
+      hpWeight = 13.0;
+      lethalBonus = enemy.hp <= 75 ? -14.0 : enemy.hp <= 110 ? -7.0 : 0;
+      if (isTargetNearDropoff(world, enemy.position, state.waterLevel)) {
+        tacticalBonus -= 3.5;
+      }
+    } else if (difficulty === "grandmaster") {
+      distWeight = 0.65;
+      hpWeight = 15.0;
+      lethalBonus = enemy.hp <= 85 ? -20.0 : enemy.hp <= 120 ? -9.0 : 0;
+      if (isTargetNearDropoff(world, enemy.position, state.waterLevel)) {
+        tacticalBonus -= 8.5;
+      }
+      const nearBarrel = activeBarrels.some(
+        (b) =>
+          Math.hypot(
+            b.position.x - enemy.position.x,
+            b.position.y - enemy.position.y,
+            b.position.z - enemy.position.z,
+          ) <= 6.5,
+      );
+      if (nearBarrel) {
+        tacticalBonus -= 9.0;
+      }
+    }
+
+    const score = dist * distWeight + hpRatio * hpWeight + lethalBonus + tacticalBonus;
     if (score < bestScore) {
       bestScore = score;
       target = enemy;
@@ -1040,47 +1137,64 @@ export function planBotTurn(
     1.1,
   );
 
-  // Queue non-turn-ending defensive pre-utilities when owned with charges
+  // Queue non-turn-ending defensive pre-utilities when owned with charges (skipped on casual)
   const preUtilities: Array<{
     gadgetId: "mend_brew" | "prism_wall";
     direction: Vec3;
   }> = [];
-  if (
-    bot.loadout.includes("mend_brew") &&
-    (bot.gadgetCharges.mend_brew ?? 0) > 0 &&
-    bot.hp <= bot.maxHp * 0.65
-  ) {
-    preUtilities.push({
-      gadgetId: "mend_brew",
-      direction: { x: 0, y: 1, z: 0 },
-    });
-  }
-  const hasActiveNearbyWall = (state.prismWalls ?? []).some(
-    (w) =>
-      w.active &&
-      w.ownerId === bot.id &&
-      Math.hypot(
-        w.position.x - moveTarget.x,
-        w.position.y - moveTarget.y,
-        w.position.z - moveTarget.z,
-      ) <= 8.0,
-  );
-  if (
-    bot.loadout.includes("prism_wall") &&
-    (bot.gadgetCharges.prism_wall ?? 0) > 0 &&
-    !hasActiveNearbyWall &&
-    !obstructed &&
-    bot.hp <= bot.maxHp * 0.8
-  ) {
-    const dirTowardTarget = safeNormalizeVec3({
-      x: target.position.x - moveTarget.x,
-      y: 0,
-      z: target.position.z - moveTarget.z,
-    }) ?? { x: 0, y: 0, z: 1 };
-    preUtilities.push({
-      gadgetId: "prism_wall",
-      direction: dirTowardTarget,
-    });
+  if (difficulty !== "casual") {
+    const healThresholdRatio =
+      difficulty === "grandmaster"
+        ? 0.82
+        : difficulty === "veteran"
+          ? 0.78
+          : 0.65;
+    if (
+      bot.loadout.includes("mend_brew") &&
+      (bot.gadgetCharges.mend_brew ?? 0) > 0 &&
+      bot.hp <= bot.maxHp * healThresholdRatio
+    ) {
+      preUtilities.push({
+        gadgetId: "mend_brew",
+        direction: { x: 0, y: 1, z: 0 },
+      });
+    }
+    const hasActiveNearbyWall = (state.prismWalls ?? []).some(
+      (w) =>
+        w.active &&
+        w.ownerId === bot.id &&
+        Math.hypot(
+          w.position.x - moveTarget.x,
+          w.position.y - moveTarget.y,
+          w.position.z - moveTarget.z,
+        ) <= 8.0,
+    );
+    const wallThresholdRatio =
+      difficulty === "grandmaster"
+        ? 0.95
+        : difficulty === "veteran"
+          ? 0.92
+          : 0.8;
+    const wantsPrismWall =
+      difficulty === "grandmaster"
+        ? !obstructed || bot.hp <= bot.maxHp * 0.88
+        : !obstructed && bot.hp <= bot.maxHp * wallThresholdRatio;
+    if (
+      bot.loadout.includes("prism_wall") &&
+      (bot.gadgetCharges.prism_wall ?? 0) > 0 &&
+      !hasActiveNearbyWall &&
+      wantsPrismWall
+    ) {
+      const dirTowardTarget = safeNormalizeVec3({
+        x: target.position.x - moveTarget.x,
+        y: 0,
+        z: target.position.z - moveTarget.z,
+      }) ?? { x: 0, y: 0, z: 1 };
+      preUtilities.push({
+        gadgetId: "prism_wall",
+        direction: dirTowardTarget,
+      });
+    }
   }
   const withPreUtilities =
     preUtilities.length > 0 ? { preUtilities } : {};
@@ -1107,10 +1221,25 @@ export function planBotTurn(
   const botStats = computeCritterStats(bot.species, bot.equipped);
   const botCarveMult = botStats.carveMultiplier;
 
-  // Match human wind-reading skill curve consistently across all wind-affected weapons
+  // Match human wind-reading skill curve scaled by selectable AI difficulty tier
   const hash =
     ((state.turnNumber * 37 + bot.seatIndex * 13 + state.round * 7) % 11) - 5;
-  const windReadFactor = hasVisor ? 0.98 : 0.86 + hash * 0.025;
+  const windReadFactor =
+    difficulty === "casual"
+      ? hasVisor
+        ? 0.9
+        : 0.68 + hash * 0.045
+      : difficulty === "veteran"
+        ? hasVisor
+          ? 0.99
+          : 0.93 + hash * 0.014
+        : difficulty === "grandmaster"
+          ? hasVisor
+            ? 1.0
+            : 0.98 + hash * 0.005
+          : hasVisor
+            ? 0.98
+            : 0.86 + hash * 0.025;
   const perceivedWind: Vec3 = {
     x: state.wind.x * windReadFactor,
     y: state.wind.y * windReadFactor,
@@ -1124,6 +1253,7 @@ export function planBotTurn(
     dist,
     hasVisor,
     isGrand,
+    difficulty,
   );
 
   // 0. Prioritize active Final-Minute Overdrive super-weapon when charged & outside self/ally blast radius
@@ -1227,8 +1357,8 @@ export function planBotTurn(
     };
   }
 
-  // 1. If obstructed, check for a Blast Barrel along the dividing wall or beside an enemy!
-  if (obstructed) {
+  // 1. If obstructed (or Grandmaster spotting an enemy-adjacent Blast Barrel), detonate a Blast Barrel!
+  if (obstructed || difficulty === "grandmaster") {
     const barrelTarget = findTacticalBarrelTarget(
       world,
       state.hazards ?? [],
@@ -1236,7 +1366,17 @@ export function planBotTurn(
       targetAimPos,
       enemies,
     );
-    if (barrelTarget) {
+    const barrelHasEnemyChain =
+      barrelTarget !== null &&
+      enemies.some(
+        (e) =>
+          Math.hypot(
+            e.position.x - barrelTarget.x,
+            e.position.y - barrelTarget.y,
+            e.position.z - barrelTarget.z,
+          ) <= 6.5,
+      );
+    if (barrelTarget && (obstructed || barrelHasEnemyChain)) {
       const barrelDist = Math.hypot(
         barrelTarget.x - origin.x,
         barrelTarget.y - origin.y,
@@ -1249,6 +1389,7 @@ export function planBotTurn(
         barrelDist,
         hasVisor,
         isGrand,
+        difficulty,
       );
       const solvedBarrel = applyBotAimDispersion(
         solveBotBallisticShot(
