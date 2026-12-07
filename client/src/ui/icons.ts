@@ -30,6 +30,7 @@ export const UI_ICON_NAMES = [
   "broadcast_mic",
   "pause",
   "tutorial",
+  "settings",
 ] as const;
 
 /** Valid stylized UI icon identifier. */
@@ -597,6 +598,14 @@ export function getUiIcon(name: UiIconName, size = 16): string {
         `<path d="M4 6.2c2.8-1.4 5.4-1.4 8 0v12.2c-2.6-1.3-5.2-1.3-8 0z" fill="#0e7490" fill-opacity="0.55" stroke="#38f5ff" stroke-width="1.6" stroke-linejoin="round"/>
          <path d="M20 6.2c-2.8-1.4-5.4-1.4-8 0v12.2c2.6-1.3 5.2-1.3 8 0z" fill="#1e293b" fill-opacity="0.7" stroke="#fbbf24" stroke-width="1.6" stroke-linejoin="round"/>
          <path d="M6.6 9.6h2.8M6.6 12.6h2.8M14.6 9.6h2.8M14.6 12.6h2.8" stroke="#e0f2fe" stroke-width="1.3" stroke-linecap="round"/>`,
+        s,
+      );
+
+    case "settings":
+      return wrapSvg(
+        `<path d="M12 2.8l1.6 2.1 2.6-.5.8 2.5 2.4 1.1-.7 2.6 1.5 2.1-1.5 2.1.7 2.6-2.4 1.1-.8 2.5-2.6-.5L12 21.2l-1.6-2.1-2.6.5-.8-2.5-2.4-1.1.7-2.6-1.5-2.1 1.5-2.1-.7-2.6 2.4-1.1.8-2.5 2.6.5z" fill="#1e293b" fill-opacity="0.75" stroke="#38f5ff" stroke-width="1.5" stroke-linejoin="round"/>
+         <circle cx="12" cy="12" r="3.4" fill="#0e7490" fill-opacity="0.65" stroke="#fbbf24" stroke-width="1.7"/>
+         <circle cx="12" cy="12" r="1.3" fill="#fde68a"/>`,
         s,
       );
   }

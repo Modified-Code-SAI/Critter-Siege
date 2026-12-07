@@ -1,9 +1,13 @@
 import { clamp } from "@critter/shared";
-import type { GadgetId, ImpactKind, ThemeId } from "@critter/shared";
+import type { GadgetId, ImpactKind, ThemeId, Vec3 } from "@critter/shared";
 import type { AnnouncerAudioPlayer } from "./announcer.js";
 import {
   createWhiteNoiseBuffer,
   getAudioContextCtor,
+  getSafeCurrentTime,
+  setParamImmediate,
+  setParamSmooth,
+  setParamValue,
 } from "./audioUtils.js";
 import {
   MusicEngine,
@@ -14,6 +18,18 @@ import {
 
 export type { MusicGameplayContext, MusicMood, MusicStingerKind };
 
+const BASE_SFX_GAIN = 0.45;
+const SUBTERRANEAN_ECHO_MAX_WET = 0.28;
+
+function isFiniteVec3(v: Vec3 | undefined): v is Vec3 {
+  return (
+    v !== undefined &&
+    Number.isFinite(v.x) &&
+    Number.isFinite(v.y) &&
+    Number.isFinite(v.z)
+  );
+}
+
 /**
  * Zero-asset procedural WebAudio synthesizer for Critter Siege sound effects and adaptive music.
  * Lazily initializes AudioContext on first playback and safely no-ops when
@@ -21,11 +37,28 @@ export type { MusicGameplayContext, MusicMood, MusicStingerKind };
  */
 export class SynthAudio {
   private ctx: AudioContext | null = null;
-  private masterGain: GainNode | null = null;
+  private sfxBus: GainNode | null = null;
   private sharedSafetyLimiter: DynamicsCompressorNode | null = null;
   private outputBus: AudioNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private noiseOffsetSec = 0;
+
+  // Subterranean cavity echo send (lazily constructed when listener enters carved tunnels/craters)
+  private subEchoSend: GainNode | null = null;
+  private subEchoNodes: AudioNode[] = [];
+  private subterraneanEnclosed = 0;
+
+  // Active 3D spatial PannerNodes & cleanup timers
+  private readonly activePanners = new Set<PannerNode>();
+  private readonly pannerCleanupTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  // Independent 4-channel mix levels (0..1) and spatialization toggle
+  private masterVolume = 1.0;
+  private sfxVolume = 1.0;
+  private musicVolume = 1.0;
+  private announcerVolume = 1.0;
+  private spatialAudioEnabled = true;
+
   private muted = false;
   private disposed = false;
   private musicAutoStarted = false;
@@ -49,18 +82,171 @@ export class SynthAudio {
         player.stop();
       }
     }
-    if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(
-        muted ? 0 : 0.45,
-        this.ctx.currentTime,
-        0.015,
-      );
-    }
+    this.applySfxBusGain();
   }
 
   /** Return whether master audio output is currently muted. */
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  /** Set global master volume (0..1) across SFX, music, and announcer buses independently of mute toggles. */
+  public setMasterVolume(volume: number): void {
+    if (this.disposed) return;
+    this.masterVolume = clamp(Number.isFinite(volume) ? volume : 1.0, 0, 1);
+    this.applySfxBusGain();
+    this.syncMusicBusVolume();
+    this.syncAnnouncerBusVolume();
+  }
+
+  /** Return current master volume (0..1). */
+  public getMasterVolume(): number {
+    return this.masterVolume;
+  }
+
+  /** Set SFX & foley bus volume (0..1) independently of mute toggles. */
+  public setSfxVolume(volume: number): void {
+    if (this.disposed) return;
+    this.sfxVolume = clamp(Number.isFinite(volume) ? volume : 1.0, 0, 1);
+    this.applySfxBusGain();
+  }
+
+  /** Return current SFX bus volume (0..1). */
+  public getSfxVolume(): number {
+    return this.sfxVolume;
+  }
+
+  /** Set music & ambience bus volume (0..1) independently of mute toggles. */
+  public setMusicVolume(volume: number): void {
+    if (this.disposed) return;
+    this.musicVolume = clamp(Number.isFinite(volume) ? volume : 1.0, 0, 1);
+    this.syncMusicBusVolume();
+  }
+
+  /** Return current music bus volume (0..1). */
+  public getMusicVolume(): number {
+    return this.musicVolume;
+  }
+
+  /** Set announcer bus volume (0..1) independently of mute toggles. */
+  public setAnnouncerVolume(volume: number): void {
+    if (this.disposed) return;
+    this.announcerVolume = clamp(Number.isFinite(volume) ? volume : 1.0, 0, 1);
+    this.syncAnnouncerBusVolume();
+  }
+
+  /** Return current announcer bus volume (0..1). */
+  public getAnnouncerVolume(): number {
+    return this.announcerVolume;
+  }
+
+  /** Enable or disable 3D WebAudio PannerNode spatialization for world-positioned SFX. */
+  public setSpatialAudioEnabled(enabled: boolean): void {
+    this.spatialAudioEnabled = Boolean(enabled);
+  }
+
+  /** Return whether 3D spatial SFX panning is currently enabled. */
+  public isSpatialAudioEnabled(): boolean {
+    return this.spatialAudioEnabled;
+  }
+
+  /**
+   * Update the WebAudio AudioListener position and orientation from the active 3D camera.
+   * Supports modern AudioParam properties (positionX/forwardX/upX) with legacy setPosition/setOrientation fallback.
+   */
+  public updateListenerTransform(pos: Vec3, forward: Vec3, up: Vec3): void {
+    if (this.disposed || !this.ctx || !this.ctx.listener) {
+      return;
+    }
+    if (!isFiniteVec3(pos) || !isFiniteVec3(forward) || !isFiniteVec3(up)) {
+      return;
+    }
+
+    const fLen = Math.hypot(forward.x, forward.y, forward.z);
+    const fx = fLen > 1e-4 ? forward.x / fLen : 0;
+    const fy = fLen > 1e-4 ? forward.y / fLen : 0;
+    const fz = fLen > 1e-4 ? forward.z / fLen : -1;
+
+    const uLen = Math.hypot(up.x, up.y, up.z);
+    const ux = uLen > 1e-4 ? up.x / uLen : 0;
+    const uy = uLen > 1e-4 ? up.y / uLen : 1;
+    const uz = uLen > 1e-4 ? up.z / uLen : 0;
+
+    const listener = this.ctx.listener as AudioListener & {
+      setPosition?: (x: number, y: number, z: number) => void;
+      setOrientation?: (
+        fx: number,
+        fy: number,
+        fz: number,
+        ux: number,
+        uy: number,
+        uz: number,
+      ) => void;
+    };
+    const now = getSafeCurrentTime(this.ctx);
+
+    try {
+      if (listener.positionX && listener.positionY && listener.positionZ) {
+        setParamImmediate(listener.positionX, pos.x, now);
+        setParamImmediate(listener.positionY, pos.y, now);
+        setParamImmediate(listener.positionZ, pos.z, now);
+      } else if (typeof listener.setPosition === "function") {
+        listener.setPosition(pos.x, pos.y, pos.z);
+      }
+
+      if (
+        listener.forwardX &&
+        listener.forwardY &&
+        listener.forwardZ &&
+        listener.upX &&
+        listener.upY &&
+        listener.upZ
+      ) {
+        setParamImmediate(listener.forwardX, fx, now);
+        setParamImmediate(listener.forwardY, fy, now);
+        setParamImmediate(listener.forwardZ, fz, now);
+        setParamImmediate(listener.upX, ux, now);
+        setParamImmediate(listener.upY, uy, now);
+        setParamImmediate(listener.upZ, uz, now);
+      } else if (typeof listener.setOrientation === "function") {
+        listener.setOrientation(fx, fy, fz, ux, uy, uz);
+      }
+    } catch {
+      // Safe fallback in restricted/mocked AudioListener environments
+    }
+  }
+
+  /**
+   * Modulate the subterranean cavity echo send (0 = open sky, 1 = deep inside carved tunnel/crater).
+   * Lazily initializes the feedback delay send on first underground exposure.
+   */
+  public setListenerSubterranean(enclosed: number): void {
+    if (this.disposed) return;
+    const safeEnclosed = clamp(Number.isFinite(enclosed) ? enclosed : 0, 0, 1);
+    this.subterraneanEnclosed = safeEnclosed;
+
+    if (!this.ctx || !this.sfxBus || !this.outputBus) {
+      return;
+    }
+
+    if (safeEnclosed > 0.01 && !this.subEchoSend) {
+      this.initSubterraneanEcho(this.ctx, this.sfxBus, this.outputBus);
+    }
+
+    if (this.subEchoSend) {
+      const targetWet = this.muted ? 0 : safeEnclosed * SUBTERRANEAN_ECHO_MAX_WET;
+      setParamSmooth(
+        this.subEchoSend.gain,
+        targetWet,
+        getSafeCurrentTime(this.ctx),
+        0.08,
+      );
+    }
+  }
+
+  /** Return current subterranean enclosure level (0..1). */
+  public getListenerSubterranean(): number {
+    return this.subterraneanEnclosed;
   }
 
   /** Toggle master mute state and return the new muted value. */
@@ -172,6 +358,7 @@ export class SynthAudio {
       typeof AbortController === "function" ? new AbortController() : null;
     let activeSource: AudioBufferSourceNode | null = null;
     let activeGain: GainNode | null = null;
+    let playerVolume = clamp(this.masterVolume * this.announcerVolume, 0, 1);
     let playSeq = 0;
     let loadingPlaySeq: number | null = null;
     let playerDisposed = false;
@@ -321,7 +508,7 @@ export class SynthAudio {
         const source = ctx.createBufferSource();
         const gain = ctx.createGain();
         source.buffer = buffer;
-        gain.gain.value = 0.96;
+        gain.gain.value = 0.96 * playerVolume;
         source.connect(gain);
         gain.connect(bus);
         activeSource = source;
@@ -412,6 +599,19 @@ export class SynthAudio {
         );
       },
       stop,
+      setVolume: (volume: number): void => {
+        playerVolume = clamp(Number.isFinite(volume) ? volume : 1.0, 0, 1);
+        if (activeGain && this.ctx) {
+          setParamSmooth(
+            activeGain.gain,
+            this.muted ? 0 : 0.96 * playerVolume,
+            getSafeCurrentTime(this.ctx),
+            0.02,
+          );
+        } else if (activeGain) {
+          setParamValue(activeGain.gain, this.muted ? 0 : 0.96 * playerVolume);
+        }
+      },
       preload: (urls: readonly string[]): void => {
         if (this.disposed || playerDisposed || typeof fetch !== "function") {
           return;
@@ -484,11 +684,17 @@ export class SynthAudio {
     osc.stop(now + 0.065);
   }
 
-  /** Weapon/gadget launch sound tailored to each Critter Siege gadget. */
-  public playLaunch(gadgetId: GadgetId): void {
+  /** Alias for {@link playLaunch} with optional 3D world-space position. */
+  public playFire(gadgetId: GadgetId, worldPos?: Vec3): void {
+    this.playLaunch(gadgetId, worldPos);
+  }
+
+  /** Weapon/gadget launch sound tailored to each Critter Siege gadget (optionally 3D spatialized). */
+  public playLaunch(gadgetId: GadgetId, worldPos?: Vec3): void {
     const ready = this.ensureReady();
     if (!ready) return;
-    const { ctx, master } = ready;
+    const { ctx } = ready;
+    const master = this.createSpatialOutput(worldPos, 0.95);
     const now = ctx.currentTime;
 
     if (gadgetId === "gale_mortar") {
@@ -593,11 +799,12 @@ export class SynthAudio {
     this.playTone(ctx, master, "triangle", 210, 380, 0.2, 0.14, now + 0.04);
   }
 
-  /** Dramatic bespoke impact synthesis for all 5 Final-Minute Overdrive super-weapons. */
-  public playSuperImpact(kind: ImpactKind, radius: number): void {
+  /** Dramatic bespoke impact synthesis for all 5 Final-Minute Overdrive super-weapons (optionally 3D spatialized). */
+  public playSuperImpact(kind: ImpactKind, radius: number, worldPos?: Vec3): void {
     const ready = this.ensureReady();
     if (!ready) return;
-    const { ctx, master } = ready;
+    const { ctx } = ready;
+    const master = this.createSpatialOutput(worldPos, kind === "nuke" ? 2.6 : 1.7);
     const now = ctx.currentTime;
 
     const r = clamp(Number.isFinite(radius) ? radius : 3.5, 1.0, 9.0);
@@ -663,11 +870,12 @@ export class SynthAudio {
     this.playFilteredNoise(ctx, master, "lowpass", 340, 80, 0.9 * scale, 0.22, 0.7, now + 0.78);
   }
 
-  /** Layered low-end explosion thump plus smooth crumbling rock debris noise. */
-  public playExplosion(radius: number): void {
+  /** Layered low-end explosion thump plus smooth crumbling rock & gravel debris cascade (optionally 3D spatialized). */
+  public playExplosion(radius: number, worldPos?: Vec3): void {
     const ready = this.ensureReady();
     if (!ready) return;
-    const { ctx, master } = ready;
+    const { ctx } = ready;
+    const master = this.createSpatialOutput(worldPos, 1.45);
     const now = ctx.currentTime;
 
     this.duckMusic(0.35, 0.55);
@@ -692,13 +900,77 @@ export class SynthAudio {
       0.9,
       now,
     );
+    // Layered gravel & pebble cascade tail for tactile crater destruction foley
+    this.playFilteredNoise(
+      ctx,
+      master,
+      "bandpass",
+      1850,
+      580,
+      0.16 * scale,
+      0.14 * scale,
+      1.6,
+      now + 0.09,
+    );
+    this.playFilteredNoise(
+      ctx,
+      master,
+      "bandpass",
+      2450,
+      780,
+      0.19 * scale,
+      0.11 * scale,
+      2.0,
+      now + 0.19,
+    );
+  }
+
+  /**
+   * Hybrid procedural foley for collapsing scenery props (undermined trees, watchtowers,
+   * stone arches, boulders, and leafy shrubs), optionally positioned in 3D space.
+   */
+  public playPropCollapse(
+    kind: "wood" | "stone" | "foliage",
+    worldPos?: Vec3,
+  ): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx } = ready;
+    const master = this.createSpatialOutput(worldPos, 1.25);
+    const now = ctx.currentTime;
+
+    if (kind === "wood") {
+      // Multi-transient cracking timber splinters + hollow trunk thud
+      this.playFilteredNoise(ctx, master, "bandpass", 2800, 980, 0.065, 0.24, 2.8, now);
+      this.playTone(ctx, master, "triangle", 340, 140, 0.09, 0.18, now + 0.01);
+      this.playFilteredNoise(ctx, master, "bandpass", 3200, 1150, 0.055, 0.2, 3.1, now + 0.085);
+      this.playFilteredNoise(ctx, master, "bandpass", 2200, 740, 0.08, 0.19, 2.4, now + 0.165);
+      this.playTone(ctx, master, "sine", 132, 48, 0.22, 0.26, now + 0.19);
+      return;
+    }
+
+    if (kind === "stone") {
+      // Heavy tumbling masonry clacks + dusty gravel rumble
+      this.playTone(ctx, master, "sine", 118, 42, 0.24, 0.3, now);
+      this.playFilteredNoise(ctx, master, "lowpass", 920, 220, 0.32, 0.24, 1.0, now);
+      this.playFilteredNoise(ctx, master, "bandpass", 1520, 520, 0.09, 0.2, 1.9, now + 0.09);
+      this.playTone(ctx, master, "triangle", 220, 95, 0.11, 0.15, now + 0.14);
+      this.playFilteredNoise(ctx, master, "bandpass", 1980, 640, 0.16, 0.15, 1.8, now + 0.21);
+      return;
+    }
+
+    // "foliage": airy leafy canopy rustle & brush tumble
+    this.playFilteredNoise(ctx, master, "bandpass", 1650, 720, 0.24, 0.18, 1.1, now);
+    this.playFilteredNoise(ctx, master, "highpass", 2400, 1250, 0.2, 0.14, 0.9, now + 0.07);
+    this.playFilteredNoise(ctx, master, "bandpass", 1350, 580, 0.18, 0.12, 1.2, now + 0.15);
   }
 
   /** Water splash cascade with subtle bubble plop when a critter or shot hits the ocean. */
-  public playSplash(): void {
+  public playSplash(worldPos?: Vec3): void {
     const ready = this.ensureReady();
     if (!ready) return;
-    const { ctx, master } = ready;
+    const { ctx } = ready;
+    const master = this.createSpatialOutput(worldPos, 0.95);
     const now = ctx.currentTime;
 
     this.playFilteredNoise(ctx, master, "bandpass", 1500, 360, 0.36, 0.28, 1.1, now);
@@ -834,10 +1106,11 @@ export class SynthAudio {
   }
 
   /** Crisp metallic claw-anchor clink when Vine Grapple latches onto rock or an Evo Pod. */
-  public playGrappleLatch(): void {
+  public playGrappleLatch(worldPos?: Vec3): void {
     const ready = this.ensureReady();
     if (!ready) return;
-    const { ctx, master } = ready;
+    const { ctx } = ready;
+    const master = this.createSpatialOutput(worldPos, 0.6);
     const now = ctx.currentTime;
 
     this.playFilteredNoise(ctx, master, "bandpass", 3800, 1900, 0.04, 0.2, 2.4, now);
@@ -846,10 +1119,11 @@ export class SynthAudio {
   }
 
   /** Short gritty rock-boring mechanical grind pulse while Burrow Bore tunnels through terrain. */
-  public playDrillGrindTick(): void {
+  public playDrillGrindTick(worldPos?: Vec3): void {
     const ready = this.ensureReady();
     if (!ready) return;
-    const { ctx, master } = ready;
+    const { ctx } = ready;
+    const master = this.createSpatialOutput(worldPos, 0.4);
     const now = ctx.currentTime;
 
     this.playTone(ctx, master, "sawtooth", 115, 88, 0.065, 0.13, now);
@@ -858,10 +1132,11 @@ export class SynthAudio {
   }
 
   /** Crisp metallic iron-on-rock clang when a Scatter Bomb canister bounces off terrain. */
-  public playScatterBounce(): void {
+  public playScatterBounce(worldPos?: Vec3): void {
     const ready = this.ensureReady();
     if (!ready) return;
-    const { ctx, master } = ready;
+    const { ctx } = ready;
+    const master = this.createSpatialOutput(worldPos, 0.6);
     const now = ctx.currentTime;
 
     this.playFilteredNoise(ctx, master, "bandpass", 2800, 1150, 0.055, 0.24, 2.2, now);
@@ -871,10 +1146,11 @@ export class SynthAudio {
   }
 
   /** Punchy metallic canister-crack + shrapnel pop burst when Scatter Bomb splits into 5 bomblets. */
-  public playScatterSplit(): void {
+  public playScatterSplit(worldPos?: Vec3): void {
     const ready = this.ensureReady();
     if (!ready) return;
-    const { ctx, master } = ready;
+    const { ctx } = ready;
+    const master = this.createSpatialOutput(worldPos, 0.65);
     const now = ctx.currentTime;
 
     // Heavy iron casing crack
@@ -1245,30 +1521,55 @@ export class SynthAudio {
     }
   }
 
-  /** Release WebAudio resources (including MusicEngine) and silence all future calls. */
+  /** Release WebAudio resources (including MusicEngine, spatial panners, and subterranean echo) and silence all future calls. */
   public dispose(): void {
     if (this.disposed) {
       return;
     }
     this.disposed = true;
+    for (const timer of this.pannerCleanupTimers) {
+      clearTimeout(timer);
+    }
+    this.pannerCleanupTimers.clear();
+    for (const panner of this.activePanners) {
+      try {
+        panner.disconnect();
+      } catch {
+        // Safe cleanup in restricted environments
+      }
+    }
+    this.activePanners.clear();
+
     for (const player of Array.from(this.announcerPlayers)) {
       player.dispose?.();
     }
     this.announcerPlayers.clear();
     this.music.dispose();
 
-    const masterGain = this.masterGain;
+    const sfxBus = this.sfxBus;
     const limiter = this.sharedSafetyLimiter;
+    const echoNodes = this.subEchoNodes;
     const ctx = this.ctx;
     this.ctx = null;
-    this.masterGain = null;
+    this.sfxBus = null;
+    this.subEchoSend = null;
+    this.subEchoNodes = [];
     this.sharedSafetyLimiter = null;
     this.outputBus = null;
     this.noiseBuffer = null;
 
-    if (masterGain && typeof masterGain.disconnect === "function") {
+    for (const node of echoNodes) {
+      if (typeof node.disconnect === "function") {
+        try {
+          node.disconnect();
+        } catch {
+          // Safe cleanup in restricted environments
+        }
+      }
+    }
+    if (sfxBus && typeof sfxBus.disconnect === "function") {
       try {
-        masterGain.disconnect();
+        sfxBus.disconnect();
       } catch {
         // Safe cleanup in restricted environments
       }
@@ -1336,13 +1637,17 @@ export class SynthAudio {
           }
         }
         const outputBus: AudioNode = limiter ?? ctx.destination;
-        const master = ctx.createGain();
-        master.gain.value = this.muted ? 0 : 0.45;
-        master.connect(outputBus);
+        const sfxBus = ctx.createGain();
+        sfxBus.gain.value = this.computeEffectiveSfxGain();
+        sfxBus.connect(outputBus);
         this.ctx = ctx;
         this.sharedSafetyLimiter = limiter;
         this.outputBus = outputBus;
-        this.masterGain = master;
+        this.sfxBus = sfxBus;
+        this.syncMusicBusVolume();
+        if (this.subterraneanEnclosed > 0.01) {
+          this.initSubterraneanEcho(ctx, sfxBus, outputBus);
+        }
       } catch {
         return null;
       }
@@ -1359,12 +1664,165 @@ export class SynthAudio {
     return this.ctx;
   }
 
+  private computeEffectiveSfxGain(): number {
+    if (this.muted) {
+      return 0;
+    }
+    return clamp(BASE_SFX_GAIN * this.masterVolume * this.sfxVolume, 0, 1);
+  }
+
+  private applySfxBusGain(): void {
+    if (this.sfxBus && this.ctx) {
+      setParamSmooth(
+        this.sfxBus.gain,
+        this.computeEffectiveSfxGain(),
+        getSafeCurrentTime(this.ctx),
+        0.015,
+      );
+    }
+    if (this.subEchoSend && this.ctx) {
+      const targetWet = this.muted
+        ? 0
+        : this.subterraneanEnclosed * SUBTERRANEAN_ECHO_MAX_WET;
+      setParamSmooth(
+        this.subEchoSend.gain,
+        targetWet,
+        getSafeCurrentTime(this.ctx),
+        0.05,
+      );
+    }
+  }
+
+  private syncMusicBusVolume(): void {
+    this.music.setUserVolume(clamp(this.masterVolume * this.musicVolume, 0, 1));
+  }
+
+  private syncAnnouncerBusVolume(): void {
+    const effective = clamp(this.masterVolume * this.announcerVolume, 0, 1);
+    for (const player of this.announcerPlayers) {
+      player.setVolume?.(effective);
+    }
+  }
+
+  private initSubterraneanEcho(
+    ctx: AudioContext,
+    sfxBus: GainNode,
+    outputBus: AudioNode,
+  ): void {
+    const optionalCtx = ctx as Partial<AudioContext>;
+    if (typeof optionalCtx.createDelay !== "function") {
+      return;
+    }
+    const created: AudioNode[] = [];
+    try {
+      const send = ctx.createGain();
+      created.push(send);
+      setParamValue(
+        send.gain,
+        this.muted ? 0 : this.subterraneanEnclosed * SUBTERRANEAN_ECHO_MAX_WET,
+      );
+
+      const filter = ctx.createBiquadFilter();
+      created.push(filter);
+      filter.type = "lowpass";
+      setParamValue(filter.frequency, 1150);
+      setParamValue(filter.Q, 0.8);
+
+      const delay = optionalCtx.createDelay(0.5);
+      created.push(delay);
+      setParamValue(delay.delayTime, 0.085);
+
+      const feedback = ctx.createGain();
+      created.push(feedback);
+      setParamValue(feedback.gain, 0.24);
+
+      sfxBus.connect(send);
+      send.connect(filter);
+      filter.connect(delay);
+      delay.connect(outputBus);
+      delay.connect(feedback);
+      feedback.connect(filter);
+
+      this.subEchoSend = send;
+      this.subEchoNodes = created;
+    } catch {
+      for (const n of created) {
+        try {
+          n.disconnect();
+        } catch {
+          // Ignore partial teardown errors
+        }
+      }
+      this.subEchoSend = null;
+      this.subEchoNodes = [];
+    }
+  }
+
+  /**
+   * Create a 3D positioned WebAudio PannerNode routed into `sfxBus` when spatial audio is enabled
+   * and `worldPos` is provided; safely falls back to `sfxBus` in headless/mock AudioContexts.
+   */
+  private createSpatialOutput(worldPos?: Vec3, releaseAfterSec = 1.8): AudioNode {
+    const fallback = this.sfxBus;
+    const ctx = this.ctx;
+    if (
+      !fallback ||
+      !ctx ||
+      !this.spatialAudioEnabled ||
+      !isFiniteVec3(worldPos)
+    ) {
+      return fallback as AudioNode;
+    }
+    const optionalCtx = ctx as Partial<AudioContext>;
+    if (typeof optionalCtx.createPanner !== "function") {
+      return fallback;
+    }
+    try {
+      const panner = optionalCtx.createPanner();
+      try {
+        panner.panningModel = "HRTF";
+      } catch {
+        // Fallback to default equalpower panningModel if HRTF is unavailable
+      }
+      panner.distanceModel = "inverse";
+      panner.refDistance = 14;
+      panner.maxDistance = 190;
+      panner.rolloffFactor = 0.85;
+
+      const now = getSafeCurrentTime(ctx);
+      if (panner.positionX && panner.positionY && panner.positionZ) {
+        setParamImmediate(panner.positionX, worldPos.x, now);
+        setParamImmediate(panner.positionY, worldPos.y, now);
+        setParamImmediate(panner.positionZ, worldPos.z, now);
+      } else if (typeof panner.setPosition === "function") {
+        panner.setPosition(worldPos.x, worldPos.y, worldPos.z);
+      }
+
+      panner.connect(fallback);
+      this.activePanners.add(panner);
+      const releaseMs = Math.max(250, Math.round((releaseAfterSec + 0.15) * 1000));
+      const timer = setTimeout(() => {
+        this.pannerCleanupTimers.delete(timer);
+        this.activePanners.delete(panner);
+        try {
+          panner.disconnect();
+        } catch {
+          // Safe cleanup in restricted environments
+        }
+      }, releaseMs);
+      this.pannerCleanupTimers.add(timer);
+      return panner;
+    } catch {
+      return fallback;
+    }
+  }
+
   private ensureReady(): { ctx: AudioContext; master: GainNode } | null {
     if (this.disposed || this.muted) {
       return null;
     }
     const ctx = this.ensureContext();
-    if (!ctx || !this.masterGain) {
+    if (!ctx || !this.sfxBus) {
       return null;
     }
 
@@ -1373,7 +1831,7 @@ export class SynthAudio {
       this.music.start();
     }
 
-    return { ctx, master: this.masterGain };
+    return { ctx, master: this.sfxBus };
   }
 
   private getNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
@@ -1389,7 +1847,7 @@ export class SynthAudio {
 
   private playTone(
     ctx: AudioContext,
-    master: GainNode,
+    master: AudioNode,
     type: OscillatorType,
     startFreq: number,
     endFreq: number,
@@ -1432,7 +1890,7 @@ export class SynthAudio {
 
   private playFilteredTone(
     ctx: AudioContext,
-    master: GainNode,
+    master: AudioNode,
     type: OscillatorType,
     startFreq: number,
     endFreq: number,
@@ -1489,7 +1947,7 @@ export class SynthAudio {
 
   private playFilteredNoise(
     ctx: AudioContext,
-    master: GainNode,
+    master: AudioNode,
     filterType: BiquadFilterType,
     startFreq: number,
     endFreq: number,

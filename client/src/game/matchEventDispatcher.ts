@@ -64,6 +64,7 @@ export interface MatchEventStateRefs {
   hud: HudController;
   input: InputController;
   triggerPostImpactPulse?: (intensity: number) => void;
+  onVisualSoundCue?: (label: string, worldPos?: Vec3) => void;
 }
 
 /**
@@ -165,6 +166,7 @@ export class MatchEventDispatcher {
           if (ev.gadgetId === "acorn_nuke") {
             this.ctx.audio.playNukeKlaxon();
           }
+          this.ctx.onVisualSoundCue?.("Overdrive Alarm");
           this.ctx.hud.showTurnBanner(
             "FINAL MINUTE · OVERDRIVE!",
             `${weapon} ready in Slot [7] — Aim & Launch!`,
@@ -400,6 +402,7 @@ export class MatchEventDispatcher {
         case "FINAL_FLOOD_STARTED": {
           this.ctx.audio.playFloodRumble();
           this.ctx.audio.playStinger("flood_alarm");
+          this.ctx.onVisualSoundCue?.("Flood Rising");
           this.ctx.cameraRig.triggerShake(1.1, 1.0);
           this.ctx.hud.setArmoryOpen(false);
           this.ctx.input.exitPointerLock();
@@ -421,7 +424,7 @@ export class MatchEventDispatcher {
             y: ev.waterLevel,
             z: ev.position.z,
           });
-          this.ctx.audio.playSplash();
+          this.ctx.audio.playSplash({ x: ev.position.x, y: ev.waterLevel, z: ev.position.z });
           this.ctx.audio.playStinger("ko");
           this.ctx.spawnWorldPopup(
             { x: ev.position.x, y: ev.waterLevel + 1.4, z: ev.position.z },
@@ -446,6 +449,7 @@ export class MatchEventDispatcher {
         }
         case "WATER_ROSE": {
           this.ctx.audio.playSplash();
+          this.ctx.onVisualSoundCue?.("Water Rising");
           this.ctx.hud.showToast("Sudden Death! Ocean tide is rising!", "error");
           break;
         }
@@ -528,12 +532,13 @@ export class MatchEventDispatcher {
         this.ctx.grappleGlides.delete(ev.playerId);
         this.ctx.vfx.setGrappleTether(ev.playerId, null);
       }
-      this.ctx.vfx.spawnSplash({
+      const splashPos: Vec3 = {
         x: ev.position.x,
         y: state?.waterLevel ?? 1.8,
         z: ev.position.z,
-      });
-      this.ctx.audio.playSplash();
+      };
+      this.ctx.vfx.spawnSplash(splashPos);
+      this.ctx.audio.playSplash(splashPos);
       this.ctx.audio.playSplashBoing();
       this.ctx.spawnWorldPopup(
         { x: ev.position.x, y: ev.position.y + 1.4, z: ev.position.z },
@@ -567,7 +572,8 @@ export class MatchEventDispatcher {
         state?.critters.find((c) => c.id === barrelActorId)?.name ??
         "Contender";
       this.ctx.vfx.spawnBarrelExplosion(ev.position, 2.8);
-      this.ctx.audio.playExplosion(2.8);
+      this.ctx.audio.playExplosion(2.8, ev.position);
+      this.ctx.onVisualSoundCue?.("Barrel Explosion", ev.position);
       this.ctx.cameraRig.triggerShake(0.9, 0.38);
       this.ctx.cameraRig.triggerFovKick(5.4, 0.28);
       this.ctx.triggerPostImpactPulse?.(0.68);
@@ -589,7 +595,8 @@ export class MatchEventDispatcher {
       }
     } else if (ev.hazardType === "spark_mine") {
       this.ctx.vfx.spawnBarrelExplosion(ev.position, 2.2);
-      this.ctx.audio.playExplosion(2.2);
+      this.ctx.audio.playExplosion(2.2, ev.position);
+      this.ctx.onVisualSoundCue?.("Spark Mine Blast", ev.position);
       this.ctx.cameraRig.triggerShake(0.7, 0.32);
       this.ctx.cameraRig.triggerFovKick(3.4, 0.22);
       this.ctx.triggerPostImpactPulse?.(0.45);
@@ -614,7 +621,7 @@ export class MatchEventDispatcher {
       }
     } else if (ev.hazardType === "steam_geyser") {
       this.ctx.vfx.spawnGeyserBurst(ev.position);
-      this.ctx.audio.playLaunch("vine_grapple");
+      this.ctx.audio.playLaunch("vine_grapple", ev.position);
       this.ctx.spawnWorldPopup(
         { x: ev.position.x, y: ev.position.y + 1.6, z: ev.position.z },
         "GEYSER!",
@@ -626,7 +633,7 @@ export class MatchEventDispatcher {
       this.ctx.hud.showToast("WHOOSH! Thermal Geyser launch!", "info");
     } else if (ev.hazardType === "thorn_patch") {
       this.ctx.vfx.spawnExplosion(ev.position, 0.85, false);
-      this.ctx.audio.playLaunch("quake_club");
+      this.ctx.audio.playLaunch("quake_club", ev.position);
       this.ctx.spawnWorldPopup(
         { x: ev.position.x, y: ev.position.y + 1.3, z: ev.position.z },
         `THORNS! -${THORN_DAMAGE}`,

@@ -1537,13 +1537,13 @@
 }
 
 .cs-power-bar-wrap.cs-power-sweet-spot .cs-power-bar-fill {
-  background: linear-gradient(90deg, #fbbf24 0%, #fde047 65%, #fef9c3 100%);
-  box-shadow: 0 0 18px rgba(253, 224, 71, 0.85);
+  background: linear-gradient(90deg, var(--amber) 0%, var(--sweet-spot, #fde047) 65%, #fef9c3 100%);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--sweet-spot, #fde047) 85%, transparent);
 }
 
 .cs-power-bar-wrap.cs-power-overcharge .cs-power-bar-fill {
-  background: linear-gradient(90deg, #fb923c 0%, #fb7185 100%);
-  box-shadow: 0 0 16px rgba(251, 113, 133, 0.72);
+  background: linear-gradient(90deg, var(--amber) 0%, var(--alert-danger, #fb7185) 100%);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--alert-danger, #fb7185) 72%, transparent);
 }
 
 .cs-power-sweet-band {
@@ -1552,16 +1552,16 @@
   bottom: 0;
   width: 6%;
   transform: translateX(-50%);
-  background: rgba(253, 224, 71, 0.28);
-  border-left: 1px solid rgba(253, 224, 71, 0.52);
-  border-right: 1px solid rgba(253, 224, 71, 0.52);
+  background: color-mix(in srgb, var(--sweet-spot, #fde047) 28%, transparent);
+  border-left: 1px solid color-mix(in srgb, var(--sweet-spot, #fde047) 58%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--sweet-spot, #fde047) 58%, transparent);
   pointer-events: none;
   z-index: 2;
 }
 
 .cs-power-bar-wrap.cs-power-sweet-spot .cs-power-sweet-band {
-  background: rgba(253, 224, 71, 0.62);
-  box-shadow: 0 0 14px rgba(253, 224, 71, 0.9);
+  background: color-mix(in srgb, var(--sweet-spot, #fde047) 62%, transparent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--sweet-spot, #fde047) 90%, transparent);
 }
 
 .cs-power-target-notch {
@@ -1571,8 +1571,8 @@
   width: 3px;
   transform: translateX(-50%);
   border-radius: 2px;
-  background: #fde047;
-  box-shadow: 0 0 8px rgba(253, 224, 71, 0.9);
+  background: var(--sweet-spot, #fde047);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--sweet-spot, #fde047) 90%, transparent);
   pointer-events: none;
   z-index: 3;
 }
@@ -3029,4 +3029,40 @@
   white-space: nowrap;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.58);
 }
+
+/* Accessible Directional Visual Sound Cues Overlay */
+.cs-sound-cues {
+  position: fixed;
+  bottom: 136px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 38;
+}
+
+.cs-sound-cue-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #ffffff;
+  border-color: var(--amber);
+  background: rgba(8, 18, 34, 0.92);
+  white-space: nowrap;
+}
+
+.cs-sound-cue-pill[data-dir="left"] {
+  border-left: 4px solid var(--cyan);
+}
+
+.cs-sound-cue-pill[data-dir="right"] {
+  border-right: 4px solid var(--cyan);
+}
+
 

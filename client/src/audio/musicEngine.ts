@@ -90,6 +90,7 @@ export class MusicEngine {
 
   private musicMuted = false;
   private masterMuted = false;
+  private userVolume = 1.0;
   private running = false;
   private disposed = false;
 
@@ -346,6 +347,20 @@ export class MusicEngine {
     }
   }
 
+  /** Set user music volume scalar (0..1) independently of musicMuted and masterMuted. */
+  public setUserVolume(volume: number): void {
+    if (this.disposed) {
+      return;
+    }
+    this.userVolume = safeClamp(volume, 0, 1, 1.0);
+    this.bus?.setUserVolume(this.userVolume);
+  }
+
+  /** Return the current user music volume scalar (0..1). */
+  public getUserVolume(): number {
+    return this.userVolume;
+  }
+
   /** Smoothly duck music gain (e.g., on explosions or stingers) and recover naturally. */
   public duck(depth = 0.32, durationSec = 0.55): void {
     if (this.disposed || !this.bus) {
@@ -454,6 +469,7 @@ export class MusicEngine {
 
     const destination = this.getOutputNode?.() ?? null;
     const bus = createStudioAudioBus(ctx, destination);
+    bus.setUserVolume(this.userVolume);
     bus.setMusicMuted(this.musicMuted);
     bus.setMasterMuted(this.masterMuted);
     bus.setFilterCutoff(this.mixTargets.filterHz);

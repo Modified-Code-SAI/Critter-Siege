@@ -12,6 +12,56 @@
   --emerald: #34d399;
   --amber: #fbbf24;
   --coral: #fb7185;
+  --sweet-spot: #fde047;
+  --alert-danger: #fb7185;
+  --cs-ui-scale: 1;
+}
+
+/* Colorblind-Safe Semantic Palettes (Okabe-Ito inspired high-distinction hues) */
+:root[data-colorblind="deuteranopia"] {
+  --emerald: #38bdf8;
+  --amber: #facc15;
+  --coral: #d946ef;
+  --sweet-spot: #fef08a;
+  --alert-danger: #e879f9;
+}
+
+:root[data-colorblind="protanopia"] {
+  --emerald: #22d3ee;
+  --amber: #fde047;
+  --coral: #a855f7;
+  --sweet-spot: #fef08a;
+  --alert-danger: #c084fc;
+}
+
+:root[data-colorblind="tritanopia"] {
+  --cyan: #5eead4;
+  --emerald: #2dd4bf;
+  --amber: #fb923c;
+  --coral: #f43f5e;
+  --sweet-spot: #fdba74;
+  --alert-danger: #fb7185;
+}
+
+/* High-Contrast HUD Mode */
+:root[data-high-contrast="1"] {
+  --glass-bg: rgba(3, 8, 16, 0.96);
+  --glass-bg-strong: rgba(2, 6, 12, 0.99);
+  --glass-border: rgba(255, 255, 255, 0.72);
+  --text-main: #ffffff;
+  --text-dim: #e2ecf8;
+}
+
+:root[data-high-contrast="1"] .cs-glass {
+  border-width: 1.5px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18), 0 12px 34px rgba(0, 0, 0, 0.72);
+}
+
+:root[data-high-contrast="1"] button:focus-visible,
+:root[data-high-contrast="1"] input:focus-visible,
+:root[data-high-contrast="1"] select:focus-visible {
+  outline: 3px solid #fef08a;
+  outline-offset: 3px;
 }
 
 *,
@@ -47,6 +97,7 @@ body {
   inset: 0;
   pointer-events: none;
   z-index: 10;
+  zoom: var(--cs-ui-scale, 1);
 }
 
 .cs-hidden {

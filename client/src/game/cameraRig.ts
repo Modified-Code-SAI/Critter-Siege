@@ -116,8 +116,10 @@ export class CameraRig {
   private readonly shotTravelDir = new THREE.Vector3(0, 0, 1);
   private readonly scratchPivot = new THREE.Vector3();
   private hasLastShotPos = false;
+  private baseFov = DEFAULT_FOV;
   private currentFov = DEFAULT_FOV;
 
+  private shakeScale = 1.0;
   private shakeIntensity = 0;
   private shakeDurationSec = 0;
   private shakeElapsedSec = 0;
@@ -157,11 +159,57 @@ export class CameraRig {
     this.fovKickDurationSec = 0;
     this.fovKickElapsedSec = 0;
     this.mode = "over_shoulder";
-    this.currentFov = DEFAULT_FOV;
-    if (Math.abs(this.camera.fov - DEFAULT_FOV) > 0.01) {
-      this.camera.fov = DEFAULT_FOV;
+    this.currentFov = this.baseFov;
+    if (Math.abs(this.camera.fov - this.baseFov) > 0.01) {
+      this.camera.fov = this.baseFov;
       this.camera.updateProjectionMatrix();
     }
+  }
+
+  /** Set the base over-the-shoulder / drone field of view in degrees (clamped to 50..85). */
+  public setBaseFov(fov: number): void {
+    const safeFov = clamp(finiteOr(fov, DEFAULT_FOV), 50, 85);
+    this.baseFov = safeFov;
+    if (this.mode !== "first_person") {
+      this.currentFov = safeFov;
+      const finalFov = clamp(this.currentFov + this.getFovKickOffset(), 40, 95);
+      if (Math.abs(this.camera.fov - finalFov) > 0.01) {
+        this.camera.fov = finalFov;
+        this.camera.updateProjectionMatrix();
+      }
+    } else {
+      const fpFov = clamp(safeFov - 12, 40, 72);
+      this.currentFov = fpFov;
+      const finalFov = clamp(this.currentFov + this.getFovKickOffset(), 40, 95);
+      if (Math.abs(this.camera.fov - finalFov) > 0.01) {
+        this.camera.fov = finalFov;
+        this.camera.updateProjectionMatrix();
+      }
+    }
+  }
+
+  /** Return the configured base field of view in degrees. */
+  public getBaseFov(): number {
+    return this.baseFov;
+  }
+
+  /** Set the screen-shake intensity multiplier (0..1; 0 disables shake and FOV kicks). */
+  public setShakeScale(scale: number): void {
+    const safeScale = clamp(finiteOr(scale, 1.0), 0, 1);
+    this.shakeScale = safeScale;
+    if (safeScale <= 0) {
+      this.shakeIntensity = 0;
+      this.shakeDurationSec = 0;
+      this.shakeElapsedSec = 0;
+      this.fovKickDelta = 0;
+      this.fovKickDurationSec = 0;
+      this.fovKickElapsedSec = 0;
+    }
+  }
+
+  /** Return the configured screen-shake intensity multiplier (0..1). */
+  public getShakeScale(): number {
+    return this.shakeScale;
   }
 
   /** Return the currently active camera mode. */
@@ -246,9 +294,10 @@ export class CameraRig {
     this.syncImmediateMode();
   }
 
-  /** Trigger brief decaying tactical camera screen-shake (scaled to blast radius). */
+  /** Trigger brief decaying tactical camera screen-shake (scaled to blast radius and user shakeScale). */
   public triggerShake(intensity: number, durationSec = 0.32): void {
-    const safeIntensity = clamp(finiteOr(intensity, 0), 0, 1.5);
+    const scaled = finiteOr(intensity, 0) * this.shakeScale;
+    const safeIntensity = clamp(scaled, 0, 1.5);
     const safeDuration = clamp(finiteOr(durationSec, 0.32), 0.05, 1.2);
     if (safeIntensity <= 0) {
       return;
@@ -266,7 +315,10 @@ export class CameraRig {
 
   /** Trigger a brief decaying kinetic FOV punch on heavy launches, explosions, and Overdrive impacts. */
   public triggerFovKick(deltaFov: number, durationSec = 0.26): void {
-    const safeDelta = clamp(finiteOr(deltaFov, 0), -10, 14);
+    if (this.shakeScale <= 0) {
+      return;
+    }
+    const safeDelta = clamp(finiteOr(deltaFov, 0) * this.shakeScale, -10, 14);
     const safeDuration = clamp(finiteOr(durationSec, 0.26), 0.06, 0.9);
     if (Math.abs(safeDelta) < 0.1) {
       return;
@@ -335,7 +387,7 @@ export class CameraRig {
 
     let snapImmediate = !this.initialized;
     let dampRate = 10.0;
-    let targetFov = DEFAULT_FOV;
+    let targetFov = this.baseFov;
     let obstructPulledIn = false;
 
     if (this.mode === "flood_cam") {
@@ -349,7 +401,7 @@ export class CameraRig {
       this.computeDronePose(ctx.world);
     } else if (this.mode === "first_person") {
       snapImmediate = true;
-      targetFov = FIRST_PERSON_FOV;
+      targetFov = clamp(this.baseFov - (DEFAULT_FOV - FIRST_PERSON_FOV), 40, 72);
       this.computeFirstPersonPose(targetX, targetY, targetZ, safeYaw, safePitch);
     } else {
       // Fast smooth pullback when exiting Optic Visor instead of a jarring hard pop
@@ -498,7 +550,7 @@ export class CameraRig {
           : 1;
     const baseNextFov = this.currentFov + (targetFov - this.currentFov) * fovAlpha;
     this.currentFov = Math.abs(baseNextFov - targetFov) > 0.01 ? baseNextFov : targetFov;
-    const finalFov = clamp(this.currentFov + fovKick, 42, 84);
+    const finalFov = clamp(this.currentFov + fovKick, 40, 95);
     if (Math.abs(finalFov - this.camera.fov) > 0.01) {
       this.camera.fov = finalFov;
       this.camera.updateProjectionMatrix();

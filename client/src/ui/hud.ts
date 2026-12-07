@@ -249,7 +249,16 @@ export interface HudCallbacks {
   onTutorialReplay?: () => void;
   onTutorialPrevStep?: () => void;
   onTutorialNextStep?: () => void;
+  onOpenSettings?: () => void;
 }
+
+/** Directional indicator for accessible Visual Sound Cues captions. */
+export type VisualSoundCueDirection =
+  | "left"
+  | "right"
+  | "ahead"
+  | "behind"
+  | "center";
 
 /** Visual style of the viewport-center AAA hit-confirm marker. */
 export type HitmarkerKind = "hit" | "big" | "ko" | "shield";
@@ -539,6 +548,9 @@ export class HudController {
   private readonly pauseModal: HTMLDivElement;
   private readonly matchOverModal: HTMLDivElement;
   private readonly toastEl: HTMLDivElement;
+  private readonly soundCueContainerEl: HTMLDivElement;
+  private visualSoundCuesEnabled = false;
+  private readonly soundCueTimers = new Set<ReturnType<typeof setTimeout>>();
 
   // Fast-updated In-Game HUD references
   private readonly topRoundEl: HTMLSpanElement;
@@ -567,6 +579,7 @@ export class HudController {
   private readonly musicMuteBtnEl: HTMLButtonElement;
   private readonly narratorMuteBtnEl: HTMLButtonElement;
   private readonly muteBtnEl: HTMLButtonElement;
+  private readonly settingsBtnEl: HTMLButtonElement;
   private readonly pauseBtnEl: HTMLButtonElement;
   private readonly floodAlertEl: HTMLDivElement;
   private readonly chipcamBadgeEl: HTMLDivElement;
@@ -794,6 +807,7 @@ export class HudController {
         <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-music-btn" data-ref="music-mute" title="Toggle Music (N)" aria-label="Toggle Music"></button>
         <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-narrator-btn" data-ref="narrator-mute" title="Toggle Sarcastic Announcer (K)" aria-label="Toggle Sarcastic Announcer"></button>
         <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn" data-ref="mute" title="Toggle Audio (M)" aria-label="Toggle Audio"></button>
+        <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-settings-btn" data-ref="settings-btn" title="Settings" aria-label="Open Settings">${getUiIcon("settings", 16)}</button>
         <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn cs-pause-btn" data-ref="pause-btn" title="Pause / Match Menu (P / Esc)" aria-label="Pause Match">${getUiIcon("pause", 16)}</button>
         <button type="button" tabindex="-1" class="cs-glass cs-mini-icon-btn" data-ref="exit-lobby" title="Return to Lobby" aria-label="Return to Lobby">
           ${getUiIcon("home", 16)}
@@ -821,6 +835,7 @@ export class HudController {
     this.musicMuteBtnEl = topBar.querySelector('[data-ref="music-mute"]') as HTMLButtonElement;
     this.narratorMuteBtnEl = topBar.querySelector('[data-ref="narrator-mute"]') as HTMLButtonElement;
     this.muteBtnEl = topBar.querySelector('[data-ref="mute"]') as HTMLButtonElement;
+    this.settingsBtnEl = topBar.querySelector('[data-ref="settings-btn"]') as HTMLButtonElement;
     this.pauseBtnEl = topBar.querySelector('[data-ref="pause-btn"]') as HTMLButtonElement;
 
     // Non-blocking Round 5 Cataclysm Flood Alert Banner
@@ -1013,6 +1028,10 @@ export class HudController {
     this.muteBtnEl.addEventListener("click", (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
       this.callbacks.onToggleMute();
+    });
+    this.settingsBtnEl.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.callbacks.onOpenSettings?.();
     });
     this.pauseBtnEl.addEventListener("click", (e) => {
       (e.currentTarget as HTMLButtonElement).blur();
@@ -1451,6 +1470,14 @@ export class HudController {
     this.toastEl.setAttribute("aria-live", "polite");
     this.root.appendChild(this.toastEl);
 
+    // 9. Accessible Visual Sound Cues overlay (directional captions for explosions, alarms, collapses, flood)
+    this.soundCueContainerEl = document.createElement("div");
+    this.soundCueContainerEl.className = "cs-sound-cues cs-hidden";
+    this.soundCueContainerEl.setAttribute("role", "status");
+    this.soundCueContainerEl.setAttribute("aria-live", "polite");
+    this.soundCueContainerEl.setAttribute("aria-atomic", "false");
+    this.root.appendChild(this.soundCueContainerEl);
+
     this.onWindowResizeBound = () => {
       this.cachedBannerRectDirty = true;
     };
@@ -1603,6 +1630,7 @@ export class HudController {
         <div class="cs-pause-actions">
           <button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-pause-action="resume">Resume Battle</button>
           ${restartBtnHtml}
+          <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-pause-action="settings">Settings</button>
           <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-pause-action="toggle-tutorial">${tutorialLabel}</button>
           <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-pause-action="help">Controls Quick Guide</button>
           <button type="button" class="cs-btn cs-btn-secondary cs-danger-pill cs-btn-full" data-pause-action="lobby">Return to Lobby</button>
@@ -1614,6 +1642,8 @@ export class HudController {
     resumeBtn?.addEventListener("click", () => this.callbacks.onResumeMatch?.());
     const restartBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="restart"]');
     restartBtn?.addEventListener("click", () => this.callbacks.onRestartMatch?.());
+    const settingsBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="settings"]');
+    settingsBtn?.addEventListener("click", () => this.callbacks.onOpenSettings?.());
     const tutorialBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="toggle-tutorial"]');
     tutorialBtn?.addEventListener("click", () => {
       const nextFallback = !this.lastTutorialEnabled;
@@ -1756,6 +1786,13 @@ export class HudController {
     if (event.key !== "Tab" || !this.activeModalEl) {
       return;
     }
+    if (
+      typeof document !== "undefined" &&
+      typeof document.querySelector === "function" &&
+      document.querySelector("dialog[open]")
+    ) {
+      return;
+    }
     const focusables = this.getFocusableElements(this.activeModalEl);
     if (focusables.length === 0) {
       return;
@@ -1838,6 +1875,69 @@ export class HudController {
       this.toastEl.classList.add("cs-hidden");
       this.toastTimer = null;
     }, 3000);
+  }
+
+  /** Enable or disable the accessible Visual Sound Cues HUD overlay. */
+  public setVisualSoundCuesEnabled(enabled: boolean): void {
+    this.visualSoundCuesEnabled = Boolean(enabled);
+    if (!this.visualSoundCuesEnabled) {
+      this.clearVisualSoundCues();
+    }
+  }
+
+  /** Display a brief directional Visual Sound Cue pill when accessibility visual cues are enabled. */
+  public showVisualSoundCue(
+    label: string,
+    direction: VisualSoundCueDirection = "center",
+  ): void {
+    if (!this.visualSoundCuesEnabled) {
+      return;
+    }
+    const clean = label.trim();
+    if (!clean) {
+      return;
+    }
+    this.soundCueContainerEl.classList.remove("cs-hidden");
+    const doc = this.soundCueContainerEl.ownerDocument ?? document;
+    const badge = doc.createElement("div");
+    badge.className = "cs-sound-cue-pill cs-glass";
+    badge.setAttribute("data-dir", direction);
+
+    let prefix = "";
+    let suffix = "";
+    if (direction === "left") {
+      prefix = "◀ ";
+    } else if (direction === "right") {
+      suffix = " ▶";
+    } else if (direction === "ahead") {
+      prefix = "▲ ";
+    } else if (direction === "behind") {
+      prefix = "▼ ";
+    }
+    badge.textContent = `${prefix}${clean}${suffix}`;
+    this.soundCueContainerEl.appendChild(badge);
+
+    while (this.soundCueContainerEl.children.length > 4) {
+      this.soundCueContainerEl.firstElementChild?.remove();
+    }
+
+    const timer = setTimeout(() => {
+      this.soundCueTimers.delete(timer);
+      badge.remove();
+      if (this.soundCueContainerEl.children.length === 0) {
+        this.soundCueContainerEl.classList.add("cs-hidden");
+      }
+    }, 2400);
+    this.soundCueTimers.add(timer);
+  }
+
+  private clearVisualSoundCues(): void {
+    for (const timer of this.soundCueTimers) {
+      clearTimeout(timer);
+    }
+    this.soundCueTimers.clear();
+    this.soundCueContainerEl.innerHTML = "";
+    this.soundCueContainerEl.classList.add("cs-hidden");
   }
 
   /**
@@ -2065,6 +2165,7 @@ export class HudController {
     }
     this.turnBannerEl.classList.add("cs-hidden");
     this.turnBannerEl.classList.remove("cs-banner-anim");
+    this.clearVisualSoundCues();
 
     for (const timer of this.popupTimers) {
       clearTimeout(timer);
@@ -3923,6 +4024,9 @@ export class HudController {
               <div class="cs-swatches">${colorSwatchesHtml}</div>
             </div>
             <div class="cs-footer-actions">
+              <button type="button" class="cs-shop-toggle cs-settings-lobby-btn" data-action="open-settings" title="Graphics, Audio, Controls &amp; Accessibility Settings" aria-label="Open Settings">
+                ${getUiIcon("settings", 14)}<span>Settings</span>
+              </button>
               <button type="button" class="cs-shop-toggle cs-backup-toggle ${this.backupOpen ? "cs-active" : ""}" data-action="toggle-backup" title="Export or Restore Profile Save Code">
                 <span>Backup</span>
               </button>
@@ -4184,6 +4288,11 @@ export class HudController {
       this.shopOpen = false;
       this.lastLobbySig = "";
       this.showLobby(profile, selection, onlineLobby);
+    });
+
+    const openSettingsBtn = this.lobbyLayer.querySelector('[data-action="open-settings"]');
+    openSettingsBtn?.addEventListener("click", () => {
+      this.callbacks.onOpenSettings?.();
     });
 
     const toggleBackupBtn = this.lobbyLayer.querySelector('[data-action="toggle-backup"]');
