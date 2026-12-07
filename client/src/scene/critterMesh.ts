@@ -7,13 +7,16 @@ import type {
 } from "@critter/shared";
 import {
   getCachedSpeciesModel,
+  getSpeciesAnimations,
   hasCustomGlbSpecies,
   loadSpeciesModel,
 } from "./modelLoader.js";
+import { CritterAnimator } from "./critterAnimator.js";
 import {
   applyCritterRimShader,
   disposeMaterial,
   disposeObjectTree,
+  disposeSkeletons,
 } from "./vfxShared.js";
 
 /** Load a species' sculpted Hunyuan3D GLB model if available in browser runtime. */
@@ -1317,40 +1320,40 @@ const GLB_ANCHOR_LAYOUTS: Record<SpeciesId, AnchorLayout> = {
     badgeZ: 0.06,
   },
   hedgehog: {
-    back: [0, 0.56, -0.32],
-    legs: [0, 0.14, 0.0],
-    offense: [0, 0.54, 0.1],
-    crest: [0, 0.86, 0.2],
-    hpSpriteY: 1.56,
-    apexOffsetY: 0,
-    aimY: 0.54,
-    aimZ: 0.38,
-    ringScale: 1.0,
-    hitFlashY: 0.56,
-    hitFlashScale: 1.0,
-    aegisShieldOffset: [0, -0.34, -0.18],
-    aegisShieldScale: 1.0,
-    badgeY: 0.5,
-    badgeRadius: 0.29,
-    badgeZ: 0.1,
+    back: [0, 0.66, -0.34],
+    legs: [0, 0.14, 0.02],
+    offense: [0, 0.60, 0.16],
+    crest: [0, 0.98, 0.20],
+    hpSpriteY: 1.72,
+    apexOffsetY: 0.12,
+    aimY: 0.62,
+    aimZ: 0.44,
+    ringScale: 1.14,
+    hitFlashY: 0.62,
+    hitFlashScale: 1.16,
+    aegisShieldOffset: [0, -0.38, -0.18],
+    aegisShieldScale: 1.18,
+    badgeY: 0.58,
+    badgeRadius: 0.30,
+    badgeZ: 0.12,
   },
   armadillo: {
-    back: [0, 0.56, -0.32],
-    legs: [0, 0.14, 0.0],
-    offense: [0, 0.54, 0.1],
-    crest: [0, 0.86, 0.2],
-    hpSpriteY: 1.56,
-    apexOffsetY: 0,
-    aimY: 0.54,
-    aimZ: 0.4,
-    ringScale: 1.0,
-    hitFlashY: 0.56,
-    hitFlashScale: 1.0,
-    aegisShieldOffset: [0, -0.34, -0.18],
-    aegisShieldScale: 1.0,
+    back: [0, 0.68, -0.18],
+    legs: [0, 0.14, 0.02],
+    offense: [0, 0.56, 0.24],
+    crest: [0, 0.94, 0.28],
+    hpSpriteY: 1.70,
+    apexOffsetY: 0.10,
+    aimY: 0.58,
+    aimZ: 0.52,
+    ringScale: 1.22,
+    hitFlashY: 0.58,
+    hitFlashScale: 1.22,
+    aegisShieldOffset: [0, -0.36, -0.24],
+    aegisShieldScale: 1.24,
     badgeY: 0.56,
-    badgeRadius: 0.25,
-    badgeZ: 0.16,
+    badgeRadius: 0.27,
+    badgeZ: 0.26,
   },
 };
 
@@ -1537,6 +1540,7 @@ export class CritterRig {
 
   private proceduralBody: THREE.Group | null;
   private customModel: THREE.Object3D | null = null;
+  private animator: CritterAnimator | null = null;
   private glbTeamBadge: THREE.Group | null = null;
   private readonly currentEquipped: Map<HardpointSlot, MutationId> = new Map();
   private currentApex: ApexId | null = null;
@@ -1551,6 +1555,7 @@ export class CritterRig {
   private lastHp = -1;
   private lastMaxHp = -1;
   private animTime = 0;
+  private wasAirborne = false;
   private backflipTimerSec = 0;
   private hitFlashTimerSec = 0;
   private hitFlashIntensity = 1;
@@ -1703,16 +1708,28 @@ export class CritterRig {
     return this.customModel !== null;
   }
 
+  /** Return the active skeletal {@link CritterAnimator} when a rigged GLB with clips is attached. */
+  public getAnimator(): CritterAnimator | null {
+    return this.animator;
+  }
+
   /**
-   * Drop in a custom external 3D model (e.g. a Blender/Hunyuan3D GLB) while keeping
-   * the 4 physical hardpoint anchors calibrated, animations, and HP bar intact.
+   * Drop in a custom external 3D model (e.g. a rigged sculpted GLB) while keeping
+   * the 4 physical hardpoint anchors calibrated, skeletal animations, and HP bar intact.
    */
   public attachCustomModel(model: THREE.Object3D): void {
     if (this.disposed) {
-      if (model.userData.isCachedGlbClone !== true) {
+      if (model.userData.isCachedGlbClone === true) {
+        disposeSkeletons(model);
+      } else {
         disposeObjectTree(model);
       }
       return;
+    }
+
+    if (this.animator) {
+      this.animator.dispose();
+      this.animator = null;
     }
 
     if (this.proceduralBody) {
@@ -1722,7 +1739,9 @@ export class CritterRig {
     }
     if (this.customModel) {
       this.bodyGroup.remove(this.customModel);
-      if (this.customModel.userData.isCachedGlbClone !== true) {
+      if (this.customModel.userData.isCachedGlbClone === true) {
+        disposeSkeletons(this.customModel);
+      } else {
         disposeObjectTree(this.customModel);
       }
       this.customModel = null;
@@ -1743,6 +1762,14 @@ export class CritterRig {
 
     this.customModel = model;
     this.bodyGroup.add(model);
+
+    const clips = getSpeciesAnimations(model);
+    if (clips.length > 0) {
+      this.animator = new CritterAnimator(model, clips);
+      if (!this.aliveState) {
+        this.animator.triggerKo();
+      }
+    }
 
     // Calibrate hardpoint anchors, aiming barrel, hitFlash, Aegis shield, team badge, Apex halo, and HP bar to GLB proportions
     const layout = GLB_ANCHOR_LAYOUTS[this.species];
@@ -1841,11 +1868,13 @@ export class CritterRig {
       this.selectionRing.visible = false;
       this.selectionHalo.visible = false;
       this.aimIndicator.visible = false;
+      this.animator?.triggerKo();
     } else if (alive) {
       if (!this.aliveState) {
         this.bodyGroup.scale.set(1, 1, 1);
         this.bodyGroup.rotation.set(0, 0, 0);
         this.bodyGroup.position.set(0, 0, 0);
+        this.animator?.resetAlive();
       }
       this.aliveState = true;
       this.koTimerSec = 0;
@@ -1900,6 +1929,7 @@ export class CritterRig {
     this.hitFlashIntensity = clamped;
     this.hitFlashTimerSec = 0.16;
     this.hitFlashMesh.visible = true;
+    this.animator?.triggerHitReact();
   }
 
   /** Trigger a punchy recoil kickback & squash when firing a weapon or melee blast. */
@@ -1909,6 +1939,12 @@ export class CritterRig {
       : 1;
     this.fireRecoilIntensity = clamped;
     this.fireRecoilTimerSec = 0.2;
+    this.animator?.triggerFireRecoil();
+  }
+
+  /** Trigger the skeletal launch-jump clip immediately upon jump or backflip takeoff. */
+  public triggerJump(): void {
+    this.animator?.triggerJump();
   }
 
   /** Trigger a snappy landing squash when touching down from a jump or fall. */
@@ -2017,6 +2053,13 @@ export class CritterRig {
         this.hpSprite.visible = false;
       }
       if (this.koTimerSec > 0) {
+        this.animator?.update(safeDt, {
+          moving: false,
+          airborne: false,
+          isActive: false,
+          alive: false,
+          aimPitch: 0,
+        });
         this.koTimerSec = Math.max(0, this.koTimerSec - safeDt);
         const p = 1 - this.koTimerSec / 0.42;
         const hopY = Math.sin(p * Math.PI) * 0.42 - p * p * 0.28;
@@ -2039,14 +2082,36 @@ export class CritterRig {
       return;
     }
 
+    const safeVy = Number.isFinite(velocityY) ? velocityY : 0;
+    const airborne = Math.abs(safeVy) > 0.45;
+    if (safeVy > 1.8 && !this.wasAirborne) {
+      this.animator?.triggerJump();
+    }
+    this.wasAirborne = airborne;
+
+    if (this.animator) {
+      this.animator.update(safeDt, {
+        moving,
+        airborne,
+        isActive,
+        alive: true,
+        aimPitch,
+      });
+    }
+
+    // Blend subtle comic squash-and-stretch alongside skeletal motion when rigged,
+    // or full procedural hop/roll fallback when procedural mesh is active.
+    const proceduralBlend = this.animator ? 0.42 : 1.0;
+
     const bobSpeed = moving ? 12.5 : 3.2;
-    const bobAmp = moving ? 0.085 : 0.022;
+    const bobAmp = (moving ? 0.085 : 0.022) * proceduralBlend;
     const bobWave = Math.sin(this.animTime * bobSpeed);
     const bobY = Math.max(0, bobWave) * bobAmp;
 
-    const safeVy = Number.isFinite(velocityY) ? velocityY : 0;
-    const airborneStretch = Math.max(-0.08, Math.min(0.11, safeVy * 0.015));
-    const hopSquash = moving ? bobWave * 0.05 : Math.sin(this.animTime * 3.2) * 0.014;
+    const airborneStretch = Math.max(-0.08, Math.min(0.11, safeVy * 0.015)) * (this.animator ? 0.7 : 1.0);
+    const hopSquash =
+      (moving ? bobWave * 0.05 : Math.sin(this.animTime * 3.2) * 0.014) *
+      proceduralBlend;
 
     let hitSquash = 0;
     let hitRecoilPitch = 0;
@@ -2055,7 +2120,7 @@ export class CritterRig {
       const frac = this.hitFlashTimerSec / 0.16;
       const eased = frac * frac;
       hitSquash = -0.14 * eased * this.hitFlashIntensity;
-      hitRecoilPitch = -0.24 * eased * this.hitFlashIntensity;
+      hitRecoilPitch = -0.24 * eased * this.hitFlashIntensity * (this.animator ? 0.55 : 1.0);
       this.hitFlashMesh.visible = this.hitFlashTimerSec > 0.002;
       this.hitFlashMat.opacity = Math.min(0.78, eased * 0.72 * this.hitFlashIntensity);
       const shellScale = this.hitFlashBaseScale * (1.0 + (1 - frac) * 0.36);
@@ -2072,8 +2137,8 @@ export class CritterRig {
       this.fireRecoilTimerSec = Math.max(0, this.fireRecoilTimerSec - safeDt);
       const frac = this.fireRecoilTimerSec / 0.2;
       const eased = frac * frac;
-      fireRecoilZ = -0.18 * eased * this.fireRecoilIntensity;
-      fireRecoilPitch = -0.22 * eased * this.fireRecoilIntensity;
+      fireRecoilZ = -0.18 * eased * this.fireRecoilIntensity * (this.animator ? 0.65 : 1.0);
+      fireRecoilPitch = -0.22 * eased * this.fireRecoilIntensity * (this.animator ? 0.5 : 1.0);
       fireSquash = -0.1 * eased * this.fireRecoilIntensity;
     }
 
@@ -2109,10 +2174,10 @@ export class CritterRig {
       this.bodyGroup.rotation.z *= Math.exp(-10 * safeDt);
     } else {
       const targetPitch =
-        Math.max(-0.26, Math.min(0.26, -safeVy * 0.036)) +
+        Math.max(-0.26, Math.min(0.26, -safeVy * 0.036)) * (this.animator ? 0.6 : 1.0) +
         hitRecoilPitch +
         fireRecoilPitch;
-      const moveRoll = moving ? Math.sin(this.animTime * 12.5) * 0.085 : 0;
+      const moveRoll = moving ? Math.sin(this.animTime * 12.5) * 0.085 * proceduralBlend : 0;
       this.bodyGroup.rotation.x += (targetPitch - this.bodyGroup.rotation.x) * Math.min(1, safeDt * 14);
       this.bodyGroup.rotation.y *= Math.max(0, 1 - safeDt * 12);
       this.bodyGroup.rotation.z += (moveRoll - this.bodyGroup.rotation.z) * Math.min(1, safeDt * 12);
@@ -2186,9 +2251,15 @@ export class CritterRig {
       disposeObjectTree(this.glbTeamBadge);
       this.glbTeamBadge = null;
     }
+    if (this.animator) {
+      this.animator.dispose();
+      this.animator = null;
+    }
     if (this.customModel) {
       this.bodyGroup.remove(this.customModel);
-      if (this.customModel.userData.isCachedGlbClone !== true) {
+      if (this.customModel.userData.isCachedGlbClone === true) {
+        disposeSkeletons(this.customModel);
+      } else {
         disposeObjectTree(this.customModel);
       }
       this.customModel = null;
@@ -2228,7 +2299,9 @@ export class CritterRig {
       return;
     }
     if (this.disposed || this.customModel !== null) {
-      if (model.userData.isCachedGlbClone !== true) {
+      if (model.userData.isCachedGlbClone === true) {
+        disposeSkeletons(model);
+      } else {
         disposeObjectTree(model);
       }
       return;

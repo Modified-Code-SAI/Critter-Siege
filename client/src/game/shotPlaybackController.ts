@@ -197,7 +197,11 @@ export class ShotPlaybackController {
       z: world.centerZ,
     };
 
+    const launchShooter = matchState?.critters.find((c) => c.id === shooterId);
     this.svc.audio.playLaunch(gadgetId, origin);
+    if (launchShooter) {
+      this.svc.audio.playSpeciesBark?.(launchShooter.species, "fire", origin);
+    }
     this.svc.rigSync
       .get(shooterId)
       ?.triggerFireRecoil(GADGET_CATALOG[gadgetId].isOverdrive ? 1.45 : 1.0);
@@ -806,11 +810,11 @@ export class ShotPlaybackController {
       }
     }
 
-    for (const hit of pb.hits) {
+    // Prioritize KO vocalization over non-KO hit barks across multi-hit AoE bursts
+    // so an earlier non-KO target cannot consume the global bark cooldown and suppress a KO bark.
+    const resolveHitAnchor = (hit: ShotHitPopup): Vec3 => {
       const rig = this.svc.rigSync.get(hit.critterId);
-      const targetName =
-        state.critters.find((c) => c.id === hit.critterId)?.name ?? "Rival";
-      const anchor = rig
+      return rig
         ? {
             x: rig.root.position.x,
             y: rig.root.position.y + 1.5,
@@ -821,6 +825,42 @@ export class ShotPlaybackController {
             y: hit.newPosition.y + 1.5,
             z: hit.newPosition.z,
           };
+    };
+    const prioritizedKoHit = pb.hits.find((h) => h.knockedOut);
+    if (prioritizedKoHit) {
+      const koCritter = state.critters.find(
+        (c) => c.id === prioritizedKoHit.critterId,
+      );
+      if (koCritter) {
+        this.svc.audio.playSpeciesBark?.(
+          koCritter.species,
+          "ko",
+          resolveHitAnchor(prioritizedKoHit),
+        );
+      }
+    } else {
+      const firstDamageHit = pb.hits.find(
+        (h) => h.damage > 0 && !h.shieldAbsorbed,
+      );
+      if (firstDamageHit) {
+        const hitCritter = state.critters.find(
+          (c) => c.id === firstDamageHit.critterId,
+        );
+        if (hitCritter) {
+          this.svc.audio.playSpeciesBark?.(
+            hitCritter.species,
+            "hit",
+            resolveHitAnchor(firstDamageHit),
+          );
+        }
+      }
+    }
+
+    for (const hit of pb.hits) {
+      const rig = this.svc.rigSync.get(hit.critterId);
+      const targetCritter = state.critters.find((c) => c.id === hit.critterId);
+      const targetName = targetCritter?.name ?? "Rival";
+      const anchor = resolveHitAnchor(hit);
       if (hit.shieldAbsorbed) {
         this.svc.spawnWorldPopup(anchor, "SHIELD!", "shield");
         this.svc.hud.pushCombatFeed(

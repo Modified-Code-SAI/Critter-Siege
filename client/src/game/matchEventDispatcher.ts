@@ -434,6 +434,9 @@ export class MatchEventDispatcher {
           const victim = this.ctx
             .getMatchState()
             ?.critters.find((c) => c.id === ev.playerId);
+          if (victim) {
+            this.ctx.audio.playSpeciesBark?.(victim.species, "ko", ev.position);
+          }
           const who = victim ? victim.name : "Critter";
           this.ctx.hud.showToast(
             `${who} was engulfed by the rising ocean!`,
@@ -463,6 +466,7 @@ export class MatchEventDispatcher {
         }
         case "ROUND_ENDED": {
           this.ctx.audio.playStinger("round_end");
+          this.playVictoryBark(ev.winnerLabel);
           this.ctx.hud.showToast(
             `Round ${ev.round} winner: ${ev.winnerLabel}`,
             "success",
@@ -474,6 +478,7 @@ export class MatchEventDispatcher {
           break;
         }
         case "MATCH_ENDED": {
+          this.playVictoryBark(ev.winnerLabel);
           const reason = this.ctx.getMatchState()?.matchEndReason;
           if (reason === "ko_limit") {
             this.ctx.hud.showToast(
@@ -546,6 +551,9 @@ export class MatchEventDispatcher {
         "damage",
       );
       const rescued = state?.critters.find((c) => c.id === ev.playerId);
+      if (rescued) {
+        this.ctx.audio.playSpeciesBark?.(rescued.species, "hit", ev.position);
+      }
       const who = rescued ? rescued.name : "Critter";
       this.ctx.announcer.announce("water_rescue", {
         actor: who,
@@ -589,6 +597,14 @@ export class MatchEventDispatcher {
       });
       for (const affectedId of ev.affectedCritterIds) {
         this.ctx.rigSync.get(affectedId)?.triggerHitFlash(1.25);
+        const affected = state?.critters.find((c) => c.id === affectedId);
+        if (affected) {
+          this.ctx.audio.playSpeciesBark?.(
+            affected.species,
+            affected.alive ? "hit" : "ko",
+            ev.position,
+          );
+        }
         if (localId && affectedId === localId) {
           this.ctx.hud.triggerDamageVignette(0.92);
         }
@@ -615,6 +631,14 @@ export class MatchEventDispatcher {
       );
       for (const affectedId of ev.affectedCritterIds) {
         this.ctx.rigSync.get(affectedId)?.triggerHitFlash(1.1);
+        const affected = state?.critters.find((c) => c.id === affectedId);
+        if (affected) {
+          this.ctx.audio.playSpeciesBark?.(
+            affected.species,
+            affected.alive ? "hit" : "ko",
+            ev.position,
+          );
+        }
         if (localId && affectedId === localId) {
           this.ctx.hud.triggerDamageVignette(0.85);
         }
@@ -649,10 +673,42 @@ export class MatchEventDispatcher {
       );
       for (const affectedId of ev.affectedCritterIds) {
         this.ctx.rigSync.get(affectedId)?.triggerHitFlash(0.75);
+        const affected = state?.critters.find((c) => c.id === affectedId);
+        if (affected) {
+          this.ctx.audio.playSpeciesBark?.(
+            affected.species,
+            affected.alive ? "hit" : "ko",
+            ev.position,
+          );
+        }
         if (localId && affectedId === localId) {
           this.ctx.hud.triggerDamageVignette(0.6);
         }
       }
+    }
+  }
+
+  private playVictoryBark(winnerLabel: string): void {
+    const state = this.ctx.getMatchState();
+    if (!state || state.critters.length === 0) {
+      return;
+    }
+    const lowerLabel = winnerLabel.toLowerCase();
+    const winner =
+      state.critters.find((c) => c.name.toLowerCase() === lowerLabel) ??
+      state.critters.find(
+        (c) =>
+          (lowerLabel.includes("team a") && c.team === "A") ||
+          (lowerLabel.includes("team b") && c.team === "B"),
+      ) ??
+      state.critters.find((c) => c.alive) ??
+      state.critters[0];
+    if (winner) {
+      this.ctx.audio.playSpeciesBark?.(
+        winner.species,
+        "victory",
+        this.ctx.rigSync.getLivePosition(winner),
+      );
     }
   }
 }

@@ -1,5 +1,11 @@
 import { clamp } from "@critter/shared";
-import type { GadgetId, ImpactKind, ThemeId, Vec3 } from "@critter/shared";
+import type {
+  GadgetId,
+  ImpactKind,
+  SpeciesId,
+  ThemeId,
+  Vec3,
+} from "@critter/shared";
 import type { AnnouncerAudioPlayer } from "./announcer.js";
 import {
   createWhiteNoiseBuffer,
@@ -15,8 +21,9 @@ import {
   type MusicMood,
   type MusicStingerKind,
 } from "./musicEngine.js";
+import { SpeciesVoiceBank, type VoiceBarkKind } from "./voiceBarks.js";
 
-export type { MusicGameplayContext, MusicMood, MusicStingerKind };
+export type { MusicGameplayContext, MusicMood, MusicStingerKind, VoiceBarkKind };
 
 const BASE_SFX_GAIN = 0.45;
 const SUBTERRANEAN_ECHO_MAX_WET = 0.28;
@@ -64,6 +71,7 @@ export class SynthAudio {
   private musicAutoStarted = false;
   private unlockedByGesture = false;
   private readonly music: MusicEngine;
+  private readonly voiceBank = new SpeciesVoiceBank();
   private readonly announcerPlayers = new Set<AnnouncerAudioPlayer>();
 
   public constructor() {
@@ -682,6 +690,27 @@ export class SynthAudio {
     gain.connect(master);
     osc.start(now);
     osc.stop(now + 0.065);
+  }
+
+  /**
+   * Play a distinct formant-synthesized species vocal bark routed through the shared
+   * `sfxBus` and optional 3D spatial `PannerNode` (respecting master/SFX volume,
+   * spatial toggle, mute state, and anti-spam cooldowns).
+   */
+  public playSpeciesBark(
+    species: SpeciesId,
+    kind: VoiceBarkKind,
+    worldPos?: Vec3,
+  ): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    if (!this.voiceBank.canPlay(kind)) {
+      return;
+    }
+    const { ctx } = ready;
+    const releaseSec = kind === "victory" || kind === "ko" ? 0.85 : 0.55;
+    const output = this.createSpatialOutput(worldPos, releaseSec);
+    this.voiceBank.playBark(ctx, output, this.getNoiseBuffer(ctx), species, kind);
   }
 
   /** Alias for {@link playLaunch} with optional 3D world-space position. */

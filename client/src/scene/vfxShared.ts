@@ -69,9 +69,26 @@ export function disposeMaterial(
   material.dispose();
 }
 
+/**
+ * Dispose every unique {@link THREE.Skeleton} (`boneTexture` GPU DataTexture) owned by
+ * {@link THREE.SkinnedMesh} instances inside `root` without touching shared geometry/materials.
+ */
+export function disposeSkeletons(root: THREE.Object3D): void {
+  const skeletons = new Set<THREE.Skeleton>();
+  root.traverse((obj) => {
+    if (obj instanceof THREE.SkinnedMesh && obj.skeleton) {
+      skeletons.add(obj.skeleton);
+    }
+  });
+  for (const skeleton of skeletons) {
+    skeleton.dispose();
+  }
+}
+
 export function disposeObjectTree(root: THREE.Object3D): void {
   const geos = new Set<THREE.BufferGeometry>();
   const mats = new Set<THREE.Material>();
+  const skeletons = new Set<THREE.Skeleton>();
   const addMat = (material: THREE.Material | THREE.Material[]): void => {
     if (Array.isArray(material)) {
       for (const item of material) {
@@ -84,8 +101,13 @@ export function disposeObjectTree(root: THREE.Object3D): void {
 
   const walk = (node: THREE.Object3D): void => {
     if (node.userData.isCachedGlbClone === true) {
-      // Cached GLB templates own their shared GPU buffers; never dispose them per-instance
+      // Cached GLB templates own shared geometry/materials/textures, but SkeletonUtils.clone
+      // allocates a per-instance Skeleton whose GPU boneTexture must still be disposed.
+      disposeSkeletons(node);
       return;
+    }
+    if (node instanceof THREE.SkinnedMesh && node.skeleton) {
+      skeletons.add(node.skeleton);
     }
     if (node instanceof THREE.InstancedMesh) {
       node.dispose();
@@ -108,6 +130,9 @@ export function disposeObjectTree(root: THREE.Object3D): void {
   };
   walk(root);
 
+  for (const skel of skeletons) {
+    skel.dispose();
+  }
   for (const g of geos) {
     g.dispose();
   }

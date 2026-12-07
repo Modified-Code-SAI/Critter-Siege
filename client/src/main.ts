@@ -487,7 +487,21 @@ class CritterSiegeApp {
           `${ev.playerName}: "${def?.shortText ?? ev.emoteId}"`,
           "info",
         );
-        this.audio.playUiClick();
+        const sender = this.matchState?.critters.find(
+          (c) => c.id === ev.playerId,
+        );
+        if (sender) {
+          this.audio.playSpeciesBark(
+            sender.species,
+            "emote",
+            this.rigSync.getLivePosition(sender),
+          );
+        } else {
+          this.audio.playSpeciesBark(
+            this.progression.getProfile().selectedSpecies,
+            "emote",
+          );
+        }
       },
       onTeamPingEvent: (ev) => {
         this.teamPingBeacon = {
@@ -3425,8 +3439,24 @@ class CritterSiegeApp {
             this.gameClient.sendMove(pos, yaw, pitch, vel),
           onSpawnSplash: (pos) => this.vfx.spawnSplash(pos),
           onPlaySplash: () => this.audio.playSplash(),
-          onPlayJump: () => this.audio.playUiClick(),
-          onPlayBackflip: () => this.audio.playLaunch("vine_grapple"),
+          onPlayJump: () => {
+            this.audio.playUiClick();
+            this.rigSync.get(localCritter.id)?.triggerJump();
+            this.audio.playSpeciesBark(localCritter.species, "jump", {
+              x: this.movement.pos.x,
+              y: this.movement.pos.y,
+              z: this.movement.pos.z,
+            });
+          },
+          onPlayBackflip: () => {
+            this.audio.playLaunch("vine_grapple");
+            this.rigSync.get(localCritter.id)?.triggerJump();
+            this.audio.playSpeciesBark(localCritter.species, "jump", {
+              x: this.movement.pos.x,
+              y: this.movement.pos.y,
+              z: this.movement.pos.z,
+            });
+          },
           onTriggerBackflipAnim: (id) => this.rigSync.get(id)?.triggerBackflip(),
           onTriggerLandingSquash: (id, intensity) =>
             this.rigSync.get(id)?.triggerLandingSquash(intensity),
