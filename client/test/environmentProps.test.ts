@@ -4,6 +4,7 @@ import { SdfWorld, type HazardState } from "@critter/shared";
 import {
   EnvironmentProps,
   attachLandmarkGlb,
+  hasSolidLandmarkFooting,
   shouldHidePropForAim,
   type AimOcclusionQuery,
 } from "../src/scene/environmentProps.js";
@@ -585,5 +586,168 @@ describe("Strict Camera-to-Critter Prop Clearing", () => {
     }
 
     props.dispose();
+  });
+
+  it("enforces 4-point perimeter footing checks and slight base embed on wide landmarks across twin_pillars and mountain_spine", () => {
+    for (const theme of ["twin_pillars", "mountain_spine"] as const) {
+      const world = new SdfWorld(4242, theme);
+      const spawns = world.findSpawnPoints(4);
+      const props = new EnvironmentProps(world, 1.5, spawns);
+
+      const scenery = props.group.getObjectByName("scenery_props");
+      expect(scenery).toBeInstanceOf(THREE.Group);
+
+      const wideLandmarks: THREE.Group[] = [];
+      scenery?.traverse((obj) => {
+        if (
+          obj instanceof THREE.Group &&
+          /^(watchtower|ruin_arch|gnarled_pine)_\d+$/.test(obj.name)
+        ) {
+          wideLandmarks.push(obj);
+        }
+      });
+
+      expect(wideLandmarks.length).toBeGreaterThanOrEqual(3);
+      for (const landmark of wideLandmarks) {
+        const sy = world.getSurfaceY(landmark.position.x, landmark.position.z);
+        expect(sy).not.toBeNull();
+        if (sy === null) continue;
+
+        const footing = hasSolidLandmarkFooting(
+          world,
+          { x: landmark.position.x, y: sy, z: landmark.position.z },
+          1.15,
+        );
+        expect(footing.supported).toBe(true);
+        // Embedded slightly below center surface so sloped crests never expose gaps under bases
+        expect(landmark.position.y).toBeLessThan(sy - 0.05);
+        expect(landmark.position.y).toBeGreaterThanOrEqual(sy - 0.4);
+      }
+
+      // Sheer out-of-island / non-finite positions must fail footing validation
+      expect(
+        hasSolidLandmarkFooting(world, { x: 1, y: 12, z: 1 }, 1.15).supported,
+      ).toBe(false);
+      expect(
+        hasSolidLandmarkFooting(
+          world,
+          { x: Number.NaN, y: 8, z: 20 },
+          1.15,
+        ).supported,
+      ).toBe(false);
+
+      props.dispose();
+    }
+  });
+
+  it("adapts instanced pine, shrub, and flora palettes per biome and builds 5-blade grass tufts + flattened grounded wildflowers", () => {
+    const collectBiomeFoliageStats = (
+      theme: "canyon_arch" | "mountain_spine",
+    ): {
+      pineRB: number;
+      shrubRB: number;
+      tuftVerts: number;
+      tuftIndices: number;
+      tuftMinY: number;
+      flowerFlatRatio: number;
+    } => {
+      const world = new SdfWorld(4242, theme);
+      const spawns = world.findSpawnPoints(4);
+      const props = new EnvironmentProps(world, 1.5, spawns);
+      const scenery = props.group.getObjectByName("scenery_props");
+
+      const instanced: THREE.InstancedMesh[] = [];
+      scenery?.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          instanced.push(obj);
+        }
+      });
+
+      const avgColor = (
+        meshes: readonly THREE.InstancedMesh[],
+      ): { r: number; g: number; b: number } => {
+        const col = new THREE.Color();
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let n = 0;
+        for (const m of meshes) {
+          if (!m.instanceColor) continue;
+          for (let i = 0; i < m.count; i++) {
+            m.getColorAt(i, col);
+            r += col.r;
+            g += col.g;
+            b += col.b;
+            n += 1;
+          }
+        }
+        return n > 0 ? { r: r / n, g: g / n, b: b / n } : { r: 0, g: 0, b: 0 };
+      };
+
+      const pineMeshes = instanced.filter((m) => m.geometry.type === "ConeGeometry");
+      const shrubMeshes = instanced.filter(
+        (m) => m.geometry.type === "IcosahedronGeometry" && !m.castShadow,
+      );
+      const tuftMesh = instanced.find(
+        (m) => m.geometry.type === "BufferGeometry",
+      );
+      const flowerMesh = instanced.find(
+        (m) => m.geometry.type === "OctahedronGeometry",
+      );
+
+      expect(pineMeshes.length).toBe(3);
+      expect(shrubMeshes.length).toBe(1);
+      expect(tuftMesh).toBeDefined();
+      expect(flowerMesh).toBeDefined();
+
+      const pineRgb = avgColor(pineMeshes);
+      const shrubRgb = avgColor(shrubMeshes);
+
+      const tuftPos = tuftMesh?.geometry.getAttribute("position");
+      const tuftIdx = tuftMesh?.geometry.getIndex();
+      let tuftMinY = Number.POSITIVE_INFINITY;
+      if (tuftPos instanceof THREE.BufferAttribute) {
+        for (let i = 0; i < tuftPos.count; i++) {
+          const y = tuftPos.getY(i);
+          if (y < tuftMinY) tuftMinY = y;
+        }
+      }
+
+      const mat = new THREE.Matrix4();
+      const pos = new THREE.Vector3();
+      const quat = new THREE.Quaternion();
+      const scl = new THREE.Vector3();
+      let flowerFlatRatio = 1;
+      if (flowerMesh && flowerMesh.count > 0) {
+        flowerMesh.getMatrixAt(0, mat);
+        mat.decompose(pos, quat, scl);
+        flowerFlatRatio = scl.y / Math.max(1e-5, scl.x);
+      }
+
+      props.dispose();
+      return {
+        pineRB: pineRgb.r / Math.max(1e-4, pineRgb.b),
+        shrubRB: shrubRgb.r / Math.max(1e-4, shrubRgb.b),
+        tuftVerts: tuftPos?.count ?? 0,
+        tuftIndices: tuftIdx?.count ?? 0,
+        tuftMinY,
+        flowerFlatRatio,
+      };
+    };
+
+    const canyon = collectBiomeFoliageStats("canyon_arch");
+    const mountain = collectBiomeFoliageStats("mountain_spine");
+
+    // Canyon golden-olive foliage must be dramatically warmer than alpine blue-spruce
+    expect(canyon.pineRB).toBeGreaterThan(mountain.pineRB * 1.8);
+    expect(canyon.shrubRB).toBeGreaterThan(mountain.shrubRB * 1.5);
+
+    // Enriched 5-blade sculpted grass tuft cluster (5 * 7 = 35 verts, 5 * 18 = 90 indices, grounded y >= 0)
+    expect(canyon.tuftVerts).toBe(35);
+    expect(canyon.tuftIndices).toBe(90);
+    expect(canyon.tuftMinY).toBeGreaterThanOrEqual(0);
+
+    // Flattened nestled blossom cap (scale.y significantly shorter than scale.x)
+    expect(canyon.flowerFlatRatio).toBeLessThan(0.6);
   });
 });

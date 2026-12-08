@@ -314,7 +314,7 @@ function pickTerrainColorInto(
     return;
   }
 
-  // Sunlit lush emerald meadow grass on flat tops with subtle warm/cool patches
+  // Sunlit biome meadow grass on flat tops with subtle warm/cool patches
   if (normalY > 0.66 && worldY > 3.0) {
     const altGlow = Math.min(0.06, Math.max(0, (worldY - 6.0) * 0.005));
     const warmCool = patch * 0.055 + micro * 0.022;
@@ -322,25 +322,58 @@ function pickTerrainColorInto(
       // Crisp pine-alpine emerald meadow on Mountain Spine terraces
       outRgb[0] = clamp01(0.24 + warmCool * 0.9 + altGlow * 0.5);
       outRgb[1] = clamp01(0.66 + warmCool * 0.45 + altGlow);
-      outRgb[2] = clamp01(0.30 - warmCool * 0.4 + altGlow * 0.4);
+      outRgb[2] = clamp01(0.3 - warmCool * 0.4 + altGlow * 0.4);
       return;
     }
+    if (theme === "canyon_arch") {
+      // Warm sunlit golden-olive savanna turf harmonized with Canyon Arch
+      outRgb[0] = clamp01(0.56 + warmCool * 1.0 + altGlow * 0.6);
+      outRgb[1] = clamp01(0.64 + warmCool * 0.55 + altGlow * 0.8);
+      outRgb[2] = clamp01(0.26 - warmCool * 0.45 + altGlow * 0.25);
+      return;
+    }
+    if (theme === "twin_pillars") {
+      // Lush sea-breeze coastal meadow harmonized with Twin Pillars
+      outRgb[0] = clamp01(0.24 + warmCool * 0.85 + altGlow * 0.5);
+      outRgb[1] = clamp01(0.68 + warmCool * 0.5 + altGlow);
+      outRgb[2] = clamp01(0.4 - warmCool * 0.35 + altGlow * 0.55);
+      return;
+    }
+    // Vibrant warm emerald meadow on Emerald Spire
     outRgb[0] = clamp01(0.28 + warmCool * 1.1 + altGlow * 0.6);
     outRgb[1] = clamp01(0.72 + warmCool * 0.45 + altGlow);
     outRgb[2] = clamp01(0.22 - warmCool * 0.55 + altGlow * 0.3);
     return;
   }
 
-  // Crisp mossy transition rim between meadow tops and steep cliffs
+  // Biome-harmonized mossy transition rim between meadow tops and steep cliffs
   if (normalY > 0.48 && normalY <= 0.66) {
     const mossMix = patch * 0.04 + micro * 0.02;
+    if (theme === "canyon_arch") {
+      outRgb[0] = clamp01(0.62 + mossMix);
+      outRgb[1] = clamp01(0.54 + mossMix * 0.55);
+      outRgb[2] = clamp01(0.25 - mossMix * 0.25);
+      return;
+    }
+    if (theme === "twin_pillars") {
+      outRgb[0] = clamp01(0.35 + mossMix * 0.8);
+      outRgb[1] = clamp01(0.62 + mossMix * 0.55);
+      outRgb[2] = clamp01(0.46 - mossMix * 0.2);
+      return;
+    }
+    if (theme === "mountain_spine") {
+      outRgb[0] = clamp01(0.36 + mossMix * 0.8);
+      outRgb[1] = clamp01(0.58 + mossMix * 0.5);
+      outRgb[2] = clamp01(0.4 - mossMix * 0.2);
+      return;
+    }
     outRgb[0] = clamp01(0.42 + mossMix);
     outRgb[1] = clamp01(0.62 + mossMix * 0.5);
     outRgb[2] = clamp01(0.26 - mossMix * 0.3);
     return;
   }
 
-  // Stratified cliff bands (cool granite/slate on Mountain Spine, warm sandstone elsewhere)
+  // Stratified biome cliff bands harmonized with TerrainRenderer biome palettes
   const strata =
     Math.sin(worldY * 1.4 + patch * 0.35) * 0.065 +
     Math.sin(worldY * 3.1 + micro * 0.25) * 0.025;
@@ -349,6 +382,18 @@ function pickTerrainColorInto(
     outRgb[0] = clamp01(0.52 + strata * 0.8 + cliffTone);
     outRgb[1] = clamp01(0.56 + strata * 0.78 + cliffTone);
     outRgb[2] = clamp01(0.62 + strata * 0.72 + cliffTone);
+    return;
+  }
+  if (theme === "twin_pillars") {
+    outRgb[0] = clamp01(0.52 + strata * 0.8 + cliffTone);
+    outRgb[1] = clamp01(0.57 + strata * 0.78 + cliffTone);
+    outRgb[2] = clamp01(0.63 + strata * 0.72 + cliffTone);
+    return;
+  }
+  if (theme === "canyon_arch") {
+    outRgb[0] = clamp01(0.76 + strata * 1.05 + cliffTone);
+    outRgb[1] = clamp01(0.36 + strata * 0.68 + cliffTone * 0.55);
+    outRgb[2] = clamp01(0.22 + strata * 0.45 + cliffTone * 0.3);
     return;
   }
   outRgb[0] = clamp01(0.77 + strata + cliffTone);

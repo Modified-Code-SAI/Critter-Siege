@@ -864,4 +864,104 @@ describe("SdfWorld & Surface Nets smooth terrain mesher", () => {
       }
     }
   }, 120000);
+
+  it("emits biome-authentic harmonized grass and cliff vertex colors across all 4 themes with finite [0, 1] RGB", () => {
+    interface AvgRgb {
+      r: number;
+      g: number;
+      b: number;
+      count: number;
+    }
+
+    const collectThemeStats = (
+      theme: ThemeId,
+    ): { grass: AvgRgb; cliff: AvgRgb; snow: AvgRgb } => {
+      const world = new SdfWorld(4242, theme, "duel");
+      const grass: AvgRgb = { r: 0, g: 0, b: 0, count: 0 };
+      const cliff: AvgRgb = { r: 0, g: 0, b: 0, count: 0 };
+      const snow: AvgRgb = { r: 0, g: 0, b: 0, count: 0 };
+
+      for (const { cx, cy, cz } of world.getAllChunkCoords()) {
+        const mesh = meshChunkSurfaceNets(world, cx, cy, cz);
+        const vertCount = mesh.positions.length / 3;
+        for (let v = 0; v < vertCount; v++) {
+          const py = mesh.positions[v * 3 + 1] ?? 0;
+          const ny = mesh.normals[v * 3 + 1] ?? 0;
+          const r = mesh.colors[v * 3] ?? Number.NaN;
+          const g = mesh.colors[v * 3 + 1] ?? Number.NaN;
+          const b = mesh.colors[v * 3 + 2] ?? Number.NaN;
+
+          expect(Number.isFinite(r) && r >= 0 && r <= 1).toBe(true);
+          expect(Number.isFinite(g) && g >= 0 && g <= 1).toBe(true);
+          expect(Number.isFinite(b) && b >= 0 && b <= 1).toBe(true);
+
+          if (ny >= -0.05 && ny < 0.3 && py > 4.0) {
+            cliff.r += r;
+            cliff.g += g;
+            cliff.b += b;
+            cliff.count += 1;
+          } else if (ny > 0.72 && py > 4.0 && py < world.worldHeight * 0.5) {
+            grass.r += r;
+            grass.g += g;
+            grass.b += b;
+            grass.count += 1;
+          } else if (
+            theme === "mountain_spine" &&
+            ny > 0.6 &&
+            py > world.worldHeight * 0.58
+          ) {
+            snow.r += r;
+            snow.g += g;
+            snow.b += b;
+            snow.count += 1;
+          }
+        }
+      }
+
+      const norm = (acc: AvgRgb): AvgRgb =>
+        acc.count > 0
+          ? {
+              r: acc.r / acc.count,
+              g: acc.g / acc.count,
+              b: acc.b / acc.count,
+              count: acc.count,
+            }
+          : acc;
+
+      return { grass: norm(grass), cliff: norm(cliff), snow: norm(snow) };
+    };
+
+    const emerald = collectThemeStats("emerald_spire");
+    const canyon = collectThemeStats("canyon_arch");
+    const pillars = collectThemeStats("twin_pillars");
+    const mountain = collectThemeStats("mountain_spine");
+
+    for (const stats of [emerald, canyon, pillars, mountain]) {
+      expect(stats.grass.count).toBeGreaterThan(50);
+      expect(stats.cliff.count).toBeGreaterThan(50);
+    }
+
+    // emerald_spire: lush emerald meadow + warm terracotta cliffs
+    expect(emerald.grass.g).toBeGreaterThan(emerald.grass.r + 0.25);
+    expect(emerald.cliff.r).toBeGreaterThan(emerald.cliff.b + 0.25);
+
+    // canyon_arch: warmer golden-olive savanna turf + deeper redrock cliffs
+    expect(canyon.grass.r).toBeGreaterThan(emerald.grass.r + 0.18);
+    expect(canyon.cliff.r).toBeGreaterThan(canyon.cliff.b + 0.35);
+    expect(canyon.cliff.r / canyon.cliff.g).toBeGreaterThan(
+      emerald.cliff.r / emerald.cliff.g + 0.25,
+    );
+
+    // twin_pillars: coastal teal-green meadow + cool coastal blue-grey slate cliffs (b >= r)
+    expect(pillars.grass.b).toBeGreaterThan(emerald.grass.b + 0.1);
+    expect(pillars.cliff.b).toBeGreaterThanOrEqual(pillars.cliff.r);
+
+    // mountain_spine: pine-alpine meadow + cool granite slate cliffs + sunlit alpine snow caps
+    expect(mountain.grass.g).toBeGreaterThan(mountain.grass.r + 0.2);
+    expect(mountain.cliff.b).toBeGreaterThanOrEqual(mountain.cliff.r);
+    expect(mountain.snow.count).toBeGreaterThan(20);
+    expect(mountain.snow.r).toBeGreaterThan(0.75);
+    expect(mountain.snow.g).toBeGreaterThan(0.78);
+    expect(mountain.snow.b).toBeGreaterThan(0.82);
+  });
 });

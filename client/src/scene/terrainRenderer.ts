@@ -58,7 +58,7 @@ const TERRAIN_BIOME_PALETTES: Readonly<Record<ThemeId, TerrainBiomePalette>> = {
     cliffSeed: 209713,
     detailSeedOffset: 1.3,
     strataBands: 8,
-    normalStrength: 2.3,
+    normalStrength: 1.55,
     grassBase: "#88bf78",
     grassWashes: [
       "#d8ec88",
@@ -118,7 +118,7 @@ const TERRAIN_BIOME_PALETTES: Readonly<Record<ThemeId, TerrainBiomePalette>> = {
     cliffSeed: 263911,
     detailSeedOffset: 4.1,
     strataBands: 10,
-    normalStrength: 2.7,
+    normalStrength: 1.85,
     grassBase: "#b5a65c",
     grassWashes: [
       "#e2d07c",
@@ -178,7 +178,7 @@ const TERRAIN_BIOME_PALETTES: Readonly<Record<ThemeId, TerrainBiomePalette>> = {
     cliffSeed: 318271,
     detailSeedOffset: 7.4,
     strataBands: 7,
-    normalStrength: 2.5,
+    normalStrength: 1.65,
     grassBase: "#68b584",
     grassWashes: [
       "#b6e69c",
@@ -238,7 +238,7 @@ const TERRAIN_BIOME_PALETTES: Readonly<Record<ThemeId, TerrainBiomePalette>> = {
     cliffSeed: 374923,
     detailSeedOffset: 10.9,
     strataBands: 9,
-    normalStrength: 2.6,
+    normalStrength: 1.75,
     grassBase: "#6a9e7e",
     grassWashes: [
       "#bdd6ca",
@@ -302,15 +302,17 @@ function getTerrainBiomePalette(theme: ThemeId): TerrainBiomePalette {
 /**
  * Deterministically derive a seamless toroidal tangent-space RGBA normal map from a
  * heightfield RGBA buffer (using the R channel) via a 3x3 Sobel gradient operator.
+ * Oriented for WebGL OpenGL flipY = true UV convention (+py goes down canvas = -v,
+ * so -dh/dv = +dy and upward-facing rock ledges encode ny > 128).
  */
 export function buildSobelNormalMapData(
   heightRgba: Uint8Array,
   size: number,
-  strength = 2.4,
+  strength = 1.7,
 ): Uint8Array {
   const safeSize = Math.max(2, Math.floor(Number.isFinite(size) ? size : 2));
   const safeStrength =
-    Number.isFinite(strength) && strength > 0 ? strength : 2.4;
+    Number.isFinite(strength) && strength > 0 ? strength : 1.7;
   const out = new Uint8Array(safeSize * safeSize * 4);
 
   const sampleH = (x: number, y: number): number => {
@@ -334,7 +336,7 @@ export function buildSobelNormalMapData(
       const dy = bl + 2 * b + br - (tl + 2 * t + tr);
 
       const nx = -dx * safeStrength;
-      const ny = -dy * safeStrength;
+      const ny = dy * safeStrength;
       const nz = 1.0;
       const invLen = 1 / Math.hypot(nx, ny, nz);
 
@@ -349,79 +351,225 @@ export function buildSobelNormalMapData(
   return out;
 }
 
-/** Deterministic seamless 2D periodic micro-noise in [0, 1] for crisp tileable terrain textures. */
+/** Smooth isotropic periodic organic height sample in [0, 1] for turf, soil, sand & snow. */
+function sampleOrganicGroundHeight(
+  u: number,
+  v: number,
+  seedOffset: number,
+): number {
+  const tau = Math.PI * 2;
+  const a = u * tau;
+  const b = v * tau;
+  const s1 = seedOffset * 1.13;
+  const s2 = seedOffset * 1.91 + 0.7;
+  const s3 = seedOffset * 2.63 - 1.2;
+
+  // Symmetric domain-warped broad turf mounds (isotropic X/Y gradients, zero masonry seams)
+  const warpX =
+    Math.sin(b * 2 + s1) * 0.36 + Math.cos(a * 2 - b * 2 + s2) * 0.18;
+  const warpY =
+    Math.sin(a * 2 - s1) * 0.36 + Math.cos(b * 2 + a * 2 - s2) * 0.18;
+
+  const broad =
+    Math.sin(a * 2 + warpX + s1) * Math.cos(b * 2 + warpY - s1) * 0.24 +
+    Math.sin(a * 3 + b * 2 + s2) * 0.095 +
+    Math.cos(b * 3 - a * 2 + s2) * 0.095;
+
+  // Medium organic grass clumps and rolling coastal sand ripples
+  const clump =
+    Math.sin(a * 4 - b * 3 + s3) * 0.068 +
+    Math.cos(b * 4 + a * 3 - s3) * 0.068 +
+    Math.sin(a * 5 + b * 5 + s1 * 1.4) * Math.cos(a * 5 - b * 5 + s2) * 0.055;
+
+  // Gentle fine pebble & turf micro-grain (continuous periodic harmonics, zero sharp spikes)
+  const fine =
+    Math.sin(a * 7 - b * 6 + s2 * 1.7) * 0.03 +
+    Math.cos(b * 7 + a * 6 - s1 * 1.3) * 0.03 +
+    Math.sin(a * 9 + b * 8 - s3 * 0.8) * 0.016 +
+    Math.cos(b * 9 - a * 8 + s1 * 0.9) * 0.016;
+
+  return Math.max(0, Math.min(1, 0.5 + broad + clump + fine));
+}
+
+/**
+ * Deterministically generate a seamless toroidal single-channel organic ground relief buffer
+ * for channel B of the packed terrain relief texture (smooth isotropic turf/soil/sand height
+ * with zero horizontal strata seams or vertical masonry joints).
+ */
+export function buildOrganicGroundHeightData(
+  size: number,
+  seedOffset: number,
+): Uint8Array {
+  const safeSize = Math.max(2, Math.floor(Number.isFinite(size) ? size : 2));
+  const safeSeed = Number.isFinite(seedOffset) ? seedOffset : 0;
+  const out = new Uint8Array(safeSize * safeSize);
+
+  for (let py = 0; py < safeSize; py++) {
+    const v = py / safeSize;
+    for (let px = 0; px < safeSize; px++) {
+      const u = px / safeSize;
+      out[py * safeSize + px] = Math.round(
+        sampleOrganicGroundHeight(u, v, safeSeed) * 255,
+      );
+    }
+  }
+
+  return out;
+}
+
+/** Deterministic seamless 2D periodic micro-noise in [0, 1] for crisp tileable cliff grain. */
 function samplePeriodicDetail(u: number, v: number, seedOffset: number): number {
   const tau = Math.PI * 2;
   const a = u * tau;
   const b = v * tau;
 
-  // Stratified horizontal sedimentary bands + fine organic pebble & grass-blade grain
+  // Soft undulating sedimentary rock grain + organic stone speckles
   const strata =
-    Math.sin(b * 4 + Math.sin(a * 2 + seedOffset) * 0.55) * 0.22 +
-    Math.sin(b * 10 - Math.cos(a * 3 - seedOffset) * 0.4) * 0.14;
+    Math.sin(b * 3 + Math.sin(a * 2 + seedOffset) * 0.72) * 0.2 +
+    Math.sin(b * 7 - Math.cos(a * 3 - seedOffset) * 0.55) * 0.12;
   const organic =
-    Math.sin(a * 6 + b * 5 + seedOffset) * Math.cos(a * 5 - b * 7) * 0.24 +
-    Math.sin(a * 13 - b * 11 + seedOffset * 1.7) * 0.14 +
-    Math.cos(a * 21 + b * 19 - seedOffset * 0.9) * 0.1;
+    Math.sin(a * 5 + b * 4 + seedOffset) * Math.cos(a * 4 - b * 6) * 0.22 +
+    Math.sin(a * 11 - b * 9 + seedOffset * 1.7) * 0.13 +
+    Math.cos(a * 17 + b * 15 - seedOffset * 0.9) * 0.09;
 
-  // Crisp micro-speckle hash (periodic in [0..1])
+  // Fine periodic mineral grain
   const ix = Math.floor(u * 64) & 63;
   const iy = Math.floor(v * 64) & 63;
   const h =
     Math.sin(ix * 127.1 + iy * 311.7 + seedOffset * 74.7) * 43758.5453123;
-  const grain = (h - Math.floor(h) - 0.5) * 0.22;
+  const grain = (h - Math.floor(h) - 0.5) * 0.18;
 
   return Math.max(0, Math.min(1, 0.5 + strata + organic + grain));
 }
 
-/** Seamless horizontal sedimentary strata seam Y position (in pixels) for band index `band`. */
-function sampleStrataSeamPx(
+/** Build deterministic uneven sedimentary strata band offsets in [0, 1] for natural rock layering. */
+function buildStrataBandOffsets(
+  rng: () => number,
+  strataCount: number,
+): number[] {
+  const weights: number[] = [];
+  let sum = 0;
+  for (let i = 0; i < strataCount; i++) {
+    const w = 0.62 + rng() * 0.86;
+    weights.push(w);
+    sum += w;
+  }
+  const offsets: number[] = [0];
+  let acc = 0;
+  for (let i = 0; i < strataCount; i++) {
+    acc += (weights[i] ?? 1) / Math.max(sum, 0.001);
+    offsets.push(i === strataCount - 1 ? 1 : acc);
+  }
+  return offsets;
+}
+
+/** Seamless undulating geological sedimentary strata seam Y position (in pixels). */
+function sampleGeologicalStrataPx(
   band: number,
   u: number,
   size: number,
-  strataCount: number,
+  bandOffsets: readonly number[],
+  seedOffset: number,
 ): number {
+  const strataCount = Math.max(1, bandOffsets.length - 1);
   const tau = Math.PI * 2;
+  const cycle = Math.floor(band / strataCount);
   const wrappedBand = ((band % strataCount) + strataCount) % strataCount;
-  const baseY = (band / strataCount) * size;
+  const baseFrac = bandOffsets[wrappedBand] ?? wrappedBand / strataCount;
+  const baseY = (cycle + baseFrac) * size;
   const wave =
-    Math.sin(u * tau * 2 + wrappedBand * 1.85) * (size * 0.013) +
-    Math.cos(u * tau * 3 - wrappedBand * 2.35) * (size * 0.0065) +
-    Math.sin(u * tau * 5 + wrappedBand * 0.9) * (size * 0.0028);
+    Math.sin(u * tau * 1 + wrappedBand * 2.15 + seedOffset) * (size * 0.022) +
+    Math.cos(u * tau * 2 - wrappedBand * 1.65 + seedOffset * 0.7) *
+      (size * 0.013) +
+    Math.sin(u * tau * 4 + wrappedBand * 3.05 - seedOffset * 0.45) *
+      (size * 0.0052);
   return baseY + wave;
 }
 
-interface VerticalCrackSpec {
-  band: number;
-  uTop: number;
-  uMid: number;
-  uBot: number;
-  width: number;
+interface CragFracturePoint {
+  readonly dx: number;
+  readonly dy: number;
 }
 
-/** Generate staggered chiseled stone block joints shared between cliff albedo and bump relief. */
-function buildCliffJointSpecs(
+interface CragFractureSpec {
+  readonly originX: number;
+  readonly originY: number;
+  readonly points: readonly CragFracturePoint[];
+  readonly branchFromIdx: number;
+  readonly branchPoints: readonly CragFracturePoint[];
+  readonly width: number;
+  readonly prominence: number;
+  readonly margin: number;
+}
+
+/** Generate sparse irregular angled geological rock crag fissures (zero brick masonry grid). */
+function buildCliffCragSpecs(
   rng: () => number,
+  size: number,
   strataCount: number,
-): VerticalCrackSpec[] {
-  const joints: VerticalCrackSpec[] = [];
-  for (let band = 0; band < strataCount; band++) {
-    const blockCount = band % 2 === 0 ? 4 : 5;
-    const stagger = (band % 2) * (0.5 / blockCount) + (band % 3) * 0.035;
-    for (let j = 0; j < blockCount; j++) {
-      const baseU = (j / blockCount + stagger + (rng() - 0.5) * 0.055 + 1) % 1;
-      const driftA = (rng() - 0.5) * 0.022;
-      const driftB = (rng() - 0.5) * 0.024;
-      joints.push({
-        band,
-        uTop: baseU,
-        uMid: baseU + driftA,
-        uBot: baseU + driftB,
-        width: 2.2 + rng() * 1.3,
-      });
+): CragFractureSpec[] {
+  const crags: CragFractureSpec[] = [];
+  const count = Math.max(9, Math.min(14, strataCount + 3));
+
+  for (let i = 0; i < count; i++) {
+    const originX = rng() * size;
+    const originY = rng() * size;
+    // Always angled diagonally (24°–62° from vertical) to evoke natural tectonic rock cleavage
+    const tiltDir = rng() < 0.5 ? -1 : 1;
+    const baseAngle = Math.PI * 0.5 + tiltDir * (0.42 + rng() * 0.66);
+    const segCount = 3 + Math.floor(rng() * 3);
+    const totalLen = size * (0.14 + rng() * 0.17);
+    const segLen = totalLen / segCount;
+
+    const points: CragFracturePoint[] = [{ dx: 0, dy: 0 }];
+    let curX = 0;
+    let curY = 0;
+    let maxRadius = 10;
+
+    for (let s = 0; s < segCount; s++) {
+      const jitter = (rng() - 0.5) * 0.52;
+      const segAngle = baseAngle + jitter;
+      const stepLen = segLen * (0.75 + rng() * 0.5);
+      curX += Math.cos(segAngle) * stepLen;
+      curY += Math.sin(segAngle) * stepLen;
+      points.push({ dx: curX, dy: curY });
+      maxRadius = Math.max(maxRadius, Math.hypot(curX, curY) + 10);
     }
+
+    // Optional short acute secondary cleavage fork on ~45% of fractures
+    const branchPoints: CragFracturePoint[] = [];
+    const branchFromIdx = Math.max(1, Math.floor(points.length * 0.5));
+    if (rng() < 0.48) {
+      const forkAnchor = points[branchFromIdx] ?? { dx: 0, dy: 0 };
+      const forkAngle = baseAngle + -tiltDir * (0.48 + rng() * 0.42);
+      const forkLen = totalLen * (0.28 + rng() * 0.22);
+      const fx1 = forkAnchor.dx + Math.cos(forkAngle) * forkLen * 0.52;
+      const fy1 = forkAnchor.dy + Math.sin(forkAngle) * forkLen * 0.52;
+      const fx2 =
+        fx1 + Math.cos(forkAngle + (rng() - 0.5) * 0.35) * forkLen * 0.55;
+      const fy2 =
+        fy1 + Math.sin(forkAngle + (rng() - 0.5) * 0.35) * forkLen * 0.55;
+      branchPoints.push(
+        { dx: forkAnchor.dx, dy: forkAnchor.dy },
+        { dx: fx1, dy: fy1 },
+        { dx: fx2, dy: fy2 },
+      );
+      maxRadius = Math.max(maxRadius, Math.hypot(fx2, fy2) + 10);
+    }
+
+    crags.push({
+      originX,
+      originY,
+      points,
+      branchFromIdx,
+      branchPoints,
+      width: (size / 512) * (1.45 + rng() * 1.05),
+      prominence: 0.62 + rng() * 0.38,
+      margin: maxRadius,
+    });
   }
-  return joints;
+
+  return crags;
 }
 
 /** Bake a 512x512 seamless hand-painted biome meadow/turf texture with tufts and accents. */
@@ -578,7 +726,11 @@ function paintGrassCanvas(
   ctx.globalAlpha = 1.0;
 }
 
-/** Bake 512x512 seamless biome cliff strata albedo + matching relief bump & roughness maps. */
+/**
+ * Bake 512x512 seamless natural sculpted geological rock strata albedo + matching relief
+ * bump & roughness maps (organic wavy sedimentary shelves, weathered polygonal rock facets,
+ * and sparse irregular diagonal crag fractures — zero rectangular brick masonry grid).
+ */
 function paintCliffAndReliefCanvases(
   cliffCanvas: HTMLCanvasElement,
   bumpCanvas: HTMLCanvasElement,
@@ -593,11 +745,13 @@ function paintCliffAndReliefCanvases(
   }
 
   const size = cliffCanvas.width;
+  const pxScale = size / 512;
   const strataCount = palette.strataBands;
   const rng = createSeededRng(palette.cliffSeed);
-  const joints = buildCliffJointSpecs(rng, strataCount);
+  const bandOffsets = buildStrataBandOffsets(rng, strataCount);
+  const crags = buildCliffCragSpecs(rng, size, strataCount);
 
-  // 1. Seed base fine pebble/stone grain into bump & roughness pixel buffers
+  // 1. Seed base fine geological stone grain into bump & roughness pixel buffers
   const bumpImg = bumpCtx.createImageData(size, size);
   const roughImg = roughCtx.createImageData(size, size);
   for (let py = 0; py < size; py++) {
@@ -606,7 +760,7 @@ function paintCliffAndReliefCanvases(
       const u = px / size;
       const idx = (py * size + px) * 4;
       const h = samplePeriodicDetail(u, v, palette.detailSeedOffset);
-      const bumpByte = Math.round((0.52 + h * 0.34) * 255);
+      const bumpByte = Math.round((0.5 + h * 0.34) * 255);
       bumpImg.data[idx] = bumpByte;
       bumpImg.data[idx + 1] = bumpByte;
       bumpImg.data[idx + 2] = bumpByte;
@@ -623,7 +777,7 @@ function paintCliffAndReliefCanvases(
   bumpCtx.putImageData(bumpImg, 0, 0);
   roughCtx.putImageData(roughImg, 0, 0);
 
-  // 2. Fill hand-painted sedimentary rock strata bands across cliff albedo
+  // 2. Fill undulating organic sedimentary rock strata bands across cliff albedo & gentle relief steps
   const strataPalette = palette.strataPalette;
   const steps = 64;
   cliffCtx.fillStyle = palette.cliffBase;
@@ -636,40 +790,69 @@ function paintCliffAndReliefCanvases(
           strataPalette.length
       ] ?? palette.cliffBase;
 
-    cliffCtx.fillStyle = color;
-    cliffCtx.beginPath();
-    for (let s = 0; s <= steps; s++) {
-      const u = s / steps;
-      const x = u * size;
-      const y = sampleStrataSeamPx(band, u, size, strataCount);
-      if (s === 0) {
-        cliffCtx.moveTo(x, y);
-      } else {
-        cliffCtx.lineTo(x, y);
+    const traceBandPath = (ctx: CanvasRenderingContext2D): void => {
+      ctx.beginPath();
+      for (let s = 0; s <= steps; s++) {
+        const u = s / steps;
+        const x = u * size;
+        const y = sampleGeologicalStrataPx(
+          band,
+          u,
+          size,
+          bandOffsets,
+          palette.detailSeedOffset,
+        );
+        if (s === 0) {
+          ctx.moveTo(x, y);
+        } else {
+          ctx.lineTo(x, y);
+        }
       }
-    }
-    for (let s = steps; s >= 0; s--) {
-      const u = s / steps;
-      const x = u * size;
-      const y = sampleStrataSeamPx(band + 1, u, size, strataCount);
-      cliffCtx.lineTo(x, y);
-    }
-    cliffCtx.closePath();
+      for (let s = steps; s >= 0; s--) {
+        const u = s / steps;
+        const x = u * size;
+        const y = sampleGeologicalStrataPx(
+          band + 1,
+          u,
+          size,
+          bandOffsets,
+          palette.detailSeedOffset,
+        );
+        ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+    };
+
+    cliffCtx.fillStyle = color;
+    traceBandPath(cliffCtx);
     cliffCtx.fill();
+
+    // Subtle elevation step between geological strata layers for natural sculpted rock depth
+    bumpCtx.save();
+    bumpCtx.globalAlpha = 0.16;
+    bumpCtx.fillStyle =
+      ((band % 3) + 3) % 3 === 0
+        ? "#dcdcdc"
+        : ((band % 3) + 3) % 3 === 1
+          ? "#a8a8a8"
+          : "#888888";
+    traceBandPath(bumpCtx);
+    bumpCtx.fill();
+    bumpCtx.restore();
   }
 
-  // 3. Layered gouache stone brushstrokes & mineral flecks for illustrated depth
+  // 3. Broad painterly mineral strata washes & sculpted angular weathered rock facets
   const brushTones = palette.cliffBrushTones;
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < 165; i++) {
     const x = rng() * size;
     const y = rng() * size;
-    const rx = 18 + rng() * 44;
-    const ry = 4.5 + rng() * 11;
-    const angle = (rng() - 0.5) * 0.24;
+    const rx = (22 + rng() * 52) * pxScale;
+    const ry = (5.5 + rng() * 13) * pxScale;
+    const angle = (rng() - 0.5) * 0.28;
     const tone =
       brushTones[Math.floor(rng() * brushTones.length)] ?? palette.cliffBase;
-    const alpha = 0.16 + rng() * 0.22;
-    const margin = rx + 6;
+    const alpha = 0.14 + rng() * 0.2;
+    const margin = rx + 8;
 
     drawTiled(size, x, y, margin, (dx, dy) => {
       cliffCtx.save();
@@ -685,23 +868,87 @@ function paintCliffAndReliefCanvases(
       bumpCtx.save();
       bumpCtx.translate(dx, dy);
       bumpCtx.rotate(angle);
-      bumpCtx.globalAlpha = 0.14;
-      bumpCtx.fillStyle = i % 2 === 0 ? "#e8e8e8" : "#5e5e5e";
+      bumpCtx.globalAlpha = 0.12;
+      bumpCtx.fillStyle = i % 2 === 0 ? "#dedede" : "#6c6c6c";
       bumpCtx.beginPath();
-      bumpCtx.ellipse(0, 0, rx * 0.8, ry * 0.7, 0, 0, Math.PI * 2);
+      bumpCtx.ellipse(0, 0, rx * 0.82, ry * 0.72, 0, 0, Math.PI * 2);
       bumpCtx.fill();
       bumpCtx.restore();
     });
   }
 
-  const strokeHorizontalSeam = (
+  // Sculpted weathered angular rock facets (4-5 sided beveled rock planes for crisp sunlit depth)
+  for (let i = 0; i < 68; i++) {
+    const x = rng() * size;
+    const y = rng() * size;
+    const radX = (15 + rng() * 28) * pxScale;
+    const radY = (9 + rng() * 18) * pxScale;
+    const rot = (rng() - 0.5) * 0.65;
+    const sides = rng() < 0.5 ? 4 : 5;
+    const isRaised = i % 2 === 0;
+    const facetTone =
+      brushTones[
+        isRaised
+          ? Math.floor(rng() * 2)
+          : 2 + Math.floor(rng() * Math.max(1, brushTones.length - 2))
+      ] ?? palette.cliffBase;
+    const facetAlpha = 0.14 + rng() * 0.15;
+    const verts: Array<{ px: number; py: number }> = [];
+    for (let v = 0; v < sides; v++) {
+      const a = (v / sides) * Math.PI * 2 + (rng() - 0.5) * 0.36;
+      const rJitter = 0.72 + rng() * 0.44;
+      verts.push({
+        px: Math.cos(a) * radX * rJitter,
+        py: Math.sin(a) * radY * rJitter,
+      });
+    }
+    const margin = Math.max(radX, radY) * 1.35 + 6;
+
+    drawTiled(size, x, y, margin, (dx, dy) => {
+      const drawPoly = (ctx: CanvasRenderingContext2D): void => {
+        ctx.beginPath();
+        for (let v = 0; v < verts.length; v++) {
+          const pt = verts[v];
+          if (!pt) continue;
+          if (v === 0) {
+            ctx.moveTo(pt.px, pt.py);
+          } else {
+            ctx.lineTo(pt.px, pt.py);
+          }
+        }
+        ctx.closePath();
+        ctx.fill();
+      };
+
+      cliffCtx.save();
+      cliffCtx.translate(dx, dy);
+      cliffCtx.rotate(rot);
+      cliffCtx.globalAlpha = facetAlpha;
+      cliffCtx.fillStyle = facetTone;
+      drawPoly(cliffCtx);
+      cliffCtx.restore();
+
+      bumpCtx.save();
+      bumpCtx.translate(dx, dy);
+      bumpCtx.rotate(rot);
+      bumpCtx.globalAlpha = 0.16;
+      bumpCtx.fillStyle = isRaised ? "#dfdfdf" : "#6a6a6a";
+      drawPoly(bumpCtx);
+      bumpCtx.restore();
+    });
+  }
+
+  const strokeStrataArc = (
     ctx: CanvasRenderingContext2D,
     band: number,
+    uStart: number,
+    uEnd: number,
     yOffsetPx: number,
     strokeStyle: string,
     lineWidth: number,
     alpha: number,
   ): void => {
+    const segs = Math.max(6, Math.round((uEnd - uStart) * steps));
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.strokeStyle = strokeStyle;
@@ -709,10 +956,17 @@ function paintCliffAndReliefCanvases(
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.beginPath();
-    for (let s = 0; s <= steps; s++) {
-      const u = s / steps;
+    for (let s = 0; s <= segs; s++) {
+      const u = uStart + ((uEnd - uStart) * s) / segs;
       const x = u * size;
-      const y = sampleStrataSeamPx(band, u, size, strataCount) + yOffsetPx;
+      const y =
+        sampleGeologicalStrataPx(
+          band,
+          u,
+          size,
+          bandOffsets,
+          palette.detailSeedOffset,
+        ) + yOffsetPx;
       if (s === 0) {
         ctx.moveTo(x, y);
       } else {
@@ -723,110 +977,243 @@ function paintCliffAndReliefCanvases(
     ctx.restore();
   };
 
-  // 4. Horizontal strata seams: overhang shadow above + sunlit bevel highlight below + dark carved seam
+  // 4. Organic broken sedimentary rock shelves: soft continuous bedding transitions + tapered weathered ledges
   for (let band = -1; band <= strataCount + 1; band++) {
-    strokeHorizontalSeam(cliffCtx, band, -4.2, palette.seamShadow, 5.8, 0.42);
-    strokeHorizontalSeam(cliffCtx, band, 3.8, palette.seamHighlight, 3.6, 0.78);
-    strokeHorizontalSeam(cliffCtx, band, 0, palette.seamCrack, 3.6, 0.92);
+    const wrappedBand = ((band % strataCount) + strataCount) % strataCount;
+    const isPrimaryShelf = wrappedBand % 2 === 0;
+    const baseProm = isPrimaryShelf ? 0.78 : 0.42;
 
-    strokeHorizontalSeam(bumpCtx, band, 4.2, "#fafafa", 4.6, 0.86);
-    strokeHorizontalSeam(bumpCtx, band, -3.5, "#9c9c9c", 3.4, 0.45);
-    strokeHorizontalSeam(bumpCtx, band, 0, "#121212", 4.8, 0.96);
+    // Gentle full-width weathered strata bedding tone shift
+    strokeStrataArc(
+      cliffCtx,
+      band,
+      0,
+      1,
+      -3.4 * pxScale,
+      palette.seamShadow,
+      4.4 * pxScale,
+      0.24 * baseProm,
+    );
+    strokeStrataArc(
+      cliffCtx,
+      band,
+      0,
+      1,
+      3.0 * pxScale,
+      palette.seamHighlight,
+      3.0 * pxScale,
+      0.42 * baseProm,
+    );
+    strokeStrataArc(
+      bumpCtx,
+      band,
+      0,
+      1,
+      3.4 * pxScale,
+      "#e6e6e6",
+      3.8 * pxScale,
+      0.46 * baseProm,
+    );
+    strokeStrataArc(
+      bumpCtx,
+      band,
+      0,
+      1,
+      -3.0 * pxScale,
+      "#949494",
+      3.0 * pxScale,
+      0.3 * baseProm,
+    );
 
-    strokeHorizontalSeam(roughCtx, band, 4.0, "#a8a8a8", 3.6, 0.55);
-    strokeHorizontalSeam(roughCtx, band, 0, "#f5f5f5", 5.0, 0.82);
+    // Tapered intermittent weathered rock-shelf crevices (breaks up mechanical horizontal striping)
+    const ledgeCount = isPrimaryShelf ? 3 : 2;
+    const phaseShift = ((wrappedBand * 0.37) % 1 + 1) % 1;
+    for (let l = 0; l < ledgeCount; l++) {
+      const u0 = phaseShift + l / ledgeCount;
+      const arcSpan = isPrimaryShelf ? 0.24 : 0.19;
+      const u1 = u0 + arcSpan;
+      const drawArcSpan = (start: number, end: number): void => {
+        strokeStrataArc(
+          cliffCtx,
+          band,
+          start,
+          end,
+          -3.6 * pxScale,
+          palette.seamShadow,
+          4.8 * pxScale,
+          0.36 * baseProm,
+        );
+        strokeStrataArc(
+          cliffCtx,
+          band,
+          start,
+          end,
+          3.2 * pxScale,
+          palette.seamHighlight,
+          3.2 * pxScale,
+          0.62 * baseProm,
+        );
+        strokeStrataArc(
+          cliffCtx,
+          band,
+          start,
+          end,
+          0,
+          palette.seamCrack,
+          2.4 * pxScale,
+          0.62 * baseProm,
+        );
+
+        strokeStrataArc(
+          bumpCtx,
+          band,
+          start,
+          end,
+          3.6 * pxScale,
+          "#f0f0f0",
+          4.0 * pxScale,
+          0.74 * baseProm,
+        );
+        strokeStrataArc(
+          bumpCtx,
+          band,
+          start,
+          end,
+          0,
+          "#202020",
+          3.4 * pxScale,
+          0.8 * baseProm,
+        );
+
+        strokeStrataArc(
+          roughCtx,
+          band,
+          start,
+          end,
+          3.4 * pxScale,
+          "#b0b0b0",
+          3.2 * pxScale,
+          0.42 * baseProm,
+        );
+        strokeStrataArc(
+          roughCtx,
+          band,
+          start,
+          end,
+          0,
+          "#eeeeee",
+          4.0 * pxScale,
+          0.68 * baseProm,
+        );
+      };
+
+      // Wrap seamlessly across u = 0..1 boundary
+      drawArcSpan(u0, u1);
+      if (u1 > 1) {
+        drawArcSpan(u0 - 1, u1 - 1);
+      }
+      if (u0 < 0) {
+        drawArcSpan(u0 + 1, u1 + 1);
+      }
+    }
   }
 
-  // 5. Staggered vertical chiseled stone block cracks + sunlit bevel edge + T-junction fracture chips
-  for (const joint of joints) {
-    const drawJoint = (ox: number, oy: number): void => {
-      const y0 = sampleStrataSeamPx(joint.band, joint.uTop, size, strataCount) + oy;
-      const y2 =
-        sampleStrataSeamPx(joint.band + 1, joint.uBot, size, strataCount) + oy;
-      const y1 = (y0 + y2) * 0.5;
-      const x0 = joint.uTop * size + ox;
-      const x1 = joint.uMid * size + ox;
-      const x2 = joint.uBot * size + ox;
+  // 5. Sparse irregular angled geological crag fractures + sunlit bevel ridges + weathered fracture recesses
+  const tracePolyline = (
+    ctx: CanvasRenderingContext2D,
+    ox: number,
+    oy: number,
+    pts: readonly CragFracturePoint[],
+    shiftX: number,
+    shiftY: number,
+  ): void => {
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      const pt = pts[i];
+      if (!pt) continue;
+      const px = ox + pt.dx + shiftX;
+      const py = oy + pt.dy + shiftY;
+      if (i === 0) {
+        ctx.moveTo(px, py);
+      } else {
+        ctx.lineTo(px, py);
+      }
+    }
+    ctx.stroke();
+  };
 
+  for (const crag of crags) {
+    drawTiled(size, crag.originX, crag.originY, crag.margin, (ox, oy) => {
+      const bevelOff = 2.4 * pxScale;
+      const bendPt = crag.points[crag.branchFromIdx] ?? { dx: 0, dy: 0 };
+
+      // Cliff albedo: sunlit diagonal edge bevel + jagged fissure + subtle weathered bend shadow
       cliffCtx.save();
-      cliffCtx.strokeStyle = palette.jointHighlight;
-      cliffCtx.lineWidth = joint.width * 0.95;
       cliffCtx.lineCap = "round";
-      cliffCtx.globalAlpha = 0.68;
-      cliffCtx.beginPath();
-      cliffCtx.moveTo(x0 + 3.0, y0 + 2.0);
-      cliffCtx.lineTo(x1 + 3.0, y1);
-      cliffCtx.lineTo(x2 + 3.0, y2 - 2.0);
-      cliffCtx.stroke();
+      cliffCtx.lineJoin = "round";
+
+      cliffCtx.strokeStyle = palette.jointHighlight;
+      cliffCtx.lineWidth = crag.width * 0.95;
+      cliffCtx.globalAlpha = 0.44 * crag.prominence;
+      tracePolyline(cliffCtx, ox, oy, crag.points, bevelOff, bevelOff * 0.55);
 
       cliffCtx.strokeStyle = palette.jointCrack;
-      cliffCtx.lineWidth = joint.width;
-      cliffCtx.globalAlpha = 0.88;
-      cliffCtx.beginPath();
-      cliffCtx.moveTo(x0, y0);
-      cliffCtx.lineTo(x1, y1);
-      cliffCtx.lineTo(x2, y2);
-      cliffCtx.stroke();
+      cliffCtx.lineWidth = crag.width;
+      cliffCtx.globalAlpha = 0.62 * crag.prominence;
+      tracePolyline(cliffCtx, ox, oy, crag.points, 0, 0);
+
+      if (crag.branchPoints.length >= 2) {
+        cliffCtx.lineWidth = crag.width * 0.68;
+        cliffCtx.globalAlpha = 0.48 * crag.prominence;
+        tracePolyline(cliffCtx, ox, oy, crag.branchPoints, 0, 0);
+      }
 
       cliffCtx.fillStyle = palette.jointChip;
-      cliffCtx.globalAlpha = 0.65;
+      cliffCtx.globalAlpha = 0.3 * crag.prominence;
       cliffCtx.beginPath();
-      cliffCtx.arc(x0, y0, joint.width * 0.85, 0, Math.PI * 2);
+      cliffCtx.ellipse(
+        ox + bendPt.dx,
+        oy + bendPt.dy,
+        crag.width * 1.4,
+        crag.width * 0.85,
+        0.5,
+        0,
+        Math.PI * 2,
+      );
       cliffCtx.fill();
       cliffCtx.restore();
 
+      // Bump heightfield: crisp sunlit crag edge + carved fissure
       bumpCtx.save();
       bumpCtx.lineCap = "round";
-      bumpCtx.strokeStyle = "#f4f4f4";
-      bumpCtx.lineWidth = joint.width * 1.15;
-      bumpCtx.globalAlpha = 0.78;
-      bumpCtx.beginPath();
-      bumpCtx.moveTo(x0 + 3.4, y0 + 2.0);
-      bumpCtx.lineTo(x1 + 3.4, y1);
-      bumpCtx.lineTo(x2 + 3.4, y2 - 2.0);
-      bumpCtx.stroke();
+      bumpCtx.lineJoin = "round";
+      bumpCtx.strokeStyle = "#eaeaea";
+      bumpCtx.lineWidth = crag.width * 1.15;
+      bumpCtx.globalAlpha = 0.6 * crag.prominence;
+      tracePolyline(bumpCtx, ox, oy, crag.points, bevelOff * 1.15, bevelOff * 0.6);
 
-      bumpCtx.strokeStyle = "#181818";
-      bumpCtx.lineWidth = joint.width * 1.25;
-      bumpCtx.globalAlpha = 0.94;
-      bumpCtx.beginPath();
-      bumpCtx.moveTo(x0, y0);
-      bumpCtx.lineTo(x1, y1);
-      bumpCtx.lineTo(x2, y2);
-      bumpCtx.stroke();
+      bumpCtx.strokeStyle = "#222222";
+      bumpCtx.lineWidth = crag.width * 1.2;
+      bumpCtx.globalAlpha = 0.76 * crag.prominence;
+      tracePolyline(bumpCtx, ox, oy, crag.points, 0, 0);
+
+      if (crag.branchPoints.length >= 2) {
+        bumpCtx.lineWidth = crag.width * 0.8;
+        bumpCtx.globalAlpha = 0.58 * crag.prominence;
+        tracePolyline(bumpCtx, ox, oy, crag.branchPoints, 0, 0);
+      }
       bumpCtx.restore();
 
+      // Roughness: matte dusty interior along rock crevices
       roughCtx.save();
-      roughCtx.strokeStyle = "#f2f2f2";
-      roughCtx.lineWidth = joint.width * 1.3;
-      roughCtx.globalAlpha = 0.75;
-      roughCtx.beginPath();
-      roughCtx.moveTo(x0, y0);
-      roughCtx.lineTo(x1, y1);
-      roughCtx.lineTo(x2, y2);
-      roughCtx.stroke();
+      roughCtx.lineCap = "round";
+      roughCtx.lineJoin = "round";
+      roughCtx.strokeStyle = "#ebebeb";
+      roughCtx.lineWidth = crag.width * 1.25;
+      roughCtx.globalAlpha = 0.62 * crag.prominence;
+      tracePolyline(roughCtx, ox, oy, crag.points, 0, 0);
       roughCtx.restore();
-    };
-
-    const yOffsets = [0];
-    if (joint.band === 0) {
-      yOffsets.push(size);
-    } else if (joint.band === strataCount - 1) {
-      yOffsets.push(-size);
-    }
-    const xOffsets = [0];
-    if (joint.uTop < 0.08 || joint.uMid < 0.08 || joint.uBot < 0.08) {
-      xOffsets.push(size);
-    }
-    if (joint.uTop > 0.92 || joint.uMid > 0.92 || joint.uBot > 0.92) {
-      xOffsets.push(-size);
-    }
-
-    for (const ox of xOffsets) {
-      for (const oy of yOffsets) {
-        drawJoint(ox, oy);
-      }
-    }
+    });
   }
 
   cliffCtx.globalAlpha = 1.0;
@@ -848,6 +1235,10 @@ function buildHeadlessHeightData(
   const grassData = new Uint8Array(size * size * 4);
   const cliffData = new Uint8Array(size * size * 4);
   const reliefData = new Uint8Array(size * size * 4);
+  const groundHeightBytes = buildOrganicGroundHeightData(
+    size,
+    palette.detailSeedOffset,
+  );
   const [gR, gG, gB] = palette.headlessGrassRgb;
   const [cR, cG, cB] = palette.headlessCliffRgb;
 
@@ -868,31 +1259,36 @@ function buildHeadlessHeightData(
       grassData[idx + 2] = Math.round(Math.min(1, gB * grassMul) * 255);
       grassData[idx + 3] = 255;
 
-      const strataBand = (v * palette.strataBands) % 1;
+      const wavyV =
+        (v +
+          Math.sin(u * Math.PI * 2 * 2 + palette.detailSeedOffset) * 0.02 +
+          1) %
+        1;
+      const strataBand = (wavyV * palette.strataBands) % 1;
       const isSeam = strataBand < 0.08 || strataBand > 0.94;
       const cliffDab = samplePeriodicDetail(
         u,
         v,
         palette.detailSeedOffset + 5.1,
       );
-      const seamMult = isSeam ? 0.36 : 0.85 + cliffDab * 0.25;
+      const seamMult = isSeam ? 0.42 : 0.85 + cliffDab * 0.25;
       cliffData[idx] = Math.round(Math.min(1, cR * seamMult) * 255);
       cliffData[idx + 1] = Math.round(Math.min(1, cG * seamMult) * 255);
       cliffData[idx + 2] = Math.round(Math.min(1, cB * seamMult) * 255);
       cliffData[idx + 3] = 255;
 
       const h = samplePeriodicDetail(u, v, palette.detailSeedOffset);
-      const bumpVal = isSeam ? 0.12 : 0.5 + h * 0.42;
+      const bumpVal = isSeam ? 0.14 : 0.5 + h * 0.42;
       const bumpByte = Math.round(bumpVal * 255);
       const roughByte = Math.round(
         (0.68 +
           samplePeriodicDetail(u, v, palette.detailSeedOffset + 8.4) * 0.28) *
           255,
       );
-      // Dual-channel packed relief: R = bump height, G = roughness
+      // Tri-channel packed relief: R = cliff bump height, G = roughness, B = organic ground height
       reliefData[idx] = bumpByte;
       reliefData[idx + 1] = roughByte;
-      reliefData[idx + 2] = 255;
+      reliefData[idx + 2] = groundHeightBytes[py * size + px] ?? 128;
       reliefData[idx + 3] = 255;
     }
   }
@@ -915,6 +1311,7 @@ function createProceduralDetailTextures(
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(1, 1);
+    tex.flipY = true;
     tex.anisotropy = targetAnisotropy;
     if (isSrgb) {
       tex.colorSpace = THREE.SRGBColorSpace;
@@ -983,10 +1380,15 @@ function createProceduralDetailTextures(
       if (bumpImg && roughImg) {
         const bData = bumpImg.data;
         const rData = roughImg.data;
-        for (let i = 0; i < packedData.length; i += 4) {
+        const groundHeightBytes = buildOrganicGroundHeightData(
+          texSize,
+          palette.detailSeedOffset,
+        );
+        for (let pxIdx = 0; pxIdx < texSize * texSize; pxIdx++) {
+          const i = pxIdx * 4;
           packedData[i] = bData[i] ?? 128;
           packedData[i + 1] = rData[i + 1] ?? 204;
-          packedData[i + 2] = 255;
+          packedData[i + 2] = groundHeightBytes[pxIdx] ?? 128;
           packedData[i + 3] = 255;
         }
         const packedTex = new THREE.DataTexture(
@@ -1008,10 +1410,19 @@ function createProceduralDetailTextures(
 
       // Fallback when mocked 2D context lacks getImageData
       const fallback = buildHeadlessHeightData(HEADLESS_TEX_SIZE, palette);
+      const fallbackReliefTex = new THREE.DataTexture(
+        fallback.reliefData,
+        HEADLESS_TEX_SIZE,
+        HEADLESS_TEX_SIZE,
+        THREE.RGBAFormat,
+      );
+      fallbackReliefTex.magFilter = THREE.LinearFilter;
+      fallbackReliefTex.minFilter = THREE.LinearMipmapLinearFilter;
+      fallbackReliefTex.generateMipmaps = true;
       return {
         grassPaintTexture: configure(new THREE.CanvasTexture(grassCanvas), true),
         cliffPaintTexture: configure(new THREE.CanvasTexture(cliffCanvas), true),
-        reliefTexture: configure(new THREE.CanvasTexture(bumpCanvas), false),
+        reliefTexture: configure(fallbackReliefTex, false),
         normalTexture: makeNormalTex(fallback.reliefData, HEADLESS_TEX_SIZE),
       };
     }
@@ -1126,7 +1537,7 @@ export class TerrainRenderer {
       bumpMap: this.reliefTexture,
       bumpScale: 0.18,
       normalMap: this.normalTexture,
-      normalScale: new THREE.Vector2(0.75, 0.75),
+      normalScale: new THREE.Vector2(0.58, 0.58),
       metalness: 0.04,
       envMapIntensity: 0.42,
     });
@@ -1170,53 +1581,69 @@ varying vec3 vTerrainWorldNormal;`,
 vec3 triN = normalize( vTerrainWorldNormal );
 vec3 triW = pow( max( abs( triN ), vec3( 0.001 ) ), vec3( 4.0 ) );
 triW /= max( triW.x + triW.y + triW.z, 0.0001 );
+vec2 wallAbs = abs( triN.xz );
+float wallAbsSum = wallAbs.x + wallAbs.y;
+vec2 wallDir = wallAbsSum > 0.001 ? ( wallAbs / wallAbsSum ) : vec2( 0.5, 0.5 );
+vec2 wallW = pow( wallDir, vec2( 4.0 ) );
+wallW /= ( wallW.x + wallW.y );
+float wallSideMask = 1.0 - smoothstep( 0.78, 0.96, abs( triN.y ) );
 float triScale = 0.16;
 vec2 triUvX = vTerrainWorldPos.zy * triScale;
 vec2 triUvY = vTerrainWorldPos.xz * triScale;
 vec2 triUvZ = vTerrainWorldPos.xy * triScale;
 
 #ifdef USE_BUMPMAP
-  vec2 triBR_X = texture2D( bumpMap, triUvX ).rg;
-  vec2 triBR_Y = texture2D( bumpMap, triUvY ).rg;
-  vec2 triBR_Z = texture2D( bumpMap, triUvZ ).rg;
-  float triHeight = triBR_X.r * triW.x + triBR_Y.r * triW.y + triBR_Z.r * triW.z;
+  vec3 triBR_X = texture2D( bumpMap, triUvX ).rgb;
+  vec3 triBR_Y = texture2D( bumpMap, triUvY ).rgb;
+  vec3 triBR_Z = texture2D( bumpMap, triUvZ ).rgb;
+  float triCliffHeight = triBR_X.r * wallW.x + triBR_Z.r * wallW.y;
+  float triGroundHeight = triBR_Y.b;
   float triRough = triBR_X.g * triW.x + triBR_Y.g * triW.y + triBR_Z.g * triW.z;
 #else
-  float triHeight = 0.5;
+  float triCliffHeight = 0.5;
+  float triGroundHeight = 0.5;
   float triRough = 0.85;
 #endif
 
-// Hand-painted storybook gouache grass & triplanar carved sandstone cliff textures
-vec3 grassPaint = texture2D( uGrassPaintMap, triUvY ).rgb;
+// Anti-tiling dual-scale hand-painted meadow grass & vertical triplanar geological cliff rock
+vec2 macroGrassUv = mat2( 0.8, -0.6, 0.6, 0.8 ) * ( triUvY * 0.41 );
+vec3 grassPaintFine = texture2D( uGrassPaintMap, triUvY ).rgb;
+vec3 grassPaintMacro = texture2D( uGrassPaintMap, macroGrassUv ).rgb;
+float macroBlend = 0.34 + 0.16 * sin( vTerrainWorldPos.x * 0.14 - vTerrainWorldPos.z * 0.13 );
+vec3 grassPaint = mix( grassPaintFine, grassPaintMacro, macroBlend );
+
 vec3 cliffPaintX = texture2D( uCliffPaintMap, triUvX ).rgb;
 vec3 cliffPaintZ = texture2D( uCliffPaintMap, triUvZ ).rgb;
-vec3 cliffPaintY = texture2D( uCliffPaintMap, triUvY ).rgb;
-float wallWeightSum = max( triW.x + triW.z, 0.0001 );
-vec3 cliffWallPaint = ( cliffPaintX * triW.x + cliffPaintZ * triW.z ) / wallWeightSum;
-vec3 cliffPaint = mix( cliffWallPaint, cliffPaintY, triW.y * 0.45 );
+vec3 cliffWallPaint = cliffPaintX * wallW.x + cliffPaintZ * wallW.y;
 
 // Preserve raw vertex luminance before richness curve to detect snow caps & scorched craters
 vec3 rawVertexCol = diffuseColor.rgb;
 float rawVertexLum = dot( rawVertexCol, vec3( 0.299, 0.587, 0.114 ) );
+float unscorchedMask = smoothstep( 0.18, 0.40, rawVertexLum );
 float snowMask = smoothstep( 0.78, 0.90, min( rawVertexCol.r, min( rawVertexCol.g, rawVertexCol.b ) ) )
   * smoothstep( 0.45, 0.68, triN.y );
 
-// Scalloped mossy cliff-lip overhang where lush meadow turf drips over sandstone walls
-float aboveShore = smoothstep( uWaterLevel + 0.9, uWaterLevel + 1.8, vTerrainWorldPos.y );
+// Scalloped mossy cliff-lip overhang & clean material masks (grass / sand / snow / crater floor vs steep cliff)
+float aboveShore = smoothstep( uWaterLevel + 0.85, uWaterLevel + 1.75, vTerrainWorldPos.y );
 float lipWave =
   sin( vTerrainWorldPos.x * 0.85 ) * cos( vTerrainWorldPos.z * 0.85 ) * 0.135 +
   sin( ( vTerrainWorldPos.x + vTerrainWorldPos.z ) * 1.65 ) * 0.045;
 float scallopedNy = triN.y + lipWave * aboveShore;
-float grassMask = smoothstep( 0.44, 0.66, scallopedNy ) * aboveShore;
+float grassMask = smoothstep( 0.46, 0.66, scallopedNy ) * aboveShore * ( 1.0 - snowMask ) * unscorchedMask;
+float sandMask = smoothstep( 0.42, 0.64, triN.y ) * ( 1.0 - aboveShore );
+float groundFlatMask = clamp( max( smoothstep( 0.46, 0.68, scallopedNy ), sandMask ), 0.0, 1.0 );
+float cliffMask = 1.0 - groundFlatMask;
 float mossLipMask =
   smoothstep( 0.36, 0.49, scallopedNy ) *
   ( 1.0 - smoothstep( 0.52, 0.68, scallopedNy ) ) *
   aboveShore *
-  ( 1.0 - snowMask );
+  ( 1.0 - snowMask ) *
+  unscorchedMask;
 float lipShadowMask =
   smoothstep( 0.16, 0.34, scallopedNy ) *
   ( 1.0 - smoothstep( 0.36, 0.50, scallopedNy ) ) *
-  aboveShore;
+  aboveShore *
+  unscorchedMask;
 
 // Stylized sRGB-to-linear richness curve: deepens mint -> lush emerald & tan -> warm terracotta
 diffuseColor.rgb = pow( max( diffuseColor.rgb, vec3( 0.001 ) ), vec3( 1.44 ) );
@@ -1226,21 +1653,29 @@ float dappleWave =
   sin( vTerrainWorldPos.x * 0.22 + sin( vTerrainWorldPos.z * 0.18 ) * 1.35 ) *
   cos( vTerrainWorldPos.z * 0.21 - cos( vTerrainWorldPos.x * 0.16 ) * 1.15 );
 float sunDapple = smoothstep( -0.68, 0.72, dappleWave );
-vec3 dappleTint = mix( vec3( 0.80, 0.92, 0.98 ), vec3( 1.12, 1.08, 0.84 ), sunDapple );
-vec3 grassPaintFactor = clamp( grassPaint / vec3( 0.30, 0.45, 0.21 ), 0.45, 1.68 );
-vec3 paintedGrassCol = diffuseColor.rgb * mix( vec3( 1.0 ), grassPaintFactor, 0.64 ) * dappleTint;
-paintedGrassCol = mix( paintedGrassCol, grassPaint * 1.12 * dappleTint, 0.22 * ( 1.0 - snowMask ) );
-paintedGrassCol = mix( paintedGrassCol, diffuseColor.rgb * ( 0.92 + triHeight * 0.16 ), snowMask * 0.85 );
+vec3 dappleTint = mix( vec3( 0.82, 0.92, 0.98 ), vec3( 1.12, 1.08, 0.86 ), sunDapple );
+vec3 grassPaintFactor = clamp( grassPaint / vec3( 0.30, 0.45, 0.21 ), 0.48, 1.62 );
+vec3 paintedGrassCol = diffuseColor.rgb * mix( vec3( 1.0 ), grassPaintFactor, 0.60 ) * dappleTint;
+paintedGrassCol = mix( paintedGrassCol, grassPaint * 1.10 * dappleTint, 0.20 * ( 1.0 - snowMask ) );
 
-// Painterly carved sandstone / cliff blocks & fissures (respects scorched craters & alpine biomes)
-float cliffPaintLum = dot( cliffPaint, vec3( 0.299, 0.587, 0.114 ) );
-float cliffRelief = clamp( cliffPaintLum / 0.30, 0.24, 1.48 );
-vec3 cliffChroma = clamp( ( cliffPaint / max( cliffPaintLum, 0.02 ) ) * 0.52 + 0.48, 0.60, 1.42 );
-float unscorchedMask = smoothstep( 0.18, 0.40, rawVertexLum );
-vec3 paintedCliffCol = diffuseColor.rgb * cliffRelief * mix( vec3( 1.0 ), cliffChroma, 0.55 * unscorchedMask );
-paintedCliffCol = mix( paintedCliffCol, cliffPaint * 1.18, 0.24 * unscorchedMask * ( 1.0 - snowMask ) );
+// Organic horizontal ground shading for meadow, sandy beaches, snow caps & flat scorched craters (zero cliff strata)
+float groundGrain = 0.88 + triGroundHeight * 0.24;
+vec3 sandRipples = diffuseColor.rgb * mix( 0.90, 1.10, triGroundHeight ) * mix( vec3( 0.97, 0.98, 1.02 ), vec3( 1.04, 1.01, 0.94 ), sunDapple );
+vec3 scorchedGroundCol = diffuseColor.rgb * groundGrain;
+vec3 snowCol = diffuseColor.rgb * ( 0.93 + triGroundHeight * 0.14 );
+vec3 organicGroundCol = mix( sandRipples, paintedGrassCol, aboveShore );
+organicGroundCol = mix( scorchedGroundCol, organicGroundCol, unscorchedMask );
+organicGroundCol = mix( organicGroundCol, snowCol, snowMask );
 
-diffuseColor.rgb = mix( paintedCliffCol, paintedGrassCol, grassMask );
+// Painterly sculpted geological rock strata on steep cliffs (smooth stone underside on flat cave/arch roofs)
+float cliffPaintLum = dot( cliffWallPaint, vec3( 0.299, 0.587, 0.114 ) );
+float cliffRelief = clamp( cliffPaintLum / 0.30, 0.30, 1.44 );
+vec3 cliffChroma = clamp( ( cliffWallPaint / max( cliffPaintLum, 0.02 ) ) * 0.52 + 0.48, 0.62, 1.40 );
+vec3 paintedCliffCol = diffuseColor.rgb * cliffRelief * mix( vec3( 1.0 ), cliffChroma, 0.52 * unscorchedMask );
+paintedCliffCol = mix( paintedCliffCol, cliffWallPaint * 1.14, 0.22 * unscorchedMask * ( 1.0 - snowMask ) );
+paintedCliffCol = mix( diffuseColor.rgb * ( 0.90 + triGroundHeight * 0.20 ), paintedCliffCol, wallSideMask );
+
+diffuseColor.rgb = mix( paintedCliffCol, organicGroundCol, groundFlatMask );
 
 // Scalloped mossy lip accent + crisp cool overhang shadow band tucked right below the grass rim
 diffuseColor.rgb = mix(
@@ -1248,8 +1683,8 @@ diffuseColor.rgb = mix(
   paintedGrassCol * vec3( 0.86, 1.06, 0.78 ),
   mossLipMask * 0.55
 );
-diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.68, 0.74, 0.84 ), lipShadowMask * 0.74 );
-diffuseColor.rgb += vec3( 0.04, 0.05, 0.06 ) * snowMask * ( triHeight - 0.35 );
+diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.70, 0.76, 0.86 ), lipShadowMask * 0.68 );
+diffuseColor.rgb += vec3( 0.04, 0.05, 0.06 ) * snowMask * ( triGroundHeight - 0.35 );
 
 // Warm-vs-cool stylized shadow contrast: cool teal-indigo crevices & overhangs vs golden sunlit crests
 vec3 sunDirN = normalize( uSunDir );
@@ -1273,20 +1708,33 @@ diffuseColor.rgb *= mix( 1.0, 0.78, wetness );`,
           "#include <roughnessmap_fragment>",
           `float roughnessFactor = roughness;
 float biomeRough = mix( 0.76 + triRough * 0.14, 0.90 + ( triRough - 0.5 ) * 0.06, grassMask );
+biomeRough = mix( biomeRough, 0.84 + ( triGroundHeight - 0.5 ) * 0.08, sandMask );
 biomeRough = mix( biomeRough, 0.62 + triRough * 0.10, snowMask );
 roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
         )
         .replace(
           "#include <normal_fragment_maps>",
           `#ifdef USE_NORMALMAP_TANGENTSPACE
-  vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
   float wetNormalDamp = mix( 1.0, 0.45, wetness );
-  mapN.xy *= normalScale * wetNormalDamp;
-  normal = normalize( tbn * mapN );
+  float cliffNormWeight = cliffMask * wallSideMask;
+  if ( cliffNormWeight > 0.001 ) {
+    vec3 tNormX = texture2D( normalMap, triUvX ).xyz * 2.0 - 1.0;
+    vec3 tNormZ = texture2D( normalMap, triUvZ ).xyz * 2.0 - 1.0;
+    tNormX.xy *= normalScale * wetNormalDamp;
+    tNormZ.xy *= normalScale * wetNormalDamp;
+    vec3 worldCliffX = vec3( triN.x, triN.y + tNormX.y, triN.z + tNormX.x );
+    vec3 worldCliffZ = vec3( triN.x + tNormZ.x, triN.y + tNormZ.y, triN.z );
+    vec3 blendedWorldN = normalize( worldCliffX * wallW.x + worldCliffZ * wallW.y );
+    vec3 cliffViewN = normalize( ( viewMatrix * vec4( blendedWorldN, 0.0 ) ).xyz );
+    normal = normalize( mix( normal, cliffViewN, cliffNormWeight ) );
+  }
 #endif
 #ifdef USE_BUMPMAP
-  float triBumpStrength = mix( bumpScale, bumpScale * 0.45, wetness ) * 1.15;
-  vec2 triGrad = vec2( dFdx( triHeight ), dFdy( triHeight ) ) * triBumpStrength;
+  float groundBumpScale = mix( 0.26, 0.36, sandMask ) * ( 1.0 - snowMask * 0.45 );
+  float rockWallBumpMask = cliffMask * wallSideMask;
+  float activeBumpH = mix( triGroundHeight, triCliffHeight, rockWallBumpMask );
+  float activeBumpStr = mix( bumpScale * groundBumpScale, bumpScale * 0.42, rockWallBumpMask ) * mix( 1.0, 0.45, wetness );
+  vec2 triGrad = vec2( dFdx( activeBumpH ), dFdy( activeBumpH ) ) * activeBumpStr;
   normal = perturbNormalArb( - vViewPosition, normal, triGrad, faceDirection );
 #endif`,
         );

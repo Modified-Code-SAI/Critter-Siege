@@ -103,6 +103,10 @@ const STORM_FOG_TINT = new THREE.Color(0x4a5b74);
 const CLOUD_AFTERNOON_TINT = new THREE.Color(0xffe7cb);
 const CLOUD_SUNSET_TINT = new THREE.Color(0xf2a58e);
 const CLOUD_STORM_TINT = new THREE.Color(0x6e7d92);
+const CLOUD_SKY_BOUNCE_TINT = new THREE.Color(0xcce6ff);
+const CLOUD_EMISSIVE_AFTERNOON = new THREE.Color(0xf4d2b4);
+const CLOUD_EMISSIVE_SUNSET = new THREE.Color(0xc98b98);
+const CLOUD_EMISSIVE_STORM = new THREE.Color(0x46556e);
 const SUN_CORE_SUNSET = new THREE.Color(0xffb578);
 const SUN_HALO_SUNSET = new THREE.Color(0xff7248);
 
@@ -763,17 +767,21 @@ export function createOceanShaderMaterial(
   return mat;
 }
 
-function bakeCloudPuffVertexColors(
+/**
+ * Bake luminous sunlit top-to-airy-sky-bounce underside vertex colors onto cloud puff geometry
+ * so clouds read fluffy and sunlit rather than dark storm-grey beneath directional shadows.
+ */
+export function bakeCloudPuffVertexColors(
   geometry: THREE.SphereGeometry,
   highlightHex: number,
   shadowHex: number,
 ): void {
   const posAttr = geometry.getAttribute("position");
   const count = posAttr.count;
-  const warmCreamLift = new THREE.Color(0xfff5db);
-  const coolIndigoTint = new THREE.Color(0x6180b8);
-  const topColor = new THREE.Color(highlightHex).lerp(warmCreamLift, 0.22);
-  const bottomColor = new THREE.Color(shadowHex).lerp(coolIndigoTint, 0.24);
+  const warmCreamLift = new THREE.Color(0xfffaf0);
+  const airySkyBounce = new THREE.Color(0xb6d6f5);
+  const topColor = new THREE.Color(highlightHex).lerp(warmCreamLift, 0.25);
+  const bottomColor = new THREE.Color(shadowHex).lerp(airySkyBounce, 0.58);
   const blended = new THREE.Color();
 
   let colorAttr = geometry.getAttribute("color");
@@ -786,11 +794,59 @@ function bakeCloudPuffVertexColors(
     const ny = posAttr.getY(i);
     const t = clamp01((ny + 1.0) * 0.5);
     const smoothT = t * t * (3.0 - 2.0 * t);
-    const stylizedT = Math.pow(Math.max(smoothT, 0.001), 1.18);
+    const stylizedT = Math.pow(Math.max(smoothT, 0.001), 0.78);
     blended.copy(bottomColor).lerp(topColor, stylizedT);
     colorAttr.setXYZ(i, blended.r, blended.g, blended.b);
   }
   colorAttr.needsUpdate = true;
+}
+
+/** Construct the shared stylized cloud material with soft sky-scatter emissive bounce. */
+export function createCloudMaterial(
+  cloudShadowHex: number,
+): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    emissive: new THREE.Color(cloudShadowHex).lerp(CLOUD_SKY_BOUNCE_TINT, 0.55),
+    emissiveIntensity: 0.28,
+    roughness: 0.92,
+    metalness: 0.0,
+  });
+}
+
+/** Smoothly tint cloud albedo and sky-bounce emissive across Round 1-5 and Final Flood storm. */
+export function applyCloudAtmosphereToMaterial(
+  cloudMat: THREE.MeshStandardMaterial,
+  cloudShadowHex: number,
+  roundProgress: number,
+  floodIntensity: number,
+  scratchColor: THREE.Color = new THREE.Color(),
+): void {
+  const rp = clamp01(Number.isFinite(roundProgress) ? roundProgress : 0);
+  const flood = clamp01(Number.isFinite(floodIntensity) ? floodIntensity : 0);
+
+  blendThemeRoundColor(
+    cloudMat.color,
+    scratchColor,
+    0xffffff,
+    CLOUD_AFTERNOON_TINT,
+    CLOUD_SUNSET_TINT,
+    rp,
+  ).lerp(CLOUD_STORM_TINT, flood * 0.62);
+
+  const phaseWeight = rp <= 0.5 ? rp * 2 : (rp - 0.5) * 2;
+  cloudMat.emissive.setHex(cloudShadowHex).lerp(CLOUD_SKY_BOUNCE_TINT, 0.55);
+  if (rp <= 0.5) {
+    cloudMat.emissive.lerp(CLOUD_EMISSIVE_AFTERNOON, phaseWeight * 0.42);
+  } else {
+    scratchColor.copy(cloudMat.emissive).lerp(CLOUD_EMISSIVE_AFTERNOON, 0.42);
+    cloudMat.emissive
+      .copy(scratchColor)
+      .lerp(CLOUD_EMISSIVE_SUNSET, phaseWeight * 0.58);
+  }
+  cloudMat.emissive.lerp(CLOUD_EMISSIVE_STORM, flood * 0.72);
+  cloudMat.emissiveIntensity = clamp(0.28 - rp * 0.05 - flood * 0.13, 0.08, 0.32);
 }
 
 /**
@@ -1145,12 +1201,7 @@ export class WorldScene {
       initialAtm.cloudHighlight,
       initialAtm.cloudShadow,
     );
-    this.cloudMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.92,
-      metalness: 0.0,
-    });
+    this.cloudMat = createCloudMaterial(initialAtm.cloudShadow);
     this.cloudsRoot = new THREE.Group();
     this.cloudsRoot.name = "cloud_clusters";
     this.cloudsRoot.position.set(this.islandCenter.x, 0, this.islandCenter.z);
@@ -1956,13 +2007,14 @@ export class WorldScene {
       oceanFogUniform.value.copy(this.atmFogScratch);
     }
 
-    // Cohesive Round 1-5 & Final Flood storm tinting on clouds, sun orb, and distant islets
-    blendThemeColor(
-      this.cloudMat.color,
-      0xffffff,
-      CLOUD_AFTERNOON_TINT,
-      CLOUD_SUNSET_TINT,
-    ).lerp(CLOUD_STORM_TINT, flood * 0.62);
+    // Cohesive Round 1-5 & Final Flood storm tinting on clouds (including sky-bounce emissive), sun orb, and distant islets
+    applyCloudAtmosphereToMaterial(
+      this.cloudMat,
+      atm.cloudShadow,
+      rp,
+      flood,
+      this.atmBlendScratch,
+    );
 
     this.sunCoreMat.color
       .setHex(atm.sunCoreColor)
