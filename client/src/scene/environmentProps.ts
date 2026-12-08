@@ -4,6 +4,7 @@ import {
   createSeededRng,
   type HazardState,
   type SdfWorld,
+  type ThemeId,
   type Vec3,
 } from "@critter/shared";
 import {
@@ -19,6 +20,191 @@ import {
 } from "./vfxShared.js";
 
 const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
+const ALPINE_FROST_TINT = new THREE.Color(0xdcf0ff);
+
+interface BiomePropPalette {
+  readonly pineHueBase: number;
+  readonly pineHueSpan: number;
+  readonly pineSat: number;
+  readonly pineLightBase: number;
+  readonly pineTopFrostTint: number;
+  readonly oakHueBase: number;
+  readonly oakHueSpan: number;
+  readonly oakSat: number;
+  readonly oakLightBase: number;
+  readonly shrubHueBase: number;
+  readonly shrubHueStep: number;
+  readonly shrubSat: number;
+  readonly shrubLightBase: number;
+  readonly tuftColorHex: number;
+  readonly mossCapColorHex: number;
+  readonly boulderWarmHue: number;
+  readonly boulderWarmSat: number;
+  readonly boulderWarmLight: number;
+  readonly boulderCoolHue: number;
+  readonly boulderCoolSat: number;
+  readonly boulderCoolLight: number;
+  readonly boulderWarmRatio: number;
+  readonly flowerPalette: readonly number[];
+  readonly gnarledPineNeedleHex: number;
+}
+
+const BIOME_PROP_PALETTES: Readonly<Record<ThemeId, BiomePropPalette>> = {
+  emerald_spire: {
+    pineHueBase: 0.34,
+    pineHueSpan: 0.06,
+    pineSat: 0.56,
+    pineLightBase: 0.34,
+    pineTopFrostTint: 0,
+    oakHueBase: 0.25,
+    oakHueSpan: 0.08,
+    oakSat: 0.56,
+    oakLightBase: 0.45,
+    shrubHueBase: 0.27,
+    shrubHueStep: 0.014,
+    shrubSat: 0.58,
+    shrubLightBase: 0.43,
+    tuftColorHex: 0x62b844,
+    mossCapColorHex: 0x62ab4c,
+    boulderWarmHue: 0.07,
+    boulderWarmSat: 0.34,
+    boulderWarmLight: 0.52,
+    boulderCoolHue: 0.58,
+    boulderCoolSat: 0.12,
+    boulderCoolLight: 0.5,
+    boulderWarmRatio: 0.48,
+    flowerPalette: [0xffd84a, 0xff7062, 0x6ce5ff, 0xd896ff],
+    gnarledPineNeedleHex: 0x529264,
+  },
+  canyon_arch: {
+    pineHueBase: 0.15,
+    pineHueSpan: 0.05,
+    pineSat: 0.52,
+    pineLightBase: 0.41,
+    pineTopFrostTint: 0,
+    oakHueBase: 0.13,
+    oakHueSpan: 0.06,
+    oakSat: 0.54,
+    oakLightBase: 0.46,
+    shrubHueBase: 0.16,
+    shrubHueStep: 0.013,
+    shrubSat: 0.48,
+    shrubLightBase: 0.45,
+    tuftColorHex: 0xb0a44c,
+    mossCapColorHex: 0x959448,
+    boulderWarmHue: 0.045,
+    boulderWarmSat: 0.48,
+    boulderWarmLight: 0.48,
+    boulderCoolHue: 0.08,
+    boulderCoolSat: 0.32,
+    boulderCoolLight: 0.54,
+    boulderWarmRatio: 0.8,
+    flowerPalette: [0xffc83d, 0xff6440, 0xfff0a8, 0xf276b8],
+    gnarledPineNeedleHex: 0x8c8d48,
+  },
+  twin_pillars: {
+    pineHueBase: 0.42,
+    pineHueSpan: 0.05,
+    pineSat: 0.52,
+    pineLightBase: 0.36,
+    pineTopFrostTint: 0,
+    oakHueBase: 0.37,
+    oakHueSpan: 0.06,
+    oakSat: 0.5,
+    oakLightBase: 0.45,
+    shrubHueBase: 0.39,
+    shrubHueStep: 0.013,
+    shrubSat: 0.5,
+    shrubLightBase: 0.44,
+    tuftColorHex: 0x4cb584,
+    mossCapColorHex: 0x4c9e7e,
+    boulderWarmHue: 0.54,
+    boulderWarmSat: 0.1,
+    boulderWarmLight: 0.6,
+    boulderCoolHue: 0.58,
+    boulderCoolSat: 0.16,
+    boulderCoolLight: 0.52,
+    boulderWarmRatio: 0.15,
+    flowerPalette: [0xf6fff8, 0x74eaff, 0xffe46b, 0xff8a7a],
+    gnarledPineNeedleHex: 0x3f8f78,
+  },
+  mountain_spine: {
+    pineHueBase: 0.49,
+    pineHueSpan: 0.05,
+    pineSat: 0.44,
+    pineLightBase: 0.35,
+    pineTopFrostTint: 0.28,
+    oakHueBase: 0.43,
+    oakHueSpan: 0.05,
+    oakSat: 0.4,
+    oakLightBase: 0.44,
+    shrubHueBase: 0.45,
+    shrubHueStep: 0.012,
+    shrubSat: 0.42,
+    shrubLightBase: 0.42,
+    tuftColorHex: 0x529c7e,
+    mossCapColorHex: 0x689a8c,
+    boulderWarmHue: 0.59,
+    boulderWarmSat: 0.1,
+    boulderWarmLight: 0.62,
+    boulderCoolHue: 0.6,
+    boulderCoolSat: 0.14,
+    boulderCoolLight: 0.54,
+    boulderWarmRatio: 0.12,
+    flowerPalette: [0xf4f9ff, 0xa89cff, 0x74d4ff, 0xffe994],
+    gnarledPineNeedleHex: 0x427c72,
+  },
+};
+
+function getBiomePropPalette(theme: ThemeId): BiomePropPalette {
+  return BIOME_PROP_PALETTES[theme] ?? BIOME_PROP_PALETTES.emerald_spire;
+}
+
+/** Result of 4-point cardinal perimeter footing validation for wide set-piece landmarks. */
+export interface LandmarkFootingResult {
+  readonly supported: boolean;
+  readonly minY: number;
+}
+
+/**
+ * Verify 4-point cardinal perimeter terrain support around a candidate landmark position
+ * so wide landmarks (watchtower, ruin_arch, gnarled_pine) never overhang sheer cliff rims.
+ */
+export function hasSolidLandmarkFooting(
+  world: SdfWorld,
+  pos: Vec3,
+  radius = 1.15,
+): LandmarkFootingResult {
+  if (!isFiniteVec3(pos) || !Number.isFinite(radius) || radius <= 0) {
+    return { supported: false, minY: pos.y };
+  }
+  const offsets: ReadonlyArray<readonly [number, number]> = [
+    [radius, 0],
+    [-radius, 0],
+    [0, radius],
+    [0, -radius],
+  ];
+  let minY = pos.y;
+  for (const [ox, oz] of offsets) {
+    const px = pos.x + ox;
+    const pz = pos.z + oz;
+    const sy = world.getSurfaceY(px, pz);
+    if (sy === null || !Number.isFinite(sy)) {
+      return { supported: false, minY };
+    }
+    if (Math.abs(sy - pos.y) > 0.65) {
+      return { supported: false, minY };
+    }
+    const n = world.sampleNormal(px, sy, pz);
+    if (!Number.isFinite(n.y) || n.y < 0.58) {
+      return { supported: false, minY };
+    }
+    if (sy < minY) {
+      minY = sy;
+    }
+  }
+  return { supported: true, minY };
+}
 
 interface InstancedBinding {
   mesh: THREE.InstancedMesh;
@@ -284,7 +470,7 @@ function perturbBoulderGeometry(geometry: THREE.BufferGeometry): void {
 }
 
 /**
- * Build a compact 3-blade splayed tapered grass cluster (BufferGeometry, zero BoxGeometry)
+ * Build a fuller 5-blade splayed tapered grass cluster (BufferGeometry, zero BoxGeometry)
  * anchored at y = 0 with grounded dark-base-to-sunlit-tip vertex colors.
  */
 function createSculptedGrassTuftGeometry(): THREE.BufferGeometry {
@@ -299,9 +485,11 @@ function createSculptedGrassTuftGeometry(): THREE.BufferGeometry {
     width: number;
     offset: number;
   }> = [
-    { angle: 0.15, height: 0.48, lean: 0.17, width: 0.072, offset: 0.025 },
-    { angle: 2.22, height: 0.43, lean: 0.19, width: 0.068, offset: 0.028 },
-    { angle: 4.35, height: 0.39, lean: 0.16, width: 0.064, offset: 0.024 },
+    { angle: 0.14, height: 0.5, lean: 0.18, width: 0.072, offset: 0.024 },
+    { angle: 1.38, height: 0.44, lean: 0.2, width: 0.066, offset: 0.032 },
+    { angle: 2.66, height: 0.47, lean: 0.17, width: 0.07, offset: 0.026 },
+    { angle: 3.92, height: 0.39, lean: 0.21, width: 0.062, offset: 0.034 },
+    { angle: 5.18, height: 0.42, lean: 0.15, width: 0.064, offset: 0.028 },
   ];
 
   const baseColor: readonly [number, number, number] = [0.46, 0.62, 0.42];
@@ -421,14 +609,14 @@ function createHandPaintedPropTextures(): {
     const rCtx = rockCanvas.getContext("2d");
 
     if (fCtx && bCtx && rCtx) {
-      // 1. Hand-painted gouache leafy dapple clusters (chartreuse-gold -> mid-green -> cool teal-emerald)
+      // 1. Hand-painted gouache leafy dapple clusters (softened shadow tones for clean painterly canopies)
       const fRng = createSeededRng(0x5f31a7);
-      fCtx.fillStyle = "#95c879";
+      fCtx.fillStyle = "#9fd082";
       fCtx.fillRect(0, 0, size, size);
 
       const washPalette: readonly string[] = [
-        "#48766a",
-        "#5c9178",
+        "#5f947c",
+        "#70a686",
         "#9fd080",
         "#b6dd8e",
         "#d8ef97",
@@ -440,7 +628,7 @@ function createHandPaintedPropTextures(): {
         const ry = 14 + fRng() * 24;
         const angle = fRng() * Math.PI;
         const color = washPalette[Math.floor(fRng() * washPalette.length)] ?? "#9fd080";
-        const alpha = 0.28 + fRng() * 0.24;
+        const alpha = 0.2 + fRng() * 0.18;
         drawTiledCanvas(size, x, y, Math.max(rx, ry) + 4, (dx, dy) => {
           fCtx.save();
           fCtx.translate(dx, dy);
@@ -455,10 +643,10 @@ function createHandPaintedPropTextures(): {
       }
 
       const leafPalette: readonly string[] = [
-        "#48766a",
-        "#5d947b",
-        "#86be78",
-        "#9fd080",
+        "#5f947c",
+        "#72aa84",
+        "#8dc47e",
+        "#a4d484",
         "#c5e68e",
         "#e8f5a2",
       ];
@@ -468,8 +656,8 @@ function createHandPaintedPropTextures(): {
         const len = 8 + fRng() * 16;
         const wid = 4 + fRng() * 8;
         const angle = fRng() * Math.PI * 2;
-        const color = leafPalette[Math.floor(fRng() * leafPalette.length)] ?? "#9fd080";
-        const alpha = 0.45 + fRng() * 0.42;
+        const color = leafPalette[Math.floor(fRng() * leafPalette.length)] ?? "#a4d484";
+        const alpha = 0.32 + fRng() * 0.3;
         drawTiledCanvas(size, x, y, len + 4, (dx, dy) => {
           fCtx.save();
           fCtx.translate(dx, dy);
@@ -927,11 +1115,12 @@ export class EnvironmentProps {
 
     spots.sort((a, b) => b.order - a.order);
 
-    // 1. Pick scenic ridge & bridge-head landmarks (Blender GLB watchtower, ruin_arch, gnarled_pine + glowing lanterns)
+    // 1. Pick scenic ridge & bridge-head landmarks with 4-point perimeter footing verification for wide props
     const landmarkSpots: Array<{
       pos: Vec3;
       kind: "lantern" | PropLandmarkKind;
       rotY: number;
+      footingMinY: number;
     }> = [];
     const landmarkKindCycle: ReadonlyArray<"lantern" | PropLandmarkKind> = [
       "watchtower",
@@ -943,20 +1132,46 @@ export class EnvironmentProps {
     const ridgeFirst = [...spots].sort(
       (a, b) => b.pos.y - a.pos.y + (b.order - a.order) * 3.5,
     );
+    const landmarkMinDist = isGrand ? 8.6 : 6.2;
     for (const spot of ridgeFirst) {
       if (landmarkSpots.length >= maxLandmarks) break;
       if (spot.normalY < 0.72 || spot.pos.y < 3.2) continue;
       if (!isClearOfAvoid(spot.pos, 3.3)) continue;
-      if (!placedLandmarks.isClear(spot.pos, isGrand ? 8.6 : 6.2)) continue;
-      placedLandmarks.insert(spot.pos);
+      if (!placedLandmarks.isClear(spot.pos, landmarkMinDist)) continue;
       const kind =
         landmarkKindCycle[landmarkSpots.length % landmarkKindCycle.length] ??
         "ruin_arch";
+      let footingMinY = spot.pos.y;
+      if (kind !== "lantern") {
+        const footing = hasSolidLandmarkFooting(world, spot.pos, 1.15);
+        if (!footing.supported) {
+          continue;
+        }
+        footingMinY = footing.minY;
+      }
+      placedLandmarks.insert(spot.pos);
       landmarkSpots.push({
         pos: spot.pos,
         kind,
         rotY: rng() * Math.PI * 2,
+        footingMinY,
       });
+    }
+    // Fill any remaining scenic ridge slots strictly with slim lanterns (never wide overhanging landmarks)
+    if (landmarkSpots.length < maxLandmarks) {
+      for (const spot of ridgeFirst) {
+        if (landmarkSpots.length >= maxLandmarks) break;
+        if (spot.normalY < 0.72 || spot.pos.y < 3.2) continue;
+        if (!isClearOfAvoid(spot.pos, 3.3)) continue;
+        if (!placedLandmarks.isClear(spot.pos, landmarkMinDist)) continue;
+        placedLandmarks.insert(spot.pos);
+        landmarkSpots.push({
+          pos: spot.pos,
+          kind: "lantern",
+          rotY: rng() * Math.PI * 2,
+          footingMinY: spot.pos.y,
+        });
+      }
     }
 
     // 2. Pick multi-tier pine & oak trees on broad sunlit grassy tops
@@ -1045,11 +1260,11 @@ export class EnvironmentProps {
       });
     }
 
-    this.buildInstancedPines(pineSpots);
-    this.buildInstancedOaks(oakSpots);
-    this.buildInstancedBoulders(boulderSpots);
-    this.buildInstancedFlora(floraSpots);
-    this.buildLandmarks(landmarkSpots);
+    this.buildInstancedPines(pineSpots, world.theme);
+    this.buildInstancedOaks(oakSpots, world.theme);
+    this.buildInstancedBoulders(boulderSpots, world.theme);
+    this.buildInstancedFlora(floraSpots, world.theme);
+    this.buildLandmarks(landmarkSpots, world.theme);
 
     this.treeCount = pineSpots.length + oakSpots.length;
     this.boulderCount = boulderSpots.length;
@@ -1401,9 +1616,11 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
 
   private buildInstancedPines(
     spots: ReadonlyArray<{ pos: Vec3; scale: number; rotY: number; tint: number }>,
+    theme: ThemeId,
   ): void {
     const count = spots.length;
     if (count === 0) return;
+    const palette = getBiomePropPalette(theme);
 
     const trunkGeo = new THREE.CylinderGeometry(0.11, 0.24, 1.45, 7);
     bakeVerticalVertexGradient(trunkGeo, [0.66, 0.64, 0.62], [1.0, 1.0, 0.98]);
@@ -1479,12 +1696,23 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       dummy.updateMatrix();
       tier3.setMatrixAt(i, dummy.matrix);
 
-      const hShift = 0.34 + sp.tint * 0.06;
-      color.setHSL(hShift, 0.56, 0.33 + sp.tint * 0.07);
+      const hShift = palette.pineHueBase + sp.tint * palette.pineHueSpan;
+      color.setHSL(hShift, palette.pineSat, palette.pineLightBase + sp.tint * 0.07);
       tier1.setColorAt(i, color);
-      color.setHSL(hShift - 0.01, 0.58, 0.39 + sp.tint * 0.07);
+      color.setHSL(
+        hShift - 0.01,
+        Math.min(1, palette.pineSat + 0.02),
+        palette.pineLightBase + 0.06 + sp.tint * 0.07,
+      );
       tier2.setColorAt(i, color);
-      color.setHSL(hShift - 0.02, 0.62, 0.46 + sp.tint * 0.07);
+      color.setHSL(
+        hShift - 0.02,
+        Math.min(1, palette.pineSat + 0.04),
+        palette.pineLightBase + 0.13 + sp.tint * 0.07,
+      );
+      if (palette.pineTopFrostTint > 0) {
+        color.lerp(ALPINE_FROST_TINT, palette.pineTopFrostTint);
+      }
       tier3.setColorAt(i, color);
 
       this.registerAnchor({
@@ -1515,9 +1743,11 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
 
   private buildInstancedOaks(
     spots: ReadonlyArray<{ pos: Vec3; scale: number; rotY: number; tint: number }>,
+    theme: ThemeId,
   ): void {
     const count = spots.length;
     if (count === 0) return;
+    const palette = getBiomePropPalette(theme);
 
     const trunkGeo = new THREE.CylinderGeometry(0.15, 0.28, 1.65, 8);
     bakeVerticalVertexGradient(trunkGeo, [0.66, 0.64, 0.62], [1.0, 1.0, 0.98]);
@@ -1602,12 +1832,20 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       dummy.updateMatrix();
       crownSideB.setMatrixAt(i, dummy.matrix);
 
-      const hue = 0.25 + sp.tint * 0.08;
-      color.setHSL(hue, 0.56, 0.45 + sp.tint * 0.08);
+      const hue = palette.oakHueBase + sp.tint * palette.oakHueSpan;
+      color.setHSL(hue, palette.oakSat, palette.oakLightBase + sp.tint * 0.08);
       crownMain.setColorAt(i, color);
-      color.setHSL(hue + 0.02, 0.54, 0.4 + sp.tint * 0.07);
+      color.setHSL(
+        hue + 0.02,
+        Math.max(0.1, palette.oakSat - 0.02),
+        palette.oakLightBase - 0.05 + sp.tint * 0.07,
+      );
       crownSideA.setColorAt(i, color);
-      color.setHSL(hue - 0.02, 0.62, 0.51 + sp.tint * 0.08);
+      color.setHSL(
+        hue - 0.02,
+        Math.min(1, palette.oakSat + 0.05),
+        palette.oakLightBase + 0.06 + sp.tint * 0.08,
+      );
       crownSideB.setColorAt(i, color);
 
       this.registerAnchor({
@@ -1648,9 +1886,11 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       tint: number;
       mossy: boolean;
     }>,
+    theme: ThemeId,
   ): void {
     const count = spots.length;
     if (count === 0) return;
+    const palette = getBiomePropPalette(theme);
 
     const rockGeo = new THREE.DodecahedronGeometry(0.56, 1);
     perturbBoulderGeometry(rockGeo);
@@ -1680,7 +1920,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       const mossGeo = new THREE.SphereGeometry(0.42, 8, 6);
       bakeVerticalVertexGradient(mossGeo, [0.56, 0.72, 0.78], [1.06, 1.04, 0.88]);
       const mossMat = new THREE.MeshStandardMaterial({
-        color: 0x62ab4c,
+        color: palette.mossCapColorHex,
         map: this.foliagePaintTexture,
         vertexColors: true,
         roughness: 0.9,
@@ -1705,11 +1945,19 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       dummy.updateMatrix();
       rocks.setMatrixAt(i, dummy.matrix);
 
-      // Warm sandstone/slate palette variation lifted slightly for rockPaintTexture
-      if (sp.tint < 0.45) {
-        color.setHSL(0.07, 0.34, 0.52 + sp.tint * 0.16);
+      // Biome-harmonized weathered boulder tinting
+      if (sp.tint < palette.boulderWarmRatio) {
+        color.setHSL(
+          palette.boulderWarmHue,
+          palette.boulderWarmSat,
+          palette.boulderWarmLight + sp.tint * 0.14,
+        );
       } else {
-        color.setHSL(0.58, 0.12, 0.5 + sp.tint * 0.14);
+        color.setHSL(
+          palette.boulderCoolHue,
+          palette.boulderCoolSat,
+          palette.boulderCoolLight + sp.tint * 0.12,
+        );
       }
       rocks.setColorAt(i, color);
 
@@ -1754,9 +2002,11 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       flowerColorIdx: number;
       hasFlowers: boolean;
     }>,
+    theme: ThemeId,
   ): void {
     const count = spots.length;
     if (count === 0) return;
+    const palette = getBiomePropPalette(theme);
 
     // Partition by flora type up front so every InstancedMesh is sized to its exact active count
     // (zero wasted ZERO_MATRIX degenerate vertex-shader slots).
@@ -1804,7 +2054,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
     if (tuftTotal > 0) {
       const tuftGeo = createSculptedGrassTuftGeometry();
       const tuftMat = new THREE.MeshStandardMaterial({
-        color: 0x62b844,
+        color: palette.tuftColorHex,
         vertexColors: true,
         roughness: 0.86,
         metalness: 0.0,
@@ -1837,7 +2087,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       flowers.receiveShadow = true;
     }
 
-    const flowerPalette = [0xffd84a, 0xff7062, 0x6ce5ff, 0xd896ff];
+    const flowerPalette = palette.flowerPalette;
     const dummy = new THREE.Object3D();
     const color = new THREE.Color();
     let shrubIdx = 0;
@@ -1857,7 +2107,11 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
         dummy.updateMatrix();
         shrubs.setMatrixAt(shrubIdx, dummy.matrix);
 
-        color.setHSL(0.27 + (i % 7) * 0.014, 0.58, 0.43 + (i % 5) * 0.03);
+        color.setHSL(
+          palette.shrubHueBase + (i % 7) * palette.shrubHueStep,
+          palette.shrubSat,
+          palette.shrubLightBase + (i % 5) * 0.03,
+        );
         shrubs.setColorAt(shrubIdx, color);
         bindings.push({ mesh: shrubs, index: shrubIdx });
         shrubIdx += 1;
@@ -1872,14 +2126,15 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       }
 
       if (sp.hasFlowers && flowers) {
-        const yOff = sp.kind === "shrub" ? 0.46 * s : 0.34 * s;
+        // Flattened nestled blossom cap perched snugly on shrub or grass tuft
+        const yOff = sp.kind === "shrub" ? 0.34 * s : 0.24 * s;
         dummy.position.set(
-          sp.pos.x + Math.cos(sp.rotY) * 0.14 * s,
+          sp.pos.x + Math.cos(sp.rotY) * 0.12 * s,
           sp.pos.y + yOff,
-          sp.pos.z + Math.sin(sp.rotY) * 0.14 * s,
+          sp.pos.z + Math.sin(sp.rotY) * 0.12 * s,
         );
-        dummy.rotation.set(0.3, sp.rotY, 0.2);
-        dummy.scale.setScalar(0.95 * s);
+        dummy.rotation.set(0.12, sp.rotY, 0.08);
+        dummy.scale.set(1.12 * s, 0.46 * s, 1.12 * s);
         dummy.updateMatrix();
         flowers.setMatrixAt(flowerIdx, dummy.matrix);
 
@@ -1896,7 +2151,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
         collapseKind: "shrub",
         pos: { ...sp.pos },
         scale: s,
-        color: sp.kind === "shrub" ? color.getHex() : 0x62b844,
+        color: sp.kind === "shrub" ? color.getHex() : palette.tuftColorHex,
         rotationY: sp.rotY,
         visible: true,
         bindings,
@@ -1916,15 +2171,25 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       pos: Vec3;
       kind: "lantern" | PropLandmarkKind;
       rotY: number;
+      footingMinY: number;
     }>,
+    theme: ThemeId,
   ): void {
+    const palette = getBiomePropPalette(theme);
     for (let i = 0; i < spots.length; i++) {
       const sp = spots[i];
       if (!sp) continue;
 
       const group = new THREE.Group();
       group.name = `${sp.kind}_${i}`;
-      group.position.set(sp.pos.x, sp.pos.y, sp.pos.z);
+      const groundedY =
+        sp.kind === "lantern"
+          ? sp.pos.y - 0.04
+          : Math.max(
+              sp.pos.y - 0.35,
+              Math.min(sp.pos.y - 0.14, sp.footingMinY - 0.06),
+            );
+      group.position.set(sp.pos.x, groundedY, sp.pos.z);
       group.rotation.y = sp.rotY;
 
       let glbKind: PropLandmarkKind | undefined;
@@ -2044,7 +2309,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
           flatShading: true,
         });
         const needleMat = new THREE.MeshStandardMaterial({
-          color: 0x529264,
+          color: palette.gnarledPineNeedleHex,
           map: this.foliagePaintTexture,
           roughness: 0.84,
           metalness: 0.02,
@@ -2127,7 +2392,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
           : sp.kind === "lantern"
             ? 0xb48562
             : sp.kind === "gnarled_pine"
-              ? 0x529264
+              ? palette.gnarledPineNeedleHex
               : 0xd9cebc;
       this.sceneryGroup.add(group);
       const anchor: TrackedPropAnchor = {

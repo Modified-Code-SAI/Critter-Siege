@@ -16,12 +16,19 @@ import { ExplosionLightPool } from "../src/scene/vfxPools.js";
 import { VfxSystem } from "../src/scene/vfx.js";
 import {
   TerrainRenderer,
+  buildOrganicGroundHeightData,
   buildSobelNormalMapData,
 } from "../src/scene/terrainRenderer.js";
 import {
   EnvironmentProps,
   type CollapsedPropInfo,
 } from "../src/scene/environmentProps.js";
+import {
+  applyCloudAtmosphereToMaterial,
+  bakeCloudPuffVertexColors,
+  createCloudMaterial,
+  getThemeAtmosphere,
+} from "../src/scene/worldScene.js";
 
 function createMockWebGlRenderer(): THREE.WebGLRenderer {
   const mock = {
@@ -389,6 +396,187 @@ describe("Milestone 1: AAA Presentation Pass", () => {
       expect(finalReliefDispose).toHaveBeenCalledTimes(1);
       expect(matDispose).toHaveBeenCalledTimes(1);
     });
+
+    it("orients Sobel Y-normals for WebGL flipY=true UV convention so upward-facing rock ledges have ny > 128", () => {
+      const size = 8;
+      // Rising Y-ramp: height increases as canvas row py increases (lower worldY rises out of groove -> top bevel faces +Y up)
+      const risingYRamp = new Uint8Array(size * size * 4);
+      // Falling Y-ramp: height decreases as canvas row py increases (upper overhang lip faces -Y down)
+      const fallingYRamp = new Uint8Array(size * size * 4);
+      for (let y = 0; y < size; y++) {
+        const riseH = Math.round((y / (size - 1)) * 255);
+        const fallH = 255 - riseH;
+        for (let x = 0; x < size; x++) {
+          const idx = (y * size + x) * 4;
+          risingYRamp[idx] = riseH;
+          risingYRamp[idx + 1] = riseH;
+          risingYRamp[idx + 2] = 255;
+          risingYRamp[idx + 3] = 255;
+
+          fallingYRamp[idx] = fallH;
+          fallingYRamp[idx + 1] = fallH;
+          fallingYRamp[idx + 2] = 255;
+          fallingYRamp[idx + 3] = 255;
+        }
+      }
+
+      const risingNormals = buildSobelNormalMapData(risingYRamp, size, 1.8);
+      const fallingNormals = buildSobelNormalMapData(fallingYRamp, size, 1.8);
+      const midIdx = (4 * size + 4) * 4;
+
+      // Rising toward +py (downward on canvas) = upward-facing ledge in WebGL flipY=true -> ny > 128
+      expect(risingNormals[midIdx]).toBe(128);
+      expect(risingNormals[midIdx + 1]).toBeGreaterThan(128);
+      expect(risingNormals[midIdx + 2]).toBeGreaterThan(128);
+      expect(risingNormals[midIdx + 3]).toBe(255);
+
+      // Falling toward +py = downward-facing overhang lip -> ny < 128
+      expect(fallingNormals[midIdx]).toBe(128);
+      expect(fallingNormals[midIdx + 1]).toBeLessThan(128);
+      expect(fallingNormals[midIdx + 2]).toBeGreaterThan(128);
+      expect(fallingNormals[midIdx + 3]).toBe(255);
+    });
+
+    it("builds smooth isotropic organic ground micro-height data with zero sharp masonry seam spikes", () => {
+      const size = 64;
+      const groundA = buildOrganicGroundHeightData(size, 1.3);
+      const groundB = buildOrganicGroundHeightData(size, 1.3);
+      const groundC = buildOrganicGroundHeightData(size, 7.4);
+
+      expect(groundA).toBeInstanceOf(Uint8Array);
+      expect(groundA.length).toBe(size * size);
+      expect(groundA).toEqual(groundB);
+      expect(groundA).not.toEqual(groundC);
+
+      let minH = 255;
+      let maxH = 0;
+      let sumDx = 0;
+      let sumDy = 0;
+      let maxJump = 0;
+      for (let y = 0; y < size; y++) {
+        const ny = (y + 1) % size;
+        for (let x = 0; x < size; x++) {
+          const nx = (x + 1) % size;
+          const h = groundA[y * size + x] ?? 0;
+          const hx = groundA[y * size + nx] ?? 0;
+          const hy = groundA[ny * size + x] ?? 0;
+          if (h < minH) minH = h;
+          if (h > maxH) maxH = h;
+          const dx = Math.abs(hx - h);
+          const dy = Math.abs(hy - h);
+          sumDx += dx;
+          sumDy += dy;
+          if (dx > maxJump) maxJump = dx;
+          if (dy > maxJump) maxJump = dy;
+        }
+      }
+
+      // Rich organic range, isotropic X/Y gradients, and smooth continuous relief (zero harsh brick seams)
+      expect(minH).toBeLessThan(100);
+      expect(maxH).toBeGreaterThan(155);
+      expect(sumDx).toBeGreaterThan(0);
+      expect(sumDy).toBeGreaterThan(0);
+      const isotropyRatio = Math.max(sumDx, sumDy) / Math.min(sumDx, sumDy);
+      expect(isotropyRatio).toBeLessThan(1.35);
+      expect(maxJump).toBeLessThan(50);
+    });
+
+    it("sets flipY=true on relief/normal DataTextures, packs organic ground relief in channel B, and masks triplanar cliff normals by cliffMask", () => {
+      const world = new SdfWorld(4242, "canyon_arch");
+      const renderer = new TerrainRenderer(world);
+
+      let matRef: THREE.MeshStandardMaterial | null = null;
+      renderer.group.traverse((obj) => {
+        if (
+          obj instanceof THREE.Mesh &&
+          obj.material instanceof THREE.MeshStandardMaterial
+        ) {
+          matRef = obj.material;
+        }
+      });
+      expect(matRef).not.toBeNull();
+      const mat = matRef as unknown as THREE.MeshStandardMaterial;
+
+      expect(mat.bumpMap?.flipY).toBe(true);
+      expect(mat.normalMap?.flipY).toBe(true);
+      expect(mat.normalScale.x).toBeCloseTo(0.58, 2);
+      expect(mat.normalScale.y).toBeCloseTo(0.58, 2);
+
+      // Verify channel B holds dedicated smooth organic ground height distinct from cliff channel R
+      expect(mat.bumpMap).toBeInstanceOf(THREE.DataTexture);
+      const reliefImg = (mat.bumpMap as THREE.DataTexture).image as {
+        data: Uint8Array;
+        width: number;
+        height: number;
+      };
+      const w = reliefImg.width;
+      const h = reliefImg.height;
+      let minB = 255;
+      let maxB = 0;
+      let maxJumpR = 0;
+      let maxJumpB = 0;
+      let diffCount = 0;
+      for (let y = 0; y < h; y++) {
+        const ny = (y + 1) % h;
+        for (let x = 0; x < w; x++) {
+          const idx = (y * w + x) * 4;
+          const idxDown = (ny * w + x) * 4;
+          const rVal = reliefImg.data[idx] ?? 0;
+          const bVal = reliefImg.data[idx + 2] ?? 0;
+          const rDown = reliefImg.data[idxDown] ?? 0;
+          const bDown = reliefImg.data[idxDown + 2] ?? 0;
+          if (bVal < minB) minB = bVal;
+          if (bVal > maxB) maxB = bVal;
+          if (Math.abs(rDown - rVal) > maxJumpR) maxJumpR = Math.abs(rDown - rVal);
+          if (Math.abs(bDown - bVal) > maxJumpB) maxJumpB = Math.abs(bDown - bVal);
+          if (Math.abs(rVal - bVal) > 10) diffCount += 1;
+        }
+      }
+      expect(minB).toBeLessThan(100);
+      expect(maxB).toBeGreaterThan(155);
+      expect(diffCount).toBeGreaterThan(w * h * 0.25);
+      expect(maxJumpB).toBeLessThan(50);
+      expect(maxJumpR).toBeGreaterThan(maxJumpB);
+
+      // Inspect compiled shader injections via onBeforeCompile hook
+      const mockShader = {
+        uniforms: {} as Record<string, THREE.IUniform>,
+        vertexShader: "#include <common>\n#include <worldpos_vertex>\n",
+        fragmentShader: [
+          "#include <common>",
+          "#include <color_fragment>",
+          "#include <roughnessmap_fragment>",
+          "#include <normal_fragment_maps>",
+        ].join("\n"),
+      };
+      mat.onBeforeCompile(
+        mockShader as unknown as THREE.WebGLProgramParametersWithUniforms,
+        createMockWebGlRenderer(),
+      );
+
+      // Fragment shader must NOT apply global box-UV vNormalMapUv; must use cliffMask-gated triplanar normal mapping
+      expect(mockShader.fragmentShader).not.toContain("vNormalMapUv");
+      expect(mockShader.fragmentShader).toContain("cliffMask");
+      expect(mockShader.fragmentShader).toContain("groundFlatMask");
+      expect(mockShader.fragmentShader).toContain("sandMask");
+      expect(mockShader.fragmentShader).toContain("vec2 wallW =");
+      expect(mockShader.fragmentShader).toContain("wallSideMask");
+      expect(mockShader.fragmentShader).not.toContain("wallWeightSum");
+      expect(mockShader.fragmentShader).not.toContain("wallNormSum");
+      expect(mockShader.fragmentShader).toContain("triGroundHeight");
+      expect(mockShader.fragmentShader).toContain("triCliffHeight");
+      expect(mockShader.fragmentShader).toContain("texture2D( normalMap, triUvX )");
+      expect(mockShader.fragmentShader).toContain("texture2D( normalMap, triUvZ )");
+      expect(mockShader.fragmentShader).toContain("macroGrassUv");
+      expect(mockShader.fragmentShader).not.toContain("cliffPaintY");
+
+      // Also ensure flipY=true persists across setTheme swaps
+      renderer.setTheme("twin_pillars");
+      expect(mat.bumpMap?.flipY).toBe(true);
+      expect(mat.normalMap?.flipY).toBe(true);
+
+      renderer.dispose();
+    });
   });
 
   describe("EnvironmentProps collapse tracking & VfxSystem.spawnPropCollapseDebris", () => {
@@ -482,6 +670,83 @@ describe("Milestone 1: AAA Presentation Pass", () => {
 
       vfx.dispose();
       props.dispose();
+    });
+  });
+
+  describe("Stylized Clouds sky-bounce lighting & luminous undersides", () => {
+    it("bakes bright luminous cloud undersides (minB > 0.55) across all 4 biomes and eases sky-bounce emissive cleanly into storm", () => {
+      const themes: readonly ThemeId[] = [
+        "emerald_spire",
+        "canyon_arch",
+        "twin_pillars",
+        "mountain_spine",
+      ];
+
+      for (const theme of themes) {
+        const atm = getThemeAtmosphere(theme);
+        const geo = new THREE.SphereGeometry(1.0, 10, 8);
+        bakeCloudPuffVertexColors(geo, atm.cloudHighlight, atm.cloudShadow);
+
+        const posAttr = geo.getAttribute("position") as THREE.BufferAttribute;
+        const colAttr = geo.getAttribute("color") as THREE.BufferAttribute;
+        expect(colAttr).toBeInstanceOf(THREE.BufferAttribute);
+
+        let minB = Number.POSITIVE_INFINITY;
+        let topLum = 0;
+        let topCount = 0;
+        let bottomLum = 0;
+        let bottomCount = 0;
+        for (let i = 0; i < posAttr.count; i++) {
+          const y = posAttr.getY(i);
+          const r = colAttr.getX(i);
+          const g = colAttr.getY(i);
+          const b = colAttr.getZ(i);
+          if (b < minB) minB = b;
+          const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          if (y > 0.7) {
+            topLum += lum;
+            topCount += 1;
+          } else if (y < -0.7) {
+            bottomLum += lum;
+            bottomCount += 1;
+          }
+        }
+
+        // Underside cloud shadow stays bright & airy sky-blue/lavender (zero dark storm-grey belly)
+        expect(minB).toBeGreaterThan(0.55);
+        expect(topCount).toBeGreaterThan(0);
+        expect(bottomCount).toBeGreaterThan(0);
+        expect(topLum / topCount).toBeGreaterThan(bottomLum / bottomCount);
+
+        const cloudMat = createCloudMaterial(atm.cloudShadow);
+        expect(cloudMat.emissiveIntensity).toBeGreaterThan(0.2);
+        expect(cloudMat.emissive.b).toBeGreaterThan(0.5);
+
+        // Round 1 sunlit sky vs Round 5 Final Flood storm easing
+        const scratch = new THREE.Color();
+        applyCloudAtmosphereToMaterial(cloudMat, atm.cloudShadow, 0, 0, scratch);
+        const sunlitIntensity = cloudMat.emissiveIntensity;
+        const sunlitEmissiveLum =
+          cloudMat.emissive.r * 0.2126 +
+          cloudMat.emissive.g * 0.7152 +
+          cloudMat.emissive.b * 0.0722;
+
+        applyCloudAtmosphereToMaterial(cloudMat, atm.cloudShadow, 1, 1, scratch);
+        const stormIntensity = cloudMat.emissiveIntensity;
+        const stormEmissiveLum =
+          cloudMat.emissive.r * 0.2126 +
+          cloudMat.emissive.g * 0.7152 +
+          cloudMat.emissive.b * 0.0722;
+
+        expect(sunlitIntensity).toBeGreaterThanOrEqual(0.24);
+        expect(stormIntensity).toBeLessThan(sunlitIntensity);
+        expect(stormIntensity).toBeGreaterThanOrEqual(0.08);
+        expect(stormIntensity).toBeLessThanOrEqual(0.14);
+        expect(stormEmissiveLum).toBeLessThan(sunlitEmissiveLum);
+
+        geo.dispose();
+        cloudMat.dispose();
+      }
     });
   });
 });
