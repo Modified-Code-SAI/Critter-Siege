@@ -29,13 +29,13 @@ export interface GamepadFrameState {
   jumpPressed: boolean;
   backflipPressed: boolean;
   glideHeld: boolean;
-  visorHeld: boolean;
+  orbitCameraHeld: boolean;
   fireChargeHeld: boolean;
   fireChargeStarted: boolean;
   fireChargeReleased: boolean;
   gadgetCycleDelta: -1 | 0 | 1;
   powerDelta: number;
-  toggleDronePressed: boolean;
+  toggleArcPressed: boolean;
   retreatBurrowPressed: boolean;
   cancelChargePressed: boolean;
   pausePressed: boolean;
@@ -120,13 +120,13 @@ function createEmptyGamepadFrame(connected = false): GamepadFrameState {
     jumpPressed: false,
     backflipPressed: false,
     glideHeld: false,
-    visorHeld: false,
+    orbitCameraHeld: false,
     fireChargeHeld: false,
     fireChargeStarted: false,
     fireChargeReleased: false,
     gadgetCycleDelta: 0,
     powerDelta: 0,
-    toggleDronePressed: false,
+    toggleArcPressed: false,
     retreatBurrowPressed: false,
     cancelChargePressed: false,
     pausePressed: false,
@@ -135,8 +135,9 @@ function createEmptyGamepadFrame(connected = false): GamepadFrameState {
 
 /**
  * Pure, testable Gamepad API poller for Critter Siege with configurable radial deadzone,
- * smooth right-stick & D-Pad pitch aiming, RT hold-to-stretch & release fire, LT Optic Visor,
- * LB/RB gadget cycle, double-tap A backflip, Y Drone toggle, B Retreat Burrow / cancel, and Start Pause.
+ * smooth right-stick aiming (or LT + right-stick Tabletop camera orbit), RT hold-to-stretch
+ * & release fire, LB/RB gadget cycle, double-tap A backflip, Y Flat/Lob arc toggle,
+ * B Retreat Burrow / cancel, and Start Pause.
  */
 export class GamepadController {
   private readonly getGamepads: GamepadProvider;
@@ -279,7 +280,7 @@ export class GamepadController {
     const cancelChargePressed = bRising && (isCharging || this.prevRT);
     const retreatBurrowPressed = bRising && !cancelChargePressed;
 
-    const toggleDronePressed = yDown && !this.prevY;
+    const toggleArcPressed = yDown && !this.prevY;
     const lbRising = lbDown && !this.prevLB;
     const rbRising = rbDown && !this.prevRB;
     const gadgetCycleDelta: -1 | 0 | 1 =
@@ -310,7 +311,7 @@ export class GamepadController {
       fireChargeReleased ||
       gadgetCycleDelta !== 0 ||
       powerDelta !== 0 ||
-      toggleDronePressed ||
+      toggleArcPressed ||
       retreatBurrowPressed ||
       cancelChargePressed ||
       pausePressed;
@@ -325,13 +326,13 @@ export class GamepadController {
       jumpPressed,
       backflipPressed,
       glideHeld: aDown,
-      visorHeld: ltDown,
+      orbitCameraHeld: ltDown,
       fireChargeHeld: rtDown,
       fireChargeStarted,
       fireChargeReleased,
       gadgetCycleDelta,
       powerDelta,
-      toggleDronePressed,
+      toggleArcPressed,
       retreatBurrowPressed,
       cancelChargePressed,
       pausePressed,

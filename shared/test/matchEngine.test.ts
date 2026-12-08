@@ -403,7 +403,7 @@ function advanceAndWalkTo(
   const collected: ReturnType<MatchEngine["applyMove"]> = [];
   for (let i = 0; i < maxTicks; i++) {
     const snap = engine.getSnapshot();
-    const tickSec = snap.mapScale === "grand" ? 36 : 29;
+    const tickSec = snap.mapScale === "grand" ? 43 : 36;
     if (snap.phase === "MATCH_OVER" || snap.phase === "ROUND_DRAFT") {
       break;
     }
@@ -778,13 +778,13 @@ describe("Ballistics & gadget simulation (physics.ts)", () => {
 });
 
 describe("Authoritative MatchEngine turn state machine & review edge cases", () => {
-  it("keeps ACTIVE phase on 18m vine_grapple utility and transitions ACTIVE (28s) -> RESOLVING -> RETREAT (6s) on gale_mortar", () => {
+  it("keeps ACTIVE phase on 18m vine_grapple utility and transitions ACTIVE (35s) -> RESOLVING -> RETREAT (6s) on gale_mortar", () => {
     const engine = new MatchEngine(makeBaseConfig());
     const init = engine.getSnapshot();
     expect(init.mapScale).toBe("duel");
     expect(init.phase).toBe("ACTIVE");
     expect(init.activePlayerId).toBe("p1");
-    expect(init.phaseTimeRemainingSec).toBe(28);
+    expect(init.phaseTimeRemainingSec).toBe(35);
 
     const p1 = init.critters.find((c) => c.id === "p1");
     expect(p1).toBeDefined();
@@ -863,15 +863,15 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     );
 
     expect(engine.getSnapshot().mapScale).toBe("grand");
-    expect(engine.getSnapshot().phaseTimeRemainingSec).toBe(35);
+    expect(engine.getSnapshot().phaseTimeRemainingSec).toBe(42);
 
     // Chip p1 down via vertical drops & self-blasts straight down at own feet until self-KO
     let selfKoResolved = false;
     for (let attempt = 0; attempt < 36; attempt++) {
       const snap = engine.getSnapshot();
       if (snap.activePlayerId !== "p1") {
-        // Advance other players' turns by timing out ACTIVE (35s on grand)
-        engine.tick(36);
+        // Advance other players' turns by timing out ACTIVE (42s on grand)
+        engine.tick(43);
         continue;
       }
 
@@ -958,7 +958,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
             engine.applyMove("A2", { x: base.x, y: base.y + 15.0, z: base.z }, 0, 0);
             engine.applyMove("A2", base, 0, 0);
           }
-          engine.tick(36);
+          engine.tick(43);
           continue;
         }
       }
@@ -1008,7 +1008,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
           }
         }
       }
-      engine.tick(36);
+      engine.tick(43);
     }
 
     const afterCheck = engine.getSnapshot();
@@ -1020,14 +1020,14 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
 
     // Advance until A1 is active so we can observe the exact sequence A1 -> B1 -> A1 -> B2 -> A1
     for (let i = 0; i < 4 && engine.getSnapshot().activePlayerId !== "A1"; i++) {
-      engine.tick(36);
+      engine.tick(43);
     }
     expect(engine.getSnapshot().activePlayerId).toBe("A1");
 
     const observed: Array<string | null> = [];
     for (let step = 0; step < 5; step++) {
       observed.push(engine.getSnapshot().activePlayerId);
-      engine.tick(36);
+      engine.tick(43);
     }
 
     // Must strictly alternate Team A (A1) and Team B (B1 / B2 cycling)
@@ -1064,7 +1064,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     );
 
     // Advance turns so Evo Pods spawn on Turn 2 & Turn 4 (28s on Duel)
-    engine.tick(29); // Turn 2 -> p2, spawns Pod #1
+    engine.tick(36); // Turn 2 -> p2, spawns Pod #1
     expect(engine.getSnapshot().evoPods.length).toBeGreaterThanOrEqual(1);
     const pod1 = engine.getSnapshot().evoPods[0];
     expect(pod1).toBeDefined();
@@ -1083,7 +1083,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       ) {
         break;
       }
-      engine.tick(29);
+      engine.tick(36);
     }
 
     const pod2 = engine
@@ -1096,7 +1096,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     for (let guard = 0; guard < 10; guard++) {
       const s = engine.getSnapshot();
       if (s.activePlayerId !== "p1") {
-        engine.tick(29);
+        engine.tick(36);
         continue;
       }
       const p1 = s.critters.find((c) => c.id === "p1");
@@ -1105,14 +1105,14 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
         break;
       }
       walkInCurrentTurn(engine, "p1", { ...pod2.position });
-      engine.tick(29);
+      engine.tick(36);
     }
 
-    // Tick 2s into ACTIVE turn so timer is 26s, then collect Pod #2 (+50% -> 100% Evo)
+    // Tick 2s into ACTIVE turn so timer is 33s, then collect Pod #2 (+50% -> 100% Evo)
     expect(engine.getSnapshot().activePlayerId).toBe("p1");
     expect(engine.getSnapshot().phase).toBe("ACTIVE");
     engine.tick(2.0);
-    expect(engine.getSnapshot().phaseTimeRemainingSec).toBeCloseTo(26.0, 2);
+    expect(engine.getSnapshot().phaseTimeRemainingSec).toBeCloseTo(33.0, 2);
 
     const ev2 = walkInCurrentTurn(engine, "p1", { ...pod2.position }).events;
     expect(ev2.some((e) => e.type === "EVO_POD_COLLECTED")).toBe(true);
@@ -1120,7 +1120,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     // MUST NOT interrupt ACTIVE phase or timer!
     const midActive = engine.getSnapshot();
     expect(midActive.phase).toBe("ACTIVE");
-    expect(midActive.phaseTimeRemainingSec).toBeCloseTo(26.0, 2);
+    expect(midActive.phaseTimeRemainingSec).toBeCloseTo(33.0, 2);
     expect(midActive.critters.find((c) => c.id === "p1")?.evoCharge).toBe(100);
     expect(midActive.critters.find((c) => c.id === "p1")?.pendingEvoDraft).toBe(true);
 
@@ -1273,7 +1273,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
         fullEngine.tick(3600);
         continue;
       }
-      fullEngine.tick(29);
+      fullEngine.tick(36);
     }
 
     expect(equippedSlots).toBe(4);
@@ -1294,7 +1294,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     );
     // Chip p3 low via vertical fall drops, then have p1 KO p3 with quake_club for +1 KO score
     for (let g = 0; g < 6 && rerollEngine.getSnapshot().activePlayerId !== "p3"; g++) {
-      rerollEngine.tick(29);
+      rerollEngine.tick(36);
     }
     const p3Target = rerollEngine.getSnapshot().critters.find((c) => c.id === "p3");
     expect(p3Target).toBeDefined();
@@ -1318,7 +1318,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
         24,
       );
       for (let g = 0; g < 6 && rerollEngine.getSnapshot().activePlayerId !== "p1"; g++) {
-        rerollEngine.tick(29);
+        rerollEngine.tick(36);
       }
       const p1Att = rerollEngine.getSnapshot().critters.find((c) => c.id === "p1");
       const p3Def = rerollEngine.getSnapshot().critters.find((c) => c.id === "p3");
@@ -1392,11 +1392,11 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     expect((afterRescue?.position.y ?? 0)).toBeGreaterThan(duelStartWater + 1.0);
 
     for (let t = 2; t <= 16; t++) {
-      duelEngine.tick(29);
+      duelEngine.tick(36);
       expect(duelEngine.getSnapshot().turnNumber).toBe(t);
       expect(duelEngine.getSnapshot().waterLevel).toBe(duelStartWater);
     }
-    const duelCycle9Events = duelEngine.tick(29);
+    const duelCycle9Events = duelEngine.tick(36);
     expect(duelEngine.getSnapshot().turnNumber).toBe(17);
     expect(duelEngine.getSnapshot().waterLevel).toBeCloseTo(duelStartWater + 0.65, 4);
     expect(duelCycle9Events.some((e) => e.type === "WATER_ROSE")).toBe(true);
@@ -1417,20 +1417,20 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     const startWater = engine.getSnapshot().waterLevel;
     // Turns 1 -> 24 (Cycles 1..8): water stays constant on 3p Grand
     for (let t = 2; t <= 24; t++) {
-      engine.tick(36);
+      engine.tick(43);
       expect(engine.getSnapshot().turnNumber).toBe(t);
       expect(engine.getSnapshot().waterLevel).toBe(startWater);
     }
 
     // Turn 24 -> 25 (Cycle 9): water rises +0.65m and emits WATER_ROSE
-    const cycle9Events = engine.tick(36);
+    const cycle9Events = engine.tick(43);
     expect(engine.getSnapshot().turnNumber).toBe(25);
     expect(engine.getSnapshot().waterLevel).toBeCloseTo(startWater + 0.65, 4);
     expect(cycle9Events.some((e) => e.type === "WATER_ROSE")).toBe(true);
 
     // Advance to p1's turn in Cycle 9+ and drown p1 lethally by plunging straight below waterLevel
     for (let i = 0; i < 3 && engine.getSnapshot().activePlayerId !== "p1"; i++) {
-      engine.tick(36);
+      engine.tick(43);
     }
     const snapP1 = engine.getSnapshot();
     expect(snapP1.activePlayerId).toBe("p1");
@@ -1584,7 +1584,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
 
     // Advance to Cycle 9 (Turn 25 in 3p Grand): outer-ring crumble is disabled in R1-4 to preserve persistent island
     for (let guard = 0; guard < 40 && engine.getSnapshot().turnNumber < 25; guard++) {
-      engine.tick(36);
+      engine.tick(43);
     }
 
     const snap25 = engine.getSnapshot();
@@ -1752,7 +1752,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     }
   });
 
-  it("scales grand matches with 35s turns, 26m/6-charge vine grapple, x1.35 blast carves, and explicit mapScale overrides", () => {
+  it("scales grand matches with 42s turns, 26m/6-charge vine grapple, x1.35 blast carves, and explicit mapScale overrides", () => {
     // Explicit 'grand' override on a 2-player match
     const grandEngine = new MatchEngine(
       makeBaseConfig({
@@ -1762,7 +1762,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     );
     const grandSnap = grandEngine.getSnapshot();
     expect(grandSnap.mapScale).toBe("grand");
-    expect(grandSnap.phaseTimeRemainingSec).toBe(35);
+    expect(grandSnap.phaseTimeRemainingSec).toBe(42);
     expect(grandEngine.world.worldWidth).toBe(144);
     expect(grandEngine.world.worldDepth).toBe(144);
 
@@ -1824,7 +1824,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       }),
     );
     expect(forcedDuel.getSnapshot().mapScale).toBe("duel");
-    expect(forcedDuel.getSnapshot().phaseTimeRemainingSec).toBe(28);
+    expect(forcedDuel.getSnapshot().phaseTimeRemainingSec).toBe(35);
     expect(forcedDuel.world.worldWidth).toBe(60);
   });
 
@@ -2140,7 +2140,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
 
     // Advance through RETREAT + p2's turn -> p1's next ACTIVE turn refills moveStamina to 100 and resets grapple!
     duelEngine.tick(6.5); // -> p2 ACTIVE
-    duelEngine.tick(29.0); // -> p1 ACTIVE
+    duelEngine.tick(36.0); // -> p1 ACTIVE
     const p1NextTurn = duelEngine.getSnapshot().critters.find((c) => c.id === "p1");
     expect(duelEngine.getSnapshot().activePlayerId).toBe("p1");
     expect(p1NextTurn?.moveStamina).toBe(100);
@@ -2237,7 +2237,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     // Spawn 3 consecutive air-drop crates on Turns 2, 4, and 6
     const seenKinds: string[] = [];
     for (let guard = 0; guard < 12 && seenKinds.length < 3; guard++) {
-      const evs = engine.tick(29);
+      const evs = engine.tick(36);
       for (const ev of evs) {
         if (ev.type === "EVO_POD_SPAWNED") {
           seenKinds.push(ev.pod.kind ?? "missing");
@@ -2255,7 +2255,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
 
     // Damage p1 cleanly by ~75 HP via 3 vertical fall drops (25 dmg each) so +55 HP heals strictly without capping early
     for (let guard = 0; guard < 6 && engine.getSnapshot().activePlayerId !== "p1"; guard++) {
-      engine.tick(29);
+      engine.tick(36);
     }
     const p1BeforeDrop = engine.getSnapshot().critters.find((c) => c.id === "p1");
     expect(p1BeforeDrop).toBeDefined();
@@ -2400,7 +2400,7 @@ function eliminateCritterByVerticalDrops(
   engine: MatchEngine,
   playerId: string,
 ): void {
-  const tickSec = engine.getSnapshot().mapScale === "grand" ? 36 : 29;
+  const tickSec = engine.getSnapshot().mapScale === "grand" ? 43 : 36;
   for (let guard = 0; guard < 12; guard++) {
     const snap = engine.getSnapshot();
     if (snap.phase !== "ACTIVE") break;
@@ -2552,7 +2552,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     });
     const chipLow = (eng: MatchEngine, id: string): void => {
       for (let g = 0; g < 6 && eng.getSnapshot().activePlayerId !== id; g++) {
-        eng.tick(29);
+        eng.tick(36);
       }
       const c = eng.getSnapshot().critters.find((x) => x.id === id);
       if (!c) return;
@@ -2582,7 +2582,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     chipLow(mutualEngine, "p1");
     chipLow(mutualEngine, "p2");
     for (let g = 0; g < 6 && mutualEngine.getSnapshot().activePlayerId !== "p1"; g++) {
-      mutualEngine.tick(29);
+      mutualEngine.tick(36);
     }
     mutualEngine.applyFire("p1", {
       gadgetId: "gale_mortar",
@@ -2949,7 +2949,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
         g < 6 && eng.getSnapshot().activePlayerId !== id;
         g++
       ) {
-        eng.tick(29);
+        eng.tick(36);
       }
       const c = eng.getSnapshot().critters.find((x) => x.id === id);
       if (!c) return;
@@ -2981,7 +2981,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       g < 6 && simEngine.getSnapshot().activePlayerId !== "p1";
       g++
     ) {
-      simEngine.tick(29);
+      simEngine.tick(36);
     }
     simEngine.applyFire("p1", {
       gadgetId: "gale_mortar",
@@ -3154,7 +3154,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       ],
     });
     // Spawn Pod on Turn 2 and collect with p1 (+25 Siege Coins)
-    coinEngine.tick(29);
+    coinEngine.tick(36);
     const pod = coinEngine.getSnapshot().evoPods[0];
     expect(pod).toBeDefined();
     if (pod) {
@@ -3182,7 +3182,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       g < 6 && coinEngine.getSnapshot().activePlayerId !== "p2";
       g++
     ) {
-      coinEngine.tick(29);
+      coinEngine.tick(36);
     }
     const p2Target = coinEngine
       .getSnapshot()
@@ -3219,7 +3219,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
         g < 6 && coinEngine.getSnapshot().activePlayerId !== "p1";
         g++
       ) {
-        coinEngine.tick(29);
+        coinEngine.tick(36);
       }
       const p1Att = coinEngine
         .getSnapshot()
@@ -3350,7 +3350,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     expect(p2Swapped?.gadgetCharges.seeker_firefly).toBe(1);
 
     // Spend p2's vine_grapple charge on p2's turn, then advance Round 1 -> Round 2
-    shopEngine.tick(29);
+    shopEngine.tick(36);
     expect(shopEngine.getSnapshot().activePlayerId).toBe("p2");
     const p2Turn = shopEngine
       .getSnapshot()
@@ -3453,7 +3453,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       g < 8 && engine.getSnapshot().activePlayerId !== "p1";
       g++
     ) {
-      engine.tick(29);
+      engine.tick(36);
     }
     expect(engine.getSnapshot().activePlayerId).toBe("p1");
 
@@ -3486,7 +3486,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     expect(activeWall.active).toBe(true);
 
     // End p1's turn -> p2 becomes ACTIVE while wall remains active
-    engine.tick(29);
+    engine.tick(36);
     expect(engine.getSnapshot().activePlayerId).toBe("p2");
     expect(engine.getSnapshot().prismWalls).toHaveLength(1);
 
@@ -3537,7 +3537,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       g < 6 && engine.getSnapshot().activePlayerId !== "p2";
       g++
     ) {
-      engine.tick(29);
+      engine.tick(36);
     }
     expect(engine.getSnapshot().activePlayerId).toBe("p2");
 
@@ -3629,7 +3629,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       g < 8 && engine.getSnapshot().activePlayerId !== "p1";
       g++
     ) {
-      engine.tick(29);
+      engine.tick(36);
     }
     expect(engine.getSnapshot().activePlayerId).toBe("p1");
 
@@ -3847,7 +3847,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       g < 8 && botEngine.getSnapshot().activePlayerId !== "bot-1";
       g++
     ) {
-      botEngine.tick(29);
+      botEngine.tick(36);
     }
     expect(botEngine.getSnapshot().activePlayerId).toBe("bot-1");
 
@@ -4495,7 +4495,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
 
     // 2. MatchEngine direction-only vine_grapple aimed at an uncollected Evo Pod emits isPodPull: true & leaves critter stationary
     const engine = new MatchEngine(makeBaseConfig({ seed: 42 }));
-    engine.tick(29); // Turn 2 spawns Pod #1
+    engine.tick(36); // Turn 2 spawns Pod #1
     const snapWithPod = engine.getSnapshot();
     const spawnedPod = snapWithPod.evoPods.find((p) => !p.collected);
     expect(spawnedPod).toBeDefined();
@@ -4539,7 +4539,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
 
     advanceAndWalkTo(engine, "p1", standSpot, 24);
     for (let g = 0; g < 6 && engine.getSnapshot().activePlayerId !== "p1"; g++) {
-      engine.tick(29);
+      engine.tick(36);
     }
     const beforePullSnap = engine.getSnapshot();
     const p1BeforePull = beforePullSnap.critters.find((c) => c.id === "p1");
@@ -5549,7 +5549,7 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
     expect(snap1.critters.find((c) => c.id === "p2")?.actedThisRound).toBe(false);
 
     // Advance past p1's turn -> p2 becomes active and drops Opening Guard
-    engine.tick(29);
+    engine.tick(36);
     const snap2 = engine.getSnapshot();
     expect(snap2.activePlayerId).toBe("p2");
     expect(snap2.critters.find((c) => c.id === "p2")?.actedThisRound).toBe(true);
@@ -5565,7 +5565,7 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       expect(spd0).toBeLessThanOrEqual(3.01);
       let prevWind = w0;
       for (let t = 0; t < 4; t++) {
-        eng.tick(29);
+        eng.tick(36);
         const wt = eng.getSnapshot().wind;
         const spdt = Math.hypot(wt.x, wt.z);
         expect(spdt).toBeGreaterThanOrEqual(0.79);
@@ -5619,7 +5619,7 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
             continue;
           }
         }
-        eng.tick(29);
+        eng.tick(36);
       }
       // Complete round draft to advance to next round
       const draftSnap = eng.getSnapshot();
@@ -5681,7 +5681,7 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
           continue;
         }
       }
-      duoEngine.tick(29);
+      duoEngine.tick(36);
     }
     const duoDraft = duoEngine.getSnapshot();
     expect(duoDraft.phase).toBe("ROUND_DRAFT");

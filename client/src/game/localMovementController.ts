@@ -225,6 +225,7 @@ export class LocalMovementController {
     yaw: number,
     pitch: number,
     hooks: LocalMovementHooks,
+    moveBasisYaw?: number,
   ): void {
     const isRetreat = state.phase === "RETREAT";
     const speedMult = isRetreat ? stats.retreatRollBoost : 1.0;
@@ -252,14 +253,19 @@ export class LocalMovementController {
       this.timeSinceGroundedSec += dtSec;
     }
 
+    const basisYaw =
+      moveBasisYaw !== undefined && Number.isFinite(moveBasisYaw)
+        ? moveBasisYaw
+        : yaw;
+
     let steerVx = 0;
     let steerVz = 0;
     if (forward !== 0 || right !== 0) {
       if (this.moveStamina > 0) {
-        const fwdX = Math.sin(yaw);
-        const fwdZ = Math.cos(yaw);
-        const rightX = -Math.cos(yaw);
-        const rightZ = Math.sin(yaw);
+        const fwdX = Math.sin(basisYaw);
+        const fwdZ = Math.cos(basisYaw);
+        const rightX = -Math.cos(basisYaw);
+        const rightZ = Math.sin(basisYaw);
         steerVx = fwdX * forward + rightX * right;
         steerVz = fwdZ * forward + rightZ * right;
         const len = Math.hypot(steerVx, steerVz);

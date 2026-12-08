@@ -1,4 +1,3 @@
-import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import {
   InputController,
@@ -8,7 +7,7 @@ import {
 } from "../src/game/inputController.js";
 
 describe("Client review fixes — InputController visibilitychange safety", () => {
-  it("clears held movement keys and mouse distance-dialing when document becomes hidden", () => {
+  it("clears held movement keys and active charge when document becomes hidden", () => {
     const windowListeners = new Map<string, EventListenerOrEventListenerObject>();
     const docListeners = new Map<string, EventListenerOrEventListenerObject>();
     const canvasListeners = new Map<string, EventListenerOrEventListenerObject>();
@@ -24,7 +23,6 @@ describe("Client review fixes — InputController visibilitychange safety", () =
       removeEventListener: (t) => windowListeners.delete(t),
     };
     const doc: InputDocumentTarget = {
-      pointerLockElement: null,
       get hidden() {
         return docHidden;
       },
@@ -37,16 +35,13 @@ describe("Client review fixes — InputController visibilitychange safety", () =
 
     const controller = new InputController(
       canvas,
-      new THREE.PerspectiveCamera(),
       {
         onFire: () => {},
         onUtility: () => {},
         onRetreatBurrow: () => {},
         onDroneNudge: () => {},
-        onDronePing: () => {},
         onSelectGadgetIndex: () => {},
-        onToggleDrone: () => {},
-        onFirstPersonChange: () => {},
+        onToggleOverviewZoom: () => {},
       },
       undefined,
       win,

@@ -126,8 +126,8 @@ describe("Audit Fixes #2 — MatchEngine, Hazards & Protocol (Section A)", () =>
     expect(afterCreep?.position.z).toBeCloseTo(depleted.position.z, 6);
 
     // Next turn: out-of-bounds coordinates clamp cleanly within world bounds
-    engine.tick(30); // p2
-    engine.tick(30); // p1 again
+    engine.tick(36); // p2
+    engine.tick(36); // p1 again
     const p1Turn2 = engine.getCritter("p1");
     if (!p1Turn2) return;
     engine.applyMove(
@@ -188,7 +188,7 @@ describe("Audit Fixes #2 — MatchEngine, Hazards & Protocol (Section A)", () =>
     let hitGeyser = false;
     for (let i = 0; i < 20 && !hitGeyser; i++) {
       if (engine.getActivePlayerId() !== "p1") {
-        engine.tick(30);
+        engine.tick(36);
         continue;
       }
       for (let sub = 0; sub < 12 && !hitGeyser; sub++) {
@@ -216,7 +216,7 @@ describe("Audit Fixes #2 — MatchEngine, Hazards & Protocol (Section A)", () =>
         }
       }
       if (!hitGeyser) {
-        engine.tick(30);
+        engine.tick(36);
       }
     }
     expect(hitGeyser).toBe(true);

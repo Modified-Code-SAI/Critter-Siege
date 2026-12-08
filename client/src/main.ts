@@ -10,6 +10,7 @@ import {
   SDF_DIMS,
   SPECIES_CATALOG,
   SdfWorld,
+  clamp,
   computeCritterStats,
   computeGrappleReach,
   isEnemyCritter,
@@ -46,10 +47,11 @@ import {
 } from "./game/combatActionController.js";
 import { evaluateCountdownCue } from "./game/countdownCue.js";
 import { buildDailySiegePuzzle } from "./game/dailySiegePuzzle.js";
+import { projectDroneMarkers } from "./game/droneProjection.js";
 import {
-  projectDroneMarkers,
-  resolveDronePingTarget,
-} from "./game/droneProjection.js";
+  computeTabletopGadgetAim,
+  resolveTabletopCursorTarget,
+} from "./game/tabletopAim.js";
 import {
   stepGrappleAnim,
   type GrappleAnimState,
@@ -137,7 +139,6 @@ import {
   HudController,
   type LobbySelectionState,
   type MatchEssenceBreakdown,
-  type SelectableCameraMode,
   type VisualSoundCueDirection,
 } from "./ui/hud.js";
 import {
@@ -329,10 +330,11 @@ class CritterSiegeApp {
   private dronePingCritterId: string | null = null;
 
   private readonly popupProjVec = new THREE.Vector3();
+  private readonly cursorRaycaster = new THREE.Raycaster();
+  private readonly cursorNdc = new THREE.Vector2();
   private readonly audioForwardVec = new THREE.Vector3();
   private readonly audioUpVec = new THREE.Vector3();
   private readonly audioRightVec = new THREE.Vector3();
-  private gamepadVisorActive = false;
   private touchJumpQueued = false;
   private readonly grappleGlides = new Map<string, GrappleAnimState>();
   private readonly frameGlidePositions = new Map<string, Vec3>();
@@ -905,7 +907,6 @@ class CritterSiegeApp {
       onToggleNarratorMute: () => this.toggleNarratorMute(),
       onArmoryOpenChange: (open) => {
         if (open) {
-          this.input.exitPointerLock();
           this.tutorialStore.recordAction("switch_weapon_or_armory");
         }
         this.syncInputGameplayActive();
@@ -915,25 +916,6 @@ class CritterSiegeApp {
       onBackToLobby: () => {
         this.audio.playUiClick();
         this.returnToLobby();
-      },
-      onSelectCameraMode: (mode: SelectableCameraMode) => {
-        if (!this.inMatch) return;
-        this.audio.playUiClick();
-        if (mode === "over_shoulder") {
-          this.cameraRig.exitDroneRecon();
-          this.cameraRig.setFirstPerson(false);
-          this.input.syncFirstPerson(false);
-        } else if (mode === "first_person") {
-          this.cameraRig.exitDroneRecon();
-          this.cameraRig.setFirstPerson(true);
-          this.input.syncFirstPerson(true);
-          this.tutorialStore.recordAction("open_visor");
-        } else if (this.cameraRig.getMode() !== "drone_recon") {
-          this.input.exitPointerLock();
-          this.input.syncFirstPerson(false);
-          this.cameraRig.toggleDroneRecon();
-          this.tutorialStore.recordAction("open_drone");
-        }
       },
       onUiFireTrigger: () => this.input.triggerUiFire(),
       onStartFireCharge: () => this.input.startUiFireCharge(),
@@ -978,7 +960,7 @@ class CritterSiegeApp {
       onTutorialReplay: () => {
         this.audio.playUiClick();
         this.tutorialStore.replayWalkthrough();
-        this.hud.showToast("Replaying 6-step guided tutorial", "info");
+        this.hud.showToast("Replaying 4-step guided tutorial", "info");
       },
       onTutorialPrevStep: () => {
         this.audio.playUiClick();
@@ -990,7 +972,6 @@ class CritterSiegeApp {
       },
       onOpenSettings: () => {
         this.audio.playUiClick();
-        this.input.exitPointerLock();
         this.settingsModal.open();
       },
     });
@@ -1003,10 +984,9 @@ class CritterSiegeApp {
       onPlayUiClick: () => this.audio.playUiClick(),
     });
 
-    // Gameplay Input Controller
+    // Gameplay Input Controller (Unified Tabletop cursor aim + right-drag orbit + Hold-to-Stretch)
     this.input = new InputController(
       this.worldScene.renderer.domElement,
-      this.cameraRig.camera,
       {
         onFire: (power, perfectLaunch) =>
           this.handleFireAction(power, perfectLaunch),
@@ -1016,34 +996,21 @@ class CritterSiegeApp {
         onUtility: () => this.handleUtilityAction(),
         onRetreatBurrow: () => this.handleRetreatBurrow(),
         onDroneNudge: (dir) => this.handleDroneNudge(dir),
-        onDronePing: (point, rayOrigin, rayDir) =>
-          this.handleDronePing(point, rayOrigin, rayDir),
         onSelectGadgetIndex: (idx) => this.selectGadgetByIndex(idx),
-        onToggleDrone: () => {
+        onToggleOverviewZoom: () => {
           if (!this.inMatch) return;
-          const enteringDrone = this.cameraRig.getMode() !== "drone_recon";
-          if (enteringDrone) {
-            this.input.exitPointerLock();
-          }
-          this.cameraRig.toggleDroneRecon();
-          if (enteringDrone) {
-            this.tutorialStore.recordAction("open_drone");
-          }
+          this.audio.playUiClick();
+          this.cameraRig.toggleOverviewZoom();
         },
-        onFirstPersonChange: (active) => {
-          if (!this.inMatch) return;
-          this.cameraRig.setFirstPerson(active);
-          if (active) {
-            this.tutorialStore.recordAction("open_visor");
-          }
-        },
+        onCursorAim: (clientX, clientY) =>
+          this.handleTabletopCursorAim(clientX, clientY),
         onToggleArcMode: () => this.handleToggleArcMode(),
         onTapFireHint: () => {
           const now = performance.now();
           if (now - this.lastTapHintMs >= 1600) {
             this.lastTapHintMs = now;
             this.hud.showToast(
-              "Hold Left-Click or Hold FIRE to power up, then release!",
+              "Hold Left-Click or Hold FIRE to stretch your shot, then release!",
               "info",
             );
           }
@@ -1051,26 +1018,24 @@ class CritterSiegeApp {
         },
       },
       (dYaw, dPitch, dZoom) => {
-        this.cameraRig.orbitDrone(dYaw, dPitch, dZoom);
+        this.cameraRig.orbitTabletop(dYaw, dPitch, dZoom);
       },
     );
-    this.input.setRaycastTargets([this.terrainRenderer.group]);
 
     this.touchControls = new TouchControls(this.hudRoot, {
-      onAimDelta: (dYaw, dPitch) => this.input.applyExternalAimDelta(dYaw, dPitch),
+      onAimDelta: (dYaw, dPitch) =>
+        this.input.applyExternalAimDelta(dYaw, dPitch),
       onJump: () => {
         this.touchJumpQueued = true;
       },
-      onToggleVisor: () => {
+      onToggleArcMode: () => {
         if (!this.inMatch) return;
-        const next = !this.input.isFirstPersonActive();
-        this.cameraRig.exitDroneRecon();
-        this.cameraRig.setFirstPerson(next);
-        this.input.syncFirstPerson(next);
+        this.handleToggleArcMode();
       },
-      onToggleDrone: () => {
+      onToggleOverviewZoom: () => {
         if (!this.inMatch) return;
-        this.cameraRig.toggleDroneRecon();
+        this.audio.playUiClick();
+        this.cameraRig.toggleOverviewZoom();
       },
       onFireChargeStart: () => this.input.startUiFireCharge(),
       onFireChargeRelease: () => this.input.releaseUiFireCharge(),
@@ -1409,9 +1374,6 @@ class CritterSiegeApp {
       this.matchState.phase !== "MATCH_OVER"
     ) {
       this.hud.toggleArmory();
-      if (this.hud.isArmoryOpen()) {
-        this.input.exitPointerLock();
-      }
     } else if (e.code === "Escape") {
       if (e.defaultPrevented) return;
       if (this.hud.isEmoteBarOpen()) {
@@ -1427,8 +1389,7 @@ class CritterSiegeApp {
         this.inMatch &&
         !this.replayController &&
         this.matchState &&
-        this.matchState.phase !== "MATCH_OVER" &&
-        !this.input.isPointerLocked()
+        this.matchState.phase !== "MATCH_OVER"
       ) {
         this.audio.playUiClick();
         this.setMatchPaused(true);
@@ -1555,7 +1516,6 @@ class CritterSiegeApp {
     this.environmentProps.updateAimOcclusion(null);
     this.clearRoundTransientVisuals();
     this.cameraRig.resetForNewMatch();
-    this.input.syncFirstPerson(false);
     this.setMatchPaused(false);
   }
 
@@ -1571,7 +1531,6 @@ class CritterSiegeApp {
     if (next) {
       this.hud.setArmoryOpen(false);
       this.hud.setHelpCardOpen(false);
-      this.input.exitPointerLock();
       this.input.cancelCharge();
     }
     this.syncInputGameplayActive();
@@ -1822,7 +1781,6 @@ class CritterSiegeApp {
     this.stopReplayPlayback(true);
     this.teamPingBeacon = null;
     this.setMatchPaused(false);
-    this.input.exitPointerLock();
     this.hud.setArmoryOpen(false);
     this.gameClient.setSandboxTurnClockFrozen(false);
     this.gameClient.disconnect();
@@ -1846,7 +1804,6 @@ class CritterSiegeApp {
     this.environmentProps.updateAimOcclusion(null);
     this.hideTrajectoryPreview();
     this.cameraRig.resetForNewMatch();
-    this.input.syncFirstPerson(false);
     this.input.setCanAct(false, false, false);
     this.syncInputGameplayActive();
 
@@ -1995,14 +1952,6 @@ class CritterSiegeApp {
         state.critters.find((c) => c.id === this.lastActivePlayerId)?.name ?? "";
     }
 
-    if (
-      state.phase === "ROUND_DRAFT" ||
-      state.phase === "DRAFT_IF_READY" ||
-      state.phase === "FINAL_FLOOD" ||
-      state.phase === "MATCH_OVER"
-    ) {
-      this.input.exitPointerLock();
-    }
     if (state.phase === "MATCH_OVER" && this.paused) {
       this.setMatchPaused(false);
     }
@@ -2054,7 +2003,6 @@ class CritterSiegeApp {
       this.terrainRenderer.setWaterLevel(state.waterLevel);
       this.worldScene.updateShorelineFromWorld(this.activeWorld, state.waterLevel);
       this.markShorelineBaked(state.waterLevel);
-      this.input.setRaycastTargets([this.terrainRenderer.group]);
 
       const avoidPoints: Vec3[] = [
         ...state.critters.map((c) => c.position),
@@ -2081,7 +2029,6 @@ class CritterSiegeApp {
 
         this.clearRoundTransientVisuals();
         this.cameraRig.setSpectatorOverride(false);
-        this.cameraRig.exitDroneRecon();
         this.environmentProps.syncHazards(state.hazards ?? [], this.elapsedSec);
 
         if (state.round > 1) {
@@ -2159,7 +2106,7 @@ class CritterSiegeApp {
         if (state.phase === "ACTIVE") {
           this.hud.showTurnBanner(
             "YOUR TURN",
-            "Drag to Aim · Hold Left-Click or FIRE to Stretch Shot · C Flat/Lob · Tab Drone",
+            "Point Mouse to Aim · Hold Left-Click or FIRE to Stretch · C Flat/High Lob · Right-Drag Rotate",
             "mine",
             localCritter.species,
           );
@@ -2168,7 +2115,13 @@ class CritterSiegeApp {
             state,
             localCritter,
           );
-          this.input.setAim(aimYaw, 0.24);
+          const presetAim = computeArcModeToggleAim(
+            aimYaw,
+            this.selectedGadget,
+            this.arcMode,
+          );
+          this.input.setAim(presetAim.yaw, presetAim.pitch);
+          this.cameraRig.orientTabletopBehind(aimYaw);
         } else if (state.phase === "RETREAT") {
           this.hud.showTurnBanner(
             "RETREAT! 6s",
@@ -2325,7 +2278,7 @@ class CritterSiegeApp {
     const gadgetDef = GADGET_CATALOG[this.selectedGadget];
     if (gadgetDef.requiresDronePing && !this.dronePing) {
       this.hud.showToast(
-        "Seeker Firefly locked onto crosshair! (Tip: Tab Drone Ping homes on rivals)",
+        "Seeker Firefly locked onto crosshair! (Tip: Hover or click a rival for homing lock)",
         "info",
       );
     }
@@ -2569,6 +2522,103 @@ class CritterSiegeApp {
     );
   }
 
+  private handleTabletopCursorAim(clientX: number, clientY: number): void {
+    if (
+      !this.inMatch ||
+      !this.matchState ||
+      this.paused ||
+      this.hud.isArmoryOpen() ||
+      this.settingsModal.isOpen()
+    ) {
+      return;
+    }
+    if (this.cameraRig.getMode() !== "tabletop") {
+      return;
+    }
+    const state = this.matchState;
+    const localId = this.gameClient.getPlayerId();
+    if (
+      !localId ||
+      state.activePlayerId !== localId ||
+      (state.phase !== "ACTIVE" && state.phase !== "RETREAT")
+    ) {
+      return;
+    }
+    const localCritter = state.critters.find((c) => c.id === localId);
+    if (!localCritter || !localCritter.alive) {
+      return;
+    }
+
+    const rect = this.worldScene.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return;
+    }
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.cursorNdc.set(ndcX, ndcY);
+    this.cursorRaycaster.setFromCamera(this.cursorNdc, this.cameraRig.camera);
+
+    const anchorPos =
+      localCritter.moveStamina <= 0 && this.movement.grounded
+        ? localCritter.position
+        : this.movement.pos;
+    const muzzleOrigin: Vec3 = {
+      x: anchorPos.x,
+      y: anchorPos.y + 0.6,
+      z: anchorPos.z,
+    };
+    const grappleReach = computeGrappleReach(
+      state.mapScale,
+      localCritter.species,
+    );
+    const livePositions =
+      this.frameLivePositions.size > 0
+        ? this.frameLivePositions
+        : this.rigSync.collectLivePositions();
+
+    const target = resolveTabletopCursorTarget({
+      world: this.activeWorld,
+      rayOrigin: {
+        x: this.cursorRaycaster.ray.origin.x,
+        y: this.cursorRaycaster.ray.origin.y,
+        z: this.cursorRaycaster.ray.origin.z,
+      },
+      rayDir: {
+        x: this.cursorRaycaster.ray.direction.x,
+        y: this.cursorRaycaster.ray.direction.y,
+        z: this.cursorRaycaster.ray.direction.z,
+      },
+      fallbackPlaneY: state.waterLevel,
+      critters: state.critters,
+      localPlayerId: localId,
+      selectedGadget: this.selectedGadget,
+      mode: state.mode,
+      livePositions,
+      evoPods: state.evoPods,
+      localOrigin: muzzleOrigin,
+      grappleReach,
+    });
+    if (!target) {
+      return;
+    }
+
+    const aim = computeTabletopGadgetAim(
+      muzzleOrigin,
+      target.point,
+      this.selectedGadget,
+      this.arcMode,
+    );
+    this.input.setAim(aim.yaw, aim.pitch);
+
+    if (target.hoveredEnemyId !== null) {
+      this.tutorialStore.recordAction("aim_rival");
+      if (this.selectedGadget === "seeker_firefly") {
+        this.dronePing = { ...target.point };
+        this.dronePingCritterId = target.hoveredEnemyId;
+      }
+    }
+  }
+
   private autoAimAtTargetPoint(
     targetPoint: Vec3,
     targetName?: string,
@@ -2593,26 +2643,27 @@ class CritterSiegeApp {
         ? localCritter.position
         : this.movement.pos;
     const isSeeker = this.selectedGadget === "seeker_firefly";
-    const yaw = Math.atan2(targetPoint.x - origin.x, targetPoint.z - origin.z);
-    const currentPitch = this.input.getAim().pitch;
-    this.input.setAim(yaw, currentPitch);
+    const aim = computeTabletopGadgetAim(
+      { x: origin.x, y: origin.y + 0.6, z: origin.z },
+      targetPoint,
+      this.selectedGadget,
+      this.arcMode,
+    );
+    this.input.setAim(aim.yaw, aim.pitch);
 
     const distM = Math.max(
       1,
       Math.round(Math.hypot(targetPoint.x - origin.x, targetPoint.z - origin.z)),
     );
-    const label = targetName ?? "Waypoint";
+    const label = targetName ?? "Target";
     if (isSeeker) {
       this.hud.showToast(
-        `HOMING LOCK: ${label} (~${distM}m · Ignores Wind) — Click Launch or Press Space!`,
+        `HOMING LOCK: ${label} (~${distM}m · Ignores Wind) — Click to Launch!`,
         "success",
       );
     } else {
-      if (this.cameraRig.getMode() === "drone_recon") {
-        this.cameraRig.exitDroneRecon();
-      }
       this.hud.showToast(
-        `Facing ${label} (~${distM}m) — Hold FIRE to stretch your arc!`,
+        `Facing ${label} (~${distM}m) — Hold Left-Click or FIRE to stretch!`,
         "info",
       );
     }
@@ -2631,7 +2682,7 @@ class CritterSiegeApp {
       this.selectedGadget === "seeker_firefly",
     );
     this.audio.playUiClick();
-    this.tutorialStore.recordAction("drone_target");
+    this.tutorialStore.recordAction("aim_rival");
 
     if (
       this.matchState?.mode === "2v2" &&
@@ -2644,42 +2695,12 @@ class CritterSiegeApp {
 
     const aimed = this.autoAimAtTargetPoint(this.dronePing, targetName);
     if (!aimed) {
-      if (
-        this.selectedGadget !== "seeker_firefly" &&
-        this.cameraRig.getMode() === "drone_recon"
-      ) {
-        this.cameraRig.exitDroneRecon();
-      }
       if (targetName) {
         this.hud.showToast(`Target Pinned: ${targetName}!`, "success");
       } else {
         this.hud.showToast("Waypoint pinned on island!", "info");
       }
     }
-  }
-
-  private handleDronePing(
-    point: Vec3 | null,
-    rayOrigin: Vec3,
-    rayDir: Vec3,
-  ): void {
-    const state = this.matchState;
-    const localId = this.gameClient.getPlayerId();
-    const resolved = resolveDronePingTarget(
-      point,
-      rayOrigin,
-      rayDir,
-      state?.critters ?? [],
-      localId,
-      this.rigSync.collectLivePositions(),
-      state?.mode,
-    );
-    if (!resolved) return;
-    this.applyDronePingTarget(
-      resolved.point,
-      resolved.lockedCritterId,
-      resolved.lockedCritterName ?? undefined,
-    );
   }
 
   private handleDronePingCritter(critterId: string): void {
@@ -2740,17 +2761,6 @@ class CritterSiegeApp {
       ? (state.critters.find((c) => c.id === localId) ?? null)
       : null;
 
-    if (command === "open_drone") {
-      this.audio.playUiClick();
-      if (this.cameraRig.getMode() !== "drone_recon") {
-        this.input.exitPointerLock();
-        this.input.syncFirstPerson(false);
-        this.cameraRig.toggleDroneRecon();
-      }
-      this.tutorialStore.recordAction("open_drone");
-      return;
-    }
-
     if (command === "pick_nearest_enemy") {
       if (
         isInstantFireGadget(this.selectedGadget) &&
@@ -2775,15 +2785,6 @@ class CritterSiegeApp {
         this.selectGadgetByIndex(0);
       }
       this.handleToggleArcMode();
-      return;
-    }
-
-    if (command === "open_visor") {
-      this.audio.playUiClick();
-      this.cameraRig.exitDroneRecon();
-      this.cameraRig.setFirstPerson(true);
-      this.input.syncFirstPerson(true);
-      this.tutorialStore.recordAction("open_visor");
       return;
     }
 
@@ -2821,12 +2822,6 @@ class CritterSiegeApp {
         isUtilityGadget(this.selectedGadget)
       ) {
         this.selectGadgetByIndex(0);
-      }
-      if (
-        this.cameraRig.getMode() === "drone_recon" &&
-        this.selectedGadget !== "seeker_firefly"
-      ) {
-        this.cameraRig.exitDroneRecon();
       }
       this.input.triggerUiFire();
     }
@@ -2929,13 +2924,7 @@ class CritterSiegeApp {
       }
     }
     this.hud.setChipcamActive(chipcamActive);
-    this.worldScene.setCinematicVignette(
-      chipcamActive
-        ? 0.34
-        : this.cameraRig.getMode() === "first_person"
-          ? 0.24
-          : 0,
-    );
+    this.worldScene.setCinematicVignette(chipcamActive ? 0.34 : 0);
     this.worldScene.update(dtSec, this.elapsedSec);
     this.vfx.update(simDtSec, this.elapsedSec);
 
@@ -2974,7 +2963,6 @@ class CritterSiegeApp {
 
     this.input.setSensitivity(settings.mouseSensitivity);
     this.input.setInvertY(settings.invertY);
-    this.input.setFreeLookPointerLock(settings.freeLookPointerLock);
     this.input.setKeybinds(settings.keybinds);
 
     this.gamepad.setDeadzone(settings.gamepadDeadzone);
@@ -3179,13 +3167,12 @@ class CritterSiegeApp {
       localAlive &&
       state.phase === "ACTIVE";
     const camMode: CameraMode = this.cameraRig.getMode();
-    const isDroneMode =
-      camMode === "drone_recon" || camMode === "spectator_drone";
+    const isSpectatorMode = camMode === "spectator_drone";
 
     const localStats = this.getCachedLocalStats(localCritter);
 
     this.syncInputGameplayActive();
-    this.input.setCanAct(canMove, canFire, isDroneMode);
+    this.input.setCanAct(canMove, canFire, isSpectatorMode);
     this.input.setSelectedGadget(this.selectedGadget);
     this.input.setSeekerLocked(
       this.selectedGadget === "seeker_firefly" && this.dronePing !== null,
@@ -3200,7 +3187,7 @@ class CritterSiegeApp {
       state.phase === "MATCH_OVER";
     this.touchControls.setEnabledForGameplay(
       !blockingModal,
-      canMove && !isDroneMode,
+      canMove && !isSpectatorMode,
       canFire,
     );
 
@@ -3216,18 +3203,22 @@ class CritterSiegeApp {
     }
 
     if (pad.connected && !blockingModal) {
-      if (pad.aimDeltaYaw !== 0 || pad.aimDeltaPitch !== 0) {
+      if (pad.orbitCameraHeld) {
+        if (pad.aimDeltaYaw !== 0 || pad.aimDeltaPitch !== 0) {
+          this.cameraRig.orbitTabletop(pad.aimDeltaYaw, -pad.aimDeltaPitch, 0);
+        }
+      } else if (pad.aimDeltaYaw !== 0 || pad.aimDeltaPitch !== 0) {
         this.input.applyExternalAimDelta(pad.aimDeltaYaw, pad.aimDeltaPitch);
       }
       if (pad.gadgetCycleDelta !== 0 && canFire) {
         this.cycleHotbarGadget(pad.gadgetCycleDelta);
       }
-      if (pad.toggleDronePressed) {
-        this.cameraRig.toggleDroneRecon();
+      if (pad.toggleArcPressed && canFire) {
+        this.handleToggleArcMode();
       }
       if (pad.cancelChargePressed) {
         this.input.cancelCharge();
-      } else if (pad.retreatBurrowPressed && canMove && !isDroneMode) {
+      } else if (pad.retreatBurrowPressed && canMove && !isSpectatorMode) {
         this.handleRetreatBurrow();
       }
       if (pad.fireChargeStarted && canFire) {
@@ -3236,23 +3227,12 @@ class CritterSiegeApp {
       if (pad.fireChargeReleased) {
         this.input.releaseUiFireCharge();
       }
-      if (pad.visorHeld !== this.gamepadVisorActive) {
-        this.gamepadVisorActive = pad.visorHeld;
-        if (!isDroneMode) {
-          this.cameraRig.setFirstPerson(pad.visorHeld);
-          this.input.syncFirstPerson(pad.visorHeld);
-        }
-      }
-    } else if (this.gamepadVisorActive) {
-      this.gamepadVisorActive = false;
-      this.cameraRig.setFirstPerson(false);
-      this.input.syncFirstPerson(false);
     }
 
     const moveInput = this.input.update(dtSec);
 
     // Merge Gamepad & Touch movement cleanly without interfering with keyboard/mouse when idle
-    if (canMove && !isDroneMode && !blockingModal) {
+    if (canMove && !isSpectatorMode && !blockingModal) {
       const touchMove = this.touchControls.getMovement();
       if (Math.abs(pad.moveForward) > 0.001) {
         moveInput.forward = Math.max(-1, Math.min(1, moveInput.forward + pad.moveForward));
@@ -3401,7 +3381,7 @@ class CritterSiegeApp {
 
     const localIsGliding = localId !== null && activeGlidePositions.has(localId);
 
-    if (canMove && localCritter && localStats && !isDroneMode && !localIsGliding) {
+    if (canMove && localCritter && localStats && !isSpectatorMode && !localIsGliding) {
       this.movement.step(
         dtSec,
         nowMs,
@@ -3444,6 +3424,7 @@ class CritterSiegeApp {
             this.rigSync.get(id)?.triggerLandingSquash(intensity),
           onShowToast: (msg, tone) => this.hud.showToast(msg, tone),
         },
+        this.cameraRig.getMoveReferenceYaw(),
       );
     }
 
@@ -3488,27 +3469,12 @@ class CritterSiegeApp {
     );
 
     const effectiveCamMode = this.cameraRig.getMode();
-    const effectiveIsDroneMode =
-      effectiveCamMode === "drone_recon" ||
+    const showTabletopMarkers =
+      effectiveCamMode === "tabletop" ||
       effectiveCamMode === "spectator_drone";
     const trackedCritterId = focusCritter?.id ?? localId;
 
-    if (
-      canMove &&
-      localCritter !== null &&
-      effectiveCamMode === "over_shoulder"
-    ) {
-      this.environmentProps.updateAimOcclusion({
-        cameraPos: {
-          x: this.cameraRig.camera.position.x,
-          y: this.cameraRig.camera.position.y,
-          z: this.cameraRig.camera.position.z,
-        },
-        critterPos: focusPos,
-      });
-    } else {
-      this.environmentProps.updateAimOcclusion(null);
-    }
+    this.environmentProps.updateAimOcclusion(null);
 
     const livePositions = this.frameLivePositions;
     const droneBeacons = this.frameDroneBeacons;
@@ -3543,10 +3509,10 @@ class CritterSiegeApp {
 
     this.vfx.syncDronePlayerBeacons(
       droneBeacons,
-      effectiveIsDroneMode,
+      showTabletopMarkers,
       this.elapsedSec,
     );
-    const droneMarkers = effectiveIsDroneMode
+    const droneMarkers = showTabletopMarkers
       ? projectDroneMarkers(
           state.critters,
           localId,
@@ -3570,7 +3536,11 @@ class CritterSiegeApp {
       localCritter !== null &&
       effectiveCamMode !== "shot_cam" &&
       (gadgetDef.turnEnding || showGrapplePreview);
-    const isDroneReconView = effectiveCamMode === "drone_recon";
+    const arcScale = clamp(
+      1.0 + this.cameraRig.getZoomNormalized() * 1.6,
+      1.0,
+      2.4,
+    );
 
     if (showArc && localCritter && localStats) {
       this.trajectoryVisible = true;
@@ -3591,7 +3561,7 @@ class CritterSiegeApp {
         y: anchorPos.y + 0.6,
         z: anchorPos.z,
       };
-      const minDotDistanceM = effectiveCamMode === "first_person" ? 3.2 : 0.85;
+      const minDotDistanceM = 0.65;
       const grappleReach = computeGrappleReach(
         state.mapScale,
         localCritter.species,
@@ -3632,7 +3602,7 @@ class CritterSiegeApp {
         null,
         state.prismWalls,
         localId ?? undefined,
-        isDroneReconView,
+        arcScale,
         localStats.carveMultiplier,
       );
     } else if (this.trajectoryVisible) {
@@ -3662,7 +3632,6 @@ class CritterSiegeApp {
       chargePower: moveInput.chargePower,
       lmbCharging: moveInput.lmbCharging,
       inSweetSpot: false,
-      rmbZooming: moveInput.rmbZooming,
       arcMode: this.arcMode,
       aimPower: moveInput.lmbCharging
         ? moveInput.chargePower
@@ -3688,7 +3657,6 @@ class CritterSiegeApp {
       essenceBreakdown: this.essenceBreakdown,
       showQuickStartHint,
       compass,
-      pointerLocked: this.input.isPointerLocked(),
       canFire,
       shotPlaybackActive: this.shotController.playback !== null,
       localMoveStamina: isMyTurn

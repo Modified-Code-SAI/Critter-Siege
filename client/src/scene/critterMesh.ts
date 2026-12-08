@@ -1432,7 +1432,6 @@ function buildAimIndicator(teamColor: string): THREE.Group {
 }
 
 let sharedDropShadowTexture: THREE.CanvasTexture | null = null;
-let sharedSelectionHaloTexture: THREE.CanvasTexture | null = null;
 
 function getSharedDropShadowTexture(): THREE.CanvasTexture | null {
   if (sharedDropShadowTexture) {
@@ -1467,46 +1466,11 @@ function getSharedDropShadowTexture(): THREE.CanvasTexture | null {
   return texture;
 }
 
-function getSharedSelectionHaloTexture(): THREE.CanvasTexture | null {
-  if (sharedSelectionHaloTexture) {
-    return sharedSelectionHaloTexture;
-  }
-  if (typeof document === "undefined") {
-    return null;
-  }
-  const size = 128;
-  const half = size * 0.5;
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) {
-    return null;
-  }
-  const grad = ctx.createRadialGradient(half, half, 12, half, half, half - 2);
-  grad.addColorStop(0.0, "rgba(255, 255, 255, 0.08)");
-  grad.addColorStop(0.55, "rgba(255, 255, 255, 0.36)");
-  grad.addColorStop(0.76, "rgba(255, 255, 255, 0.55)");
-  grad.addColorStop(0.9, "rgba(255, 255, 255, 0.16)");
-  grad.addColorStop(1.0, "rgba(255, 255, 255, 0.0)");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  sharedSelectionHaloTexture = texture;
-  return texture;
-}
-
-/** Dispose module-level shared critter shadow & selection halo textures during app teardown. */
+/** Dispose module-level shared critter contact shadow texture during app teardown. */
 export function disposeSharedCritterTextures(): void {
   if (sharedDropShadowTexture) {
     sharedDropShadowTexture.dispose();
     sharedDropShadowTexture = null;
-  }
-  if (sharedSelectionHaloTexture) {
-    sharedSelectionHaloTexture.dispose();
-    sharedSelectionHaloTexture = null;
   }
 }
 
@@ -1528,9 +1492,6 @@ export class CritterRig {
   private readonly aimIndicator: THREE.Group;
   private readonly aimMuzzleOrb: THREE.Mesh;
   private readonly aimMuzzleOrbMat: THREE.MeshBasicMaterial;
-  private readonly selectionRing: THREE.Mesh;
-  private readonly selectionHalo: THREE.Mesh;
-  private readonly selectionHaloTexture: THREE.CanvasTexture | null;
   private readonly dropShadow: THREE.Mesh;
   private readonly dropShadowTexture: THREE.CanvasTexture | null;
   private readonly hitFlashMesh: THREE.Mesh;
@@ -1630,38 +1591,6 @@ export class CritterRig {
     this.aimMuzzleOrb.visible = false;
     this.aimIndicator.add(this.aimMuzzleOrb);
     this.bodyGroup.add(this.aimIndicator);
-
-    const ringGeo = new THREE.TorusGeometry(0.56, 0.036, 10, 28);
-    const ringMat = makeStandard(teamColor, 0.25, 0.2, {
-      emissive: teamColor,
-      emissiveIntensity: 0.9,
-      transparent: true,
-      opacity: 0.88,
-    });
-    this.selectionRing = new THREE.Mesh(ringGeo, ringMat);
-    this.selectionRing.name = "selection_ring";
-    this.selectionRing.rotation.x = Math.PI * 0.5;
-    this.selectionRing.position.y = 0.045;
-    this.selectionRing.visible = false;
-    this.root.add(this.selectionRing);
-
-    this.selectionHaloTexture = getSharedSelectionHaloTexture();
-    const haloGeo = new THREE.CircleGeometry(0.76, 28);
-    const haloMat = new THREE.MeshBasicMaterial({
-      color: teamColor,
-      ...(this.selectionHaloTexture ? { map: this.selectionHaloTexture } : {}),
-      transparent: true,
-      opacity: this.selectionHaloTexture ? 0.65 : 0.26,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    this.selectionHalo = new THREE.Mesh(haloGeo, haloMat);
-    this.selectionHalo.name = "selection_halo";
-    this.selectionHalo.rotation.x = -Math.PI * 0.5;
-    this.selectionHalo.position.y = 0.035;
-    this.selectionHalo.renderOrder = 2;
-    this.selectionHalo.visible = false;
-    this.root.add(this.selectionHalo);
 
     this.dropShadowTexture = getSharedDropShadowTexture();
     const shadowGeo = new THREE.CircleGeometry(0.56, 24);
@@ -1865,8 +1794,6 @@ export class CritterRig {
       if (this.hpSprite) {
         this.hpSprite.visible = false;
       }
-      this.selectionRing.visible = false;
-      this.selectionHalo.visible = false;
       this.aimIndicator.visible = false;
       this.animator?.triggerKo();
     } else if (alive) {
@@ -1972,8 +1899,8 @@ export class CritterRig {
   }
 
   /**
-   * Position the soft dark ground contact shadow disc (and active selection ring/halo)
-   * directly on terrain beneath standing or airborne critters so jumps and cliff edges read clearly.
+   * Position the soft dark ground contact shadow disc directly on terrain beneath
+   * standing or airborne critters so jumps and cliff edges read clearly.
    */
   public updateDropShadow(groundY: number | null): void {
     if (
@@ -1982,22 +1909,16 @@ export class CritterRig {
       (!this.aliveState && this.koTimerSec <= 0)
     ) {
       this.dropShadow.visible = false;
-      this.selectionRing.position.y = 0.045;
-      this.selectionHalo.position.y = 0.035;
       return;
     }
     const heightAbove = Math.max(0, this.root.position.y - groundY);
     if (heightAbove >= 20.0) {
       this.dropShadow.visible = false;
-      this.selectionRing.position.y = 0.045;
-      this.selectionHalo.position.y = 0.035;
       return;
     }
     const localGroundY = groundY - this.root.position.y;
     this.dropShadow.visible = true;
     this.dropShadow.position.set(0, localGroundY + 0.04, 0);
-    this.selectionRing.position.y = localGroundY + 0.045;
-    this.selectionHalo.position.y = localGroundY + 0.035;
     const altitudeShrink = Math.max(0.42, 1.0 - heightAbove * 0.055);
     const koMult = this.aliveState ? 1.0 : this.koShadowScale;
     this.dropShadow.scale.setScalar(this.baseRingScale * altitudeShrink * koMult);
@@ -2044,8 +1965,6 @@ export class CritterRig {
 
     // Animated 0.42s KO tumble & shrink-out before hiding defeated critters
     if (!this.aliveState) {
-      this.selectionRing.visible = false;
-      this.selectionHalo.visible = false;
       this.aimIndicator.visible = false;
       this.aimMuzzleOrb.visible = false;
       this.aimMuzzleOrbMat.opacity = 0;
@@ -2210,20 +2129,6 @@ export class CritterRig {
       this.aimMuzzleOrb.visible = false;
       this.aimMuzzleOrbMat.opacity = 0;
     }
-
-    this.selectionRing.visible = isActive;
-    this.selectionHalo.visible = isActive;
-    if (isActive) {
-      const wave = Math.sin(this.animTime * 5.0);
-      const pulse = this.baseRingScale * (1.0 + wave * 0.09);
-      this.selectionRing.scale.set(pulse, pulse, 1);
-      const haloPulse = this.baseRingScale * (1.06 + wave * 0.12);
-      this.selectionHalo.scale.set(haloPulse, haloPulse, 1);
-      if (this.selectionHalo.material instanceof THREE.MeshBasicMaterial) {
-        const baseOp = this.selectionHaloTexture ? 0.56 : 0.22;
-        this.selectionHalo.material.opacity = baseOp + wave * 0.14;
-      }
-    }
   }
 
   /** Dispose all geometries, materials, and textures owned by this rig. */
@@ -2264,14 +2169,6 @@ export class CritterRig {
       }
       this.customModel = null;
     }
-
-    this.root.remove(this.selectionRing);
-    this.selectionRing.geometry.dispose();
-    disposeMaterial(this.selectionRing.material);
-
-    this.root.remove(this.selectionHalo);
-    this.selectionHalo.geometry.dispose();
-    disposeMaterial(this.selectionHalo.material);
 
     this.bodyGroup.remove(this.hitFlashMesh);
     this.hitFlashMesh.geometry.dispose();

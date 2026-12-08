@@ -577,13 +577,18 @@ export class TrajectoryPreview {
     ghostParams?: TrajectoryPreviewParams | null,
     prismWalls?: readonly PrismWallState[],
     shooterId?: string,
-    droneView = false,
+    arcScale = 1.0,
     carveMultiplier = 1.0,
   ): void {
     if (this.disposed || !visible) {
       this.hideAll();
       return;
     }
+    const safeArcScale = clamp(
+      Number.isFinite(arcScale) ? arcScale : 1.0,
+      1.0,
+      2.4,
+    );
 
     if (params.gadgetId === "quake_club") {
       this.hideBallisticArcs();
@@ -717,7 +722,7 @@ export class TrajectoryPreview {
       liveArc,
       isFullArc,
       extended,
-      droneView,
+      safeArcScale,
       carveMultiplier,
     );
 
@@ -737,7 +742,7 @@ export class TrajectoryPreview {
         params.lastShotImpact.y + 0.08,
         params.lastShotImpact.z,
       );
-      this.lastShotFlagGroup.scale.setScalar(droneView ? 1.85 : 1.0);
+      this.lastShotFlagGroup.scale.setScalar(1.0 + (safeArcScale - 1.0) * 0.58);
       this.lastShotFlagGroup.visible = true;
     } else {
       this.lastShotFlagGroup.visible = false;
@@ -749,7 +754,7 @@ export class TrajectoryPreview {
             extended,
             prismWalls,
             shooterId,
-            droneView,
+            safeArcScale,
           )
         : 0;
       if (!ghostParams || ghostCount === 0) {
@@ -1017,7 +1022,7 @@ export class TrajectoryPreview {
     },
     isFullArc: boolean,
     extended: boolean,
-    droneView: boolean,
+    arcScale: number,
     carveMultiplier: number,
   ): number {
     const points = liveArc.points;
@@ -1044,12 +1049,12 @@ export class TrajectoryPreview {
 
     const minDotDist = Math.max(0, params.minDotDistanceM ?? 0);
     const denom = Math.max(1, dotCount - 1);
-    const dotScaleBoost =
-      (droneView ? 2.95 : 1.0) * (isFullArc ? 1.18 : 0.96);
+    const scaleNorm = clamp((arcScale - 1.0) / 1.4, 0, 1);
+    const dotScaleBoost = arcScale * (isFullArc ? 1.18 : 0.96);
     const elapsedSec = Number.isFinite(params.elapsedSec)
       ? (params.elapsedSec ?? 0)
       : 0;
-    this.dotMaterial.opacity = isFullArc ? 0.97 : droneView ? 0.88 : 0.76;
+    this.dotMaterial.opacity = isFullArc ? 0.97 : 0.76 + scaleNorm * 0.14;
 
     const minDotDistSq = minDotDist * minDotDist;
     this.lastRenderedArcPoints = [];
@@ -1116,7 +1121,7 @@ export class TrajectoryPreview {
     if (landing && fullCount >= 2) {
       const hitSolid = liveArc.landingHitSolid;
       this.landingRing.visible = true;
-      this.landingRing.scale.setScalar(droneView ? 2.15 : 1.0);
+      this.landingRing.scale.setScalar(1.0 + scaleNorm * 1.05);
       this.applySurfaceOrientation(
         this.landingRing,
         landing.x,
@@ -1181,17 +1186,15 @@ export class TrajectoryPreview {
               ? 0xfb923c
               : 0xfbbf24,
       );
-      this.blastRingMaterial.opacity = droneView
-        ? 0.96
-        : targetLocked
-          ? 0.92
-          : 0.8;
+      this.blastRingMaterial.opacity = targetLocked
+        ? 0.94
+        : 0.82 + scaleNorm * 0.14;
       this.blastRing.position.copy(this.landingRing.position);
       this.blastRing.quaternion.copy(this.landingRing.quaternion);
       this.blastRing.scale.set(
         visualBlastRadius * ringPulse,
         visualBlastRadius * ringPulse,
-        droneView ? 3.2 : 1.0,
+        1.0 + scaleNorm * 1.8,
       );
       this.blastRing.visible = true;
 
@@ -1204,21 +1207,17 @@ export class TrajectoryPreview {
               ? 0xfb923c
               : 0x38f5ff,
       );
-      this.targetBeaconMaterial.opacity = droneView
-        ? 0.9
-        : targetLocked
-          ? 0.84
-          : 0.62;
+      this.targetBeaconMaterial.opacity = targetLocked
+        ? 0.86
+        : 0.64 + scaleNorm * 0.24;
       this.targetBeacon.position.set(
         this.landingRing.position.x,
         this.landingRing.position.y,
         this.landingRing.position.z,
       );
-      this.targetBeacon.scale.set(
-        droneView ? 3.2 : targetLocked ? 1.25 : 1.0,
-        droneView ? 8.8 : targetLocked ? 1.28 : 1.0,
-        droneView ? 3.2 : targetLocked ? 1.25 : 1.0,
-      );
+      const beaconWidth = (targetLocked ? 1.25 : 1.0) * (1.0 + scaleNorm * 1.4);
+      const beaconHeight = (targetLocked ? 1.28 : 1.0) * (1.0 + scaleNorm * 3.4);
+      this.targetBeacon.scale.set(beaconWidth, beaconHeight, beaconWidth);
       this.targetBeacon.visible = true;
 
       this.lastLandingDistanceMeters = Math.hypot(
@@ -1246,7 +1245,7 @@ export class TrajectoryPreview {
     extended: boolean,
     prismWalls?: readonly PrismWallState[],
     shooterId?: string,
-    droneView = false,
+    arcScale = 1.0,
   ): number {
     const points = this.getCachedGhostArc(
       world,
@@ -1265,14 +1264,14 @@ export class TrajectoryPreview {
     }
 
     const minDotDist = Math.max(0, params.minDotDistanceM ?? 0);
-    const ghostRenderKey = `${this.ghostArcCache?.key ?? ""}|${droneView ? 1 : 0}|${Math.round(minDotDist * 100)}`;
+    const ghostRenderKey = `${this.ghostArcCache?.key ?? ""}|${Math.round(arcScale * 20)}|${Math.round(minDotDist * 100)}`;
     if (ghostRenderKey === this.lastGhostRenderKey) {
       return dotCount;
     }
     this.lastGhostRenderKey = ghostRenderKey;
 
     const denom = Math.max(1, dotCount - 1);
-    const dotScaleBoost = droneView ? 2.15 : 1.0;
+    const dotScaleBoost = arcScale;
     const minDotDistSq = minDotDist * minDotDist;
     let written = 0;
     for (let i = 0; i < dotCount; i++) {
@@ -1304,7 +1303,7 @@ export class TrajectoryPreview {
     const landing = points[dotCount - 1];
     if (landing && dotCount >= 2) {
       this.ghostLandingRing.visible = true;
-      this.ghostLandingRing.scale.setScalar(droneView ? 1.75 : 1.0);
+      this.ghostLandingRing.scale.setScalar(1.0 + (arcScale - 1.0) * 0.55);
       this.alignMeshToSurface(this.ghostLandingRing, world, landing, 0.08, 0.05);
     } else {
       this.ghostLandingRing.visible = false;

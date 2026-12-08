@@ -13,7 +13,6 @@ import type { SynthAudio } from "../audio/synthAudio.js";
 import type { CameraRig } from "./cameraRig.js";
 import {
   createGrappleAnimState,
-  shouldExitDroneForGrapple,
   type GrappleAnimState,
 } from "./grappleAnimation.js";
 import type { InputController } from "./inputController.js";
@@ -197,9 +196,6 @@ export class MatchEventDispatcher {
           if (ev.playerId !== localId) {
             this.ctx.audio.playLaunch("vine_grapple");
           } else {
-            if (shouldExitDroneForGrapple(this.ctx.cameraRig.getMode())) {
-              this.ctx.cameraRig.exitDroneRecon();
-            }
             this.ctx.movement.snapTo(ev.from, isPodPull);
             const finalTarget = isPodPull ? ev.from : ev.to;
             this.ctx.movement.lastSyncedPos.set(
@@ -405,7 +401,6 @@ export class MatchEventDispatcher {
           this.ctx.onVisualSoundCue?.("Flood Rising");
           this.ctx.cameraRig.triggerShake(1.1, 1.0);
           this.ctx.hud.setArmoryOpen(false);
-          this.ctx.input.exitPointerLock();
           this.ctx.hud.showTurnBanner(
             "FINAL DELUGE!",
             "The ocean is swallowing the island!",

@@ -37,98 +37,102 @@ function makeContext(
 }
 
 describe("CameraRig", () => {
-  it("defaults to over_shoulder, switches to first_person with narrowed FOV, and returns cleanly", () => {
-    const world = new SdfWorld(101, "emerald_spire");
+  it("defaults to tabletop with smart critter-focused framing, orbits & zooms smoothly, clamps pitch/zoom, toggles overview zoom, and exposes camera-relative moveReferenceYaw", () => {
+    const world = new SdfWorld(101, "emerald_spire", "duel");
     const rig = new CameraRig(16 / 9);
 
-    expect(rig.getMode()).toBe("over_shoulder");
-    const defaultFov = rig.camera.fov;
-    expect(defaultFov).toBeGreaterThan(52);
+    expect(rig.getMode()).toBe("tabletop");
+    expect(rig.camera.fov).toBeCloseTo(64, 1);
+    expect(rig.getZoomNormalized()).toBeCloseTo(0.34, 3);
 
-    rig.setFirstPerson(true);
-    expect(rig.getMode()).toBe("first_person");
-    rig.update(makeContext(world, { targetPos: { x: 8, y: 8.5, z: 12 }, yaw: 0.4, pitch: 0.15 }));
-    expect(rig.getMode()).toBe("first_person");
-    expect(rig.camera.fov).toBeCloseTo(52, 1);
-    expect(rig.camera.position.y).toBeCloseTo(8.5 + 0.85, 2);
+    const critterPos: Vec3 = { x: 14, y: 10, z: 16 };
+    rig.orientTabletopBehind(0.5);
+    expect(rig.getTabletopYaw()).toBeCloseTo(0.5 + Math.PI + 0.3, 4);
+    expect(rig.getMoveReferenceYaw()).toBeCloseTo(rig.getTabletopYaw() + Math.PI, 4);
 
-    rig.setFirstPerson(false);
-    rig.update(makeContext(world, { targetPos: { x: 8, y: 8.5, z: 12 }, yaw: 0.4, pitch: 0.15 }));
-    expect(rig.getMode()).toBe("over_shoulder");
-    expect(rig.camera.fov).toBeGreaterThan(52);
+    rig.update(makeContext(world, { targetPos: critterPos, yaw: 0.5, pitch: 0.32 }));
+    const defaultPos = rig.camera.position.clone();
+    expect(defaultPos.y).toBeGreaterThan(critterPos.y + 6);
+
+    // Orbit pitch clamps tightly into [0.32..1.28] and zoom clamps into [0..1]
+    rig.orbitTabletop(0.65, 5.0, -500);
+    expect(rig.getTabletopPitch()).toBeCloseTo(1.28, 4);
+    expect(rig.getZoomNormalized()).toBe(0);
+
+    rig.orbitTabletop(-0.2, -5.0, 500);
+    expect(rig.getTabletopPitch()).toBeCloseTo(0.32, 4);
+    expect(rig.getZoomNormalized()).toBe(1);
+
+    // toggleOverviewZoom toggles cleanly between Combat Zoom (0.34) and Full-Island Overview (0.86) without leaving tabletop
+    rig.toggleOverviewZoom();
+    expect(rig.getZoomNormalized()).toBeCloseTo(0.34, 3);
+    expect(rig.getMode()).toBe("tabletop");
+    rig.toggleOverviewZoom();
+    expect(rig.getZoomNormalized()).toBeCloseTo(0.86, 3);
+    expect(rig.getMode()).toBe("tabletop");
+
+    for (let i = 0; i < 40; i++) {
+      rig.update(makeContext(world, { targetPos: critterPos, dtSec: 0.08 }));
+    }
+    const overviewPos = rig.camera.position.clone();
+    const center = new THREE.Vector3(world.centerX, world.worldHeight * 0.25, world.centerZ);
+    expect(overviewPos.distanceTo(center)).toBeGreaterThan(defaultPos.distanceTo(center) + 6);
   });
 
-  it("toggles drone_recon cleanly and orbits elevated around island center", () => {
-    const world = new SdfWorld(202, "emerald_spire");
-    const rig = new CameraRig(16 / 9);
-
-    rig.toggleDroneRecon();
-    expect(rig.getMode()).toBe("drone_recon");
-
-    for (let i = 0; i < 20; i++) {
-      rig.update(makeContext(world, { dtSec: 0.05 }));
-    }
-    const beforePos = rig.camera.position.clone();
-    expect(beforePos.y).toBeGreaterThan(10);
-
-    rig.orbitDrone(0.85, 0.15, -4.0);
-    for (let i = 0; i < 15; i++) {
-      rig.update(makeContext(world, { dtSec: 0.05 }));
-    }
-    const afterPos = rig.camera.position.clone();
-    expect(afterPos.y).toBeGreaterThan(10);
-    expect(afterPos.distanceTo(beforePos)).toBeGreaterThan(1.5);
-
-    const center = new THREE.Vector3(30, 8, 30);
-    const distFromCenter = afterPos.distanceTo(center);
-    expect(distFromCenter).toBeGreaterThanOrEqual(19.5);
-    expect(distFromCenter).toBeLessThanOrEqual(68.5);
-
-    rig.toggleDroneRecon();
-    rig.update(makeContext(world));
-    expect(rig.getMode()).toBe("over_shoulder");
-  });
-
-  it("derives dynamic 144m Grand Drone Recon center and min/default/max zoom from world size", () => {
+  it("scales Tabletop zoom distances cleanly for 60m Duel and 144m Grand islands", () => {
     const grandWorld = new SdfWorld(777, "emerald_spire", "grand");
     const rig = new CameraRig(16 / 9);
-    const expectedCenter = new THREE.Vector3(
-      grandWorld.centerX,
-      grandWorld.worldHeight * 0.25,
-      grandWorld.centerZ,
+    const critterPos: Vec3 = {
+      x: grandWorld.centerX - 24,
+      y: 12,
+      z: grandWorld.centerZ + 18,
+    };
+
+    // Default combat zoom (0.34) on 144m Grand frames ~42m from look-at anchor
+    for (let i = 0; i < 60; i++) {
+      rig.update(makeContext(grandWorld, { targetPos: critterPos, dtSec: 0.1 }));
+    }
+    const combatAnchor = new THREE.Vector3(
+      critterPos.x + (grandWorld.centerX - critterPos.x) * (0.22 + 0.34 * 0.56),
+      critterPos.y + 1 + (grandWorld.worldHeight * 0.25 - (critterPos.y + 1)) * (0.22 + 0.34 * 0.56),
+      critterPos.z + (grandWorld.centerZ - critterPos.z) * (0.22 + 0.34 * 0.56),
     );
+    const defaultDist = rig.camera.position.distanceTo(combatAnchor);
+    expect(defaultDist).toBeGreaterThan(36);
+    expect(defaultDist).toBeLessThan(50);
 
-    rig.toggleDroneRecon();
+    // Zoom all the way in (zoom = 0) -> clamps cleanly to minDist (16m)
+    rig.orbitTabletop(0, 0, -500);
     for (let i = 0; i < 60; i++) {
-      rig.update(makeContext(grandWorld, { dtSec: 0.1 }));
+      rig.update(makeContext(grandWorld, { targetPos: critterPos, dtSec: 0.1 }));
     }
-    const defaultDist = rig.camera.position.distanceTo(expectedCenter);
-    expect(defaultDist).toBeCloseTo(grandWorld.worldWidth * 0.72, 0);
+    const minAnchor = new THREE.Vector3(
+      critterPos.x + (grandWorld.centerX - critterPos.x) * 0.22,
+      critterPos.y + 1 + (grandWorld.worldHeight * 0.25 - (critterPos.y + 1)) * 0.22,
+      critterPos.z + (grandWorld.centerZ - critterPos.z) * 0.22,
+    );
+    expect(rig.camera.position.distanceTo(minAnchor)).toBeGreaterThanOrEqual(15.5);
+    expect(rig.camera.position.distanceTo(minAnchor)).toBeLessThanOrEqual(22);
 
-    // Zoom all the way in -> clamps cleanly to worldWidth * 0.35
-    rig.orbitDrone(0, 0, -500);
+    // Zoom all the way out (zoom = 1) -> clamps cleanly to worldWidth * 0.90 (~129.6m)
+    rig.orbitTabletop(0, 0, 500);
     for (let i = 0; i < 60; i++) {
-      rig.update(makeContext(grandWorld, { dtSec: 0.1 }));
+      rig.update(makeContext(grandWorld, { targetPos: critterPos, dtSec: 0.1 }));
     }
-    const minDist = rig.camera.position.distanceTo(expectedCenter);
-    expect(minDist).toBeCloseTo(grandWorld.worldWidth * 0.35, 0);
-
-    // Zoom all the way out -> clamps cleanly to worldWidth * 1.15
-    rig.orbitDrone(0, 0, 500);
-    for (let i = 0; i < 60; i++) {
-      rig.update(makeContext(grandWorld, { dtSec: 0.1 }));
-    }
-    const maxDist = rig.camera.position.distanceTo(expectedCenter);
-    expect(maxDist).toBeCloseTo(grandWorld.worldWidth * 1.15, 0);
+    const maxAnchor = new THREE.Vector3(
+      critterPos.x + (grandWorld.centerX - critterPos.x) * 0.78,
+      critterPos.y + 1 + (grandWorld.worldHeight * 0.25 - (critterPos.y + 1)) * 0.78,
+      critterPos.z + (grandWorld.centerZ - critterPos.z) * 0.78,
+    );
+    expect(rig.camera.position.distanceTo(maxAnchor)).toBeCloseTo(grandWorld.worldWidth * 0.9, 0);
   });
 
-  it("forces shot_cam during RESOLVING with shotPos and returns cleanly to over_shoulder in RETREAT", () => {
+  it("forces shot_cam during RESOLVING with shotPos and returns cleanly to tabletop in RETREAT", () => {
     const world = new SdfWorld(303, "canyon_arch");
     const rig = new CameraRig(16 / 9);
 
-    rig.toggleDroneRecon();
     rig.update(makeContext(world, { phase: "ACTIVE" }));
-    expect(rig.getMode()).toBe("drone_recon");
+    expect(rig.getMode()).toBe("tabletop");
 
     const shotPos: Vec3 = { x: 28, y: 15, z: 26 };
     for (let i = 0; i < 15; i++) {
@@ -143,19 +147,19 @@ describe("CameraRig", () => {
     expect(rig.camera.position.distanceTo(new THREE.Vector3(shotPos.x + 2.1, shotPos.y, shotPos.z))).toBeLessThan(12);
 
     rig.update(makeContext(world, { phase: "RETREAT", shotPos: null }));
-    expect(rig.getMode()).toBe("over_shoulder");
+    expect(rig.getMode()).toBe("tabletop");
   });
 
-  it("stays in shot_cam across RESOLVING -> RETREAT while shotPos is non-null, fast-jumps from drone_recon with initialDir, and returns to over_shoulder once shotPos clears", () => {
+  it("stays in shot_cam across RESOLVING -> RETREAT while shotPos is non-null, fast-jumps from overview tabletop with initialDir, and returns to tabletop once shotPos clears", () => {
     const world = new SdfWorld(309, "emerald_spire");
     const rig = new CameraRig(16 / 9);
 
-    // Orbit up high in drone_recon (>35m away from the upcoming shot origin)
-    rig.toggleDroneRecon();
-    for (let i = 0; i < 20; i++) {
+    // Zoom out to full-island overview in tabletop (>35m away from the upcoming shot origin)
+    rig.toggleOverviewZoom();
+    for (let i = 0; i < 25; i++) {
       rig.update(makeContext(world, { phase: "ACTIVE", dtSec: 0.05 }));
     }
-    expect(rig.getMode()).toBe("drone_recon");
+    expect(rig.getMode()).toBe("tabletop");
 
     const shotOrigin: Vec3 = { x: 24, y: 18, z: 30 };
     expect(
@@ -210,7 +214,7 @@ describe("CameraRig", () => {
     );
     expect(rig.getMode()).toBe("shot_cam");
 
-    // Once shotPlayback finishes (shotPos becomes null), CameraRig exits cleanly to over_shoulder (clearing prior drone_recon)
+    // Once shotPlayback finishes (shotPos becomes null), CameraRig exits cleanly back to tabletop
     rig.update(
       makeContext(world, {
         phase: "RETREAT",
@@ -218,7 +222,7 @@ describe("CameraRig", () => {
         dtSec: 0.016,
       }),
     );
-    expect(rig.getMode()).toBe("over_shoulder");
+    expect(rig.getMode()).toBe("tabletop");
   });
 
   it("switches to spectator_drone when localAlive is false outside RESOLVING", () => {
@@ -241,50 +245,28 @@ describe("CameraRig", () => {
     expect(rig.getMode()).toBe("spectator_drone");
   });
 
-  it("pulls over_shoulder camera closer when solid SDF terrain blocks directly behind targetPos", () => {
+  it("keeps tabletop camera strictly outside solid SDF terrain across low-pitch orbits and disposes TrajectoryPreview cleanly", () => {
     const world = new SdfWorld(505, "emerald_spire");
-
-    // Dynamically locate a solid plateau flank on the 60m island where facing +Z puts solid rock directly behind
     const sp = world.findSpawnPoints(1)[0];
     expect(sp).toBeDefined();
-    const probeX = sp?.x ?? 14.0;
-    const probeStartZ = sp?.z ?? 14.5;
-    const probeY = Math.max(5.0, (sp?.y ?? 11.0) - 3.5);
-    let targetPos: Vec3 | null = null;
-    let aimYaw = 0;
-
-    for (let z = probeStartZ; z <= probeStartZ + 18.0; z += 0.35) {
-      if (!world.isSolid(probeX, probeY, z) && !world.isSolid(probeX, probeY + 1.1, z)) {
-        if (world.isSolid(probeX, probeY + 1.1, z - 2.0)) {
-          targetPos = { x: probeX, y: probeY, z: z + 0.35 };
-          aimYaw = 0; // forward = +Z, so behind = -Z into the plateau cliff!
-          break;
-        }
-      }
-    }
-
-    expect(targetPos).not.toBeNull();
-    const obstructedTarget = targetPos as Vec3;
+    const targetPos: Vec3 = sp ?? { x: 20, y: 9, z: 20 };
 
     const rig = new CameraRig(16 / 9);
-    for (let i = 0; i < 10; i++) {
+    // Zoom in tight & tilt down to minimum pitch (0.32) while sweeping 360 degrees around the island
+    rig.orbitTabletop(0, -2.0, -500);
+    for (let step = 0; step < 24; step++) {
+      rig.orbitTabletop((Math.PI * 2) / 24, 0, 0);
       rig.update(
         makeContext(world, {
-          targetPos: obstructedTarget,
-          yaw: aimYaw,
-          pitch: 0,
+          targetPos,
+          yaw: 0,
+          pitch: 0.32,
           dtSec: 0.05,
         }),
       );
+      const camPos = rig.camera.position;
+      expect(world.isSolid(camPos.x, camPos.y, camPos.z)).toBe(false);
     }
-
-    const camPos = rig.camera.position;
-    const armDist = Math.hypot(
-      camPos.x - obstructedTarget.x,
-      camPos.z - obstructedTarget.z,
-    );
-    expect(armDist).toBeLessThan(4.6);
-    expect(world.isSolid(camPos.x, camPos.y, camPos.z)).toBe(false);
 
     // TrajectoryPreview updates cleanly with SdfWorld, extends for Optic Visor, and disposes cleanly
     const preview = new TrajectoryPreview();
@@ -346,7 +328,7 @@ describe("CameraRig", () => {
     expect(preview.group.children.length).toBe(0);
   });
 
-  it("handles Pointer Lock mouse-look, manual distance dial, unified firing, Q/E turn, KeyX nudge, double-tap Space backflip, and clean dispose", () => {
+  it("handles Tabletop cursor aiming, right-drag orbit, Enter stretch firing, Q/E camera orbit, KeyX nudge, double-tap Space backflip, and clean dispose", () => {
     const canvasListeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
     const windowListeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
     const docListeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
@@ -382,43 +364,28 @@ describe("CameraRig", () => {
     const windowBus = makeDispatcher(windowListeners);
     const docBus = makeDispatcher(docListeners);
 
-    let pointerLockRequests = 0;
-    let pointerLockExits = 0;
-    let lockedEl: unknown = null;
-
     const mockCanvas: InputCanvasTarget = {
       addEventListener: (t, l) => canvasBus.addEventListener(t, l),
       removeEventListener: (t, l) => canvasBus.removeEventListener(t, l),
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
-      requestPointerLock: () => {
-        pointerLockRequests += 1;
-      },
     };
     const mockWindow: InputGlobalTarget = {
       addEventListener: (t, l) => windowBus.addEventListener(t, l),
       removeEventListener: (t, l) => windowBus.removeEventListener(t, l),
     };
     const mockDoc: InputDocumentTarget = {
-      get pointerLockElement() {
-        return lockedEl;
-      },
-      exitPointerLock: () => {
-        pointerLockExits += 1;
-        lockedEl = null;
-        docBus.dispatch("pointerlockchange", {} as Event);
-      },
       addEventListener: (t, l) => docBus.addEventListener(t, l),
       removeEventListener: (t, l) => docBus.removeEventListener(t, l),
     };
 
     const firedPowers: number[] = [];
     const selectedIndices: number[] = [];
-    const fpStates: boolean[] = [];
-    const dronePings: Vec3[] = [];
+    const cursorAims: Array<{ x: number; y: number }> = [];
+    const orbits: Array<{ yaw: number; pitch: number; zoom: number }> = [];
     let utilityCalls = 0;
     let burrowCalls = 0;
     let nudgeCalls = 0;
-    let toggleDroneCalls = 0;
+    let overviewZoomCalls = 0;
 
     const callbacks: InputCallbacks = {
       onFire: (p) => firedPowers.push(p),
@@ -431,138 +398,72 @@ describe("CameraRig", () => {
       onDroneNudge: () => {
         nudgeCalls += 1;
       },
-      onDronePing: (pt) => {
-        if (pt) {
-          dronePings.push(pt);
-        }
-      },
       onSelectGadgetIndex: (idx) => selectedIndices.push(idx),
-      onToggleDrone: () => {
-        toggleDroneCalls += 1;
+      onToggleOverviewZoom: () => {
+        overviewZoomCalls += 1;
       },
-      onFirstPersonChange: (active) => fpStates.push(active),
+      onCursorAim: (x, y) => cursorAims.push({ x, y }),
     };
-
-    const camera = new THREE.PerspectiveCamera(64, 800 / 600, 0.1, 200);
-    camera.position.set(12, 16, 22);
-    camera.lookAt(12, 5, 12);
-    camera.updateMatrixWorld();
 
     const controller = new InputController(
       mockCanvas,
-      camera,
       callbacks,
-      undefined,
+      (dy, dp, dz) => orbits.push({ yaw: dy, pitch: dp, zoom: dz }),
       mockWindow,
       mockDoc,
     );
     controller.setCanAct(true, true, false);
-    controller.setAim(0, 0.18);
-    expect(controller.isPointerLocked()).toBe(false);
-    expect(controller.isFreeLookPointerLock()).toBe(false);
+    controller.setAim(0, 0.32);
 
-    // 1. Default Cursor Mode: LMB drag (>6px) smoothly orbits look without requesting pointer lock or misfiring
-    const initialPower = controller.getAimPower();
-    canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(pointerLockRequests).toBe(0);
-    const snap = controller.update(0.08);
-    expect(snap.charging).toBe(false);
-    expect(snap.aimPower).toBeCloseTo(initialPower, 5);
-    const yawBeforeDragLook = snap.yaw;
-    windowBus.dispatch("mousemove", { clientX: 440, clientY: 280 } as unknown as Event);
-    expect(controller.update(0).yaw).not.toBeCloseTo(yawBeforeDragLook, 3);
-    windowBus.dispatch("mouseup", { button: 0, clientX: 440, clientY: 280 } as unknown as Event);
-    expect(firedPowers.length).toBe(0);
+    // 1. Canvas hover updates cursor aim, while Right-Drag orbits camera cleanly
+    windowBus.dispatch("mousemove", { clientX: 440, clientY: 280, target: mockCanvas } as unknown as Event);
+    expect(cursorAims).toEqual([{ x: 440, y: 280 }]);
 
-    // 2. Default Cursor Mode during RETREAT (!canFire): LMB & RMB drag smoothly rotate yaw/pitch without toggling Visor
-    controller.setCanAct(true, false, false);
-    const yawBeforeDrag = controller.update(0).yaw;
-    canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    windowBus.dispatch("mousemove", { clientX: 440, clientY: 280 } as unknown as Event);
-    windowBus.dispatch("mouseup", { button: 0, clientX: 440, clientY: 280 } as unknown as Event);
-    expect(controller.update(0).yaw).not.toBeCloseTo(yawBeforeDrag, 3);
-    expect(firedPowers.length).toBe(0);
-
-    const yawBeforeRmbDrag = controller.update(0).yaw;
+    const orbitsBeforeDrag = orbits.length;
     canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(fpStates).toEqual([]);
-    windowBus.dispatch("mousemove", { clientX: 350, clientY: 310 } as unknown as Event);
+    windowBus.dispatch("mousemove", { clientX: 350, clientY: 310, target: mockCanvas } as unknown as Event);
     windowBus.dispatch("mouseup", { button: 2, clientX: 350, clientY: 310 } as unknown as Event);
-    expect(controller.update(0).yaw).not.toBeCloseTo(yawBeforeRmbDrag, 3);
-    expect(fpStates).toEqual([]);
-
-    // 3. Optional Free-Look Mouse Lock mode -> canvas click requests pointer lock, free mouse-look, Hold-RMB zooms Visor
-    controller.setCanAct(true, true, false);
-    controller.setFreeLookPointerLock(true);
-    canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(pointerLockRequests).toBe(1);
-    windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-
-    lockedEl = mockCanvas;
-    docBus.dispatch("pointerlockchange", {} as Event);
-    expect(controller.isPointerLocked()).toBe(true);
-
-    const yawLockedBefore = controller.update(0).yaw;
-    windowBus.dispatch("mousemove", { movementX: 25, movementY: -15 } as unknown as Event);
-    const afterFreeLook = controller.update(0);
-    expect(afterFreeLook.yaw).toBeLessThan(yawLockedBefore);
-    expect(afterFreeLook.pitch).toBeGreaterThan(0.18);
-
-    // Hold RMB while in Free-Look mode zooms into First-Person Optic Visor and exits cleanly on release
-    canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(fpStates).toEqual([true]);
-    windowBus.dispatch("mouseup", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(fpStates).toEqual([true, false]);
-    fpStates.length = 0;
+    expect(orbits.length).toBe(orbitsBeforeDrag + 1);
     expect(firedPowers.length).toBe(0);
 
-    // Hold Enter to stretch and release to fire (bare ShiftLeft never misfires)
+    // 2. Hold Enter to stretch and release to fire (bare ShiftLeft never misfires)
     windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
     expect(firedPowers.length).toBe(0);
     windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
     const enterChargeSnap = controller.update(0.25);
     expect(enterChargeSnap.lmbCharging).toBe(true);
     expect(enterChargeSnap.aimPower).toBeCloseTo(enterChargeSnap.chargePower, 4);
-    expect(firedPowers.length).toBe(0);
     windowBus.dispatch("keyup", { code: "Enter" } as unknown as Event);
     expect(firedPowers.length).toBe(1);
     expect(firedPowers[0]).toBeCloseTo(enterChargeSnap.chargePower, 4);
 
-    // 4. Q / E smoothly rotate camera yaw (Q turns left +yaw, E turns right -yaw) and E never triggers wind nudge
-    controller.setAim(0, 0.18);
+    // 3. Q / E smoothly orbit Tabletop camera and E never triggers wind nudge
+    const orbitsBeforeQE = orbits.length;
     windowBus.dispatch("keydown", { code: "KeyQ", repeat: false } as unknown as Event);
-    const afterQ = controller.update(0.2);
+    controller.update(0.2);
     windowBus.dispatch("keyup", { code: "KeyQ" } as unknown as Event);
-    expect(afterQ.yaw).toBeGreaterThan(0.25);
+    expect(orbits[orbitsBeforeQE]?.yaw).toBeGreaterThan(0.25);
 
     windowBus.dispatch("keydown", { code: "KeyE", repeat: false } as unknown as Event);
-    const afterE = controller.update(0.2);
+    controller.update(0.2);
     windowBus.dispatch("keyup", { code: "KeyE" } as unknown as Event);
-    expect(afterE.yaw).toBeCloseTo(0, 2);
+    expect(orbits[orbitsBeforeQE + 1]?.yaw).toBeLessThan(-0.25);
     expect(nudgeCalls).toBe(0);
 
-    // 5. Accessible FIRE UI API (triggerUiFire) + Enter stretch-release fire cleanly even when unlocked
+    // 4. Accessible FIRE UI API (triggerUiFire) fires cleanly
+    const initialPower = controller.getAimPower();
     controller.triggerUiFire();
     expect(firedPowers.length).toBe(2);
     expect(firedPowers[1]).toBeCloseTo(initialPower, 4);
 
-    controller.exitPointerLock();
-    expect(pointerLockExits).toBe(1);
-    expect(controller.isPointerLocked()).toBe(false);
-    windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
-    const unlockedEnterSnap = controller.update(0.2);
-    windowBus.dispatch("keyup", { code: "Enter" } as unknown as Event);
-    expect(firedPowers.length).toBe(3);
-    expect(firedPowers[2]).toBeCloseTo(unlockedEnterSnap.chargePower, 4);
-
-    // 6. Double-tap Space within 280ms while stationary triggers backflipPressed; slow tap or walking does not
+    // 5. Double-tap Space within 280ms while stationary triggers backflipPressed; slow tap or walking does not
     windowBus.dispatch("keydown", { code: "Space", repeat: false } as unknown as Event);
     const firstTap = controller.update(0.08);
     windowBus.dispatch("keyup", { code: "Space" } as unknown as Event);
     expect(firstTap.jumpPressed).toBe(true);
     expect(firstTap.backflipPressed).toBe(false);
 
-    controller.update(0.08); // total 160ms <= 280ms
+    controller.update(0.08);
     windowBus.dispatch("keydown", { code: "Space", repeat: false } as unknown as Event);
     const secondTap = controller.update(0.016);
     windowBus.dispatch("keyup", { code: "Space" } as unknown as Event);
@@ -574,7 +475,7 @@ describe("CameraRig", () => {
     controller.update(0.05);
     windowBus.dispatch("keyup", { code: "Space" } as unknown as Event);
     controller.update(0.2);
-    controller.update(0.2); // 450ms > 280ms
+    controller.update(0.2);
     windowBus.dispatch("keydown", { code: "Space", repeat: false } as unknown as Event);
     const slowTap = controller.update(0.016);
     windowBus.dispatch("keyup", { code: "Space" } as unknown as Event);
@@ -593,7 +494,7 @@ describe("CameraRig", () => {
     windowBus.dispatch("keyup", { code: "KeyW" } as unknown as Event);
     expect(walkTap.backflipPressed).toBe(false);
 
-    // 7. Keyboard shortcuts: Tab (preventDefault), V, 1..7, F, X (Spectator Drone Wind Nudge), G
+    // 6. Keyboard shortcuts: Tab (preventDefault -> overview zoom), 1..7, F, X (Spectator Wind Nudge), G
     let tabPrevented = false;
     windowBus.dispatch("keydown", {
       code: "Tab",
@@ -603,48 +504,19 @@ describe("CameraRig", () => {
       },
     } as unknown as Event);
     expect(tabPrevented).toBe(true);
-    expect(toggleDroneCalls).toBe(1);
+    expect(overviewZoomCalls).toBe(1);
 
-    windowBus.dispatch("keydown", { code: "KeyV", repeat: false } as unknown as Event);
     windowBus.dispatch("keydown", { code: "Digit3", repeat: false } as unknown as Event);
     windowBus.dispatch("keydown", { code: "Digit7", repeat: false } as unknown as Event);
     windowBus.dispatch("keydown", { code: "KeyF", repeat: false } as unknown as Event);
     windowBus.dispatch("keydown", { code: "KeyX", repeat: false } as unknown as Event);
     windowBus.dispatch("keydown", { code: "KeyG", repeat: false } as unknown as Event);
-    expect(fpStates).toEqual([true]);
-    // External HUD switch to Shoulder via syncFirstPerson(false) -> next V press enters Visor in 1 keypress
-    controller.syncFirstPerson(false);
-    windowBus.dispatch("keydown", { code: "KeyV", repeat: false } as unknown as Event);
-    expect(fpStates).toEqual([true, true]);
-    // External HUD switch to Visor via syncFirstPerson(true) -> next V press exits Visor in 1 keypress
-    controller.syncFirstPerson(true);
-    windowBus.dispatch("keydown", { code: "KeyV", repeat: false } as unknown as Event);
-    expect(fpStates).toEqual([true, true, false]);
     expect(selectedIndices).toEqual([2, 6]);
     expect(burrowCalls).toBe(1);
     expect(nudgeCalls).toBe(1);
     expect(utilityCalls).toBe(1);
 
-    // 8. Drone click-to-ping raycasts against target mesh
-    const targetPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(30, 30),
-      new THREE.MeshBasicMaterial(),
-    );
-    targetPlane.rotation.x = -Math.PI * 0.5;
-    targetPlane.position.set(12, 5, 12);
-    targetPlane.updateMatrixWorld();
-    controller.setRaycastTargets([targetPlane]);
-    controller.setCanAct(true, true, true);
-
-    canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(dronePings.length).toBe(1);
-    expect(dronePings[0]?.y).toBeCloseTo(5, 1);
-
-    targetPlane.geometry.dispose();
-    (targetPlane.material as THREE.Material).dispose();
-
-    // 9. Dispose must detach EVERY listener cleanly
+    // 7. Dispose must detach EVERY listener cleanly
     controller.dispose();
     for (const set of canvasListeners.values()) {
       expect(set.size).toBe(0);
@@ -910,10 +782,8 @@ describe("CameraRig", () => {
     const world = new SdfWorld(808, "emerald_spire");
     const rig = new CameraRig(16 / 9);
 
-    // Even if first-person or shot-cam was active beforehand, FINAL_FLOOD takes highest priority
-    rig.setFirstPerson(true);
     rig.update(makeContext(world, { phase: "ACTIVE", waterLevel: 2.0 }));
-    expect(rig.getMode()).toBe("first_person");
+    expect(rig.getMode()).toBe("tabletop");
 
     rig.update(
       makeContext(world, {
@@ -1240,28 +1110,16 @@ describe("CameraRig", () => {
     const windowBus = makeBus(windowListeners);
     const docBus = makeBus(docListeners);
 
-    let pointerLockRequests = 0;
-    let lockedEl: unknown = null;
-
     const mockCanvas: InputCanvasTarget = {
       addEventListener: (t, l) => canvasBus.addEventListener(t, l),
       removeEventListener: (t, l) => canvasBus.removeEventListener(t, l),
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
-      requestPointerLock: () => {
-        pointerLockRequests += 1;
-      },
     };
     const mockWindow: InputGlobalTarget = {
       addEventListener: (t, l) => windowBus.addEventListener(t, l),
       removeEventListener: (t, l) => windowBus.removeEventListener(t, l),
     };
     const mockDoc: InputDocumentTarget = {
-      get pointerLockElement() {
-        return lockedEl;
-      },
-      exitPointerLock: () => {
-        lockedEl = null;
-      },
       addEventListener: (t, l) => docBus.addEventListener(t, l),
       removeEventListener: (t, l) => docBus.removeEventListener(t, l),
     };
@@ -1273,19 +1131,15 @@ describe("CameraRig", () => {
       onUtility: () => undefined,
       onRetreatBurrow: () => undefined,
       onDroneNudge: () => undefined,
-      onDronePing: () => undefined,
       onSelectGadgetIndex: () => undefined,
-      onToggleDrone: () => undefined,
-      onFirstPersonChange: () => undefined,
+      onToggleOverviewZoom: () => undefined,
       onToggleArcMode: () => {
         arcModeToggles += 1;
       },
     };
 
-    const camera = new THREE.PerspectiveCamera(64, 800 / 600, 0.1, 200);
     const controller = new InputController(
       mockCanvas,
-      camera,
       callbacks,
       undefined,
       mockWindow,
@@ -1295,11 +1149,10 @@ describe("CameraRig", () => {
     controller.setSelectedGadget("quake_club");
     const powerBefore = controller.getAimPower();
 
-    // 1. Clicking LMB on instant-fire quake_club fires immediately at power 1.0 without requesting pointer lock or charging
+    // 1. Clicking LMB on instant-fire quake_club fires immediately at power 1.0 without charging
     canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     const lmbSnap = controller.update(0.1);
     windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(pointerLockRequests).toBe(0);
     expect(lmbSnap.charging).toBe(false);
     expect(lmbSnap.distanceAdjustDir).toBe(0);
     expect(controller.getAimPower()).toBeCloseTo(powerBefore, 5);
@@ -1312,7 +1165,7 @@ describe("CameraRig", () => {
     expect(rmbSnap.distanceAdjustDir).toBe(0);
     expect(firedPowers).toEqual([1.0]);
 
-    // 2. Middle-click toggles Flat / Lob arc mode cleanly (and does not misfire quake_club); second LMB fires immediately at 1.0
+    // 2. Middle-click toggles Flat / High Lob arc mode cleanly (and does not misfire quake_club); second LMB fires immediately at 1.0
     canvasBus.dispatch("mousedown", { button: 1, clientX: 400, clientY: 300 } as unknown as Event);
     windowBus.dispatch("mouseup", { button: 1, clientX: 400, clientY: 300 } as unknown as Event);
     expect(arcModeToggles).toBe(1);
@@ -1322,14 +1175,11 @@ describe("CameraRig", () => {
     windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     expect(firedPowers).toEqual([1.0, 1.0]);
 
-    // 3. Pressing bare ShiftLeft while locked does NOT misfire; Enter and KeyR fire at power 1.0 without double-firing on keyup
-    lockedEl = mockCanvas;
-    docBus.dispatch("pointerlockchange", {} as Event);
+    // 3. Pressing bare ShiftLeft does NOT misfire; Enter and KeyR fire at power 1.0 without double-firing on keyup
     windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
     windowBus.dispatch("keyup", { code: "ShiftLeft" } as unknown as Event);
     expect(firedPowers).toEqual([1.0, 1.0]);
 
-    // 4. Pressing Enter or KeyR fires immediately at power 1.0 without double-firing on keyup
     windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
     expect(firedPowers).toEqual([1.0, 1.0, 1.0]);
     windowBus.dispatch("keyup", { code: "Enter" } as unknown as Event);
@@ -1339,7 +1189,7 @@ describe("CameraRig", () => {
     windowBus.dispatch("keyup", { code: "KeyR" } as unknown as Event);
     expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0]);
 
-    // 5. Tapping HUD fire button (triggerUiFire / legacy startUiFireCharge) fires immediately at power 1.0
+    // 4. Tapping HUD fire button fires immediately at power 1.0
     controller.triggerUiFire();
     expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0]);
     controller.startUiFireCharge();
@@ -1348,86 +1198,5 @@ describe("CameraRig", () => {
     expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
 
     controller.dispose();
-  });
-
-  it("elevates over_shoulder camera, pulls back slightly, and frames horizon/ridge during high-lob aiming (pitch = 0.95) while staying clear of solid terrain", () => {
-    const world = new SdfWorld(612, "emerald_spire");
-    const spawn = world.findSpawnPoints(2)[0];
-    expect(spawn).toBeDefined();
-    if (!spawn) return;
-
-    // Pick an open elevated perch so both flat & high-lob poses settle unobstructed
-    const perch: Vec3 = {
-      x: spawn.x,
-      y: Math.max(spawn.y, 14.0) + 4.0,
-      z: spawn.z,
-    };
-    const yaw = Math.atan2(world.centerX - perch.x, world.centerZ - perch.z);
-
-    const flatRig = new CameraRig(16 / 9);
-    for (let i = 0; i < 40; i++) {
-      flatRig.update(
-        makeContext(world, {
-          targetPos: perch,
-          yaw,
-          pitch: 0.15,
-          dtSec: 0.05,
-        }),
-      );
-    }
-
-    const lobRig = new CameraRig(16 / 9);
-    for (let i = 0; i < 40; i++) {
-      lobRig.update(
-        makeContext(world, {
-          targetPos: perch,
-          yaw,
-          pitch: 0.95,
-          dtSec: 0.05,
-        }),
-      );
-    }
-
-    // 1. High-lob pose elevates camera noticeably above flat-pitch height and pulls slightly further back
-    expect(lobRig.camera.position.y).toBeGreaterThan(
-      flatRig.camera.position.y + 1.2,
-    );
-    const flatHorizDist = Math.hypot(
-      flatRig.camera.position.x - perch.x,
-      flatRig.camera.position.z - perch.z,
-    );
-    const lobHorizDist = Math.hypot(
-      lobRig.camera.position.x - perch.x,
-      lobRig.camera.position.z - perch.z,
-    );
-    expect(lobHorizDist).toBeGreaterThan(flatHorizDist + 0.8);
-
-    // 2. Look direction is biased downward from pure sky (pitch 0.95 -> lookPitch ~0.53 rad) so horizon/ridge stays framed
-    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(
-      lobRig.camera.quaternion,
-    );
-    const actualLookPitch = Math.asin(Math.max(-1, Math.min(1, forward.y)));
-    expect(actualLookPitch).toBeLessThan(0.55);
-    expect(actualLookPitch).toBeGreaterThan(0.05);
-
-    // 3. Even directly against a solid cliff face, high-lob pose never enters solid SDF rock
-    const cliffRig = new CameraRig(16 / 9);
-    for (let i = 0; i < 20; i++) {
-      cliffRig.update(
-        makeContext(world, {
-          targetPos: { x: spawn.x, y: spawn.y, z: spawn.z },
-          yaw: yaw + Math.PI,
-          pitch: 0.95,
-          dtSec: 0.05,
-        }),
-      );
-    }
-    expect(
-      world.isSolid(
-        cliffRig.camera.position.x,
-        cliffRig.camera.position.y,
-        cliffRig.camera.position.z,
-      ),
-    ).toBe(false);
   });
 });
