@@ -1,11 +1,9 @@
 import type { Vec3 } from "@critter/shared";
 import { describe, expect, it } from "vitest";
-import type { CameraMode } from "../src/game/cameraRig.js";
 import {
   GRAPPLE_LAUNCH_DURATION_SEC,
   GRAPPLE_PULL_DURATION_SEC,
   createGrappleAnimState,
-  shouldExitDroneForGrapple,
   stepGrappleAnim,
 } from "../src/game/grappleAnimation.js";
 
@@ -101,20 +99,5 @@ describe("grappleAnimation (Review Focus #3)", () => {
     expect(done.justLatched).toBe(false);
     expect(done.critterPos).toEqual(from);
     expect(done.tetherTo).toEqual(from);
-  });
-
-  it("shouldExitDroneForGrapple returns true only for drone_recon and preserves first_person and over_shoulder", () => {
-    expect(shouldExitDroneForGrapple("drone_recon")).toBe(true);
-
-    const preserveModes: readonly CameraMode[] = [
-      "first_person",
-      "over_shoulder",
-      "shot_cam",
-      "spectator_drone",
-      "flood_cam",
-    ];
-    for (const mode of preserveModes) {
-      expect(shouldExitDroneForGrapple(mode)).toBe(false);
-    }
   });
 });

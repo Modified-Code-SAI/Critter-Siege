@@ -12,38 +12,30 @@ export const TUTORIAL_STORAGE_KEY = "critter_siege_tutorial_v2";
 
 /** Real HUD control highlighted with a glowing spotlight ring + "CLICK HERE" pointer. */
 export type TutorialSpotlightTarget =
-  | "drone_btn"
-  | "drone_rival_badge"
+  | "rival_badge"
   | "arc_btn"
-  | "visor_btn"
   | "weapon_slots"
   | "launch_btn"
   | "none";
 
-/** Ordered hands-on steps that guide any player from Turn 1 scouting to launching their first shot. */
+/** Ordered hands-on Tabletop steps guiding any player from cursor aiming to launching their first shot. */
 export type TutorialStepId =
-  | "open_drone"
-  | "pick_enemy"
+  | "aim_rival"
   | "try_lob"
-  | "try_visor"
   | "switch_weapon"
   | "fire_launch";
 
 /** Discrete in-match player actions observed to auto-complete tutorial steps. */
 export type TutorialAction =
-  | "open_drone"
-  | "drone_target"
+  | "aim_rival"
   | "toggle_arc"
-  | "open_visor"
   | "switch_weapon_or_armory"
   | "fire_shot";
 
 /** Direct one-click button actions rendered inside the big bold top tutorial banner. */
 export type TutorialBannerCommand =
-  | "open_drone"
   | "pick_nearest_enemy"
   | "toggle_arc"
-  | "open_visor"
   | "select_mortar"
   | "select_scatter"
   | "select_grapple"
@@ -113,56 +105,45 @@ export interface CompactWeaponCue {
   quickButtons: readonly TutorialActionButton[];
 }
 
-/** Ordered 6-step hands-on shooting walkthrough designed for instant visual clarity. */
+/** Ordered 4-step hands-on Tabletop shooting walkthrough designed for instant visual clarity. */
 export const TUTORIAL_STEPS: readonly TutorialStep[] = [
   {
-    id: "open_drone",
-    headline: "OPEN DRONE TO SPOT RIVALS",
-    subline: "Click the glowing Drone button up top (or press Tab) to see the whole island.",
-    spotlight: "drone_btn",
-    pointerLabel: "CLICK DRONE",
-    action: "open_drone",
+    id: "aim_rival",
+    headline: "POINT AT A RIVAL TO AIM",
+    subline:
+      "Move your mouse toward any rival across the island or click their floating tag to turn straight toward them.",
+    spotlight: "rival_badge",
+    pointerLabel: "AIM / CLICK RIVAL",
+    action: "aim_rival",
     buttons: [
-      { command: "open_drone", label: "Open Drone View", primary: true },
-    ],
-  },
-  {
-    id: "pick_enemy",
-    headline: "CLICK ANY RIVAL TO FACE THEM",
-    subline: "Click a rival tag to turn right toward them and exit Drone, ready to aim your shot!",
-    spotlight: "drone_rival_badge",
-    pointerLabel: "CLICK RIVAL",
-    action: "drone_target",
-    buttons: [
-      { command: "pick_nearest_enemy", label: "Face Nearest Rival", primary: true },
+      {
+        command: "pick_nearest_enemy",
+        label: "Face Nearest Rival",
+        primary: true,
+      },
     ],
   },
   {
     id: "try_lob",
-    headline: "TRY HIGH LOB TO CLEAR HILLS",
-    subline: "Click the glowing Arc button (C) below to switch between Flat direct shots and High Lob over cliffs.",
+    headline: "TRY HIGH LOB TO CLEAR CLIFFS",
+    subline:
+      "Click FLAT / HIGH LOB below (or press C) to switch between fast Flat shots and High Lob over hills.",
     spotlight: "arc_btn",
     pointerLabel: "CLICK HERE",
     action: "toggle_arc",
     buttons: [
-      { command: "toggle_arc", label: "Switch High Lob / Flat", primary: true },
-    ],
-  },
-  {
-    id: "try_visor",
-    headline: "ZOOM IN WITH OPTIC VISOR",
-    subline: "Click Visor (or press V) to zoom in and line up your wind-curved aiming guide.",
-    spotlight: "visor_btn",
-    pointerLabel: "CLICK VISOR",
-    action: "open_visor",
-    buttons: [
-      { command: "open_visor", label: "Open Optic Visor", primary: true },
+      {
+        command: "toggle_arc",
+        label: "Switch High Lob / Flat",
+        primary: true,
+      },
     ],
   },
   {
     id: "switch_weapon",
     headline: "TRY ANOTHER WEAPON SLOT",
-    subline: "Click Scatter (2) or Grapple (3) in the bottom bar — your cursor stays visible anytime!",
+    subline:
+      "Click Scatter (2) or Grapple (3) in the bottom bar — your cursor stays visible anytime!",
     spotlight: "weapon_slots",
     pointerLabel: "PICK WEAPON",
     action: "switch_weapon_or_armory",
@@ -173,8 +154,9 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = [
   },
   {
     id: "fire_launch",
-    headline: "HOLD FIRE TO STRETCH, RELEASE TO SHOOT!",
-    subline: "Hold Left-Click (or Hold FIRE below) until the glowing ring reaches your target, then let go!",
+    headline: "HOLD TO STRETCH, RELEASE TO SHOOT!",
+    subline:
+      "Hold Left-Click or HOLD TO FIRE, steer gently with your mouse for wind, and release on target!",
     spotlight: "launch_btn",
     pointerLabel: "HOLD TO FIRE!",
     action: "fire_shot",
@@ -194,30 +176,33 @@ interface StaticCompactWeaponCue {
 const WEAPON_ONE_LINERS: Readonly<Record<GadgetId, StaticCompactWeaponCue>> = {
   gale_mortar: {
     shortName: "MORTAR",
-    bestLine: "Drag to aim → Hold FIRE to stretch the glowing ring onto a rival → Let go!",
+    bestLine:
+      "Point at a rival → Hold Left-Click or FIRE to stretch the glowing ring → Steer for wind & release!",
     quickButtons: [
-      { command: "open_drone", label: "Drone", primary: false },
       { command: "toggle_arc", label: "Lob / Flat", primary: false },
       { command: "fire_now", label: "QUICK SHOT", primary: true },
     ],
   },
   quake_club: {
     shortName: "SCATTER",
-    bestLine: "Walk close (≤ 5m, ignores wind) → Click to blast rivals toward the sea!",
+    bestLine:
+      "Walk close (≤ 5m, ignores wind) → Point at a rival & click to blast them toward the sea!",
     quickButtons: [
       { command: "fire_now", label: "FIRE BLAST", primary: true },
     ],
   },
   vine_grapple: {
     shortName: "GRAPPLE (FREE)",
-    bestLine: "Point at a green cliff or gold Evo Pod → Click to zip without ending your turn!",
+    bestLine:
+      "Point at a green cliff ledge or gold Evo Pod → Click to zip without ending your turn!",
     quickButtons: [
       { command: "fire_now", label: "ZIP GRAPPLE", primary: true },
     ],
   },
   spore_burst: {
     shortName: "CLUSTER",
-    bestLine: "Use High Lob → Hold FIRE to drop right onto slopes so 5 bomblets rain on foes!",
+    bestLine:
+      "Use High Lob → Hold FIRE to drop right onto slopes so 5 bomblets rain on rivals!",
     quickButtons: [
       { command: "toggle_arc", label: "High Lob", primary: false },
       { command: "fire_now", label: "QUICK SHOT", primary: true },
@@ -225,23 +210,29 @@ const WEAPON_ONE_LINERS: Readonly<Record<GadgetId, StaticCompactWeaponCue>> = {
   },
   burrow_bore: {
     shortName: "DRILL (NO WIND)",
-    bestLine: "Use Flat shot → Hold FIRE to drill STRAIGHT through the cliff hiding your rival!",
+    bestLine:
+      "Point right at the cliff hiding your rival → Hold FIRE to drill STRAIGHT through rock!",
     quickButtons: [
-      { command: "toggle_arc", label: "Flat Shot", primary: false },
       { command: "fire_now", label: "DRILL NOW", primary: true },
     ],
   },
   seeker_firefly: {
     shortName: "FIREFLY (HOMING)",
-    bestLine: "Open Drone → Click any rival for wind-proof HOMING LOCK → Click to fire!",
+    bestLine:
+      "Hover or click any rival tag for wind-proof HOMING LOCK → Click to launch!",
     quickButtons: [
-      { command: "open_drone", label: "Drone Lock", primary: false },
+      {
+        command: "pick_nearest_enemy",
+        label: "Lock Nearest Rival",
+        primary: false,
+      },
       { command: "fire_now", label: "LAUNCH MISSILE", primary: true },
     ],
   },
   gravity_mine: {
     shortName: "VORTEX MINE",
-    bestLine: "Use High Lob → Hold FIRE to land behind a rival near a cliff edge and yank them seaward!",
+    bestLine:
+      "Use High Lob → Hold FIRE to land behind a rival near a cliff edge and yank them seaward!",
     quickButtons: [
       { command: "toggle_arc", label: "High Lob", primary: false },
       { command: "fire_now", label: "QUICK SHOT", primary: true },
@@ -249,16 +240,18 @@ const WEAPON_ONE_LINERS: Readonly<Record<GadgetId, StaticCompactWeaponCue>> = {
   },
   prism_wall: {
     shortName: "PRISM WALL (FREE)",
-    bestLine: "Click to place one-way cover first — your shots pass through, rivals smash it!",
+    bestLine:
+      "Point & click to raise one-way cover first — your shots pass through, rivals smash it!",
     quickButtons: [
       { command: "fire_now", label: "PLACE WALL", primary: true },
     ],
   },
   shock_magnet: {
     shortName: "MAGNET",
-    bestLine: "Hold FIRE to stick onto rock beside perched rivals and jolt them off cliffs!",
+    bestLine:
+      "Hold FIRE to stick onto rock beside perched rivals and jolt them off cliffs!",
     quickButtons: [
-      { command: "open_drone", label: "Drone", primary: false },
+      { command: "toggle_arc", label: "Lob / Flat", primary: false },
       { command: "fire_now", label: "QUICK SHOT", primary: true },
     ],
   },
@@ -271,23 +264,26 @@ const WEAPON_ONE_LINERS: Readonly<Record<GadgetId, StaticCompactWeaponCue>> = {
   },
   napalm_bomb: {
     shortName: "NAPALM",
-    bestLine: "Hold FIRE to stretch the arc over rivals and blanket the ridge in 6 fireballs!",
+    bestLine:
+      "Hold FIRE to stretch the arc over rivals and blanket the ridge in 6 fireballs!",
     quickButtons: [
-      { command: "open_drone", label: "Drone", primary: false },
+      { command: "toggle_arc", label: "Lob / Flat", primary: false },
       { command: "fire_now", label: "QUICK SHOT", primary: true },
     ],
   },
   thunder_barrage: {
     shortName: "THUNDER",
-    bestLine: "Spot clustered rivals in Drone → Hold FIRE to stretch onto them → Unleash 5 bolts!",
+    bestLine:
+      "Point at clustered rivals → Hold FIRE to stretch onto them → Unleash 5 bolts!",
     quickButtons: [
-      { command: "open_drone", label: "Drone", primary: false },
+      { command: "toggle_arc", label: "Lob / Flat", primary: false },
       { command: "fire_now", label: "QUICK SHOT", primary: true },
     ],
   },
   meteor_swarm: {
     shortName: "METEORS",
-    bestLine: "Use High Lob → Hold FIRE to drop 7 flaming sky-boulders across enemy cliffs!",
+    bestLine:
+      "Use High Lob → Hold FIRE to drop 7 flaming sky-boulders across enemy cliffs!",
     quickButtons: [
       { command: "toggle_arc", label: "High Lob", primary: false },
       { command: "fire_now", label: "QUICK SHOT", primary: true },
@@ -295,17 +291,19 @@ const WEAPON_ONE_LINERS: Readonly<Record<GadgetId, StaticCompactWeaponCue>> = {
   },
   singularity_rift: {
     shortName: "RIFT",
-    bestLine: "Keep safe distance → Hold FIRE to drop between rivals and yank everyone inward!",
+    bestLine:
+      "Keep safe distance → Hold FIRE to drop between rivals and yank everyone inward!",
     quickButtons: [
-      { command: "open_drone", label: "Drone", primary: false },
+      { command: "toggle_arc", label: "Lob / Flat", primary: false },
       { command: "fire_now", label: "QUICK SHOT", primary: true },
     ],
   },
   acorn_nuke: {
     shortName: "ACORN NUKE",
-    bestLine: "Hold FIRE to stretch far from yourself → Release → Sprint to solid rock!",
+    bestLine:
+      "Hold FIRE to stretch far from yourself → Release → Sprint to solid rock!",
     quickButtons: [
-      { command: "open_drone", label: "Drone", primary: false },
+      { command: "toggle_arc", label: "Lob / Flat", primary: false },
       { command: "fire_now", label: "LAUNCH NUKE", primary: true },
     ],
   },
@@ -337,7 +335,7 @@ export function shouldFreezeSoloTurnClock(params: {
 
 /**
  * Pure, framework-free tutorial state & persistence manager.
- * Stores ON/OFF preference and 6-step guided walkthrough completion in localStorage.
+ * Stores ON/OFF preference and 4-step Tabletop walkthrough completion in localStorage.
  */
 export class TutorialStore {
   private readonly storage: TutorialStorageLike | null;
@@ -416,7 +414,7 @@ export class TutorialStore {
     this.save();
   }
 
-  /** Restart the 6-step guided walkthrough from Step 1 and ensure Tutorial is ON. */
+  /** Restart the 4-step guided Tabletop walkthrough from Step 1 and ensure Tutorial is ON. */
   public replayWalkthrough(): void {
     this.enabled = true;
     this.walkthroughCompleted = false;
@@ -428,14 +426,16 @@ export class TutorialStore {
   /**
    * Record a real player action. Marks the matching guided step complete and
    * advances cleanly to the next incomplete step (or finishes the walkthrough
-   * once all 6 steps—or the final Launch climax—are done).
+   * once all 4 steps—or the final Launch climax—are done).
    * Returns true if state changed.
    */
   public recordAction(action: TutorialAction): boolean {
     if (this.walkthroughCompleted) {
       return false;
     }
-    const matchIndex = TUTORIAL_STEPS.findIndex((step) => step.action === action);
+    const matchIndex = TUTORIAL_STEPS.findIndex(
+      (step) => step.action === action,
+    );
     if (matchIndex < 0) {
       return false;
     }
@@ -556,7 +556,7 @@ export class TutorialStore {
 
 /**
  * Produce the crisp, big 1-line bold weapon cue shown after finishing the
- * 6-step guided walkthrough whenever Tutorial stays ON.
+ * 4-step Tabletop walkthrough whenever Tutorial stays ON.
  */
 export function getCompactWeaponCue(ctx: LiveShotContext): CompactWeaponCue {
   const def = GADGET_CATALOG[ctx.gadgetId];
@@ -577,11 +577,9 @@ export function getCompactWeaponCue(ctx: LiveShotContext): CompactWeaponCue {
       gadgetId: ctx.gadgetId,
       gadgetName: def.name,
       tone: "info",
-      headline: "RIVAL TURN — Open Drone to scout your next target!",
-      quickButtons:
-        ctx.cameraMode === "drone_recon"
-          ? []
-          : [{ command: "open_drone", label: "Scout Drone", primary: false }],
+      headline:
+        "RIVAL TURN — Right-Drag to rotate or Scroll to zoom & scout your next shot!",
+      quickButtons: [],
     };
   }
 
@@ -591,8 +589,10 @@ export function getCompactWeaponCue(ctx: LiveShotContext): CompactWeaponCue {
         gadgetId: ctx.gadgetId,
         gadgetName: def.name,
         tone: "homing",
-        headline: "HOMING LOCK READY (No Wind!) — Hit LAUNCH now!",
-        quickButtons: [{ command: "fire_now", label: "LAUNCH NOW!", primary: true }],
+        headline: "HOMING LOCK READY (No Wind!) — Click to LAUNCH!",
+        quickButtons: [
+          { command: "fire_now", label: "LAUNCH NOW!", primary: true },
+        ],
       };
     }
     return {
@@ -600,13 +600,14 @@ export function getCompactWeaponCue(ctx: LiveShotContext): CompactWeaponCue {
       gadgetName: def.name,
       tone: "warn",
       headline:
-        ctx.cameraMode === "drone_recon"
-          ? "FIREFLY: Click any enemy badge for wind-proof HOMING LOCK!"
-          : "FIREFLY: Open Drone & click any rival for HOMING LOCK!",
-      quickButtons:
-        ctx.cameraMode === "drone_recon"
-          ? [{ command: "pick_nearest_enemy", label: "Lock Nearest Rival", primary: true }]
-          : [{ command: "open_drone", label: "Open Drone", primary: true }],
+        "FIREFLY: Hover or click any rival tag for wind-proof HOMING LOCK!",
+      quickButtons: [
+        {
+          command: "pick_nearest_enemy",
+          label: "Lock Nearest Rival",
+          primary: true,
+        },
+      ],
     };
   }
 
@@ -632,8 +633,8 @@ export function getCompactWeaponCue(ctx: LiveShotContext): CompactWeaponCue {
       tone: "warn",
       headline:
         ctx.arcMode === "direct"
-          ? "WATER SPLASH! Aim higher, switch to High Lob, or release sooner!"
-          : "WATER SPLASH! Release sooner or drag to aim onto solid ground!",
+          ? "WATER SPLASH! Switch to HIGH LOB (C) or release sooner!"
+          : "WATER SPLASH! Release sooner or steer your mouse onto solid ground!",
       quickButtons: [
         { command: "toggle_arc", label: "Lob / Flat", primary: true },
       ],
@@ -645,7 +646,7 @@ export function getCompactWeaponCue(ctx: LiveShotContext): CompactWeaponCue {
       gadgetId: ctx.gadgetId,
       gadgetName: def.name,
       tone: "wind",
-      headline: `${base.shortName}: Strong wind (${ctx.windSpeed.toFixed(1)} m/s) curves your arc — watch the glowing ring as you hold FIRE!`,
+      headline: `${base.shortName}: Strong wind (${ctx.windSpeed.toFixed(1)} m/s) curves your arc — steer gently as you hold FIRE!`,
       quickButtons: base.quickButtons,
     };
   }

@@ -68,8 +68,8 @@ export type { EngineEvent, MatchConfig, MatchPlayerSeed, PrismWallState };
 /** Automatic early match victory threshold when any critter reaches 3 KOs. */
 export const KO_WIN_TARGET = 3;
 
-const DUEL_TURN_DURATION_SEC = 28.0;
-const GRAND_TURN_DURATION_SEC = 35.0;
+const DUEL_TURN_DURATION_SEC = 35.0;
+const GRAND_TURN_DURATION_SEC = 42.0;
 const DEFAULT_RETREAT_DURATION_SEC = 6.0;
 const DEFAULT_DRAFT_DURATION_SEC = 18.0;
 const INITIAL_WATER_LEVEL = 1.5;

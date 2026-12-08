@@ -94,9 +94,7 @@ export function deriveMusicGameplayContext(
     finiteOr(state.wind.x, 0),
     finiteOr(state.wind.z, 0),
   );
-  const isDroneView =
-    input.cameraMode === "drone_recon" ||
-    input.cameraMode === "spectator_drone";
+  const isDroneView = input.cameraMode === "spectator_drone";
 
   // Duel-safe showdown detection: 2-player Duel on Turn 1 stays in battle mood
   let isShowdown = false;

@@ -616,27 +616,23 @@ describe("Part B — Scene Audit Fixes", () => {
 
     const shadowA = rigA.root.getObjectByName("drop_shadow") as THREE.Mesh;
     const shadowB = rigB.root.getObjectByName("drop_shadow") as THREE.Mesh;
-    const haloA = rigA.root.getObjectByName("selection_halo") as THREE.Mesh;
-    const haloB = rigB.root.getObjectByName("selection_halo") as THREE.Mesh;
+    expect(rigA.root.getObjectByName("selection_ring")).toBeUndefined();
+    expect(rigA.root.getObjectByName("selection_halo")).toBeUndefined();
+    expect(rigB.root.getObjectByName("selection_ring")).toBeUndefined();
+    expect(rigB.root.getObjectByName("selection_halo")).toBeUndefined();
     const hpSpriteA = rigA.root.getObjectByName("hp_bar_sprite") as THREE.Sprite;
 
     const shadowTexA = (shadowA.material as THREE.MeshBasicMaterial).map;
     const shadowTexB = (shadowB.material as THREE.MeshBasicMaterial).map;
-    const haloTexA = (haloA.material as THREE.MeshBasicMaterial).map;
-    const haloTexB = (haloB.material as THREE.MeshBasicMaterial).map;
 
     expect(shadowTexA).not.toBeNull();
     expect(shadowTexA).toBe(shadowTexB);
-    expect(haloTexA).not.toBeNull();
-    expect(haloTexA).toBe(haloTexB);
     expect(hpSpriteA.renderOrder).toBe(10);
 
-    // Disposing rigA must NOT dispose the shared module textures
+    // Disposing rigA must NOT dispose the shared module contact shadow texture
     const shadowDisposeSpy = shadowTexA ? vi.spyOn(shadowTexA, "dispose") : null;
-    const haloDisposeSpy = haloTexA ? vi.spyOn(haloTexA, "dispose") : null;
     rigA.dispose();
     expect(shadowDisposeSpy).not.toHaveBeenCalled();
-    expect(haloDisposeSpy).not.toHaveBeenCalled();
 
     rigB.dispose();
   });

@@ -266,7 +266,7 @@ describe("authoritative WebSocket room server", () => {
     );
     expect(snap.state.critters).toHaveLength(2);
     expect(snap.state.mapScale).toBe("grand");
-    expect(snap.state.phaseTimeRemainingSec).toBe(35);
+    expect(snap.state.phaseTimeRemainingSec).toBe(42);
   });
 
   it("rejects FIRE_ACTION from non-active player with ERROR and does not advance the turn", async () => {

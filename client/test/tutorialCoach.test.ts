@@ -30,7 +30,7 @@ function makeBaseContext(
 ): LiveShotContext {
   return {
     gadgetId: "gale_mortar",
-    cameraMode: "over_shoulder",
+    cameraMode: "tabletop",
     arcMode: "direct",
     windSpeed: 1.0,
     windDrift: { totalMeters: 0.4, lateralMeters: 0.2, rangeMeters: 0.2 },
@@ -45,7 +45,7 @@ function makeBaseContext(
   };
 }
 
-describe("TutorialStore & 6-Step Guided Walkthrough", () => {
+describe("TutorialStore & 4-Step Tabletop Guided Walkthrough", () => {
   it("defaults to ON at Step 1 and persists toggle, progress, skip, and replay in storage", () => {
     const storage = createMemoryStorage();
     const store = new TutorialStore(storage);
@@ -53,15 +53,18 @@ describe("TutorialStore & 6-Step Guided Walkthrough", () => {
     expect(store.isEnabled()).toBe(true);
     expect(store.isWalkthroughCompleted()).toBe(false);
     expect(store.getCurrentStepIndex()).toBe(0);
-    expect(store.getActiveStep()?.id).toBe("open_drone");
-    expect(TUTORIAL_STEPS.length).toBe(6);
+    expect(store.getActiveStep()?.id).toBe("aim_rival");
+    expect(TUTORIAL_STEPS.length).toBe(4);
 
-    // Every guided step has a spotlight target, big headline, and at least 1 clickable banner button
+    // Every guided step has a spotlight target, big headline, at least 1 clickable button, and zero Drone/Visor jargon
     for (const step of TUTORIAL_STEPS) {
       expect(step.headline.length).toBeGreaterThan(8);
       expect(step.subline.length).toBeGreaterThan(10);
       expect(step.spotlight).not.toBe("none");
       expect(step.buttons.length).toBeGreaterThanOrEqual(1);
+      const text = `${step.headline} ${step.subline}`.toLowerCase();
+      expect(text).not.toContain("drone");
+      expect(text).not.toContain("visor");
     }
 
     expect(store.toggleEnabled()).toBe(false);
@@ -72,7 +75,7 @@ describe("TutorialStore & 6-Step Guided Walkthrough", () => {
     const reloaded = new TutorialStore(storage);
     expect(reloaded.isEnabled()).toBe(false);
     expect(reloaded.setEnabled(true)).toBe(true);
-    expect(reloaded.getActiveStep()?.id).toBe("open_drone");
+    expect(reloaded.getActiveStep()?.id).toBe("aim_rival");
 
     // Skip moves straight to compact 1-line weapon cues while keeping Tutorial ON
     reloaded.skipWalkthrough();
@@ -88,20 +91,14 @@ describe("TutorialStore & 6-Step Guided Walkthrough", () => {
     expect(reloaded.getSnapshot().completedSteps).toEqual([]);
   });
 
-  it("auto-advances through all 6 guided steps and transitions cleanly into walkthroughCompleted", () => {
+  it("auto-advances through all 4 guided Tabletop steps and transitions cleanly into walkthroughCompleted", () => {
     const storage = createMemoryStorage();
     const store = new TutorialStore(storage);
 
-    expect(store.recordAction("open_drone")).toBe(true);
-    expect(store.getActiveStep()?.id).toBe("pick_enemy");
-
-    expect(store.recordAction("drone_target")).toBe(true);
+    expect(store.recordAction("aim_rival")).toBe(true);
     expect(store.getActiveStep()?.id).toBe("try_lob");
 
     expect(store.recordAction("toggle_arc")).toBe(true);
-    expect(store.getActiveStep()?.id).toBe("try_visor");
-
-    expect(store.recordAction("open_visor")).toBe(true);
     expect(store.getActiveStep()?.id).toBe("switch_weapon");
 
     expect(store.recordAction("switch_weapon_or_armory")).toBe(true);
@@ -110,25 +107,39 @@ describe("TutorialStore & 6-Step Guided Walkthrough", () => {
     expect(store.recordAction("fire_shot")).toBe(true);
     expect(store.isWalkthroughCompleted()).toBe(true);
     expect(store.getActiveStep()).toBeNull();
-    expect(store.getSnapshot().completedSteps).toHaveLength(6);
+    expect(store.getSnapshot().completedSteps).toHaveLength(4);
 
     // Manual step back re-opens walkthrough on prior step
     store.prevStep();
     expect(store.isWalkthroughCompleted()).toBe(false);
-    expect(store.getCurrentStepIndex()).toBe(4);
+    expect(store.getCurrentStepIndex()).toBe(2);
     store.nextStep();
-    expect(store.getCurrentStepIndex()).toBe(5);
+    expect(store.getCurrentStepIndex()).toBe(3);
     store.nextStep();
     expect(store.isWalkthroughCompleted()).toBe(true);
   });
 
-  it("recovers gracefully from corrupted storage payloads", () => {
+  it("recovers gracefully from corrupted or legacy 6-step storage payloads", () => {
     const storage = createMemoryStorage();
     storage.setItem(TUTORIAL_STORAGE_KEY, "{not-valid-json");
     const store = new TutorialStore(storage);
     expect(store.isEnabled()).toBe(true);
     expect(store.isWalkthroughCompleted()).toBe(false);
     expect(store.getCurrentStepIndex()).toBe(0);
+
+    // Legacy out-of-range step index clamps cleanly
+    storage.setItem(
+      TUTORIAL_STORAGE_KEY,
+      JSON.stringify({
+        enabled: true,
+        walkthroughCompleted: false,
+        currentStepIndex: 5,
+        completedSteps: ["open_drone", "try_lob"],
+      }),
+    );
+    const migrated = new TutorialStore(storage);
+    expect(migrated.getCurrentStepIndex()).toBe(3);
+    expect(migrated.getSnapshot().completedSteps).toEqual(["try_lob"]);
   });
 });
 
@@ -199,7 +210,7 @@ describe("shouldFreezeSoloTurnClock", () => {
 });
 
 describe("getCompactWeaponCue", () => {
-  it("provides a crisp 1-line bold cue for every single gadget in GADGET_CATALOG", () => {
+  it("provides a crisp 1-line bold Tabletop cue for every single gadget in GADGET_CATALOG with zero stale Drone/Visor wording", () => {
     const allGadgets = Object.keys(GADGET_CATALOG) as GadgetId[];
     expect(allGadgets.length).toBeGreaterThanOrEqual(15);
 
@@ -209,23 +220,26 @@ describe("getCompactWeaponCue", () => {
       expect(cue.gadgetName).toBe(GADGET_CATALOG[gadgetId].name);
       expect(cue.headline.length).toBeGreaterThan(15);
       expect(cue.quickButtons.length).toBeGreaterThanOrEqual(1);
+      expect(cue.headline.toLowerCase()).not.toContain("drone");
+      expect(cue.headline.toLowerCase()).not.toContain("visor");
     }
   });
 
-  it("adapts the 1-line cue to Retreat, Rival Turn, Seeker Homing Lock, Water Warning, and Strong Wind with plain Hold-to-Stretch language", () => {
-    const pickEnemyStep = TUTORIAL_STEPS.find((s) => s.id === "pick_enemy");
+  it("adapts the 1-line cue to Retreat, Rival Turn, Seeker Homing Lock, Water Warning, and Strong Wind in Tabletop language", () => {
+    const aimStep = TUTORIAL_STEPS.find((s) => s.id === "aim_rival");
     const fireLaunchStep = TUTORIAL_STEPS.find((s) => s.id === "fire_launch");
-    expect(pickEnemyStep?.headline).toContain("FACE THEM");
-    expect(fireLaunchStep?.headline).toBe("HOLD FIRE TO STRETCH, RELEASE TO SHOOT!");
+    expect(aimStep?.headline).toContain("POINT AT A RIVAL");
+    expect(fireLaunchStep?.headline).toBe("HOLD TO STRETCH, RELEASE TO SHOOT!");
     expect(fireLaunchStep?.subline).toContain("Hold Left-Click");
-    expect(fireLaunchStep?.subline).toContain("glowing ring");
 
-    // Verify ZERO obsolete Gold Notch or Scroll Range jargon remains in walkthrough steps
+    // Verify ZERO obsolete Gold Notch, Scroll Range, Drone, or Visor jargon remains in walkthrough steps
     for (const step of TUTORIAL_STEPS) {
       const combined = `${step.headline} ${step.subline}`.toLowerCase();
       expect(combined).not.toContain("gold notch");
       expect(combined).not.toContain("scroll range");
       expect(combined).not.toContain("+10% perfect launch");
+      expect(combined).not.toContain("drone");
+      expect(combined).not.toContain("visor");
     }
 
     const retreat = getCompactWeaponCue(makeBaseContext({ phase: "RETREAT" }));
@@ -235,7 +249,8 @@ describe("getCompactWeaponCue", () => {
     const rival = getCompactWeaponCue(makeBaseContext({ isMyTurn: false }));
     expect(rival.tone).toBe("info");
     expect(rival.headline).toContain("RIVAL TURN");
-    expect(rival.quickButtons[0]?.command).toBe("open_drone");
+    expect(rival.headline).toContain("Right-Drag");
+    expect(rival.quickButtons).toEqual([]);
 
     const seekerUnlocked = getCompactWeaponCue(
       makeBaseContext({
@@ -245,6 +260,7 @@ describe("getCompactWeaponCue", () => {
     );
     expect(seekerUnlocked.tone).toBe("warn");
     expect(seekerUnlocked.headline).toContain("HOMING LOCK");
+    expect(seekerUnlocked.headline.toLowerCase()).not.toContain("drone");
 
     const seekerLocked = getCompactWeaponCue(
       makeBaseContext({
@@ -261,14 +277,13 @@ describe("getCompactWeaponCue", () => {
     expect(water.tone).toBe("warn");
     expect(water.headline).toContain("WATER SPLASH");
 
-    // Even if aimTargetLocked were passed true for gale_mortar, no oracle TARGET LOCKED / gold notch jargon appears
     const noOracleLock = getCompactWeaponCue(
       makeBaseContext({ aimTargetLocked: true, anyRivalGuarded: true }),
     );
     expect(noOracleLock.headline).not.toContain("TARGET IN BLAST ZONE");
     expect(noOracleLock.headline).not.toContain("TARGET LOCKED");
     expect(noOracleLock.headline.toLowerCase()).not.toContain("gold notch");
-    expect(noOracleLock.headline).toContain("Hold FIRE");
+    expect(noOracleLock.headline).toContain("Hold Left-Click or FIRE");
 
     const windy = getCompactWeaponCue(
       makeBaseContext({
@@ -278,6 +293,5 @@ describe("getCompactWeaponCue", () => {
     );
     expect(windy.tone).toBe("wind");
     expect(windy.headline).toContain("Strong wind (2.8 m/s)");
-    expect(windy.headline).toContain("glowing ring");
   });
 });

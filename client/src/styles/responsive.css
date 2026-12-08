@@ -45,10 +45,6 @@
   .cs-power-bar-label {
     display: none;
   }
-  .cs-cam-pill span,
-  .cs-cam-pill kbd {
-    display: none;
-  }
   .cs-quickstart-pill {
     display: none;
   }

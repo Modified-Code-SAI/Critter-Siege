@@ -9,9 +9,7 @@ import {
 
 /** Supported camera perspective modes for Critter Siege gameplay. */
 export type CameraMode =
-  | "over_shoulder"
-  | "first_person"
-  | "drone_recon"
+  | "tabletop"
   | "shot_cam"
   | "spectator_drone"
   | "flood_cam";
@@ -30,33 +28,22 @@ export interface CameraUpdateContext {
 }
 
 const DEFAULT_FOV = 64;
-const FIRST_PERSON_FOV = 52;
 const CAMERA_NEAR = 0.1;
 const CAMERA_FAR = 1100;
 
-const OVER_SHOULDER_BACK = 4.6;
-const OVER_SHOULDER_RIGHT = 1.15;
-const OVER_SHOULDER_UP = 2.1;
-const OVER_SHOULDER_PIVOT_Y = 1.1;
-const FIRST_PERSON_EYE_Y = 0.85;
-
-const DRONE_MIN_ZOOM_RATIO = 0.35;
-const DRONE_MAX_ZOOM_RATIO = 1.15;
-const DRONE_DEFAULT_ZOOM_RATIO = 0.72;
-const DRONE_ZOOM_BASE_SPAN = 60.0;
-const DRONE_MIN_PITCH = 0.25;
-const DRONE_MAX_PITCH = 1.38;
-const DRONE_DEFAULT_PITCH = Math.PI * 0.25;
+export const TABLETOP_MIN_PITCH = 0.32;
+export const TABLETOP_MAX_PITCH = 1.28;
+export const TABLETOP_DEFAULT_PITCH = 0.64;
+export const TABLETOP_DEFAULT_ZOOM = 0.34;
+export const TABLETOP_OVERVIEW_ZOOM = 0.86;
+const TABLETOP_OVERVIEW_THRESHOLD = 0.6;
+const TABLETOP_ZOOM_STEP_DIVISOR = 30.0;
+const TABLETOP_CLIFF_CLEARANCE = 0.6;
 
 const FLOOD_CAM_RADIUS_RATIO = 0.72;
 const FLOOD_CAM_HEIGHT_RATIO = 0.72;
 const FLOOD_CAM_ORBIT_SPEED = 0.28;
 const FLOOD_CAM_WATER_CLEARANCE = 8.0;
-
-const PULLBACK_STEP = 0.15;
-const PULLBACK_MARGIN = 0.35;
-const PULLBACK_SDF_CLEARANCE = 0.22;
-const MIN_CAMERA_ARM = 0.65;
 
 const SHOT_CAM_RAY_STEP = 0.25;
 const SHOT_CAM_PULLBACK_MARGIN = 0.45;
@@ -76,32 +63,30 @@ const DEFAULT_ISLAND_CENTER = new THREE.Vector3(
   SDF_DIMS.nz * SDF_DIMS.voxelSize * 0.5,
 );
 
-
 function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
 /**
- * Seamless multi-mode Three.js camera rig (Over-the-Shoulder, First-Person Optic Visor,
- * Tactical Drone Recon, Projectile Shot Cam, Spectator Drone when KO'd, and panoramic Flood Cam)
- * with smooth exponential damping and SDF terrain collision pullback.
+ * Unified Tabletop Three.js camera rig for Critter Siege with smart critter-focused
+ * diorama framing, smooth zoom from combat close-up to full-island overview, SDF cliff
+ * clearance guard, dramatic automatic Projectile Shot Cam, KO Spectator Drone, and
+ * panoramic Round 5 Flood Cam.
  */
 export class CameraRig {
   public readonly camera: THREE.PerspectiveCamera;
 
-  private mode: CameraMode = "over_shoulder";
+  private mode: CameraMode = "tabletop";
   private lastUpdatedMode: CameraMode | null = null;
-  private firstPersonRequested = false;
-  private droneReconRequested = false;
   private spectatorOverride = false;
   private shotCamActive = false;
   private prevPhase: TurnPhase | null = null;
   private lastLocalAlive = true;
   private initialized = false;
 
-  private droneYaw = Math.PI * 0.25;
-  private dronePitch = DRONE_DEFAULT_PITCH;
-  private droneZoomRatio = DRONE_DEFAULT_ZOOM_RATIO;
+  private tabletopYaw = Math.PI * 0.25;
+  private tabletopPitch = TABLETOP_DEFAULT_PITCH;
+  private tabletopZoom = TABLETOP_DEFAULT_ZOOM;
   private floodOrbitYaw = Math.PI * 0.25;
 
   private readonly currentPos = new THREE.Vector3(
@@ -114,7 +99,6 @@ export class CameraRig {
   private readonly desiredLookAt = new THREE.Vector3();
   private readonly lastShotPos = DEFAULT_ISLAND_CENTER.clone();
   private readonly shotTravelDir = new THREE.Vector3(0, 0, 1);
-  private readonly scratchPivot = new THREE.Vector3();
   private hasLastShotPos = false;
   private baseFov = DEFAULT_FOV;
   private currentFov = DEFAULT_FOV;
@@ -145,20 +129,21 @@ export class CameraRig {
   public resetForNewMatch(): void {
     this.initialized = false;
     this.lastUpdatedMode = null;
-    this.firstPersonRequested = false;
-    this.droneReconRequested = false;
     this.spectatorOverride = false;
     this.shotCamActive = false;
     this.prevPhase = null;
     this.lastLocalAlive = true;
     this.hasLastShotPos = false;
+    this.tabletopYaw = Math.PI * 0.25;
+    this.tabletopPitch = TABLETOP_DEFAULT_PITCH;
+    this.tabletopZoom = TABLETOP_DEFAULT_ZOOM;
     this.shakeIntensity = 0;
     this.shakeDurationSec = 0;
     this.shakeElapsedSec = 0;
     this.fovKickDelta = 0;
     this.fovKickDurationSec = 0;
     this.fovKickElapsedSec = 0;
-    this.mode = "over_shoulder";
+    this.mode = "tabletop";
     this.currentFov = this.baseFov;
     if (Math.abs(this.camera.fov - this.baseFov) > 0.01) {
       this.camera.fov = this.baseFov;
@@ -166,25 +151,15 @@ export class CameraRig {
     }
   }
 
-  /** Set the base over-the-shoulder / drone field of view in degrees (clamped to 50..85). */
+  /** Set the base Tabletop / Shot Cam field of view in degrees (clamped to 50..85). */
   public setBaseFov(fov: number): void {
     const safeFov = clamp(finiteOr(fov, DEFAULT_FOV), 50, 85);
     this.baseFov = safeFov;
-    if (this.mode !== "first_person") {
-      this.currentFov = safeFov;
-      const finalFov = clamp(this.currentFov + this.getFovKickOffset(), 40, 95);
-      if (Math.abs(this.camera.fov - finalFov) > 0.01) {
-        this.camera.fov = finalFov;
-        this.camera.updateProjectionMatrix();
-      }
-    } else {
-      const fpFov = clamp(safeFov - 12, 40, 72);
-      this.currentFov = fpFov;
-      const finalFov = clamp(this.currentFov + this.getFovKickOffset(), 40, 95);
-      if (Math.abs(this.camera.fov - finalFov) > 0.01) {
-        this.camera.fov = finalFov;
-        this.camera.updateProjectionMatrix();
-      }
+    this.currentFov = safeFov;
+    const finalFov = clamp(this.currentFov + this.getFovKickOffset(), 40, 95);
+    if (Math.abs(this.camera.fov - finalFov) > 0.01) {
+      this.camera.fov = finalFov;
+      this.camera.updateProjectionMatrix();
     }
   }
 
@@ -217,53 +192,57 @@ export class CameraRig {
     return this.mode;
   }
 
-  /** Enable or disable First-Person Optic Visor aiming mode. */
-  public setFirstPerson(enabled: boolean): void {
-    this.firstPersonRequested = enabled;
-    if (enabled) {
-      this.droneReconRequested = false;
-    }
-    this.syncImmediateMode();
-  }
-
-  /** Toggle First-Person Optic Visor aiming mode. */
-  public toggleFirstPerson(): void {
-    this.setFirstPerson(!this.firstPersonRequested);
-  }
-
-  /** Toggle Tactical Drone Recon elevated sky view. */
-  public toggleDroneRecon(): void {
-    if (this.droneReconRequested) {
-      this.exitDroneRecon();
-      return;
-    }
-    this.droneReconRequested = true;
-    this.firstPersonRequested = false;
-    this.syncImmediateMode();
-  }
-
-  /** Exit Tactical Drone Recon back to aiming view. */
-  public exitDroneRecon(): void {
-    this.droneReconRequested = false;
-    this.syncImmediateMode();
-  }
-
-  /** Orbit and zoom the Tactical Drone / Spectator Drone camera smoothly around the island center. */
-  public orbitDrone(deltaYaw: number, deltaPitch: number, deltaZoom = 0): void {
+  /** Orbit and zoom the Tabletop or Spectator Drone camera smoothly around the island. */
+  public orbitTabletop(deltaYaw: number, deltaPitch: number, deltaZoom = 0): void {
     const dYaw = finiteOr(deltaYaw, 0);
     const dPitch = finiteOr(deltaPitch, 0);
     const dZoom = finiteOr(deltaZoom, 0);
-    this.droneYaw += dYaw;
-    this.dronePitch = clamp(
-      this.dronePitch + dPitch,
-      DRONE_MIN_PITCH,
-      DRONE_MAX_PITCH,
+    this.tabletopYaw += dYaw;
+    this.tabletopPitch = clamp(
+      this.tabletopPitch + dPitch,
+      TABLETOP_MIN_PITCH,
+      TABLETOP_MAX_PITCH,
     );
-    this.droneZoomRatio = clamp(
-      this.droneZoomRatio + dZoom / DRONE_ZOOM_BASE_SPAN,
-      DRONE_MIN_ZOOM_RATIO,
-      DRONE_MAX_ZOOM_RATIO,
+    this.tabletopZoom = clamp(
+      this.tabletopZoom + dZoom / TABLETOP_ZOOM_STEP_DIVISOR,
+      0,
+      1,
     );
+  }
+
+  /** Smoothly toggle Tabletop zoom between default Combat Zoom (0.34) and Full-Island Overview (0.86) without changing camera mode. */
+  public toggleOverviewZoom(): void {
+    this.tabletopZoom =
+      this.tabletopZoom >= TABLETOP_OVERVIEW_THRESHOLD
+        ? TABLETOP_DEFAULT_ZOOM
+        : TABLETOP_OVERVIEW_ZOOM;
+  }
+
+  /** Orient the Tabletop camera to an inviting 3/4 diorama angle behind the critter's facing direction (`aimYaw`). */
+  public orientTabletopBehind(aimYaw: number): void {
+    if (Number.isFinite(aimYaw)) {
+      this.tabletopYaw = aimYaw + Math.PI + 0.3;
+    }
+  }
+
+  /** Return the camera-relative horizontal forward yaw so WASD walks cleanly aligned with screen directions. */
+  public getMoveReferenceYaw(): number {
+    return this.tabletopYaw + Math.PI;
+  }
+
+  /** Return the normalized Tabletop zoom factor in [0..1] (used to scale trajectory arc dots cleanly). */
+  public getZoomNormalized(): number {
+    return this.tabletopZoom;
+  }
+
+  /** Return the current Tabletop orbit pitch in radians (0.32..1.28). */
+  public getTabletopPitch(): number {
+    return this.tabletopPitch;
+  }
+
+  /** Return the current Tabletop orbit yaw in radians. */
+  public getTabletopYaw(): number {
+    return this.tabletopYaw;
   }
 
   /** Force or clear dead-player spectator drone mode. */
@@ -335,7 +314,10 @@ export class CameraRig {
 
   /** Return the current instantaneous FOV kick offset in degrees (used by tests). */
   public getFovKickOffset(): number {
-    if (this.fovKickDurationSec <= 0 || this.fovKickElapsedSec >= this.fovKickDurationSec) {
+    if (
+      this.fovKickDurationSec <= 0 ||
+      this.fovKickElapsedSec >= this.fovKickDurationSec
+    ) {
       return 0;
     }
     const remain = 1 - this.fovKickElapsedSec / this.fovKickDurationSec;
@@ -351,22 +333,19 @@ export class CameraRig {
     this.camera.updateProjectionMatrix();
   }
 
-  /** Advance active camera mode priority, terrain pullback, damping, and projection FOV. */
+  /** Advance active camera mode priority, SDF clearance guards, damping, and projection FOV. */
   public update(ctx: CameraUpdateContext): void {
     const safeDt = clamp(finiteOr(ctx.dtSec, 0.016), 0, 0.25);
-    const safeYaw = finiteOr(ctx.yaw, 0);
-    const safePitch = clamp(finiteOr(ctx.pitch, 0), -1.2, 1.2);
     const centerY = ctx.world.worldHeight * 0.25;
     const targetX = finiteOr(ctx.targetPos.x, ctx.world.centerX);
     const targetY = finiteOr(ctx.targetPos.y, centerY);
     const targetZ = finiteOr(ctx.targetPos.z, ctx.world.centerZ);
 
-    // Leaving RESOLVING into RETREAT or ACTIVE clears drone_recon, and clears shot_cam once shotPos is null
+    // Leaving RESOLVING into RETREAT or ACTIVE clears shot_cam once shotPos is null
     if (
       this.prevPhase === "RESOLVING" &&
       (ctx.phase === "RETREAT" || ctx.phase === "ACTIVE")
     ) {
-      this.droneReconRequested = false;
       if (ctx.shotPos === null) {
         this.shotCamActive = false;
         this.hasLastShotPos = false;
@@ -385,10 +364,9 @@ export class CameraRig {
     const prevMode = this.lastUpdatedMode ?? this.mode;
     this.mode = this.resolveMode(ctx);
 
-    let snapImmediate = !this.initialized;
-    let dampRate = 10.0;
-    let targetFov = this.baseFov;
-    let obstructPulledIn = false;
+    const snapImmediate = !this.initialized;
+    let dampRate = 9.5;
+    const targetFov = this.baseFov;
 
     if (this.mode === "flood_cam") {
       dampRate = 4.5;
@@ -396,24 +374,12 @@ export class CameraRig {
     } else if (this.mode === "shot_cam") {
       dampRate = 13.5;
       this.computeShotCamPose(ctx.shotPos, ctx.world);
-    } else if (this.mode === "spectator_drone" || this.mode === "drone_recon") {
+    } else if (this.mode === "spectator_drone") {
       dampRate = 8.5;
-      this.computeDronePose(ctx.world);
-    } else if (this.mode === "first_person") {
-      snapImmediate = true;
-      targetFov = clamp(this.baseFov - (DEFAULT_FOV - FIRST_PERSON_FOV), 40, 72);
-      this.computeFirstPersonPose(targetX, targetY, targetZ, safeYaw, safePitch);
+      this.computeSpectatorDronePose(ctx.world);
     } else {
-      // Fast smooth pullback when exiting Optic Visor instead of a jarring hard pop
-      dampRate = prevMode === "first_person" ? 22.0 : 12.0;
-      obstructPulledIn = this.computeOverShoulderPose(
-        targetX,
-        targetY,
-        targetZ,
-        safeYaw,
-        safePitch,
-        ctx.world,
-      );
+      dampRate = prevMode === "shot_cam" ? 7.5 : 10.0;
+      this.computeTabletopPose(targetX, targetY, targetZ, ctx.world);
     }
 
     if (snapImmediate) {
@@ -438,28 +404,11 @@ export class CameraRig {
       }
     } else {
       const alpha = safeDt > 0 ? 1 - Math.exp(-dampRate * safeDt) : 1;
-      if (obstructPulledIn) {
-        // Pull inward immediately when cliffs obstruct so the camera never clips inside rock
-        const pivot = this.scratchPivot.set(
-          targetX,
-          targetY + OVER_SHOULDER_PIVOT_Y,
-          targetZ,
-        );
-        const curDist = this.currentPos.distanceTo(pivot);
-        const desDist = this.desiredPos.distanceTo(pivot);
-        if (desDist < curDist) {
-          this.currentPos.copy(this.desiredPos);
-        } else {
-          this.currentPos.lerp(this.desiredPos, alpha);
-        }
-      } else {
-        this.currentPos.lerp(this.desiredPos, alpha);
-      }
+      this.currentPos.lerp(this.desiredPos, alpha);
       this.currentLookAt.lerp(this.desiredLookAt, alpha);
 
-      // Hard safety guard in over_shoulder & shot_cam: damped camera position may never reside in solid rock
       if (
-        (this.mode === "over_shoulder" || this.mode === "shot_cam") &&
+        (this.mode === "tabletop" || this.mode === "shot_cam") &&
         ctx.world.isSolid(
           this.currentPos.x,
           this.currentPos.y,
@@ -470,38 +419,33 @@ export class CameraRig {
       }
     }
 
-    // Final hard safety guard: over_shoulder & shot_cam may never end up inside solid SDF rock
+    // Final hard safety guard: tabletop & shot_cam may never end up inside solid SDF rock
     if (
-      this.mode === "over_shoulder" &&
-      ctx.world.isSolid(
+      this.mode === "tabletop" &&
+      ctx.world.sample(
         this.currentPos.x,
         this.currentPos.y,
         this.currentPos.z,
-      )
+      ) < TABLETOP_CLIFF_CLEARANCE
     ) {
-      const pivot = this.scratchPivot.set(
-        targetX,
-        targetY + OVER_SHOULDER_PIVOT_Y,
-        targetZ,
+      const surfY = ctx.world.getSurfaceY(
+        this.currentPos.x,
+        this.currentPos.z,
       );
-      const startX = this.currentPos.x;
-      const startY = this.currentPos.y;
-      const startZ = this.currentPos.z;
-      let foundAir = false;
-      const steps = 16;
-      for (let i = 1; i <= steps; i++) {
-        const t = i / steps;
-        const cx = startX + (pivot.x - startX) * t;
-        const cy = startY + (pivot.y - startY) * t;
-        const cz = startZ + (pivot.z - startZ) * t;
-        if (!ctx.world.isSolid(cx, cy, cz)) {
-          this.currentPos.set(cx, cy, cz);
-          foundAir = true;
-          break;
-        }
+      if (surfY !== null) {
+        this.currentPos.y = Math.max(this.currentPos.y, surfY + 2.4);
       }
-      if (!foundAir) {
-        this.currentPos.copy(pivot);
+      if (
+        ctx.world.isSolid(
+          this.currentPos.x,
+          this.currentPos.y,
+          this.currentPos.z,
+        )
+      ) {
+        this.currentPos.y = Math.max(
+          this.currentPos.y,
+          ctx.world.worldHeight + 4.0,
+        );
       }
     } else if (
       this.mode === "shot_cam" &&
@@ -543,13 +487,11 @@ export class CameraRig {
     }
 
     const fovAlpha =
-      snapImmediate || this.mode === "first_person"
-        ? 1
-        : safeDt > 0
-          ? 1 - Math.exp(-14 * safeDt)
-          : 1;
-    const baseNextFov = this.currentFov + (targetFov - this.currentFov) * fovAlpha;
-    this.currentFov = Math.abs(baseNextFov - targetFov) > 0.01 ? baseNextFov : targetFov;
+      snapImmediate ? 1 : safeDt > 0 ? 1 - Math.exp(-14 * safeDt) : 1;
+    const baseNextFov =
+      this.currentFov + (targetFov - this.currentFov) * fovAlpha;
+    this.currentFov =
+      Math.abs(baseNextFov - targetFov) > 0.01 ? baseNextFov : targetFov;
     const finalFov = clamp(this.currentFov + fovKick, 40, 95);
     if (Math.abs(finalFov - this.camera.fov) > 0.01) {
       this.camera.fov = finalFov;
@@ -576,7 +518,7 @@ export class CameraRig {
           this.currentPos.z + sz,
         );
         if (
-          (this.mode === "over_shoulder" || this.mode === "shot_cam") &&
+          (this.mode === "tabletop" || this.mode === "shot_cam") &&
           ctx.world.isSolid(
             this.camera.position.x,
             this.camera.position.y,
@@ -601,13 +543,7 @@ export class CameraRig {
     if ((!ctx.localAlive && ctx.phase !== "LOBBY") || this.spectatorOverride) {
       return "spectator_drone";
     }
-    if (this.droneReconRequested) {
-      return "drone_recon";
-    }
-    if (this.firstPersonRequested) {
-      return "first_person";
-    }
-    return "over_shoulder";
+    return "tabletop";
   }
 
   private syncImmediateMode(): void {
@@ -616,18 +552,15 @@ export class CameraRig {
     } else if (this.shotCamActive) {
       this.mode = "shot_cam";
     } else if (
-      (!this.lastLocalAlive && this.prevPhase !== null && this.prevPhase !== "LOBBY") ||
+      (!this.lastLocalAlive &&
+        this.prevPhase !== null &&
+        this.prevPhase !== "LOBBY") ||
       this.spectatorOverride
     ) {
       this.mode = "spectator_drone";
-    } else if (this.droneReconRequested) {
-      this.mode = "drone_recon";
-    } else if (this.firstPersonRequested) {
-      this.mode = "first_person";
     } else {
-      this.mode = "over_shoulder";
+      this.mode = "tabletop";
     }
-    // Preserve any active FOV kick immediately while leaving base FOV interpolation to update().
     const effectiveFov = this.currentFov + this.getFovKickOffset();
     if (Math.abs(this.camera.fov - effectiveFov) > 0.01) {
       this.camera.fov = effectiveFov;
@@ -635,149 +568,74 @@ export class CameraRig {
     }
   }
 
-  private computeFirstPersonPose(
+  private computeTabletopPose(
     tx: number,
     ty: number,
     tz: number,
-    yaw: number,
-    pitch: number,
-  ): void {
-    const cosPitch = Math.cos(pitch);
-    const fx = Math.sin(yaw) * cosPitch;
-    const fy = Math.sin(pitch);
-    const fz = Math.cos(yaw) * cosPitch;
-
-    this.desiredPos.set(tx, ty + FIRST_PERSON_EYE_Y, tz);
-    this.desiredLookAt.set(
-      this.desiredPos.x + fx * 12,
-      this.desiredPos.y + fy * 12,
-      this.desiredPos.z + fz * 12,
-    );
-  }
-
-  private computeOverShoulderPose(
-    tx: number,
-    ty: number,
-    tz: number,
-    yaw: number,
-    pitch: number,
     world: SdfWorld,
-  ): boolean {
-    const aimY = Math.sin(pitch);
+  ): void {
+    const minDist = world.mapScale === "grand" ? 16.0 : 14.0;
+    const maxDist = Math.max(52.0, world.worldWidth * 0.9);
+    const effectiveDist =
+      minDist + (maxDist - minDist) * Math.pow(this.tabletopZoom, 1.35);
 
-    const horizForwardX = Math.sin(yaw);
-    const horizForwardZ = Math.cos(yaw);
-    // Right vector in Three.js (+Z forward, +Y up) = forward x up = (-cos(yaw), 0, sin(yaw))
-    const rightX = -Math.cos(yaw);
-    const rightZ = Math.sin(yaw);
+    const centerY = world.worldHeight * 0.25;
+    const centerBlend = 0.22 + this.tabletopZoom * 0.56;
+    const critterY = ty + 1.0;
 
-    const pivotX = tx;
-    const pivotY = ty + OVER_SHOULDER_PIVOT_Y;
-    const pivotZ = tz;
+    const anchorX = tx + (world.centerX - tx) * centerBlend;
+    const anchorY = critterY + (centerY - critterY) * centerBlend;
+    const anchorZ = tz + (world.centerZ - tz) * centerBlend;
 
-    // Smart High-Lob Framing: elevate and pull back slightly on high arcs so the horizon,
-    // ridge crest ahead, and ascending cyan arc remain visible instead of staring into sky.
-    const lobFactor =
-      pitch > 0.3 ? clamp((pitch - 0.3) / 0.75, 0, 1) : 0;
-    const backDist = OVER_SHOULDER_BACK + lobFactor * 1.4;
-    const idealX =
-      tx - horizForwardX * backDist + rightX * OVER_SHOULDER_RIGHT;
-    const idealY =
-      ty + OVER_SHOULDER_UP + lobFactor * 1.85 - Math.min(0, aimY) * 1.15;
-    const idealZ =
-      tz - horizForwardZ * backDist + rightZ * OVER_SHOULDER_RIGHT;
+    const cosP = Math.cos(this.tabletopPitch);
+    const sinP = Math.sin(this.tabletopPitch);
+    const posX = anchorX + Math.sin(this.tabletopYaw) * cosP * effectiveDist;
+    let posY = anchorY + sinP * effectiveDist;
+    const posZ = anchorZ + Math.cos(this.tabletopYaw) * cosP * effectiveDist;
 
-    const rayDx = idealX - pivotX;
-    const rayDy = idealY - pivotY;
-    const rayDz = idealZ - pivotZ;
-    const rayLen = Math.hypot(rayDx, rayDy, rayDz);
-
-    let pulledIn = false;
-    let safeFrac = 1.0;
-
-    if (rayLen > 1e-4) {
-      const ux = rayDx / rayLen;
-      const uy = rayDy / rayLen;
-      const uz = rayDz / rayLen;
-
-      // March along the shoulder arm ray AND straight-back spine to catch cliff walls
-      // Single world.sample() check suffices since isSolid(p) === (sample(p) < 0) and clearance > 0
-      for (let dist = PULLBACK_STEP; dist <= rayLen; dist += PULLBACK_STEP) {
-        const px = pivotX + ux * dist;
-        const py = pivotY + uy * dist;
-        const pz = pivotZ + uz * dist;
-
-        const spineDist = Math.min(dist, backDist);
-        const sx = pivotX - horizForwardX * spineDist;
-        const sy = pivotY + (idealY - pivotY) * (dist / rayLen);
-        const sz = pivotZ - horizForwardZ * spineDist;
-
-        const hitArm = world.sample(px, py, pz) < PULLBACK_SDF_CLEARANCE;
-        const hitSpine = world.isSolid(sx, sy, sz);
-
-        if (hitArm || hitSpine) {
-          const safeDist = Math.max(MIN_CAMERA_ARM, dist - PULLBACK_MARGIN);
-          safeFrac = Math.min(safeFrac, safeDist / rayLen);
-          pulledIn = true;
-          break;
-        }
+    // SDF cliff clearance guard so close Tabletop orbits never clip inside solid rock
+    if (world.sample(posX, posY, posZ) < TABLETOP_CLIFF_CLEARANCE) {
+      const surfY = world.getSurfaceY(posX, posZ);
+      if (surfY !== null) {
+        posY = Math.max(posY, surfY + 2.4);
+      }
+      let lifts = 0;
+      while (
+        world.sample(posX, posY, posZ) < TABLETOP_CLIFF_CLEARANCE &&
+        lifts < 16
+      ) {
+        posY += 1.2;
+        lifts += 1;
       }
     }
 
-    this.desiredPos.set(
-      pivotX + rayDx * safeFrac,
-      pivotY + rayDy * safeFrac,
-      pivotZ + rayDz * safeFrac,
-    );
-
-    // Extra safety step if desiredPos still touches rock
-    while (
-      safeFrac > 0.05 &&
-      world.isSolid(this.desiredPos.x, this.desiredPos.y, this.desiredPos.z)
-    ) {
-      safeFrac = Math.max(0, safeFrac - 0.08);
-      this.desiredPos.set(
-        pivotX + rayDx * safeFrac,
-        pivotY + rayDy * safeFrac,
-        pivotZ + rayDz * safeFrac,
-      );
-      pulledIn = true;
-    }
-
-    const lookPitch = pitch - lobFactor * 0.48;
-    const lookCosP = Math.cos(lookPitch);
-    const lookX = Math.sin(yaw) * lookCosP;
-    const lookY = Math.sin(lookPitch);
-    const lookZ = Math.cos(yaw) * lookCosP;
-
-    this.desiredLookAt.set(
-      pivotX + lookX * 14,
-      pivotY + lookY * 14,
-      pivotZ + lookZ * 14,
-    );
-
-    return pulledIn;
+    this.desiredPos.set(posX, posY, posZ);
+    this.desiredLookAt.set(anchorX, anchorY, anchorZ);
   }
 
-  private computeDronePose(world: SdfWorld): void {
-    const cosP = Math.cos(this.dronePitch);
-    const sinP = Math.sin(this.dronePitch);
+  private computeSpectatorDronePose(world: SdfWorld): void {
+    const cosP = Math.cos(this.tabletopPitch);
+    const sinP = Math.sin(this.tabletopPitch);
     const centerX = world.centerX;
     const centerY = world.worldHeight * 0.25;
     const centerZ = world.centerZ;
-    const minZoom = world.worldWidth * DRONE_MIN_ZOOM_RATIO;
-    const maxZoom = world.worldWidth * DRONE_MAX_ZOOM_RATIO;
-    const effectiveDist = clamp(
-      world.worldWidth * this.droneZoomRatio,
-      minZoom,
-      maxZoom,
-    );
+    const minDist = world.mapScale === "grand" ? 26.0 : 20.0;
+    const maxDist = Math.max(58.0, world.worldWidth * 1.08);
+    const effectiveDist =
+      minDist + (maxDist - minDist) * Math.pow(this.tabletopZoom, 1.2);
 
-    this.desiredPos.set(
-      centerX + Math.sin(this.droneYaw) * cosP * effectiveDist,
-      centerY + sinP * effectiveDist,
-      centerZ + Math.cos(this.droneYaw) * cosP * effectiveDist,
-    );
+    const posX = centerX + Math.sin(this.tabletopYaw) * cosP * effectiveDist;
+    let posY = centerY + sinP * effectiveDist;
+    const posZ = centerZ + Math.cos(this.tabletopYaw) * cosP * effectiveDist;
+
+    if (world.sample(posX, posY, posZ) < TABLETOP_CLIFF_CLEARANCE) {
+      const surfY = world.getSurfaceY(posX, posZ);
+      if (surfY !== null) {
+        posY = Math.max(posY, surfY + 2.4);
+      }
+    }
+
+    this.desiredPos.set(posX, posY, posZ);
     this.desiredLookAt.set(centerX, centerY, centerZ);
   }
 
@@ -792,7 +650,9 @@ export class CameraRig {
     const worldSpan = Math.max(world.worldWidth, world.worldDepth);
     const radius = worldSpan * FLOOD_CAM_RADIUS_RATIO;
     const safeWater =
-      waterLevel !== undefined && Number.isFinite(waterLevel) ? waterLevel : 2.0;
+      waterLevel !== undefined && Number.isFinite(waterLevel)
+        ? waterLevel
+        : 2.0;
 
     const elevatedY = Math.max(
       world.worldHeight * FLOOD_CAM_HEIGHT_RATIO,

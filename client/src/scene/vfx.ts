@@ -315,7 +315,6 @@ export class VfxSystem {
         1,
         true,
       ),
-      droneBeaconRing: new THREE.TorusGeometry(1.15, 0.08, 8, 28),
     };
 
     const shardMat = new THREE.MeshStandardMaterial({
@@ -3642,7 +3641,7 @@ export class VfxSystem {
     this.droneInnerRing.visible = !this.droneLockMode;
   }
 
-  /** Synchronize vertical 3D player light pillars and pulsing ground rings for Drone View. */
+  /** Synchronize vertical 3D player light beams (gold for local YOU, team color for rivals; zero ground rings). */
   public syncDronePlayerBeacons(
     beacons: readonly DroneBeaconInput[],
     visible: boolean,
@@ -3665,7 +3664,6 @@ export class VfxSystem {
         if (!seen.has(id)) {
           this.droneBeaconGroup.remove(visual.group);
           visual.pillarMat.dispose();
-          visual.ringMat.dispose();
           this.droneBeacons.delete(id);
         }
       }
@@ -3688,33 +3686,23 @@ export class VfxSystem {
         const pillarMat = new THREE.MeshBasicMaterial({
           color: 0xffffff,
           transparent: true,
-          opacity: 0.32,
+          opacity: 0.34,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
           side: THREE.DoubleSide,
         });
-        const pillar = new THREE.Mesh(this.sharedGeos.droneBeaconPillar, pillarMat);
+        const pillar = new THREE.Mesh(
+          this.sharedGeos.droneBeaconPillar,
+          pillarMat,
+        );
         pillar.name = "drone_beacon_pillar";
         pillar.position.y =
           DRONE_BEACON_BASE_Y_OFFSET + DRONE_BEACON_PILLAR_HEIGHT * 0.5;
         pillar.frustumCulled = false;
 
-        const ringMat = new THREE.MeshBasicMaterial({
-          color: 0xffffff,
-          transparent: true,
-          opacity: 0.85,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        });
-        const ring = new THREE.Mesh(this.sharedGeos.droneBeaconRing, ringMat);
-        ring.name = "drone_beacon_ring";
-        ring.rotation.x = Math.PI * 0.5;
-        ring.position.y = DRONE_BEACON_BASE_Y_OFFSET + 0.06;
-        ring.frustumCulled = false;
-
-        rig.add(pillar, ring);
+        rig.add(pillar);
         this.droneBeaconGroup.add(rig);
-        visual = { group: rig, pillar, pillarMat, ring, ringMat };
+        visual = { group: rig, pillar, pillarMat };
         this.droneBeacons.set(beacon.id, visual);
       }
 
@@ -3726,34 +3714,23 @@ export class VfxSystem {
 
       if (beacon.isLocal) {
         visual.pillarMat.color.setHex(DRONE_BEACON_GOLD_HEX);
-        visual.ringMat.color.setHex(DRONE_BEACON_GOLD_HEX);
       } else {
         visual.pillarMat.color.set(beacon.color);
-        visual.ringMat.color.set(beacon.color);
       }
 
-      const wave = Math.sin(t * (beacon.isActiveTurn ? 5.6 : 3.2));
+      const wave = Math.sin(t * (beacon.isActiveTurn ? 5.2 : 3.0));
       const pulse = 0.5 + 0.5 * wave;
 
       if (beacon.isLocal) {
-        const ringScale = 1.35 * (1.0 + wave * 0.08);
-        visual.ring.scale.set(ringScale, ringScale, 1);
-        visual.pillar.scale.set(1.12, 1, 1.12);
-        visual.pillarMat.opacity = 0.42 + pulse * 0.14;
-        visual.ringMat.opacity = 0.88 + pulse * 0.12;
+        const widthScale = beacon.isActiveTurn ? 1.12 : 1.04;
+        visual.pillar.scale.set(widthScale, 1, widthScale);
+        visual.pillarMat.opacity = 0.36 + pulse * 0.1;
       } else {
-        const baseRingScale = beacon.isActiveTurn ? 1.12 : 1.0;
-        const ringScale =
-          baseRingScale * (1.0 + wave * (beacon.isActiveTurn ? 0.1 : 0.05));
-        visual.ring.scale.set(ringScale, ringScale, 1);
-        const pillarWidth = beacon.isActiveTurn ? 1.04 : 0.94;
+        const pillarWidth = beacon.isActiveTurn ? 1.04 : 0.92;
         visual.pillar.scale.set(pillarWidth, 1, pillarWidth);
         visual.pillarMat.opacity = beacon.isActiveTurn
-          ? 0.34 + pulse * 0.14
-          : 0.24 + pulse * 0.08;
-        visual.ringMat.opacity = beacon.isActiveTurn
-          ? 0.8 + pulse * 0.16
-          : 0.65 + pulse * 0.12;
+          ? 0.3 + pulse * 0.08
+          : 0.26 + pulse * 0.08;
       }
     }
 
@@ -3761,7 +3738,6 @@ export class VfxSystem {
       if (!seen.has(id)) {
         this.droneBeaconGroup.remove(visual.group);
         visual.pillarMat.dispose();
-        visual.ringMat.dispose();
         this.droneBeacons.delete(id);
       }
     }
@@ -4047,7 +4023,6 @@ export class VfxSystem {
     for (const visual of this.droneBeacons.values()) {
       this.droneBeaconGroup.remove(visual.group);
       visual.pillarMat.dispose();
-      visual.ringMat.dispose();
     }
     this.droneBeacons.clear();
 
@@ -4067,7 +4042,6 @@ export class VfxSystem {
     this.sharedGeos.hookProngCurve.dispose();
     this.sharedGeos.hookProngTip.dispose();
     this.sharedGeos.droneBeaconPillar.dispose();
-    this.sharedGeos.droneBeaconRing.dispose();
 
     // Note: glowTexture is a shared singleton disposed by disposeSharedGlowTexture() on app teardown
     this.smokeTexture.dispose();

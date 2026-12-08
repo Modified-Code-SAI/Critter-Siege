@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SdfWorld } from "@critter/shared";
 import { SynthAudio } from "../src/audio/synthAudio.js";
@@ -711,7 +710,6 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       expect(initial.spatialAudioEnabled).toBe(true);
       expect(initial.mouseSensitivity).toBe(1.0);
       expect(initial.invertY).toBe(false);
-      expect(initial.freeLookPointerLock).toBe(false);
       expect(initial.gamepadDeadzone).toBe(0.16);
       expect(initial.colorblindMode).toBe("none");
       expect(initial.uiScale).toBe(1.0);
@@ -732,7 +730,6 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
         highContrastHud: true,
         visualSoundCues: true,
         invertY: true,
-        freeLookPointerLock: true,
       });
 
       expect(clamped.fov).toBe(85);
@@ -745,16 +742,25 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       expect(clamped.colorblindMode).toBe("deuteranopia");
       expect(clamped.highContrastHud).toBe(true);
       expect(clamped.visualSoundCues).toBe(true);
-      expect(clamped.freeLookPointerLock).toBe(true);
       expect(snapshots).toEqual([85]);
       expect(storage.map.has(SETTINGS_STORAGE_KEY)).toBe(true);
 
       // Re-instantiating from same storage restores persisted values
       const reloaded = new SettingsStore(storage, "low").get();
-      expect(reloaded.freeLookPointerLock).toBe(true);
       expect(reloaded.fov).toBe(85);
       expect(reloaded.colorblindMode).toBe("deuteranopia");
       expect(reloaded.highContrastHud).toBe(true);
+
+      // Legacy saved JSON with freeLookPointerLock + toggleDrone migrates cleanly to overviewZoom
+      const legacyStorage = createMemoryStorage({
+        [SETTINGS_STORAGE_KEY]: JSON.stringify({
+          freeLookPointerLock: true,
+          keybinds: { toggleDrone: "KeyO" },
+        }),
+      });
+      const migrated = new SettingsStore(legacyStorage, "high").get();
+      expect(migrated.keybinds.overviewZoom).toBe("KeyO");
+      expect("freeLookPointerLock" in migrated).toBe(false);
 
       // Unsubscribe stops future notifications
       unsub();
@@ -982,7 +988,7 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
   });
 
   describe("3. InputController sensitivity, invertY, custom keybinds & CameraRig FOV/shake", () => {
-    it("applies sensitivity scaling, invertY pitch flip, and custom keybind remaps while preserving Arrow keys", () => {
+    it("applies sensitivity scaling, invertY orbit flip, Q/E camera orbit, and custom keybind remaps while preserving Arrow keys", () => {
       const canvasBus = createEventBus();
       const windowBus = createEventBus();
       const docBus = createEventBus();
@@ -996,15 +1002,15 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
         removeEventListener: (t, l) => windowBus.removeEventListener(t, l),
       };
       const mockDoc: InputDocumentTarget = {
-        pointerLockElement: mockCanvas,
         addEventListener: (t, l) => docBus.addEventListener(t, l),
         removeEventListener: (t, l) => docBus.removeEventListener(t, l),
       };
 
       let arcToggles = 0;
-      let droneToggles = 0;
+      let overviewToggles = 0;
       let burrowCalls = 0;
       const fired: number[] = [];
+      const orbits: Array<{ yaw: number; pitch: number; zoom: number }> = [];
 
       const callbacks: InputCallbacks = {
         onFire: (p) => fired.push(p),
@@ -1013,12 +1019,10 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
           burrowCalls += 1;
         },
         onDroneNudge: () => undefined,
-        onDronePing: () => undefined,
         onSelectGadgetIndex: () => undefined,
-        onToggleDrone: () => {
-          droneToggles += 1;
+        onToggleOverviewZoom: () => {
+          overviewToggles += 1;
         },
-        onFirstPersonChange: () => undefined,
         onToggleArcMode: () => {
           arcToggles += 1;
         },
@@ -1026,46 +1030,52 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
 
       const input = new InputController(
         mockCanvas,
-        new THREE.PerspectiveCamera(),
         callbacks,
-        undefined,
+        (dy, dp, dz) => orbits.push({ yaw: dy, pitch: dp, zoom: dz }),
         mockWindow,
         mockDoc,
       );
       input.setCanAct(true, true, false);
       input.setAim(0, 0);
 
-      // Sensitivity 2.0 doubles yaw delta compared to 1.0
+      // Right-Drag Sensitivity 2.0 doubles orbit delta compared to 1.0
       input.setSensitivity(1.0);
-      windowBus.dispatch("mousemove", { movementX: 10, movementY: 10 } as unknown as Event);
-      const baseAim = input.getAim();
+      canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
+      windowBus.dispatch("mousemove", { clientX: 410, clientY: 310 } as unknown as Event);
+      windowBus.dispatch("mouseup", { button: 2, clientX: 410, clientY: 310 } as unknown as Event);
+      const baseOrbit = orbits[orbits.length - 1];
+      expect(baseOrbit).toBeDefined();
 
-      input.setAim(0, 0);
       input.setSensitivity(2.0);
-      windowBus.dispatch("mousemove", { movementX: 10, movementY: 10 } as unknown as Event);
-      const doubleAim = input.getAim();
-      expect(doubleAim.yaw).toBeCloseTo(baseAim.yaw * 2, 5);
-      expect(doubleAim.pitch).toBeCloseTo(baseAim.pitch * 2, 5);
+      canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
+      windowBus.dispatch("mousemove", { clientX: 410, clientY: 310 } as unknown as Event);
+      windowBus.dispatch("mouseup", { button: 2, clientX: 410, clientY: 310 } as unknown as Event);
+      const doubleOrbit = orbits[orbits.length - 1];
+      expect(doubleOrbit?.yaw).toBeCloseTo((baseOrbit?.yaw ?? 0) * 2, 5);
+      expect(doubleOrbit?.pitch).toBeCloseTo((baseOrbit?.pitch ?? 0) * 2, 5);
 
-      // InvertY flips vertical pitch sign
-      input.setAim(0, 0);
+      // InvertY flips vertical right-drag orbit pitch sign
       input.setInvertY(true);
-      windowBus.dispatch("mousemove", { movementX: 0, movementY: 10 } as unknown as Event);
-      expect(input.getAim().pitch).toBeGreaterThan(0);
+      canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
+      windowBus.dispatch("mousemove", { clientX: 400, clientY: 310 } as unknown as Event);
+      windowBus.dispatch("mouseup", { button: 2, clientX: 400, clientY: 310 } as unknown as Event);
+      const invOrbit = orbits[orbits.length - 1];
+      expect(invOrbit?.pitch).toBeLessThan(0);
 
-      // Default SettingsStore keybinds leave Q/E camera turning functional out of the box
+      // Default SettingsStore keybinds leave Q/E Tabletop camera orbit functional out of the box
       input.setKeybinds(DEFAULT_KEYBINDS);
-      input.setAim(0, 0.1);
+      const orbitsBeforeQ = orbits.length;
       windowBus.dispatch("keydown", { code: "KeyQ", repeat: false } as unknown as Event);
-      const afterQ = input.update(0.2);
+      input.update(0.2);
       windowBus.dispatch("keyup", { code: "KeyQ" } as unknown as Event);
-      expect(afterQ.yaw).toBeGreaterThan(0.2);
+      expect(orbits.length).toBe(orbitsBeforeQ + 1);
+      expect(orbits[orbitsBeforeQ]?.yaw).toBeGreaterThan(0.2);
 
-      // Custom keybinds remap movement, drone, arc, burrow, and fire
+      // Custom keybinds remap movement, overviewZoom, arc, burrow, and fire
       input.setKeybinds({
         ...DEFAULT_KEYBINDS,
         moveForward: "KeyI",
-        toggleDrone: "KeyO",
+        overviewZoom: "KeyO",
         toggleArc: "KeyZ",
         retreatBurrow: "KeyU",
         fire: "KeyJ",
@@ -1087,7 +1097,7 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       windowBus.dispatch("keydown", { code: "KeyO", repeat: false } as unknown as Event);
       windowBus.dispatch("keydown", { code: "KeyZ", repeat: false } as unknown as Event);
       windowBus.dispatch("keydown", { code: "KeyU", repeat: false } as unknown as Event);
-      expect(droneToggles).toBe(1);
+      expect(overviewToggles).toBe(1);
       expect(arcToggles).toBe(1);
       expect(burrowCalls).toBe(1);
 
@@ -1170,18 +1180,18 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       expect(deadFrame.moveForward).toBe(0);
       expect(deadFrame.aimDeltaYaw).toBe(0);
 
-      // Left stick forward/right + Right stick aim + LT visor + RB cycle + Y drone + Start pause + D-Pad Up pitch
+      // Left stick forward/right + Right stick aim + LT orbitCameraHeld + RB cycle + Y toggleArcPressed + Start pause + D-Pad Up pitch
       currentPad = makePad([0.8, -0.6, 0.5, -0.5], [3, 5, 9, 12], { 6: 0.9, 7: 0.85 });
       const f1 = gp.poll(0.1, false);
       expect(f1.moveRight).toBeGreaterThan(0.5);
       expect(f1.moveForward).toBeGreaterThan(0.3);
       expect(f1.aimDeltaYaw).toBeLessThan(0);
       expect(f1.aimDeltaPitch).toBeGreaterThan(0);
-      expect(f1.visorHeld).toBe(true);
+      expect(f1.orbitCameraHeld).toBe(true);
       expect(f1.fireChargeStarted).toBe(true);
       expect(f1.fireChargeHeld).toBe(true);
       expect(f1.gadgetCycleDelta).toBe(1);
-      expect(f1.toggleDronePressed).toBe(true);
+      expect(f1.toggleArcPressed).toBe(true);
       expect(f1.pausePressed).toBe(true);
       expect(f1.powerDelta).toBe(0);
 
@@ -1204,7 +1214,7 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       const f2 = gp.poll(0.1, true);
       expect(f2.fireChargeStarted).toBe(false);
       expect(f2.gadgetCycleDelta).toBe(0);
-      expect(f2.toggleDronePressed).toBe(false);
+      expect(f2.toggleArcPressed).toBe(false);
       expect(f2.pausePressed).toBe(false);
 
       // Releasing RT triggers fireChargeReleased; LB cycles -1
@@ -1311,19 +1321,11 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       expect(store.get().keybinds.toggleArc).toBe("KeyZ");
       expect(arcBindBtn?.textContent).toBe("Z");
 
-      // Free-Look Mouse Lock switch defaults off, uses native HTML switch attribute, toggles store, and resets via Reset Defaults
-      const freeLookSwitch = dialog.querySelector('[data-ref="set-free-look"]');
-      expect(freeLookSwitch).not.toBeNull();
-      expect(freeLookSwitch?.hasAttribute("switch")).toBe(true);
-      expect(freeLookSwitch?.checked).toBe(false);
-      if (freeLookSwitch) {
-        freeLookSwitch.checked = true;
-        freeLookSwitch.dispatchEvent("change");
-      }
-      expect(store.get().freeLookPointerLock).toBe(true);
+      // Obsolete FPS Free-Look Mouse Lock switch is completely removed, while overviewZoom rebind & Reset Defaults work cleanly
+      expect(dialog.querySelector('[data-ref="set-free-look"]')).toBeNull();
+      expect(dialog.querySelector('[data-bind-action="overviewZoom"]')).not.toBeNull();
       dialog.querySelector('[data-ref="settings-reset"]')?.dispatchEvent("click");
-      expect(store.get().freeLookPointerLock).toBe(false);
-      expect(freeLookSwitch?.checked).toBe(false);
+      expect(store.get().keybinds.toggleArc).toBe(DEFAULT_KEYBINDS.toggleArc);
 
       // Accessibility controls sync data-colorblind, data-high-contrast, and --cs-ui-scale onto documentElement
       store.update({

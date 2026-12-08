@@ -1,6 +1,5 @@
 import { clamp01 } from "@critter/shared";
 import type { Vec3 } from "@critter/shared";
-import type { CameraMode } from "./cameraRig.js";
 
 export const GRAPPLE_LAUNCH_DURATION_SEC = 0.2;
 export const GRAPPLE_PULL_DURATION_SEC = 0.55;
@@ -133,12 +132,4 @@ export function stepGrappleAnim(
     tetherTo: cloneVec3(state.to),
     justLatched,
   };
-}
-
-/**
- * Only exit Tactical Drone Recon when firing a local grapple so Over-the-Shoulder
- * watches the pull while First-Person Optic Visor remains untouched.
- */
-export function shouldExitDroneForGrapple(currentMode: CameraMode): boolean {
-  return currentMode === "drone_recon";
 }

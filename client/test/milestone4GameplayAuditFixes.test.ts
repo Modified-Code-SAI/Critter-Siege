@@ -103,41 +103,31 @@ function createInputHarness(): {
   docBus: EventBus;
   firedPowers: number[];
   chargeStarts: string[];
-  fpStates: boolean[];
+  orbits: Array<{ yaw: number; pitch: number; zoom: number }>;
   utilityCount: () => number;
   arcCount: () => number;
-  setPointerLocked: (locked: boolean) => void;
 } {
   const canvasBus = createEventBus();
   const windowBus = createEventBus();
   const docBus = createEventBus();
-  let lockedEl: unknown = null;
 
   const mockCanvas: InputCanvasTarget = {
     addEventListener: (t, l) => canvasBus.addEventListener(t, l),
     removeEventListener: (t, l) => canvasBus.removeEventListener(t, l),
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
-    requestPointerLock: () => undefined,
   };
   const mockWindow: InputGlobalTarget = {
     addEventListener: (t, l) => windowBus.addEventListener(t, l),
     removeEventListener: (t, l) => windowBus.removeEventListener(t, l),
   };
   const mockDoc: InputDocumentTarget = {
-    get pointerLockElement() {
-      return lockedEl;
-    },
-    exitPointerLock: () => {
-      lockedEl = null;
-      docBus.dispatch("pointerlockchange", {} as Event);
-    },
     addEventListener: (t, l) => docBus.addEventListener(t, l),
     removeEventListener: (t, l) => docBus.removeEventListener(t, l),
   };
 
   const firedPowers: number[] = [];
   const chargeStarts: string[] = [];
-  const fpStates: boolean[] = [];
+  const orbits: Array<{ yaw: number; pitch: number; zoom: number }> = [];
   let utilities = 0;
   let arcs = 0;
 
@@ -148,10 +138,8 @@ function createInputHarness(): {
     },
     onRetreatBurrow: () => undefined,
     onDroneNudge: () => undefined,
-    onDronePing: () => undefined,
     onSelectGadgetIndex: () => undefined,
-    onToggleDrone: () => undefined,
-    onFirstPersonChange: (active) => fpStates.push(active),
+    onToggleOverviewZoom: () => undefined,
     onToggleArcMode: () => {
       arcs++;
     },
@@ -160,9 +148,8 @@ function createInputHarness(): {
 
   const controller = new InputController(
     mockCanvas,
-    new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 200),
     callbacks,
-    undefined,
+    (yaw, pitch, zoom) => orbits.push({ yaw, pitch, zoom }),
     mockWindow,
     mockDoc,
   );
@@ -174,13 +161,9 @@ function createInputHarness(): {
     docBus,
     firedPowers,
     chargeStarts,
-    fpStates,
+    orbits,
     utilityCount: () => utilities,
     arcCount: () => arcs,
-    setPointerLocked: (locked: boolean) => {
-      lockedEl = locked ? mockCanvas : null;
-      docBus.dispatch("pointerlockchange", {} as Event);
-    },
   };
 }
 
@@ -243,7 +226,7 @@ describe("Milestone 4 — Gameplay, Camera, Controls, Trajectory, Progression & 
       const h = createInputHarness();
       h.controller.setGameplayActive(false);
       h.controller.setCanAct(true, true, false);
-      const startPower = h.controller.getAim().aimPower;
+      const startPower = h.controller.getAimPower();
 
       let wheelPrevented = false;
       h.canvasBus.dispatch("wheel", {
@@ -254,7 +237,8 @@ describe("Milestone 4 — Gameplay, Camera, Controls, Trajectory, Progression & 
       } as unknown as Event);
 
       expect(wheelPrevented).toBe(false);
-      expect(h.controller.getAim().aimPower).toBe(startPower);
+      expect(h.controller.getAimPower()).toBe(startPower);
+      expect(h.orbits).toEqual([]);
 
       h.canvasBus.dispatch("mousedown", {
         button: 0,
@@ -266,27 +250,11 @@ describe("Milestone 4 — Gameplay, Camera, Controls, Trajectory, Progression & 
       h.controller.dispose();
     });
 
-    it("ignores KeyV while Drone Recon is active so visor sensitivity never sticks", () => {
-      const h = createInputHarness();
-      h.controller.setGameplayActive(true);
-      h.controller.setCanAct(true, true, true);
-
-      h.windowBus.dispatch("keydown", {
-        code: "KeyV",
-        repeat: false,
-        preventDefault: () => undefined,
-      } as unknown as Event);
-
-      expect(h.fpStates).toHaveLength(0);
-      h.controller.dispose();
-    });
-
-    it("cancels locked LMB charge when Pointer Lock exits via Escape instead of firing", () => {
+    it("cancels active charge via Escape or Right-Click without firing, preserves active charge when toggling KeyC mid-stretch, and cancels charge on KeyG utility", () => {
       const h = createInputHarness();
       h.controller.setGameplayActive(true);
       h.controller.setCanAct(true, true, false);
       h.controller.setSelectedGadget("gale_mortar");
-      h.setPointerLocked(true);
 
       h.canvasBus.dispatch("mousedown", {
         button: 0,
@@ -296,11 +264,33 @@ describe("Milestone 4 — Gameplay, Camera, Controls, Trajectory, Progression & 
       } as unknown as Event);
 
       expect(h.chargeStarts).toEqual(["gale_mortar"]);
-      expect(h.controller.update(0.1).charging).toBe(true);
+      const midCharge = h.controller.update(0.12);
+      expect(midCharge.charging).toBe(true);
 
-      // Escape drops pointer lock
-      h.setPointerLocked(false);
+      // Scroll wheel zooms Tabletop camera cleanly without altering aim power
+      const powerBeforeWheel = h.controller.getAimPower();
+      h.canvasBus.dispatch("wheel", {
+        deltaY: 120,
+        preventDefault: () => undefined,
+      } as unknown as Event);
+      expect(h.controller.getAimPower()).toBe(powerBeforeWheel);
+      expect(h.orbits.length).toBe(1);
 
+      // KeyC toggles Flat/Lob live mid-stretch WITHOUT cancelling charge
+      h.windowBus.dispatch("keydown", {
+        code: "KeyC",
+        repeat: false,
+        preventDefault: () => undefined,
+      } as unknown as Event);
+      expect(h.arcCount()).toBe(1);
+      expect(h.controller.update(0.016).charging).toBe(true);
+
+      // Escape cancels active charge cleanly
+      h.windowBus.dispatch("keydown", {
+        code: "Escape",
+        repeat: false,
+        preventDefault: () => undefined,
+      } as unknown as Event);
       expect(h.controller.update(0.05).charging).toBe(false);
       expect(h.firedPowers).toHaveLength(0);
 
@@ -309,43 +299,8 @@ describe("Milestone 4 — Gameplay, Camera, Controls, Trajectory, Progression & 
         button: 0,
       } as unknown as Event);
       expect(h.firedPowers).toHaveLength(0);
-      h.controller.dispose();
-    });
 
-    it("cancels active charge when pressing KeyC (arc toggle) or KeyG (utility) and keeps wheel a clean no-op outside Drone", () => {
-      const h = createInputHarness();
-      h.controller.setGameplayActive(true);
-      h.controller.setCanAct(true, true, false);
-      h.controller.setSelectedGadget("gale_mortar");
-      h.setPointerLocked(true);
-
-      h.canvasBus.dispatch("mousedown", {
-        button: 0,
-        clientX: 400,
-        clientY: 300,
-        preventDefault: () => undefined,
-      } as unknown as Event);
-      expect(h.controller.update(0.05).charging).toBe(true);
-
-      // Wheel outside Drone is a clean no-op (never alters aim power)
-      const powerBeforeWheel = h.controller.getAimPower();
-      h.canvasBus.dispatch("wheel", {
-        deltaY: 120,
-        preventDefault: () => undefined,
-      } as unknown as Event);
-      expect(h.controller.getAimPower()).toBe(powerBeforeWheel);
-
-      // KeyC cancels charge cleanly
-      h.windowBus.dispatch("keydown", {
-        code: "KeyC",
-        repeat: false,
-        preventDefault: () => undefined,
-      } as unknown as Event);
-      expect(h.arcCount()).toBe(1);
-      expect(h.controller.update(0.016).charging).toBe(false);
-      expect(h.firedPowers).toHaveLength(0);
-
-      // Restart charge and cancel via KeyG
+      // Restart charge and cancel via KeyG utility
       h.canvasBus.dispatch("mousedown", {
         button: 0,
         clientX: 400,
@@ -364,31 +319,6 @@ describe("Milestone 4 — Gameplay, Camera, Controls, Trajectory, Progression & 
       expect(h.firedPowers).toHaveLength(0);
       h.controller.dispose();
     });
-
-    it("promotes pending unlocked LMB hold cleanly when Pointer Lock activates mid-press", () => {
-      const h = createInputHarness();
-      h.controller.setGameplayActive(true);
-      h.controller.setCanAct(true, true, false);
-      h.controller.setSelectedGadget("gale_mortar");
-
-      // Click while unlocked
-      h.canvasBus.dispatch("mousedown", {
-        button: 0,
-        clientX: 400,
-        clientY: 300,
-        preventDefault: () => undefined,
-      } as unknown as Event);
-
-      // Pointer lock activates immediately after mousedown; holding still past UNLOCKED_CHARGE_HOLD_SEC promotes to charge
-      h.setPointerLocked(true);
-      const snap = h.controller.update(0.12);
-      expect(snap.charging).toBe(true);
-      expect(h.chargeStarts).toEqual(["gale_mortar"]);
-
-      h.windowBus.dispatch("mouseup", { button: 0 } as unknown as Event);
-      expect(h.firedPowers).toHaveLength(1);
-      h.controller.dispose();
-    });
   });
 
 function must<T>(value: T | null | undefined, label = "value"): T {
@@ -398,70 +328,30 @@ function must<T>(value: T | null | undefined, label = "value"): T {
   return value;
 }
 
-  describe("CameraRig smooth Visor FOV & Match 2+ reset", () => {
-    it("lerps FOV smoothly when toggling First-Person Visor instead of snapping in syncImmediateMode", () => {
+  describe("CameraRig Tabletop Match 2+ reset & zoom framing", () => {
+    it("resetForNewMatch clears stale zoom/mode state and snaps cleanly to tabletop on next update", () => {
       const { world, state } = makeTestMatch("ffa");
       const rig = new CameraRig(16 / 9);
       const p1 = must(state.critters[0], "p1");
-      const makeCtx = () => ({
-        dtSec: 0.016,
-        phase: state.phase,
-        isLocalTurn: true,
-        localAlive: true,
-        targetPos: p1.position,
-        yaw: 0,
-        pitch: 0.2,
-        world,
-        waterLevel: state.waterLevel,
-        shotPos: null,
-        shotVel: null,
-      });
-
-      rig.update(makeCtx());
-      const baseFov = rig.camera.fov;
-
-      rig.setFirstPerson(true);
-      // Must NOT snap FOV synchronously inside setFirstPerson / syncImmediateMode
-      expect(rig.camera.fov).toBeCloseTo(baseFov, 3);
-
-      // Updating frames lerps toward visor FOV (~42)
-      for (let i = 0; i < 60; i++) {
-        rig.update(makeCtx());
-      }
-      expect(rig.camera.fov).toBeLessThan(baseFov - 8);
-
-      const visorFov = rig.camera.fov;
-      rig.setFirstPerson(false);
-      expect(rig.camera.fov).toBeCloseTo(visorFov, 3);
-
-      // Single frame should move partway back, not teleport
-      rig.update(makeCtx());
-      expect(rig.camera.fov).toBeGreaterThan(visorFov);
-      expect(rig.camera.fov).toBeLessThan(baseFov - 1);
-    });
-
-    it("resetForNewMatch clears stale position/mode state and snaps cleanly on next update", () => {
-      const { world, state } = makeTestMatch("ffa");
-      const rig = new CameraRig(16 / 9);
-      const p1 = must(state.critters[0], "p1");
-      rig.toggleDroneRecon();
+      rig.toggleOverviewZoom();
+      rig.setSpectatorOverride(true);
       rig.update({
         dtSec: 0.016,
         phase: state.phase,
-        isLocalTurn: true,
         localAlive: true,
         targetPos: p1.position,
         yaw: 0,
-        pitch: 0.2,
+        pitch: 0.32,
         world,
         waterLevel: state.waterLevel,
         shotPos: null,
-        shotVel: null,
       });
-      expect(rig.getMode()).toBe("drone_recon");
+      expect(rig.getMode()).toBe("spectator_drone");
+      expect(rig.getZoomNormalized()).toBeCloseTo(0.86, 2);
 
       rig.resetForNewMatch();
-      expect(rig.getMode()).toBe("over_shoulder");
+      expect(rig.getMode()).toBe("tabletop");
+      expect(rig.getZoomNormalized()).toBeCloseTo(0.34, 2);
       expect(rig.camera.fov).toBeCloseTo(64, 1);
     });
   });
@@ -682,7 +572,7 @@ function must<T>(value: T | null | undefined, label = "value"): T {
     it("getCompactWeaponCue warns on live WATER SPLASH and shows strong wind curve cue when safe on land", () => {
       const waterCue = getCompactWeaponCue({
         gadgetId: "gale_mortar",
-        cameraMode: "over_shoulder",
+        cameraMode: "tabletop",
         arcMode: "direct",
         windSpeed: 2.5,
         windDrift: null,
@@ -699,7 +589,7 @@ function must<T>(value: T | null | undefined, label = "value"): T {
 
       const safeLandCue = getCompactWeaponCue({
         gadgetId: "gale_mortar",
-        cameraMode: "over_shoulder",
+        cameraMode: "tabletop",
         arcMode: "direct",
         windSpeed: 2.5,
         windDrift: null,

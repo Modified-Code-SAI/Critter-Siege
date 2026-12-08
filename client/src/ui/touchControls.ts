@@ -4,8 +4,8 @@ import { clamp } from "@critter/shared";
 export interface TouchControlsCallbacks {
   onAimDelta: (deltaYaw: number, deltaPitch: number) => void;
   onJump: () => void;
-  onToggleVisor: () => void;
-  onToggleDrone: () => void;
+  onToggleArcMode: () => void;
+  onToggleOverviewZoom: () => void;
   onFireChargeStart: () => void;
   onFireChargeRelease: () => void;
   onFireChargeCancel: () => void;
@@ -25,7 +25,7 @@ const TOUCH_AIM_SENSITIVITY = 0.0055;
  * Lightweight multi-touch mobile/tablet control overlay for Critter Siege.
  * Auto-enables on coarse-pointer devices (`(pointer: coarse)`) or first `touchstart`,
  * providing a virtual left movement thumbstick, right-half drag-to-aim surface,
- * and ergonomic tactile buttons for Jump, Visor, Drone, and Hold-to-Fire.
+ * and ergonomic tactile buttons for Jump, Flat/Lob Arc, Overview Zoom, and Hold-to-Fire.
  */
 export class TouchControls {
   private readonly parent: HTMLElement;
@@ -35,8 +35,8 @@ export class TouchControls {
   private readonly stickKnob: HTMLDivElement;
   private readonly aimPad: HTMLDivElement;
   private readonly jumpBtn: HTMLButtonElement;
-  private readonly visorBtn: HTMLButtonElement;
-  private readonly droneBtn: HTMLButtonElement;
+  private readonly arcBtn: HTMLButtonElement;
+  private readonly zoomBtn: HTMLButtonElement;
   private readonly fireBtn: HTMLButtonElement;
   private readonly listenerAbort: AbortController | null =
     typeof AbortController === "function" ? new AbortController() : null;
@@ -79,8 +79,8 @@ export class TouchControls {
       </div>
       <div class="cs-touch-actions">
         <div class="cs-touch-actions-row">
-          <button type="button" class="cs-touch-btn cs-touch-btn-sm" data-ref="touch-visor" aria-label="Toggle Optic Visor">VISOR</button>
-          <button type="button" class="cs-touch-btn cs-touch-btn-sm" data-ref="touch-drone" aria-label="Toggle Drone Recon">DRONE</button>
+          <button type="button" class="cs-touch-btn cs-touch-btn-sm" data-ref="touch-arc" aria-label="Toggle Flat or High Lob Arc">FLAT / LOB</button>
+          <button type="button" class="cs-touch-btn cs-touch-btn-sm" data-ref="touch-zoom" aria-label="Toggle Island Overview Zoom">ZOOM</button>
         </div>
         <div class="cs-touch-actions-row">
           <button type="button" class="cs-touch-btn cs-touch-btn-jump" data-ref="touch-jump" aria-label="Jump">JUMP</button>
@@ -93,8 +93,8 @@ export class TouchControls {
     this.stickKnob = this.root.querySelector('[data-ref="touch-knob"]') as HTMLDivElement;
     this.aimPad = this.root.querySelector('[data-ref="touch-aim"]') as HTMLDivElement;
     this.jumpBtn = this.root.querySelector('[data-ref="touch-jump"]') as HTMLButtonElement;
-    this.visorBtn = this.root.querySelector('[data-ref="touch-visor"]') as HTMLButtonElement;
-    this.droneBtn = this.root.querySelector('[data-ref="touch-drone"]') as HTMLButtonElement;
+    this.arcBtn = this.root.querySelector('[data-ref="touch-arc"]') as HTMLButtonElement;
+    this.zoomBtn = this.root.querySelector('[data-ref="touch-zoom"]') as HTMLButtonElement;
     this.fireBtn = this.root.querySelector('[data-ref="touch-fire"]') as HTMLButtonElement;
 
     this.parent.appendChild(this.root);
@@ -347,12 +347,12 @@ export class TouchControls {
     this.listen(this.jumpBtn, "pointercancel", endJump);
     this.listen(this.jumpBtn, "pointerleave", endJump);
 
-    this.listen(this.visorBtn, "click", () => {
-      this.callbacks.onToggleVisor();
+    this.listen(this.arcBtn, "click", () => {
+      this.callbacks.onToggleArcMode();
     });
 
-    this.listen(this.droneBtn, "click", () => {
-      this.callbacks.onToggleDrone();
+    this.listen(this.zoomBtn, "click", () => {
+      this.callbacks.onToggleOverviewZoom();
     });
 
     this.listen(this.fireBtn, "pointerdown", (ev: Event) => {

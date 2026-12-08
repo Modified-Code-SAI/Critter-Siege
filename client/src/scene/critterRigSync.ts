@@ -34,7 +34,7 @@ export interface CritterRigFrameParams {
   localId: string | null;
   canMove: boolean;
   effectiveCamMode: CameraMode;
-  trackedCritterId: string | null;
+  trackedCritterId?: string | null;
   shotPlayback: ShotVisualFreezeState | null;
   activeGlidePositions: ReadonlyMap<string, Vec3>;
   localPos: THREE.Vector3;
@@ -158,7 +158,6 @@ export class CritterRigSync {
       localId,
       canMove,
       effectiveCamMode,
-      trackedCritterId,
       shotPlayback,
       activeGlidePositions,
       localPos,
@@ -242,21 +241,11 @@ export class CritterRigSync {
       }
 
       this.applyHpIfChanged(c.id, rig, visual.hp, visual.maxHp, visual.alive);
-      const hideLocalNameplate =
-        (effectiveCamMode === "over_shoulder" ||
-          effectiveCamMode === "first_person") &&
-        localId !== null &&
-        c.id === localId;
-      rig.setNameplateVisible(!hideLocalNameplate);
-
-      if (
-        effectiveCamMode === "first_person" &&
-        (c.id === trackedCritterId || c.id === localId)
-      ) {
-        rig.root.visible = false;
-      } else {
-        rig.root.visible = rig.isVisuallyActive();
-      }
+      const has2dFloatingTags =
+        effectiveCamMode === "tabletop" ||
+        effectiveCamMode === "spectator_drone";
+      rig.setNameplateVisible(!has2dFloatingTags);
+      rig.root.visible = rig.isVisuallyActive();
 
       if (rig.root.visible) {
         const qx = Math.round(rig.root.position.x * 50);

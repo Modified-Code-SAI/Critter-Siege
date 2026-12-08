@@ -153,15 +153,13 @@ describe("Milestone 3 — Client 3D Scene, GPU Memory Leaks & VFX Audit Fixes", 
     expect(beaconGroup?.children.length).toBe(1);
     const p1Rig = beaconGroup?.getObjectByName("drone_beacon_p1");
     const pillar = p1Rig?.getObjectByName("drone_beacon_pillar") as THREE.Mesh;
-    const ring = p1Rig?.getObjectByName("drone_beacon_ring") as THREE.Mesh;
+    expect(p1Rig?.getObjectByName("drone_beacon_ring")).toBeUndefined();
     const pillarMatSpy = vi.spyOn(pillar.material as THREE.Material, "dispose");
-    const ringMatSpy = vi.spyOn(ring.material as THREE.Material, "dispose");
 
     vfx.syncDronePlayerBeacons([], false, 0);
     expect(beaconGroup?.visible).toBe(false);
     expect(beaconGroup?.children.length).toBe(0);
     expect(pillarMatSpy).toHaveBeenCalledTimes(1);
-    expect(ringMatSpy).toHaveBeenCalledTimes(1);
 
     // 3. acorn_nuke bombFlameMult survives VfxSystem.update()
     vfx.setProjectileVisual({ x: 15, y: 12, z: 15 }, 0xfacc15, {
@@ -458,13 +456,13 @@ describe("Milestone 3 — Client 3D Scene, GPU Memory Leaks & VFX Audit Fixes", 
     expect(aegisBubble).toBeDefined();
     expect(aegisBubble?.scale.x).toBeGreaterThan(1.0);
 
-    // Selection ring & halo project onto groundY when airborne
+    // Zero ground selection rings/halos under critters — only soft dark contact drop_shadow projects onto groundY
     rig.root.position.set(10, 14, 10);
     rig.updateDropShadow(10);
-    const selRing = rig.root.getObjectByName("selection_ring") as THREE.Mesh;
-    const selHalo = rig.root.getObjectByName("selection_halo") as THREE.Mesh;
-    expect(rig.root.position.y + selRing.position.y).toBeCloseTo(10.045, 2);
-    expect(rig.root.position.y + selHalo.position.y).toBeCloseTo(10.035, 2);
+    expect(rig.root.getObjectByName("selection_ring")).toBeUndefined();
+    expect(rig.root.getObjectByName("selection_halo")).toBeUndefined();
+    const shadowGrounded = rig.root.getObjectByName("drop_shadow") as THREE.Mesh;
+    expect(rig.root.position.y + shadowGrounded.position.y).toBeCloseTo(10.04, 2);
 
     // Unified rim shader cache key between procedural CritterRig and modelLoader GLB
     const rawGlb = new THREE.Group();

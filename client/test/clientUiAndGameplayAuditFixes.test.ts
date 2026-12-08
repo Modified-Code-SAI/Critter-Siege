@@ -75,44 +75,32 @@ function createInputHarness(): {
   docBus: EventBus;
   firedPowers: number[];
   selectedIndices: number[];
-  fpStates: boolean[];
   utilityCalls: () => number;
-  toggleDroneCalls: () => number;
+  overviewZoomCalls: () => number;
   toggleArcCalls: () => number;
-  setPointerLocked: (locked: boolean) => void;
 } {
   const canvasBus = createEventBus();
   const windowBus = createEventBus();
   const docBus = createEventBus();
-  let lockedEl: unknown = null;
 
   const mockCanvas: InputCanvasTarget = {
     addEventListener: (t, l) => canvasBus.addEventListener(t, l),
     removeEventListener: (t, l) => canvasBus.removeEventListener(t, l),
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
-    requestPointerLock: () => undefined,
   };
   const mockWindow: InputGlobalTarget = {
     addEventListener: (t, l) => windowBus.addEventListener(t, l),
     removeEventListener: (t, l) => windowBus.removeEventListener(t, l),
   };
   const mockDoc: InputDocumentTarget = {
-    get pointerLockElement() {
-      return lockedEl;
-    },
-    exitPointerLock: () => {
-      lockedEl = null;
-      docBus.dispatch("pointerlockchange", {} as Event);
-    },
     addEventListener: (t, l) => docBus.addEventListener(t, l),
     removeEventListener: (t, l) => docBus.removeEventListener(t, l),
   };
 
   const firedPowers: number[] = [];
   const selectedIndices: number[] = [];
-  const fpStates: boolean[] = [];
   let utilityCount = 0;
-  let droneCount = 0;
+  let overviewCount = 0;
   let arcCount = 0;
 
   const callbacks: InputCallbacks = {
@@ -122,28 +110,24 @@ function createInputHarness(): {
     },
     onRetreatBurrow: () => undefined,
     onDroneNudge: () => undefined,
-    onDronePing: () => undefined,
     onSelectGadgetIndex: (idx) => selectedIndices.push(idx),
-    onToggleDrone: () => {
-      droneCount += 1;
+    onToggleOverviewZoom: () => {
+      overviewCount += 1;
     },
-    onFirstPersonChange: (active) => fpStates.push(active),
     onToggleArcMode: () => {
       arcCount += 1;
     },
   };
 
-  const camera = new THREE.PerspectiveCamera(64, 800 / 600, 0.1, 200);
   const controller = new InputController(
     mockCanvas,
-    camera,
     callbacks,
     undefined,
     mockWindow,
     mockDoc,
   );
   controller.setCanAct(true, true, false);
-  controller.setAim(0, 0.2);
+  controller.setAim(0, 0.32);
 
   return {
     controller,
@@ -152,14 +136,9 @@ function createInputHarness(): {
     docBus,
     firedPowers,
     selectedIndices,
-    fpStates,
     utilityCalls: () => utilityCount,
-    toggleDroneCalls: () => droneCount,
+    overviewZoomCalls: () => overviewCount,
     toggleArcCalls: () => arcCount,
-    setPointerLocked: (locked: boolean) => {
-      lockedEl = locked ? mockCanvas : null;
-      docBus.dispatch("pointerlockchange", {} as Event);
-    },
   };
 }
 
@@ -543,19 +522,17 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
     expect(noBounceState?.bounceSec).toBeNull();
   });
 
-  it("InputController ignores browser modifier combos, bare Shift / Shift+?, gates gameplayActive, KeyG, Q/E, and fixes lmbStartedLocked drag race", () => {
+  it("InputController ignores browser modifier combos, bare Shift / Shift+?, gates gameplayActive and KeyG, and supports isEditableTarget", () => {
     const h = createInputHarness();
 
     // 1. Browser modifier combos must never trigger gameplay actions
     h.windowBus.dispatch("keydown", { code: "KeyR", ctrlKey: true, repeat: false } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "KeyR", metaKey: true, repeat: false } as unknown as Event);
-    h.windowBus.dispatch("keydown", { code: "KeyV", ctrlKey: true, repeat: false } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "Digit1", altKey: true, repeat: false } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "KeyG", ctrlKey: true, repeat: false } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "KeyC", metaKey: true, repeat: false } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "Enter", altKey: true, repeat: false } as unknown as Event);
     expect(h.firedPowers).toEqual([]);
-    expect(h.fpStates).toEqual([]);
     expect(h.selectedIndices).toEqual([]);
     expect(h.utilityCalls()).toBe(0);
     expect(h.toggleArcCalls()).toBe(0);
@@ -566,7 +543,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
     h.windowBus.dispatch("keydown", { code: "Slash", key: "?", shiftKey: true, repeat: false } as unknown as Event);
     expect(h.firedPowers).toEqual([]);
 
-    // 3. setGameplayActive(false) blocks Tab preventDefault, KeyV, Digit1-7, KeyG, Enter, KeyR
+    // 3. setGameplayActive(false) blocks Tab preventDefault, Digit1-7, KeyG, Enter, KeyR
     h.controller.setGameplayActive(false);
     let tabPrevented = false;
     h.windowBus.dispatch("keydown", {
@@ -576,15 +553,12 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
         tabPrevented = true;
       },
     } as unknown as Event);
-    h.windowBus.dispatch("keydown", { code: "KeyV", repeat: false } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "Digit2", repeat: false } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "KeyG", repeat: false } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
     expect(tabPrevented).toBe(false);
-    expect(h.toggleDroneCalls()).toBe(0);
-    expect(h.fpStates).toEqual([]);
-    expect(h.controller.isFirstPersonActive()).toBe(false);
+    expect(h.overviewZoomCalls()).toBe(0);
     expect(h.selectedIndices).toEqual([]);
     expect(h.utilityCalls()).toBe(0);
     expect(h.firedPowers).toEqual([]);
@@ -594,26 +568,12 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
     h.windowBus.dispatch("keydown", { code: "KeyG", repeat: false } as unknown as Event);
     expect(h.utilityCalls()).toBe(1);
 
-    // 4. KeyG is gated on canFire; Q/E yaw is gated on canMove || canFire
+    // 4. KeyG is gated on canFire
     h.controller.setCanAct(false, false, false);
     h.windowBus.dispatch("keydown", { code: "KeyG", repeat: false } as unknown as Event);
     expect(h.utilityCalls()).toBe(1);
-    const yawBeforeQE = h.controller.update(0).yaw;
-    h.windowBus.dispatch("keydown", { code: "KeyQ", repeat: false } as unknown as Event);
-    const yawAfterQ = h.controller.update(0.25).yaw;
-    h.windowBus.dispatch("keyup", { code: "KeyQ" } as unknown as Event);
-    expect(yawAfterQ).toBeCloseTo(yawBeforeQE, 6);
 
-    // 5. Async Pointer Lock drag race: LMB starts unlocked, pointer lock resolves mid-drag -> must NOT fire on mouseup!
-    h.controller.setCanAct(true, true, false);
-    h.setPointerLocked(false);
-    h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    h.setPointerLocked(true);
-    h.windowBus.dispatch("mousemove", { movementX: 45, movementY: 5 } as unknown as Event);
-    h.windowBus.dispatch("mouseup", { button: 0, clientX: 445, clientY: 305 } as unknown as Event);
-    expect(h.firedPowers).toEqual([]);
-
-    // 6. isEditableTarget handles contentEditable as well as form controls
+    // 5. isEditableTarget handles contentEditable as well as form controls
     expect(isEditableTarget({ tagName: "INPUT" } as unknown as EventTarget)).toBe(true);
     expect(isEditableTarget({ tagName: "DIV", isContentEditable: true } as unknown as EventTarget)).toBe(true);
     expect(isEditableTarget({ tagName: "DIV", isContentEditable: false } as unknown as EventTarget)).toBe(false);
@@ -657,7 +617,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       null,
       undefined,
       undefined,
-      false,
+      1.0,
       1.3,
     );
     const expectedDuelBoosted = computePreviewBlastRadius("gale_mortar", "duel", 1.3);
@@ -675,7 +635,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       null,
       undefined,
       undefined,
-      false,
+      1.0,
       1.0,
     );
     const expectedGrand = computePreviewBlastRadius("gale_mortar", "grand", 1.0);
@@ -710,7 +670,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       expect(preview.isTargetLocked()).toBe(false);
     }
 
-    // 4. Ghost arc caching skips rewriting ghostDots matrices on identical params/droneView/minDotDistanceM
+    // 4. Ghost arc caching skips rewriting ghostDots matrices on identical params/arcScale/minDotDistanceM
     const ghostParams = {
       gadgetId: "gale_mortar" as const,
       origin: duelOrigin,
@@ -727,7 +687,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       ghostParams,
       undefined,
       undefined,
-      false,
+      1.55,
     );
     expect(ghostDots.count).toBeGreaterThan(0);
 
@@ -749,12 +709,12 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       ghostParams,
       undefined,
       undefined,
-      false,
+      1.55,
     );
     expect(matrixWrites).toBe(0);
     expect(ghostDots.instanceMatrix.version).toBe(versionBeforeHit);
 
-    // Changing droneView invalidates ghost render cache and rewrites matrices
+    // Changing arcScale invalidates ghost render cache and rewrites matrices
     preview.update(
       duelWorld,
       { gadgetId: "gale_mortar", origin: duelOrigin, direction: duelDir, power: 0.55, elapsedSec: 0.3 },
@@ -764,7 +724,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       ghostParams,
       undefined,
       undefined,
-      true,
+      2.35,
     );
     expect(matrixWrites).toBeGreaterThan(0);
     expect(ghostDots.instanceMatrix.version).toBeGreaterThan(versionBeforeHit);
@@ -839,7 +799,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
     const snap2 = store.getSnapshot();
     expect(snap1).toBe(snap2);
 
-    store.recordAction("open_drone");
+    store.recordAction("aim_rival");
     const snap3 = store.getSnapshot();
     expect(snap3).not.toBe(snap1);
     expect(snap3.currentStepIndex).toBe(1);
@@ -911,17 +871,21 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       const pauseTutBtn = pauseModal?.querySelector('[data-pause-action="toggle-tutorial"]');
       expect(pauseTutBtn?.textContent).toBe("Tutorial Coach: OFF (Turn On)");
 
-      // Quick Controls card reflects Drag-to-Look & Hold-to-Stretch plain-English controls (zero Gold Notch jargon)
+      // Quick Controls card reflects Unified Tabletop point-to-aim & Hold-to-Stretch controls (zero camera switcher / visor / drone clutter)
       const gameLayer = dom.root.children.find((c) =>
         c.classList.contains("cs-game-layer"),
       );
+      expect(gameLayer?.querySelector(".cs-cam-switcher")).toBeNull();
+      expect(dom.root.querySelector(".cs-visor-overlay")).toBeNull();
+      expect(gameLayer?.querySelector(".cs-center-charge")).toBeNull();
       const helpCard = gameLayer?.children.find((c) =>
         c.classList.contains("cs-help-card"),
       );
       expect(helpCard?.innerHTML).toContain(
-        "Hold <kbd>LMB</kbd> / <kbd>FIRE</kbd> / <kbd>Enter</kbd> to Stretch Arc, Release to Shoot",
+        "Hold <kbd>LMB</kbd> / <kbd>FIRE</kbd> / <kbd>Enter</kbd> to Stretch, Move Mouse to Steer, Release to Fire",
       );
       expect(helpCard?.innerHTML).not.toContain("Gold Notch");
+      expect(helpCard?.innerHTML).not.toContain("Optic Visor");
 
       // Server-provided malicious color is sanitized in standings & match-over HTML
       const evilColor = "#ff0000;background-image:url(evil)";
@@ -960,7 +924,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       hud.updateGameHud({
         matchState: state,
         localPlayerId: "p1",
-        cameraMode: "over_shoulder",
+        cameraMode: "tabletop",
         selectedGadget: "gale_mortar",
         charging: false,
         chargePower: 0.58,
@@ -1015,11 +979,12 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       hud.updateGameHud({
         matchState: freshState,
         localPlayerId: "p1",
-        cameraMode: "over_shoulder",
+        cameraMode: "tabletop",
         selectedGadget: "gale_mortar",
         charging: true,
         lmbCharging: true,
         inSweetSpot: true,
+        arcMode: "lob",
         aimPower: 0.72,
         chargePower: 0.71,
         aimDistanceMeters: 24,
@@ -1034,6 +999,10 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
           rangeMeters: 0,
           relativeWindAngleRad: Math.PI / 2,
         },
+        compass: {
+          rival: { bearingRad: 0.4, distanceM: 18, color: "#22c55e", label: "Rat" },
+          evoPod: { bearingRad: -0.2, distanceM: 14 },
+        },
         muted: false,
         musicMuted: false,
         dronePingActive: false,
@@ -1041,6 +1010,12 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       });
       const hpGhost = gameLayer?.querySelector('[data-ref="bl-hp-ghost"]');
       expect(hpGhost?.classList.contains("cs-hp-ghost-snap")).toBe(true);
+
+      // In Tabletop View, top compass hides redundant RIVAL pip and shows only POD pip when an Evo Pod exists
+      const compassRival = gameLayer?.querySelector('[data-ref="compass-rival"]');
+      const compassPod = gameLayer?.querySelector('[data-ref="compass-pod"]');
+      expect(compassRival?.classList.contains("cs-hidden")).toBe(true);
+      expect(compassPod?.classList.contains("cs-hidden")).toBe(false);
 
       const powerWrap = gameLayer?.querySelector('[data-ref="power-bar-wrap"]');
       const powerTrack = gameLayer?.querySelector('[data-ref="power-bar-track"]');
@@ -1050,6 +1025,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       const windText = gameLayer?.querySelector('[data-ref="power-wind-text"]');
       const powerPctEl = gameLayer?.querySelector('[data-ref="power-bar-pct"]');
       const powerLabelEl = gameLayer?.querySelector('[data-ref="power-bar-label"]');
+      const arcModeBtn = gameLayer?.querySelector('[data-ref="arc-mode-btn"]');
 
       // Removed Gold Notch & scroll-chip elements must NOT exist
       expect(gameLayer?.querySelector('[data-ref="power-target-notch"]')).toBeNull();
@@ -1057,12 +1033,14 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       expect(gameLayer?.querySelector('[data-ref="power-dec"]')).toBeNull();
       expect(gameLayer?.querySelector('[data-ref="power-inc"]')).toBeNull();
 
-      // Accessible progressbar semantics synced to live charge power
+      // Accessible progressbar & arc toggle aria-pressed semantics
       expect(powerTrack?.getAttribute("role")).toBe("progressbar");
       expect(powerTrack?.getAttribute("aria-label")).toBe("Shot launch power");
       expect(powerTrack?.getAttribute("aria-valuemin")).toBe("15");
       expect(powerTrack?.getAttribute("aria-valuemax")).toBe("100");
       expect(powerTrack?.getAttribute("aria-valuenow")).toBe("71");
+      expect(arcModeBtn?.textContent).toBe("HIGH LOB · C");
+      expect(arcModeBtn?.getAttribute("aria-pressed")).toBe("true");
 
       expect(powerWrap?.classList.contains("cs-power-lmb-charging")).toBe(true);
       expect(lastTick?.classList.contains("cs-hidden")).toBe(false);
@@ -1071,7 +1049,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       expect(bracketChip?.textContent).toBe("LAST 64% · 3m SHORT");
       expect(windArrow?.style.transform).toBe("rotate(90deg)");
       expect(windText?.textContent).toBe("2.1 m/s · RIGHT");
-      expect(powerLabelEl?.textContent).toContain("RELEASE TO FIRE!");
+      expect(powerLabelEl?.textContent).toContain("RELEASE TO FIRE");
       expect(powerPctEl?.textContent).toContain("~24m · 71%");
       expect(powerPctEl?.textContent).not.toContain("LOCK");
 
@@ -1079,7 +1057,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       hud.updateGameHud({
         matchState: freshState,
         localPlayerId: "p1",
-        cameraMode: "over_shoulder",
+        cameraMode: "tabletop",
         selectedGadget: "gale_mortar",
         charging: true,
         lmbCharging: true,
@@ -1098,7 +1076,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       hud.updateGameHud({
         matchState: freshState,
         localPlayerId: "p1",
-        cameraMode: "over_shoulder",
+        cameraMode: "tabletop",
         selectedGadget: "seeker_firefly",
         charging: false,
         lmbCharging: false,
@@ -1129,13 +1107,42 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       expect(lastTick?.classList.contains("cs-hidden")).toBe(true);
       expect(bracketChip?.classList.contains("cs-hidden")).toBe(true);
 
-      // holdFireBtnEl is hidden in drone_recon for non-Seeker weapons, visible for seeker_firefly
+      // Automatic SHOT CAM shows sleek top SHOT CAM badge, hides floating tags, and smoothly tucks bottom HUD dock
+      const shotCamBadge = gameLayer?.querySelector(".cs-shotcam-badge");
+      const bottomLeft = gameLayer?.querySelector(".cs-bottom-left");
+      const bottomCenter = gameLayer?.querySelector(".cs-bottom-center");
+      const droneOverlay = dom.root.children.find((c) => c.classList.contains("cs-drone-overlay"));
+      const droneBadge = droneOverlay?.querySelector('[data-ref="drone-badge"]');
+
+      expect(shotCamBadge?.classList.contains("cs-hidden")).toBe(true);
+      expect(droneOverlay?.classList.contains("cs-hidden")).toBe(false);
+      expect(droneBadge?.classList.contains("cs-hidden")).toBe(true);
+
+      hud.updateGameHud({
+        matchState: { ...freshState, phase: "RESOLVING" },
+        localPlayerId: "p1",
+        cameraMode: "shot_cam",
+        selectedGadget: "gale_mortar",
+        charging: false,
+        chargePower: 0.58,
+        canFire: false,
+        muted: false,
+        musicMuted: false,
+        dronePingActive: false,
+        essenceBreakdown: null,
+      });
+      expect(shotCamBadge?.classList.contains("cs-hidden")).toBe(false);
+      expect(bottomLeft?.classList.contains("cs-shotcam-tucked")).toBe(true);
+      expect(bottomCenter?.classList.contains("cs-shotcam-tucked")).toBe(true);
+      expect(droneOverlay?.classList.contains("cs-hidden")).toBe(true);
+
+      // KO spectator_drone shows compact SPECTATOR badge and hides holdFireBtnEl
       const holdFireBtn = gameLayer?.querySelector('[data-ref="hold-fire"]');
       const holdFireLabel = gameLayer?.querySelector('[data-ref="hold-fire-label"]');
       hud.updateGameHud({
         matchState: freshState,
         localPlayerId: "p1",
-        cameraMode: "drone_recon",
+        cameraMode: "spectator_drone",
         selectedGadget: "gale_mortar",
         charging: false,
         chargePower: 0.58,
@@ -1146,11 +1153,13 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
         essenceBreakdown: null,
       });
       expect(holdFireBtn?.classList.contains("cs-hidden")).toBe(true);
+      expect(droneBadge?.classList.contains("cs-hidden")).toBe(false);
+      expect(droneBadge?.textContent).toContain("SPECTATOR");
 
       hud.updateGameHud({
         matchState: freshState,
         localPlayerId: "p1",
-        cameraMode: "drone_recon",
+        cameraMode: "tabletop",
         selectedGadget: "seeker_firefly",
         charging: false,
         chargePower: 0.58,
@@ -1235,7 +1244,11 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       (cssBundle.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)/g) ?? [])
         .length,
     ).toBe(1);
-    expect((cssBundle.match(/^\s*\.cs-visor-reticle\s*\{/gm) ?? []).length).toBe(1);
+    expect((cssBundle.match(/^\s*\.cs-visor-reticle\s*\{/gm) ?? []).length).toBe(0);
+    expect((cssBundle.match(/^\s*\.cs-cam-switcher\s*\{/gm) ?? []).length).toBe(0);
+    expect((cssBundle.match(/^\s*\.cs-center-charge\s*\{/gm) ?? []).length).toBe(0);
+    expect((cssBundle.match(/^\s*\.cs-drone-bracket\s*\{/gm) ?? []).length).toBe(0);
+    expect((cssBundle.match(/^\s*\.cs-shotcam-badge\s*\{/gm) ?? []).length).toBe(1);
     expect((cssBundle.match(/^\s*\.cs-draft-footer\s*\{/gm) ?? []).length).toBe(1);
     expect((cssBundle.match(/^\s*\.cs-scoreboard th\s*\{/gm) ?? []).length).toBe(1);
     expect((cssBundle.match(/^\s*\.cs-loadout-toggle\s*\{/gm) ?? []).length).toBe(1);

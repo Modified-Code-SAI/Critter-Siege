@@ -33,7 +33,7 @@ export type BindableAction =
   | "moveRight"
   | "jump"
   | "fire"
-  | "toggleDrone"
+  | "overviewZoom"
   | "toggleArc"
   | "retreatBurrow"
   | "openArmory"
@@ -47,7 +47,7 @@ export const BINDABLE_ACTIONS: readonly BindableAction[] = [
   "moveRight",
   "jump",
   "fire",
-  "toggleDrone",
+  "overviewZoom",
   "toggleArc",
   "retreatBurrow",
   "openArmory",
@@ -62,7 +62,7 @@ export interface KeybindMap extends Record<BindableAction, string> {
   moveRight: string;
   jump: string;
   fire: string;
-  toggleDrone: string;
+  overviewZoom: string;
   toggleArc: string;
   retreatBurrow: string;
   openArmory: string;
@@ -77,7 +77,7 @@ export const DEFAULT_KEYBINDS: Readonly<KeybindMap> = Object.freeze({
   moveRight: "KeyD",
   jump: "Space",
   fire: "Enter",
-  toggleDrone: "Tab",
+  overviewZoom: "Tab",
   toggleArc: "KeyC",
   retreatBurrow: "KeyF",
   openArmory: "KeyB",
@@ -97,7 +97,6 @@ export interface UserSettings {
   spatialAudioEnabled: boolean;
   mouseSensitivity: number;
   invertY: boolean;
-  freeLookPointerLock: boolean;
   gamepadDeadzone: number;
   keybinds: KeybindMap;
   colorblindMode: ColorblindMode;
@@ -218,7 +217,6 @@ export function createDefaultSettings(
     spatialAudioEnabled: true,
     mouseSensitivity: 1.0,
     invertY: false,
-    freeLookPointerLock: false,
     gamepadDeadzone: 0.16,
     keybinds: { ...DEFAULT_KEYBINDS },
     colorblindMode: "none",
@@ -259,7 +257,12 @@ function sanitizeKeybinds(
   const used = new Set<string>();
   const assigned = new Set<BindableAction>();
   for (const action of BINDABLE_ACTIONS) {
-    const candidate = record[action];
+    const candidate =
+      record[action] !== undefined
+        ? record[action]
+        : action === "overviewZoom"
+          ? record["toggleDrone"]
+          : undefined;
     if (isValidKeyCode(candidate)) {
       const clean = candidate.trim();
       if (!used.has(clean)) {
@@ -335,10 +338,6 @@ function sanitizeSettingsRecord(
       base.mouseSensitivity,
     ),
     invertY: typeof raw.invertY === "boolean" ? raw.invertY : base.invertY,
-    freeLookPointerLock:
-      typeof raw.freeLookPointerLock === "boolean"
-        ? raw.freeLookPointerLock
-        : base.freeLookPointerLock,
     gamepadDeadzone: clampFinite(
       raw.gamepadDeadzone,
       DEADZONE_MIN,

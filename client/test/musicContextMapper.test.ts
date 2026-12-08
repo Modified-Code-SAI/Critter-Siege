@@ -123,7 +123,7 @@ function makeInput(overrides: Partial<MusicContextInput> = {}): MusicContextInpu
     isCharging: false,
     chargePower: 0,
     isShotFlight: false,
-    cameraMode: "over_shoulder",
+    cameraMode: "tabletop",
     ...overrides,
   };
 }
@@ -148,7 +148,7 @@ describe("deriveMusicGameplayContext", () => {
             isCharging: true,
             chargePower: 0.9,
             isShotFlight: true,
-            cameraMode: "drone_recon",
+            cameraMode: "spectator_drone",
           }),
         );
 
@@ -487,7 +487,7 @@ describe("deriveMusicGameplayContext", () => {
           isCharging: true,
           chargePower: 0.72,
           isShotFlight: true,
-          cameraMode: "drone_recon",
+          cameraMode: "tabletop",
         }),
       );
 
@@ -498,7 +498,7 @@ describe("deriveMusicGameplayContext", () => {
       expect(ctx.isCharging).toBe(true);
       expect(ctx.chargePower).toBeCloseTo(0.72, 5);
       expect(ctx.isShotFlight).toBe(true);
-      expect(ctx.isDroneView).toBe(true);
+      expect(ctx.isDroneView).toBe(false);
       expect(ctx.hpRatio).toBeCloseTo(0.5, 5);
       expect(ctx.windSpeed).toBeCloseTo(10, 5);
       expect(ctx.waterLevel).toBeCloseTo(3.2, 5);
@@ -515,10 +515,10 @@ describe("deriveMusicGameplayContext", () => {
       expect(specDroneCtx.isDroneView).toBe(true);
       expect(specDroneCtx.chargePower).toBe(0);
 
-      const fpCtx = deriveMusicGameplayContext(
-        makeInput({ matchState: state, cameraMode: "first_person" }),
+      const shotCamCtx = deriveMusicGameplayContext(
+        makeInput({ matchState: state, cameraMode: "shot_cam" }),
       );
-      expect(fpCtx.isDroneView).toBe(false);
+      expect(shotCamCtx.isDroneView).toBe(false);
     });
   });
 });

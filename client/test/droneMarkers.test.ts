@@ -238,15 +238,15 @@ describe("Task 4: Drone View 3D Player Beacons & Screen-Space Callout Markers", 
     expect(rivalRig).toBeInstanceOf(THREE.Group);
 
     const localPillar = localRig?.getObjectByName("drone_beacon_pillar") as THREE.Mesh;
-    const localRing = localRig?.getObjectByName("drone_beacon_ring") as THREE.Mesh;
     const rivalPillar = rivalRig?.getObjectByName("drone_beacon_pillar") as THREE.Mesh;
-    const rivalRing = rivalRig?.getObjectByName("drone_beacon_ring") as THREE.Mesh;
 
-    // Local beacon is unmistakable gold (0xfacc15) with wider 1.35x ring
+    // Zero player ground rings — vertical glowing light beams only!
+    expect(localRig?.getObjectByName("drone_beacon_ring")).toBeUndefined();
+    expect(rivalRig?.getObjectByName("drone_beacon_ring")).toBeUndefined();
+
+    // Local beacon is unmistakable gold (0xfacc15) and brighter/wider than inactive rival beams
     expect((localPillar.material as THREE.MeshBasicMaterial).color.getHex()).toBe(0xfacc15);
-    expect((localRing.material as THREE.MeshBasicMaterial).color.getHex()).toBe(0xfacc15);
-    expect(localRing.scale.x).toBeGreaterThan(rivalRing.scale.x);
-    expect(localRing.scale.x).toBeCloseTo(1.35, 1);
+    expect((localPillar.material as THREE.MeshBasicMaterial).opacity).toBeGreaterThanOrEqual(0.36);
 
     // Pillar base rests cleanly at pos.y + 0.15 (height 18 => center at local y = 9.15)
     expect(localRig?.position.y).toBeCloseTo(10, 4);

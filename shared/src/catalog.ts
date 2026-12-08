@@ -499,7 +499,7 @@ export const GADGET_CATALOG: Readonly<
     id: "seeker_firefly",
     name: "Seeker Firefly",
     description:
-      "Guided bioluminescent homing round that ignores wind and curves over cliffs onto a Drone Recon lock.",
+      "Guided bioluminescent homing round that ignores wind and curves over cliffs onto any hovered or clicked rival target.",
     bonusLobbyOnly: false,
     unlockCost: 0,
     chargesPerRound: 1,

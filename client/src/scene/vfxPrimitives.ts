@@ -35,7 +35,6 @@ export interface VfxSharedGeometries {
   hookProngCurve: THREE.TubeGeometry;
   hookProngTip: THREE.ConeGeometry;
   droneBeaconPillar: THREE.CylinderGeometry;
-  droneBeaconRing: THREE.TorusGeometry;
 }
 
 export interface VfxPrimitiveContext {

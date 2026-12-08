@@ -27,8 +27,6 @@ export interface DroneBeaconVisual {
   group: THREE.Group;
   pillar: THREE.Mesh;
   pillarMat: THREE.MeshBasicMaterial;
-  ring: THREE.Mesh;
-  ringMat: THREE.MeshBasicMaterial;
 }
 
 export function createPrismWallVisual(wall: PrismWallState): PrismWallVisual {
