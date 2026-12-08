@@ -277,14 +277,25 @@ class MockElement {
     this.refCache.clear();
     this.attrElCache.clear();
 
-    // Parse simple data-ref / data-cam / data-pause-action / data-species-card markers for queries
-    const refRe = /data-ref="([^"]+)"/g;
+    // Parse data-ref markers along with their opening tag attributes (role, aria-*, etc.)
+    const tagRe = /<([a-zA-Z0-9-]+)([^>]*data-ref="([^"]+)"[^>]*)>/g;
     let m: RegExpExecArray | null;
-    while ((m = refRe.exec(val)) !== null) {
-      const refName = m[1];
+    while ((m = tagRe.exec(val)) !== null) {
+      const tag = m[1] ?? "div";
+      const attrsRaw = m[2] ?? "";
+      const refName = m[3];
       if (refName && !this.refCache.has(refName)) {
-        const stub = new MockElement("div");
+        const stub = new MockElement(tag);
         stub.dataset.ref = refName;
+        const attrRe = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+        let am: RegExpExecArray | null;
+        while ((am = attrRe.exec(attrsRaw)) !== null) {
+          const aName = am[1];
+          const aVal = am[2] ?? "";
+          if (aName) {
+            stub.setAttribute(aName, aVal);
+          }
+        }
         this.refCache.set(refName, stub);
       }
     }
@@ -636,10 +647,10 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
     const duelOrigin = { x: duelSpawn.x, y: duelSpawn.y + 0.6, z: duelSpawn.z };
     const duelDir = makeAimDir(duelWorld, duelSpawn);
 
-    // 1. carveMultiplier = 1.3 scales blastRing on duel world
+    // 1. carveMultiplier = 1.3 scales blastRing on duel world while charging
     preview.update(
       duelWorld,
-      { gadgetId: "gale_mortar", origin: duelOrigin, direction: duelDir, power: 0.5, elapsedSec: 0 },
+      { gadgetId: "gale_mortar", origin: duelOrigin, direction: duelDir, power: 0.5, charging: true, elapsedSec: 0 },
       { x: 0, y: 0, z: 0 },
       false,
       true,
@@ -652,12 +663,12 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
     const expectedDuelBoosted = computePreviewBlastRadius("gale_mortar", "duel", 1.3);
     expect(blastRing.scale.x).toBeCloseTo(expectedDuelBoosted.visualRadius, 3);
 
-    // 2. Grand mapScale applies 1.35x scaling cleanly
+    // 2. Grand mapScale applies 1.35x scaling cleanly while charging
     const grandOrigin = { x: grandSpawn.x, y: grandSpawn.y + 0.6, z: grandSpawn.z };
     const grandDir = makeAimDir(grandWorld, grandSpawn);
     preview.update(
       grandWorld,
-      { gadgetId: "gale_mortar", origin: grandOrigin, direction: grandDir, power: 0.5, elapsedSec: 0 },
+      { gadgetId: "gale_mortar", origin: grandOrigin, direction: grandDir, power: 0.5, charging: true, elapsedSec: 0 },
       { x: 0, y: 0, z: 0 },
       false,
       true,
@@ -673,7 +684,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
     // 3. Overdrive ballistic weapons (e.g. singularity_rift) never expose oracle isTargetLocked even with an enemy nearby
     preview.update(
       duelWorld,
-      { gadgetId: "singularity_rift", origin: duelOrigin, direction: duelDir, power: 0.5, elapsedSec: 0 },
+      { gadgetId: "singularity_rift", origin: duelOrigin, direction: duelDir, power: 0.5, charging: true, elapsedSec: 0 },
       { x: 0, y: 0, z: 0 },
       false,
       true,
@@ -688,6 +699,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
           origin: duelOrigin,
           direction: duelDir,
           power: 0.5,
+          charging: true,
           elapsedSec: 0,
           enemyTargets: [{ x: landing.x + 2.0, y: landing.y, z: landing.z }],
         },
@@ -899,7 +911,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       const pauseTutBtn = pauseModal?.querySelector('[data-pause-action="toggle-tutorial"]');
       expect(pauseTutBtn?.textContent).toBe("Tutorial Coach: OFF (Turn On)");
 
-      // Quick Controls card reflects Charge-to-Notch & Gold Notch firing copy
+      // Quick Controls card reflects Drag-to-Look & Hold-to-Stretch plain-English controls (zero Gold Notch jargon)
       const gameLayer = dom.root.children.find((c) =>
         c.classList.contains("cs-game-layer"),
       );
@@ -907,8 +919,9 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
         c.classList.contains("cs-help-card"),
       );
       expect(helpCard?.innerHTML).toContain(
-        "Hold <kbd>LMB</kbd> / <kbd>Enter</kbd> / <kbd>R</kbd> Charge &amp; Release on Gold Notch",
+        "Hold <kbd>LMB</kbd> / <kbd>FIRE</kbd> / <kbd>Enter</kbd> to Stretch Arc, Release to Shoot",
       );
+      expect(helpCard?.innerHTML).not.toContain("Gold Notch");
 
       // Server-provided malicious color is sanitized in standings & match-over HTML
       const evilColor = "#ff0000;background-image:url(evil)";
@@ -1030,8 +1043,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       expect(hpGhost?.classList.contains("cs-hp-ghost-snap")).toBe(true);
 
       const powerWrap = gameLayer?.querySelector('[data-ref="power-bar-wrap"]');
-      const targetNotch = gameLayer?.querySelector('[data-ref="power-target-notch"]');
-      const sweetBand = gameLayer?.querySelector('[data-ref="power-sweet-band"]');
+      const powerTrack = gameLayer?.querySelector('[data-ref="power-bar-track"]');
       const lastTick = gameLayer?.querySelector('[data-ref="power-last-tick"]');
       const bracketChip = gameLayer?.querySelector('[data-ref="power-bracket-chip"]');
       const windArrow = gameLayer?.querySelector('[data-ref="power-wind-arrow"]');
@@ -1039,17 +1051,48 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       const powerPctEl = gameLayer?.querySelector('[data-ref="power-bar-pct"]');
       const powerLabelEl = gameLayer?.querySelector('[data-ref="power-bar-label"]');
 
-      expect(powerWrap?.classList.contains("cs-power-sweet-spot")).toBe(true);
-      expect(targetNotch?.style.left).toBe("72.0%");
-      expect(sweetBand?.style.left).toBe("72.0%");
+      // Removed Gold Notch & scroll-chip elements must NOT exist
+      expect(gameLayer?.querySelector('[data-ref="power-target-notch"]')).toBeNull();
+      expect(gameLayer?.querySelector('[data-ref="power-sweet-band"]')).toBeNull();
+      expect(gameLayer?.querySelector('[data-ref="power-dec"]')).toBeNull();
+      expect(gameLayer?.querySelector('[data-ref="power-inc"]')).toBeNull();
+
+      // Accessible progressbar semantics synced to live charge power
+      expect(powerTrack?.getAttribute("role")).toBe("progressbar");
+      expect(powerTrack?.getAttribute("aria-label")).toBe("Shot launch power");
+      expect(powerTrack?.getAttribute("aria-valuemin")).toBe("15");
+      expect(powerTrack?.getAttribute("aria-valuemax")).toBe("100");
+      expect(powerTrack?.getAttribute("aria-valuenow")).toBe("71");
+
+      expect(powerWrap?.classList.contains("cs-power-lmb-charging")).toBe(true);
       expect(lastTick?.classList.contains("cs-hidden")).toBe(false);
       expect(lastTick?.style.left).toBe("64.0%");
       expect(bracketChip?.classList.contains("cs-hidden")).toBe(false);
       expect(bracketChip?.textContent).toBe("LAST 64% · 3m SHORT");
       expect(windArrow?.style.transform).toBe("rotate(90deg)");
       expect(windText?.textContent).toBe("2.1 m/s · RIGHT");
-      expect(powerLabelEl?.textContent).toContain("SWEET SPOT");
+      expect(powerLabelEl?.textContent).toContain("RELEASE TO FIRE!");
+      expect(powerPctEl?.textContent).toContain("~24m · 71%");
       expect(powerPctEl?.textContent).not.toContain("LOCK");
+
+      // Water splash warning while charging shows plain-English water alert
+      hud.updateGameHud({
+        matchState: freshState,
+        localPlayerId: "p1",
+        cameraMode: "over_shoulder",
+        selectedGadget: "gale_mortar",
+        charging: true,
+        lmbCharging: true,
+        chargePower: 0.85,
+        aimDistanceMeters: 36,
+        aimLandsInWater: true,
+        muted: false,
+        musicMuted: false,
+        dronePingActive: false,
+        essenceBreakdown: null,
+      });
+      expect(powerWrap?.classList.contains("cs-power-water")).toBe(true);
+      expect(powerLabelEl?.textContent).toContain("WATER SPLASH!");
 
       // GPS-locked Seeker Firefly shows "· HOMING LOCK" and "NO WIND" pill
       hud.updateGameHud({
@@ -1080,7 +1123,6 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
         dronePingActive: true,
         essenceBreakdown: null,
       });
-      expect(powerWrap?.classList.contains("cs-power-sweet-spot")).toBe(false);
       expect(powerWrap?.classList.contains("cs-power-locked")).toBe(true);
       expect(powerPctEl?.textContent).toContain("· HOMING LOCK");
       expect(windText?.textContent).toBe("NO WIND");
@@ -1089,6 +1131,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
 
       // holdFireBtnEl is hidden in drone_recon for non-Seeker weapons, visible for seeker_firefly
       const holdFireBtn = gameLayer?.querySelector('[data-ref="hold-fire"]');
+      const holdFireLabel = gameLayer?.querySelector('[data-ref="hold-fire-label"]');
       hud.updateGameHud({
         matchState: freshState,
         localPlayerId: "p1",
@@ -1119,6 +1162,11 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
         essenceBreakdown: null,
       });
       expect(holdFireBtn?.classList.contains("cs-hidden")).toBe(false);
+      expect(holdFireLabel?.textContent).toBe("LAUNCH MISSILE");
+
+      // pulseFireButtonHint applies subtle attention pulse class cleanly
+      hud.pulseFireButtonHint();
+      expect(holdFireBtn?.classList.contains("cs-fire-hint-pulse")).toBe(true);
 
       // pointercancel on holdFireBtnEl cancels charge cleanly via onUiFireCancel and NEVER fires via onReleaseFireCharge
       holdFireBtn?.dispatch("pointerdown", {
@@ -1135,6 +1183,35 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       } as unknown as Event);
       expect(cancelChargeCalls).toBe(1);
       expect(releaseChargeCalls).toBe(0);
+
+      // Dragging pointer > 56px outside holdFireBtnEl on pointerup cancels cleanly instead of firing
+      if (holdFireBtn) {
+        (holdFireBtn as unknown as { getBoundingClientRect: () => { left: number; right: number; top: number; bottom: number; width: number; height: number } }).getBoundingClientRect = () => ({
+          left: 500,
+          right: 660,
+          top: 600,
+          bottom: 666,
+          width: 160,
+          height: 66,
+        });
+        holdFireBtn.dispatch("pointerdown", {
+          button: 0,
+          pointerId: 2,
+          clientX: 580,
+          clientY: 630,
+          stopPropagation: () => undefined,
+          preventDefault: () => undefined,
+        } as unknown as Event);
+        holdFireBtn.dispatch("pointerup", {
+          button: 0,
+          pointerId: 2,
+          clientX: 580,
+          clientY: 520, // 80px above button rect (> 56px)
+          stopPropagation: () => undefined,
+        } as unknown as Event);
+        expect(cancelChargeCalls).toBe(2);
+        expect(releaseChargeCalls).toBe(0);
+      }
 
       hud.dispose();
     } finally {

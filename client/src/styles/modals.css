@@ -803,9 +803,21 @@ dialog::backdrop {
 .cs-settings-check {
   width: 20px;
   height: 20px;
+  margin: 0;
   accent-color: var(--cyan);
   cursor: pointer;
   flex-shrink: 0;
+}
+
+input[type="checkbox"][switch].cs-settings-check {
+  width: auto;
+  min-width: 20px;
+  height: 20px;
+}
+
+.cs-settings-check:focus-visible {
+  outline: 3px solid var(--cyan);
+  outline-offset: 3px;
 }
 
 /* Native <input type="range"> Sliders (Separate WebKit & Firefox pseudo-element blocks) */

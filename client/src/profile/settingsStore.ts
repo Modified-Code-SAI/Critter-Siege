@@ -97,6 +97,7 @@ export interface UserSettings {
   spatialAudioEnabled: boolean;
   mouseSensitivity: number;
   invertY: boolean;
+  freeLookPointerLock: boolean;
   gamepadDeadzone: number;
   keybinds: KeybindMap;
   colorblindMode: ColorblindMode;
@@ -217,6 +218,7 @@ export function createDefaultSettings(
     spatialAudioEnabled: true,
     mouseSensitivity: 1.0,
     invertY: false,
+    freeLookPointerLock: false,
     gamepadDeadzone: 0.16,
     keybinds: { ...DEFAULT_KEYBINDS },
     colorblindMode: "none",
@@ -333,6 +335,10 @@ function sanitizeSettingsRecord(
       base.mouseSensitivity,
     ),
     invertY: typeof raw.invertY === "boolean" ? raw.invertY : base.invertY,
+    freeLookPointerLock:
+      typeof raw.freeLookPointerLock === "boolean"
+        ? raw.freeLookPointerLock
+        : base.freeLookPointerLock,
     gamepadDeadzone: clampFinite(
       raw.gamepadDeadzone,
       DEADZONE_MIN,

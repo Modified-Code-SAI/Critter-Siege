@@ -8,17 +8,21 @@ import {
   GALE_SCATTER_REACH,
   isFiniteVec3,
   sampleAimArc,
-  sampleCalmAimArc,
   sampleGrappleTarget,
   type EvoPodState,
   type GadgetId,
   type PrismWallState,
   type SdfWorld,
   type Vec3,
-  type WindDriftReadout,
   type WindDriftZone,
 } from "@critter/shared";
-import { PERFECT_LAUNCH_TOLERANCE } from "./inputController.js";
+
+/** Launch power used to sample the partial live wind-curved idle aiming guide. */
+export const IDLE_GUIDE_POWER = 0.55;
+/** Fraction of the idle wind-curved guide shown without Optic Visor (35%). */
+export const IDLE_GUIDE_FRACTION_STANDARD = 0.35;
+/** Fraction of the idle wind-curved guide shown with Optic Visor equipped (55%). */
+export const IDLE_GUIDE_FRACTION_EXTENDED = 0.55;
 
 /** Aim parameters passed to TrajectoryPreview.update(). */
 export interface TrajectoryPreviewParams {
@@ -34,33 +38,20 @@ export interface TrajectoryPreviewParams {
   elapsedSec?: number;
   /** Minimum distance in meters from origin before drawing arc dots (prevents near-camera occlusion in First-Person Visor). */
   minDotDistanceM?: number;
-  /** True while actively sweeping Charge-to-Notch launch power. */
+  /** True while holding Fire to stretch the full live wind-curved trajectory arc & landing ring. */
   charging?: boolean;
-  /** Live sweep launch power while `charging === true`. */
-  chargePower?: number;
-  /** True when live `chargePower` lies within ±3% of dialed `power` (Target Notch sweet spot). */
-  inSweetSpot?: boolean;
   /** Exact 3D world impact point from the player's previous turn shot (anchors Last-Shot Crater Flag). */
   lastShotImpact?: Vec3 | null;
-  /** Legacy flag retained for compatibility; calm-air wind-drift zone is always computed automatically. */
-  computeWindDrift?: boolean;
-  /** Legacy flag retained for compatibility; Wind-Drift Halo renders for all wind-affected weapons. */
-  showCalmAirAnchor?: boolean;
 }
 
 const MAX_ARC_DOTS = 64;
 const DEFAULT_GRAPPLE_REACH = 18;
 const DEFAULT_WATER_LEVEL = 1.5;
-const MIN_CHARGE_POWER = 0.15;
-const WIND_DRIFT_VISIBILITY_MIN_M = 0.45;
 const SCATTER_CONE_RADIUS =
   GALE_SCATTER_REACH * Math.tan(Math.acos(GALE_SCATTER_CONE_MIN_DOT));
 const SCATTER_RAY_COUNT = 5;
 const GRAPPLE_TERRAIN_COLOR = 0x34d399;
 const GRAPPLE_POD_COLOR = 0xfacc15;
-const CHARGE_COLOR_RISING = 0x38f5ff;
-const CHARGE_COLOR_SWEET_SPOT = 0xfde047;
-const CHARGE_COLOR_OVERCHARGE = 0xfb7185;
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 const LOCAL_FORWARD = new THREE.Vector3(0, 0, 1);
 
@@ -149,10 +140,13 @@ export function computeShotBracketHint(
 }
 
 /**
- * Calm-Air 3D trajectory preview rendered via a single InstancedMesh of smooth spheres
- * plus a 3D Ground Target Bullseye, translucent Wind-Drift Halo & Downwind Arrow
- * (tightened 50% with Optic Visor), live Charge-to-Notch glowing bead, persistent
- * Last-Shot Crater Flag, Gale Scatter cone preview, and Vine Grapple latch marker.
+ * Honest, live-wind 3D trajectory preview rendered via an InstancedMesh of smooth spheres:
+ * - While idle on ballistic weapons, displays a short wind-curved aiming sightline
+ *   (35% standard, 55% with Optic Visor) and hides landing/blast rings.
+ * - While holding Fire (or aiming Seeker Firefly), displays the full real live-wind
+ *   trajectory arc + exact surface-aligned landing ring, blast-radius ring, and beacon
+ *   matching `simulateShot()` 1:1.
+ * - Also renders persistent Last-Shot Crater Flag, Gale Scatter cone, and Vine Grapple latch beam.
  */
 export class TrajectoryPreview {
   public readonly group: THREE.Group;
@@ -180,24 +174,6 @@ export class TrajectoryPreview {
   private readonly ghostRingGeometry: THREE.TorusGeometry;
   private readonly ghostRingMaterial: THREE.MeshBasicMaterial;
   private readonly ghostLandingRing: THREE.Mesh;
-
-  // Translucent Wind-Drift Halo Ring & Downwind Arrow
-  private readonly windDriftHaloGeometry: THREE.TorusGeometry;
-  private readonly windDriftHaloMaterial: THREE.MeshBasicMaterial;
-  private readonly windDriftHaloRing: THREE.Mesh;
-
-  private readonly windDriftArrowGroup: THREE.Group;
-  private readonly windDriftShaftGeometry: THREE.CylinderGeometry;
-  private readonly windDriftShaftMaterial: THREE.MeshBasicMaterial;
-  private readonly windDriftShaftMesh: THREE.Mesh;
-  private readonly windDriftHeadGeometry: THREE.ConeGeometry;
-  private readonly windDriftHeadMaterial: THREE.MeshBasicMaterial;
-  private readonly windDriftHeadMesh: THREE.Mesh;
-
-  // Glowing Charge-to-Notch Progress Bead riding along the calm-air arc
-  private readonly chargeMarkerGeometry: THREE.SphereGeometry;
-  private readonly chargeMarkerMaterial: THREE.MeshBasicMaterial;
-  private readonly chargeMarkerMesh: THREE.Mesh;
 
   // Persistent world-space Last-Shot Crater Flag (ring + pole + triangular pennant)
   private readonly lastShotFlagGroup: THREE.Group;
@@ -233,29 +209,21 @@ export class TrajectoryPreview {
     new THREE.Vector3(1, 0, 0),
     Math.PI * 0.5,
   );
+  private readonly arcColorLow = new THREE.Color(0x38f5ff);
+  private readonly arcColorHigh = new THREE.Color(0xfbbf24);
+  private readonly arcColorScratch = new THREE.Color();
+
   private lastLandingDistanceMeters: number | null = null;
   private lastLandingPoint: Vec3 | null = null;
   private lastTargetLocked = false;
   private lastLandingInWater = false;
-  private lastWindHaloInWater = false;
-  private lastWindDrift: WindDriftReadout | null = null;
   private lastWindDriftZone: WindDriftZone | null = null;
-  private activeCalmArcCache: {
+  private lastRenderedArcPoints: Vec3[] = [];
+  private activeLiveArcCache: {
     key: string;
     points: Vec3[];
-    flightTimeSec: number;
     landingHitSolid: boolean;
     landingNormal: Vec3;
-  } | null = null;
-  private windHaloCache: {
-    key: string;
-    driftZone: WindDriftZone;
-    haloX: number;
-    haloY: number;
-    haloZ: number;
-    haloHitSolid: boolean;
-    haloNormal: Vec3;
-    haloInWater: boolean;
   } | null = null;
   private ghostArcCache: { key: string; points: Vec3[] } | null = null;
   private lastGhostRenderKey = "";
@@ -370,82 +338,6 @@ export class TrajectoryPreview {
     this.ghostLandingRing.visible = false;
     this.ghostLandingRing.quaternion.copy(this.flatQuat);
     this.group.add(this.ghostLandingRing);
-
-    // Translucent Wind-Drift Halo Ring (scaled by uncertaintyRadius; tightened ~50% with Optic Visor)
-    this.windDriftHaloGeometry = new THREE.TorusGeometry(1.0, 0.042, 8, 36);
-    this.windDriftHaloMaterial = new THREE.MeshBasicMaterial({
-      color: 0x7dd3fc,
-      transparent: true,
-      opacity: 0.58,
-      depthWrite: false,
-    });
-    this.windDriftHaloRing = new THREE.Mesh(
-      this.windDriftHaloGeometry,
-      this.windDriftHaloMaterial,
-    );
-    this.windDriftHaloRing.name = "trajectory_wind_drift_halo";
-    this.windDriftHaloRing.visible = false;
-    this.windDriftHaloRing.quaternion.copy(this.flatQuat);
-    this.group.add(this.windDriftHaloRing);
-
-    // Translucent Downwind Arrow connecting calm-air landing ring toward Wind-Drift Halo
-    this.windDriftArrowGroup = new THREE.Group();
-    this.windDriftArrowGroup.name = "trajectory_wind_drift_arrow";
-    this.windDriftArrowGroup.visible = false;
-
-    this.windDriftShaftGeometry = new THREE.CylinderGeometry(
-      0.036,
-      0.036,
-      1.0,
-      8,
-      1,
-    );
-    this.windDriftShaftGeometry.rotateX(Math.PI * 0.5);
-    this.windDriftShaftGeometry.translate(0, 0, 0.5);
-    this.windDriftShaftMaterial = new THREE.MeshBasicMaterial({
-      color: 0x7dd3fc,
-      transparent: true,
-      opacity: 0.62,
-      depthWrite: false,
-    });
-    this.windDriftShaftMesh = new THREE.Mesh(
-      this.windDriftShaftGeometry,
-      this.windDriftShaftMaterial,
-    );
-    this.windDriftShaftMesh.name = "trajectory_wind_drift_arrow_shaft";
-    this.windDriftArrowGroup.add(this.windDriftShaftMesh);
-
-    this.windDriftHeadGeometry = new THREE.ConeGeometry(0.18, 0.44, 10);
-    this.windDriftHeadGeometry.rotateX(Math.PI * 0.5);
-    this.windDriftHeadMaterial = new THREE.MeshBasicMaterial({
-      color: 0xbae6fd,
-      transparent: true,
-      opacity: 0.78,
-      depthWrite: false,
-    });
-    this.windDriftHeadMesh = new THREE.Mesh(
-      this.windDriftHeadGeometry,
-      this.windDriftHeadMaterial,
-    );
-    this.windDriftHeadMesh.name = "trajectory_wind_drift_arrow_head";
-    this.windDriftArrowGroup.add(this.windDriftHeadMesh);
-    this.group.add(this.windDriftArrowGroup);
-
-    // Live Charge-to-Notch glowing bead sphere riding along the calm-air arc
-    this.chargeMarkerGeometry = new THREE.SphereGeometry(0.24, 14, 10);
-    this.chargeMarkerMaterial = new THREE.MeshBasicMaterial({
-      color: CHARGE_COLOR_RISING,
-      transparent: true,
-      opacity: 0.96,
-      depthWrite: false,
-    });
-    this.chargeMarkerMesh = new THREE.Mesh(
-      this.chargeMarkerGeometry,
-      this.chargeMarkerMaterial,
-    );
-    this.chargeMarkerMesh.name = "trajectory_charge_marker";
-    this.chargeMarkerMesh.visible = false;
-    this.group.add(this.chargeMarkerMesh);
 
     // True persistent Last-Shot Crater Flag (translucent gold ring + 1.9m pole + triangular pennant)
     this.lastShotFlagGroup = new THREE.Group();
@@ -628,14 +520,19 @@ export class TrajectoryPreview {
     this.group.add(this.grapplePreviewGroup);
   }
 
-  /** Return the horizontal distance in meters to the calm-air landing point, or null when inactive. */
+  /** Return the horizontal distance in meters to the live predicted landing point, or null when idle/inactive. */
   public getLandingDistanceMeters(): number | null {
     return this.lastLandingDistanceMeters;
   }
 
-  /** Return the 3D calm-air landing coordinates of the active ballistic arc, or null when inactive. */
+  /** Return the exact 3D live-wind landing coordinates when charging (or using Seeker Firefly), or null when idle/inactive. */
   public getLandingPoint(): Vec3 | null {
     return this.lastLandingPoint ? { ...this.lastLandingPoint } : null;
+  }
+
+  /** Return a defensive copy of the currently rendered live trajectory arc points (partial while idle, full while charging). */
+  public getRenderedArcPoints(): Vec3[] {
+    return this.lastRenderedArcPoints.map((p) => ({ ...p }));
   }
 
   /**
@@ -646,22 +543,17 @@ export class TrajectoryPreview {
     return this.lastTargetLocked;
   }
 
-  /** Return true when the calm-air ballistic arc splashes into water instead of solid land. */
+  /** Return true when the live stretching arc splashes into water instead of solid land. */
   public isLandingInWater(): boolean {
     return this.lastLandingInWater;
   }
 
-  /** Return estimated wind-drift telemetry derived from calm-air flight time, or null when negligible/immune. */
-  public getWindDriftReadout(): WindDriftReadout | null {
-    return this.lastWindDrift
-      ? {
-          ...this.lastWindDrift,
-          calmLandingPoint: { ...this.lastWindDrift.calmLandingPoint },
-        }
-      : null;
+  /** Return shooter-relative wind angle in radians (0 = tailwind, +PI/2 = right, -PI/2 = left, ±PI = headwind). */
+  public getRelativeWindAngleRad(): number {
+    return this.lastWindDriftZone?.relativeWindAngleRad ?? 0;
   }
 
-  /** Return the full estimated WindDriftZone (driftVec, uncertaintyRadius, relativeWindAngleRad), or null when inactive. */
+  /** Return lightweight shooter-relative wind orientation metadata for the HUD Wind Pill arrow. */
   public getWindDriftZone(): WindDriftZone | null {
     return this.lastWindDriftZone
       ? {
@@ -672,8 +564,9 @@ export class TrajectoryPreview {
   }
 
   /**
-   * Re-sample the calm-air deterministic aim arc, Wind-Drift Halo & Arrow, live Charge-to-Notch bead,
-   * persistent Last-Shot Crater Flag, Gale Scatter cone, or Vine Grapple latch marker.
+   * Re-sample the honest live-wind trajectory arc (partial sightline while idle, full arc + landing/blast
+   * rings while stretching or aiming Seeker Firefly), Last-Shot Crater Flag, Gale Scatter cone,
+   * or Vine Grapple latch marker.
    */
   public update(
     world: SdfWorld,
@@ -794,23 +687,41 @@ export class TrajectoryPreview {
     this.scatterConeGroup.visible = false;
     this.grapplePreviewGroup.visible = false;
 
-    // 1. Sample Calm-Air Primary Arc (zero-wind!) + exact flight time & cached landing normal
-    const calmArc = this.getCachedCalmArc(
+    const gadgetDef = GADGET_CATALOG[params.gadgetId];
+    const windAffected = Boolean(gadgetDef?.windAffected);
+    // Lightweight shooter-relative wind bearing for the HUD Wind Pill arrow (works idle & charging)
+    this.lastWindDriftZone = estimateWindDriftZone(
+      params.direction,
+      0,
+      wind,
+      windAffected,
+      extended,
+    );
+
+    // 1. Sample real live-wind arc (full arc when stretching or using Seeker Firefly; partial guide when idle)
+    const isFullArc =
+      Boolean(params.charging) || params.gadgetId === "seeker_firefly";
+    const samplePower = isFullArc ? params.power : IDLE_GUIDE_POWER;
+    const liveArc = this.getCachedLiveArc(
       world,
       params,
+      samplePower,
+      wind,
       extended,
       prismWalls,
       shooterId,
     );
-    const activeCount = this.applyActiveCalmArc(
+    const activeCount = this.applyLiveArc(
       world,
       params,
-      calmArc,
+      liveArc,
+      isFullArc,
+      extended,
       droneView,
       carveMultiplier,
     );
 
-    // 2. Last-Shot Crater Flag (exact world impact from previous turn) vs optional legacy ghost arc
+    // 2. Persistent Last-Shot Crater Flag (exact world impact from previous turn) vs optional legacy ghost arc
     const hasLastShotFlag =
       params.lastShotImpact !== undefined &&
       params.lastShotImpact !== null &&
@@ -848,190 +759,7 @@ export class TrajectoryPreview {
       }
     }
 
-    // 3. Wind-Drift Halo & Downwind Arrow derived from calm-air flight duration (SDF cached when stationary)
-    const gadgetDef = GADGET_CATALOG[params.gadgetId];
-    const windAffected = Boolean(gadgetDef?.windAffected);
-    const landing = this.lastLandingPoint;
-    if (activeCount > 0 && landing) {
-      const safeWater = params.waterLevel ?? DEFAULT_WATER_LEVEL;
-      const haloCacheKey = `${calmArc.key}|${Math.round(wind.x * 100)},${Math.round(wind.y * 100)},${Math.round(wind.z * 100)}|${windAffected ? 1 : 0}|${extended ? 1 : 0}`;
-      let haloData =
-        this.windHaloCache && this.windHaloCache.key === haloCacheKey
-          ? this.windHaloCache
-          : null;
-
-      if (!haloData) {
-        const driftZone = estimateWindDriftZone(
-          params.direction,
-          calmArc.flightTimeSec,
-          wind,
-          windAffected,
-          extended,
-        );
-        const haloX = landing.x + driftZone.driftVec.x * 0.85;
-        const haloZ = landing.z + driftZone.driftVec.z * 0.85;
-        let haloY = landing.y + 0.12;
-        let haloHitSolid = false;
-        const haloNormal: Vec3 = { x: 0, y: 1, z: 0 };
-        let haloInWater = this.lastLandingInWater;
-
-        if (windAffected && driftZone.driftMeters >= WIND_DRIFT_VISIBILITY_MIN_M) {
-          const surfY = world.getSurfaceY(haloX, haloZ);
-          const outOfBounds =
-            haloX <= 0.6 ||
-            haloX >= world.worldWidth - 0.6 ||
-            haloZ <= 0.6 ||
-            haloZ >= world.worldDepth - 0.6;
-          if (surfY !== null && Math.abs(surfY - landing.y) <= 8.0) {
-            haloY = surfY;
-            haloHitSolid = true;
-            world.sampleNormalInto(haloX, surfY, haloZ, haloNormal);
-            haloInWater = surfY <= safeWater + 0.15 || outOfBounds;
-          } else {
-            haloInWater =
-              outOfBounds ||
-              surfY === null ||
-              surfY <= safeWater + 0.15;
-          }
-        }
-
-        haloData = {
-          key: haloCacheKey,
-          driftZone,
-          haloX,
-          haloY,
-          haloZ,
-          haloHitSolid,
-          haloNormal,
-          haloInWater,
-        };
-        this.windHaloCache = haloData;
-      }
-
-      const driftZone = haloData.driftZone;
-      this.lastWindDriftZone = driftZone;
-      this.lastWindHaloInWater = haloData.haloInWater;
-
-      if (windAffected && driftZone.driftMeters >= WIND_DRIFT_VISIBILITY_MIN_M) {
-        this.lastWindDrift = {
-          lateralMeters: driftZone.lateralMeters,
-          rangeMeters: driftZone.rangeMeters,
-          totalMeters: driftZone.driftMeters,
-          calmLandingPoint: { ...landing },
-        };
-
-        const haloRadius = Math.max(0.45, driftZone.uncertaintyRadius);
-        this.applySurfaceOrientation(
-          this.windDriftHaloRing,
-          haloData.haloX,
-          haloData.haloY,
-          haloData.haloZ,
-          haloData.haloHitSolid,
-          haloData.haloNormal,
-          0.1,
-          0.0,
-        );
-        this.windDriftHaloRing.scale.set(
-          haloRadius,
-          haloRadius,
-          droneView ? 2.6 : 1.0,
-        );
-        this.windDriftHaloMaterial.opacity = extended ? 0.72 : 0.56;
-        this.windDriftHaloRing.visible = true;
-
-        const startY = landing.y + 0.14;
-        const endY = this.windDriftHaloRing.position.y + 0.04;
-        const adx = haloData.haloX - landing.x;
-        const ady = endY - startY;
-        const adz = haloData.haloZ - landing.z;
-        const arrowDist = Math.hypot(adx, ady, adz);
-        if (arrowDist >= 0.35) {
-          this.windDriftArrowGroup.position.set(landing.x, startY, landing.z);
-          this.dirVec.set(adx / arrowDist, ady / arrowDist, adz / arrowDist);
-          this.windDriftArrowGroup.quaternion.setFromUnitVectors(
-            LOCAL_FORWARD,
-            this.dirVec,
-          );
-          const headLen = 0.44;
-          const shaftLen = Math.max(0.12, arrowDist - headLen);
-          this.windDriftShaftMesh.scale.set(
-            droneView ? 1.8 : 1.0,
-            droneView ? 1.8 : 1.0,
-            shaftLen,
-          );
-          this.windDriftHeadMesh.position.set(0, 0, shaftLen + headLen * 0.5);
-          this.windDriftHeadMesh.scale.setScalar(droneView ? 1.8 : 1.0);
-          this.windDriftArrowGroup.visible = true;
-        } else {
-          this.windDriftArrowGroup.visible = false;
-        }
-      } else {
-        this.lastWindDrift = null;
-        this.windDriftHaloRing.visible = false;
-        this.windDriftArrowGroup.visible = false;
-      }
-    } else {
-      this.lastWindDriftZone = null;
-      this.lastWindDrift = null;
-      this.lastWindHaloInWater = false;
-      this.windDriftHaloRing.visible = false;
-      this.windDriftArrowGroup.visible = false;
-    }
-
-    // 4. Live Charge-Progress Bead riding along the calm-air arc while charging
-    if (
-      activeCount >= 2 &&
-      params.charging === true &&
-      params.chargePower !== undefined &&
-      Number.isFinite(params.chargePower)
-    ) {
-      const powerSpan = params.power - MIN_CHARGE_POWER;
-      const progress =
-        powerSpan <= 1e-4
-          ? params.chargePower >= params.power - PERFECT_LAUNCH_TOLERANCE
-            ? 1
-            : 0
-          : clamp((params.chargePower - MIN_CHARGE_POWER) / powerSpan, 0, 1);
-      const sampledPos = this.samplePolylineAtFraction(
-        calmArc.points,
-        progress,
-      );
-      this.chargeMarkerMesh.position.set(
-        sampledPos.x,
-        sampledPos.y,
-        sampledPos.z,
-      );
-      const inSweetSpot = Boolean(params.inSweetSpot);
-      const overcharged =
-        !inSweetSpot && params.chargePower > params.power + PERFECT_LAUNCH_TOLERANCE;
-      const elapsedSec = Number.isFinite(params.elapsedSec)
-        ? (params.elapsedSec ?? 0)
-        : 0;
-      const baseScale = droneView ? 2.2 : 1.0;
-      if (inSweetSpot) {
-        this.chargeMarkerMaterial.color.setHex(CHARGE_COLOR_SWEET_SPOT);
-        const pulse = 1.38 + Math.sin(elapsedSec * 16.0) * 0.14;
-        this.chargeMarkerMesh.scale.setScalar(baseScale * pulse);
-      } else if (overcharged) {
-        this.chargeMarkerMaterial.color.setHex(CHARGE_COLOR_OVERCHARGE);
-        const overshootScale =
-          1.18 + Math.min(0.28, (params.chargePower - params.power) * 0.55);
-        this.chargeMarkerMesh.scale.setScalar(baseScale * overshootScale);
-      } else {
-        this.chargeMarkerMaterial.color.setHex(CHARGE_COLOR_RISING);
-        this.chargeMarkerMesh.scale.setScalar(baseScale * 1.05);
-      }
-      this.chargeMarkerMesh.visible = true;
-    } else {
-      this.chargeMarkerMesh.visible = false;
-    }
-
     this.group.visible = activeCount > 0 || ghostCount > 0 || hasLastShotFlag;
-  }
-
-  /** Return true when the wind-drift halo center lands over water (or calm landing when wind-immune). */
-  public isWindDriftHaloInWater(): boolean {
-    return this.lastWindHaloInWater;
   }
 
   /** Dispose all Three.js geometries, materials, and instanced GPU buffers cleanly. */
@@ -1054,14 +782,6 @@ export class TrajectoryPreview {
     this.ghostDotMaterial.dispose();
     this.ghostRingGeometry.dispose();
     this.ghostRingMaterial.dispose();
-    this.windDriftHaloGeometry.dispose();
-    this.windDriftHaloMaterial.dispose();
-    this.windDriftShaftGeometry.dispose();
-    this.windDriftShaftMaterial.dispose();
-    this.windDriftHeadGeometry.dispose();
-    this.windDriftHeadMaterial.dispose();
-    this.chargeMarkerGeometry.dispose();
-    this.chargeMarkerMaterial.dispose();
     this.lastShotRingGeometry.dispose();
     this.lastShotRingMaterial.dispose();
     this.lastShotPoleGeometry.dispose();
@@ -1078,7 +798,6 @@ export class TrajectoryPreview {
     this.grappleBeamMaterial.dispose();
     this.grappleRingGeometry.dispose();
     this.grappleRingMaterial.dispose();
-    this.windDriftArrowGroup.clear();
     this.lastShotFlagGroup.clear();
     this.scatterConeGroup.clear();
     this.grapplePreviewGroup.clear();
@@ -1152,15 +871,11 @@ export class TrajectoryPreview {
     this.lastLandingPoint = null;
     this.lastTargetLocked = false;
     this.lastLandingInWater = false;
-    this.lastWindHaloInWater = false;
-    this.lastWindDrift = null;
     this.lastWindDriftZone = null;
+    this.lastRenderedArcPoints = [];
     this.ghostDots.count = 0;
     this.ghostLandingRing.visible = false;
     this.lastGhostRenderKey = "";
-    this.windDriftHaloRing.visible = false;
-    this.windDriftArrowGroup.visible = false;
-    this.chargeMarkerMesh.visible = false;
     this.lastShotFlagGroup.visible = false;
   }
 
@@ -1171,31 +886,10 @@ export class TrajectoryPreview {
     this.grapplePreviewGroup.visible = false;
   }
 
-  private samplePolylineAtFraction(points: readonly Vec3[], frac: number): Vec3 {
-    const n = points.length;
-    const first = points[0] ?? { x: 0, y: 0, z: 0 };
-    const last = points[n - 1] ?? first;
-    if (n <= 1 || frac <= 0) {
-      return first;
-    }
-    if (frac >= 1) {
-      return last;
-    }
-    const scaled = frac * (n - 1);
-    const idx = Math.min(n - 2, Math.floor(scaled));
-    const localT = scaled - idx;
-    const a = points[idx] ?? first;
-    const b = points[idx + 1] ?? last;
-    return {
-      x: a.x + (b.x - a.x) * localT,
-      y: a.y + (b.y - a.y) * localT,
-      z: a.z + (b.z - a.z) * localT,
-    };
-  }
-
   private buildArcCacheKey(
     world: SdfWorld,
     params: TrajectoryPreviewParams,
+    samplePower: number,
     windTag: string,
     extended: boolean,
     prismWalls?: readonly PrismWallState[],
@@ -1214,43 +908,54 @@ export class TrajectoryPreview {
         }
       }
     }
-    return `${world.seed}|${world.theme}|${world.mapScale}|${world.carveRev}|${world.getCarveLogReadonly().length}|${params.gadgetId}|${Math.round(params.origin.x * 200)},${Math.round(params.origin.y * 200)},${Math.round(params.origin.z * 200)}|${Math.round(params.direction.x * 1000)},${Math.round(params.direction.y * 1000)},${Math.round(params.direction.z * 1000)}|${Math.round(params.power * 1000)}|${windTag}|${droneKey}|${extended ? 1 : 0}|${Math.round((params.waterLevel ?? -999) * 100)}|${wallKey}|${shooterId ?? ""}`;
+    return `${world.seed}|${world.theme}|${world.mapScale}|${world.carveRev}|${world.getCarveLogReadonly().length}|${params.gadgetId}|${Math.round(params.origin.x * 200)},${Math.round(params.origin.y * 200)},${Math.round(params.origin.z * 200)}|${Math.round(params.direction.x * 1000)},${Math.round(params.direction.y * 1000)},${Math.round(params.direction.z * 1000)}|${Math.round(samplePower * 1000)}|${windTag}|${droneKey}|${extended ? 1 : 0}|${Math.round((params.waterLevel ?? -999) * 100)}|${wallKey}|${shooterId ?? ""}`;
   }
 
-  private getCachedCalmArc(
+  private getCachedLiveArc(
     world: SdfWorld,
     params: TrajectoryPreviewParams,
+    samplePower: number,
+    wind: Vec3,
     extended: boolean,
     prismWalls?: readonly PrismWallState[],
     shooterId?: string,
   ): {
     key: string;
     points: Vec3[];
-    flightTimeSec: number;
     landingHitSolid: boolean;
     landingNormal: Vec3;
   } {
+    const windTag = `${Math.round(wind.x * 100)},${Math.round(wind.y * 100)},${Math.round(wind.z * 100)}`;
     const key = this.buildArcCacheKey(
       world,
       params,
-      "calm",
+      samplePower,
+      windTag,
       extended,
       prismWalls,
       shooterId,
     );
-    if (this.activeCalmArcCache && this.activeCalmArcCache.key === key) {
-      return this.activeCalmArcCache;
+    if (this.activeLiveArcCache && this.activeLiveArcCache.key === key) {
+      return this.activeLiveArcCache;
     }
-    const sampled = sampleCalmAimArc(
+    const points = sampleAimArc(
       world,
-      params,
+      {
+        gadgetId: params.gadgetId,
+        origin: params.origin,
+        direction: params.direction,
+        power: samplePower,
+        ...(params.droneTarget ? { droneTarget: params.droneTarget } : {}),
+        ...(params.waterLevel !== undefined ? { waterLevel: params.waterLevel } : {}),
+      },
+      wind,
       extended,
       prismWalls,
       shooterId,
       params.waterLevel,
     );
-    const dotCount = Math.min(sampled.points.length, MAX_ARC_DOTS);
-    const landing = dotCount >= 2 ? sampled.points[dotCount - 1] : undefined;
+    const dotCount = Math.min(points.length, MAX_ARC_DOTS);
+    const landing = dotCount >= 2 ? points[dotCount - 1] : undefined;
     let landingHitSolid = false;
     const landingNormal: Vec3 = { x: 0, y: 1, z: 0 };
     if (landing) {
@@ -1259,14 +964,13 @@ export class TrajectoryPreview {
         world.sampleNormalInto(landing.x, landing.y, landing.z, landingNormal);
       }
     }
-    this.activeCalmArcCache = {
+    this.activeLiveArcCache = {
       key,
-      points: sampled.points,
-      flightTimeSec: sampled.flightTimeSec,
+      points,
       landingHitSolid,
       landingNormal,
     };
-    return this.activeCalmArcCache;
+    return this.activeLiveArcCache;
   }
 
   private getCachedGhostArc(
@@ -1281,6 +985,7 @@ export class TrajectoryPreview {
     const key = this.buildArcCacheKey(
       world,
       params,
+      params.power,
       windTag,
       extended,
       prismWalls,
@@ -1302,20 +1007,22 @@ export class TrajectoryPreview {
     return points;
   }
 
-  private applyActiveCalmArc(
+  private applyLiveArc(
     world: SdfWorld,
     params: TrajectoryPreviewParams,
-    calmArc: {
+    liveArc: {
       points: readonly Vec3[];
       landingHitSolid: boolean;
       landingNormal: Vec3;
     },
+    isFullArc: boolean,
+    extended: boolean,
     droneView: boolean,
     carveMultiplier: number,
   ): number {
-    const points = calmArc.points;
-    const dotCount = Math.min(points.length, MAX_ARC_DOTS);
-    if (dotCount === 0) {
+    const points = liveArc.points;
+    const fullCount = Math.min(points.length, MAX_ARC_DOTS);
+    if (fullCount === 0) {
       this.instancedDots.count = 0;
       this.landingRing.visible = false;
       this.blastRing.visible = false;
@@ -1324,26 +1031,35 @@ export class TrajectoryPreview {
       this.lastLandingPoint = null;
       this.lastTargetLocked = false;
       this.lastLandingInWater = false;
+      this.lastRenderedArcPoints = [];
       return 0;
     }
 
+    const guideFrac = extended
+      ? IDLE_GUIDE_FRACTION_EXTENDED
+      : IDLE_GUIDE_FRACTION_STANDARD;
+    const dotCount = isFullArc
+      ? fullCount
+      : Math.max(2, Math.min(fullCount, Math.round(fullCount * guideFrac)));
+
     const minDotDist = Math.max(0, params.minDotDistanceM ?? 0);
     const denom = Math.max(1, dotCount - 1);
-    const isChargingArc = Boolean(params.charging);
     const dotScaleBoost =
-      (droneView ? 2.95 : 1.0) * (isChargingArc ? 1.18 : 1.0);
+      (droneView ? 2.95 : 1.0) * (isFullArc ? 1.18 : 0.96);
     const elapsedSec = Number.isFinite(params.elapsedSec)
       ? (params.elapsedSec ?? 0)
       : 0;
-    this.dotMaterial.opacity = isChargingArc ? 0.98 : droneView ? 0.96 : 0.9;
+    this.dotMaterial.opacity = isFullArc ? 0.97 : droneView ? 0.88 : 0.76;
 
     const minDotDistSq = minDotDist * minDotDist;
+    this.lastRenderedArcPoints = [];
     let written = 0;
     for (let i = 0; i < dotCount; i++) {
       const pt = points[i];
       if (!pt) {
         continue;
       }
+      this.lastRenderedArcPoints.push(pt);
       if (minDotDistSq > 0) {
         const ddx = pt.x - params.origin.x;
         const ddy = pt.y - params.origin.y;
@@ -1353,13 +1069,22 @@ export class TrajectoryPreview {
         }
       }
       const progress = i / denom;
-      const waveFreq = isChargingArc ? 12.5 : 7.5;
-      const waveAmp = isChargingArc ? 0.34 : 0.22;
-      const marchWave =
-        1.0 +
-        Math.max(0, Math.sin(progress * Math.PI * 5.0 - elapsedSec * waveFreq)) *
-          waveAmp;
-      const scale = (1.08 - progress * 0.52) * dotScaleBoost * marchWave;
+      let scale: number;
+      if (isFullArc) {
+        const marchWave =
+          1.0 +
+          Math.max(0, Math.sin(progress * Math.PI * 5.0 - elapsedSec * 12.0)) *
+            0.32;
+        scale = (1.08 - progress * 0.46) * dotScaleBoost * marchWave;
+      } else {
+        // Smooth tapering idle aiming guide that fades cleanly toward its tip
+        const taper = 1.0 - progress * 0.72;
+        const gentleWave =
+          1.0 +
+          Math.max(0, Math.sin(progress * Math.PI * 3.0 - elapsedSec * 5.5)) *
+            0.14;
+        scale = taper * dotScaleBoost * gentleWave;
+      }
       this.dummy.position.set(pt.x, pt.y, pt.z);
       this.dummy.rotation.set(0, 0, 0);
       this.dummy.scale.setScalar(scale);
@@ -1371,9 +1096,25 @@ export class TrajectoryPreview {
     this.instancedDots.count = written;
     this.instancedDots.instanceMatrix.needsUpdate = true;
 
-    const landing = points[dotCount - 1];
-    if (landing && dotCount >= 2) {
-      const hitSolid = calmArc.landingHitSolid;
+    const gadgetDef = GADGET_CATALOG[params.gadgetId];
+    const isOverdrive = Boolean(gadgetDef?.isOverdrive);
+
+    if (!isFullArc) {
+      // Idle aiming guide: show direction & live wind bend only — hide landing & blast rings
+      this.dotMaterial.color.setHex(isOverdrive ? 0xfbbf24 : 0x38f5ff);
+      this.landingRing.visible = false;
+      this.blastRing.visible = false;
+      this.targetBeacon.visible = false;
+      this.lastLandingDistanceMeters = null;
+      this.lastLandingPoint = null;
+      this.lastTargetLocked = false;
+      this.lastLandingInWater = false;
+      return dotCount;
+    }
+
+    const landing = points[fullCount - 1];
+    if (landing && fullCount >= 2) {
+      const hitSolid = liveArc.landingHitSolid;
       this.landingRing.visible = true;
       this.landingRing.scale.setScalar(droneView ? 2.15 : 1.0);
       this.applySurfaceOrientation(
@@ -1382,13 +1123,11 @@ export class TrajectoryPreview {
         landing.y,
         landing.z,
         hitSolid,
-        calmArc.landingNormal,
+        liveArc.landingNormal,
         0.08,
         0.05,
       );
 
-      const gadgetDef = GADGET_CATALOG[params.gadgetId];
-      const isOverdrive = Boolean(gadgetDef?.isOverdrive);
       const previewRadii = computePreviewBlastRadius(
         params.gadgetId,
         world.mapScale,
@@ -1404,52 +1143,49 @@ export class TrajectoryPreview {
       const landsInWater =
         !hitSolid && (landing.y <= safeWater + 0.22 || outOfIslandBounds);
 
-      // No TARGET LOCK oracle cheat on standard ballistics — only true Seeker Firefly GPS homing lock!
+      // True GPS homing lock ONLY on Seeker Firefly with active droneTarget
       const targetLocked =
         params.gadgetId === "seeker_firefly" &&
         params.droneTarget !== undefined;
       this.lastTargetLocked = targetLocked;
       this.lastLandingInWater = landsInWater;
 
-      const sweetGlow = isChargingArc && Boolean(params.inSweetSpot);
-      const arcColor = sweetGlow
-        ? CHARGE_COLOR_SWEET_SPOT
-        : targetLocked
-          ? 0xfde047
+      if (targetLocked) {
+        this.dotMaterial.color.setHex(0xfde047);
+        this.ringMaterial.color.setHex(0xfb7185);
+      } else if (landsInWater) {
+        this.dotMaterial.color.setHex(0xfb923c);
+        this.ringMaterial.color.setHex(0xfb923c);
+      } else if (isOverdrive) {
+        this.dotMaterial.color.setHex(0xfbbf24);
+        this.ringMaterial.color.setHex(0xfbbf24);
+      } else {
+        // Bright cyan warming subtly toward golden-amber at high launch power
+        const warmT = clamp((params.power - 0.62) / 0.38, 0, 1) * 0.48;
+        this.arcColorScratch
+          .copy(this.arcColorLow)
+          .lerp(this.arcColorHigh, warmT);
+        this.dotMaterial.color.copy(this.arcColorScratch);
+        this.ringMaterial.color.copy(this.arcColorScratch);
+      }
+
+      const ringPulse = targetLocked
+        ? 1.0 + Math.sin(elapsedSec * 9.5) * 0.08
+        : 1.0 + Math.sin(elapsedSec * 4.5) * 0.035;
+      this.blastRingMaterial.color.setHex(
+        targetLocked
+          ? 0xfb7185
           : isOverdrive
-            ? 0xfbbf24
+            ? 0xfb7185
             : landsInWater
               ? 0xfb923c
-              : 0x38f5ff;
-      this.dotMaterial.color.setHex(arcColor);
-      this.ringMaterial.color.setHex(
-        sweetGlow
-          ? CHARGE_COLOR_SWEET_SPOT
-          : targetLocked
-            ? 0xfb7185
-            : arcColor,
-      );
-
-      const ringPulse =
-        sweetGlow || targetLocked
-          ? 1.0 + Math.sin(elapsedSec * 9.5) * 0.08
-          : 1.0 + Math.sin(elapsedSec * 3.8) * 0.03;
-      this.blastRingMaterial.color.setHex(
-        sweetGlow
-          ? CHARGE_COLOR_SWEET_SPOT
-          : targetLocked
-            ? 0xfb7185
-            : isOverdrive
-              ? 0xfb7185
-              : landsInWater
-                ? 0xfb923c
-                : 0xfbbf24,
+              : 0xfbbf24,
       );
       this.blastRingMaterial.opacity = droneView
         ? 0.96
-        : sweetGlow || targetLocked
+        : targetLocked
           ? 0.92
-          : 0.78;
+          : 0.8;
       this.blastRing.position.copy(this.landingRing.position);
       this.blastRing.quaternion.copy(this.landingRing.quaternion);
       this.blastRing.scale.set(
@@ -1460,30 +1196,28 @@ export class TrajectoryPreview {
       this.blastRing.visible = true;
 
       this.targetBeaconMaterial.color.setHex(
-        sweetGlow
-          ? CHARGE_COLOR_SWEET_SPOT
-          : targetLocked
-            ? 0xfb7185
-            : isOverdrive
-              ? 0xfde047
-              : landsInWater
-                ? 0xfb923c
-                : 0x38f5ff,
+        targetLocked
+          ? 0xfb7185
+          : isOverdrive
+            ? 0xfde047
+            : landsInWater
+              ? 0xfb923c
+              : 0x38f5ff,
       );
       this.targetBeaconMaterial.opacity = droneView
         ? 0.9
-        : sweetGlow || targetLocked
+        : targetLocked
           ? 0.84
-          : 0.58;
+          : 0.62;
       this.targetBeacon.position.set(
         this.landingRing.position.x,
         this.landingRing.position.y,
         this.landingRing.position.z,
       );
       this.targetBeacon.scale.set(
-        droneView ? 3.2 : sweetGlow || targetLocked ? 1.25 : 1.0,
-        droneView ? 8.8 : sweetGlow || targetLocked ? 1.28 : 1.0,
-        droneView ? 3.2 : sweetGlow || targetLocked ? 1.25 : 1.0,
+        droneView ? 3.2 : targetLocked ? 1.25 : 1.0,
+        droneView ? 8.8 : targetLocked ? 1.28 : 1.0,
+        droneView ? 3.2 : targetLocked ? 1.25 : 1.0,
       );
       this.targetBeacon.visible = true;
 

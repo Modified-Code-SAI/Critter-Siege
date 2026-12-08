@@ -354,7 +354,7 @@ export const MUTATION_CATALOG: Readonly<
     name: "Optic Visor",
     slot: "crest",
     description:
-      "Targeting monocle boosting crater carve +25%, tightening the wind-drift zone by 50%, and unlocking live Visor drift telemetry.",
+      "Targeting monocle that steadies Launch Charge (-30% sweep speed), extends your wind-curved aiming guide, and boosts crater carve +25%.",
     carveBonus: 25,
     extendedTrajectory: true,
   },

@@ -18,6 +18,7 @@ export interface InputCallbacks {
   onFirstPersonChange: (active: boolean) => void;
   onToggleArcMode?: () => void;
   onChargeStart?: (gadgetId: GadgetId) => void;
+  onTapFireHint?: () => void;
 }
 
 /** Per-frame polled movement, aim, backflip, charge, and visor-zoom snapshot. */
@@ -29,17 +30,17 @@ export interface MovementInput {
   glideHeld: boolean;
   yaw: number;
   pitch: number;
-  /** Player's dialed Target Notch in [MIN_AIM_POWER, MAX_AIM_POWER] — preserved across charge & cancel. */
+  /** Active launch power while stretching (`chargePower`) or `DEFAULT_AIM_POWER` when idle. */
   aimPower: number;
   distanceAdjustDir: -1 | 0 | 1;
   charging: boolean;
-  /** Live sweeping launch needle while charging; equals aimPower when idle. */
+  /** Live sweeping launch power while holding Fire; equals `aimPower` when idle. */
   chargePower: number;
-  /** True whenever actively sweeping a ballistic launch charge (via LMB, Enter/R, or HUD hold button). */
+  /** True whenever actively stretching a ballistic shot (via LMB, Enter/R, Gamepad RT, or HUD HOLD TO FIRE). */
   lmbCharging: boolean;
-  /** True while charging and chargePower lies within ±PERFECT_LAUNCH_TOLERANCE of dialed aimPower. */
+  /** Legacy compatibility field (always false — Gold Notch sweet spot removed). */
   inSweetSpot: boolean;
-  /** True while holding RMB for smooth Optic Visor zoom. */
+  /** True while holding RMB for smooth Optic Visor zoom (in optional Free-Look Mouse Lock mode). */
   rmbZooming: boolean;
 }
 
@@ -106,15 +107,14 @@ export type DroneOrbitHandler = (
 export const MIN_AIM_POWER = 0.15;
 export const MAX_AIM_POWER = 1.0;
 export const DEFAULT_AIM_POWER = 0.58;
-export const POWER_ADJUST_RATE = 0.68;
-export const WHEEL_POWER_STEP = 0.04;
-export const CHARGE_SWEEP_RATE = 0.52;
-export const PERFECT_LAUNCH_TOLERANCE = 0.03;
-export const UNLOCKED_CHARGE_HOLD_SEC = 0.10;
+export const CHARGE_SWEEP_RATE = 0.38;
+export const OPTIC_VISOR_SWEEP_MULT = 0.7;
+export const HOLD_TO_CHARGE_DELAY_SEC = 0.12;
+export const UNLOCKED_CHARGE_HOLD_SEC = HOLD_TO_CHARGE_DELAY_SEC;
+export const MIN_BALLISTIC_RELEASE_SEC = 0.1;
 export const VISOR_AIM_SENSITIVITY_MULT = 0.55;
 export const DRONE_FINE_YAW_RATE = 1.15;
 export const DRONE_FINE_PITCH_RATE = 0.78;
-export const DRONE_FINE_POWER_RATE = 0.52;
 
 const MIN_PITCH = -0.85;
 const MAX_PITCH = 1.15;
@@ -126,7 +126,6 @@ const DRAG_THRESHOLD_PX = 6;
 const DOUBLE_TAP_SPACE_WINDOW_SEC = 0.28;
 const MAX_LOCKED_DELTA_PX = 220;
 const MAX_UNLOCKED_DELTA_PX = 48;
-const WHEEL_FEEDBACK_DURATION_SEC = 0.18;
 
 const DIGIT_TO_INDEX: Readonly<Record<string, number>> = {
   Digit1: 0,
@@ -159,37 +158,35 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-/** Returns true for gadgets that trigger immediately without distance dialing (utilities + Gale Scatter). */
+/** Returns true for gadgets that fire immediately on click (utilities, Gale Scatter, and fixed-speed Seeker Firefly). */
 export function isInstantFireGadget(gadgetId: GadgetId): boolean {
-  return isUtilityGadget(gadgetId) || gadgetId === "quake_club";
+  return (
+    isUtilityGadget(gadgetId) ||
+    gadgetId === "quake_club" ||
+    gadgetId === "seeker_firefly"
+  );
 }
 
 /**
- * Returns true for gadgets that use the Charge-to-Notch launch sweep meter
- * (all ballistic artillery except instant utilities, Gale Scatter, and GPS-locked Seeker Firefly).
+ * Returns true for variable-range ballistic gadgets that use Hold-to-Stretch firing
+ * (all artillery & Overdrive weapons except instant utilities, Gale Scatter, and Seeker Firefly).
  */
 export function isChargeFireGadget(
   gadgetId: GadgetId,
-  seekerLocked = false,
+  _seekerLocked = false,
 ): boolean {
-  if (isInstantFireGadget(gadgetId)) {
-    return false;
-  }
-  if (gadgetId === "seeker_firefly" && seekerLocked) {
-    return false;
-  }
-  return true;
+  return !isInstantFireGadget(gadgetId);
 }
 
 /**
- * Unified Charge-to-Notch keyboard + mouse controller for Critter Siege ("Read, Dial, Execute").
- * - Dial your Target Notch (`aimPower`) with Mouse Wheel, `[`/`]`, or `-`/`+` (never reset on charge/cancel).
- * - Hold LMB (or `Enter` / `KeyR` / HUD LAUNCH button) to sweep `chargePower` smoothly at `CHARGE_SWEEP_RATE`
- *   and release to launch; releasing within `±PERFECT_LAUNCH_TOLERANCE` of `aimPower` triggers Perfect Launch (+10% dmg).
- * - Press RMB or `Escape` while charging to cancel cleanly without firing.
- * - Hold Right-Click smoothly zooms into First-Person Optic Visor (`0.55x` precision aim); `V` toggles sticky Visor.
- * - Press `C` or Middle-Click to toggle High-Lob vs Flat-Shot arc trajectories.
- * - Drone Recon (`Tab`) supports scouting, waypoint pinging, and direct firing exclusively for `seeker_firefly`.
+ * Unified "Aim & Hold-to-Stretch" + Always-Visible Cursor keyboard & mouse controller for Critter Siege.
+ * - Default Cursor Mode (`freeLookPointerLock = false`): cursor stays visible for effortless HUD clicks;
+ *   Left-Drag (`>= 6px`) and Right-Drag rotate `yaw`/`pitch` smoothly; stationary Left-Hold (`>= 0.12s`)
+ *   stretches the live wind-curved arc from `15% -> 100% -> 15%` and releasing fires at exact power.
+ * - Optional Free-Look Mode (`freeLookPointerLock = true`): canvas click locks cursor for FPS free-look,
+ *   holding RMB zooms Optic Visor, and holding LMB stretches immediately (with 0.10s tap guard).
+ * - Quick taps on ballistic weapons never fire a 15% self-destruct dud and instead invoke `onTapFireHint`.
+ * - Right-Click while charging or `Escape` cancels cleanly without firing; `Q`/`E` turns smoothly even while charging.
  */
 export class InputController {
   private readonly canvas: InputCanvasTarget;
@@ -210,6 +207,8 @@ export class InputController {
   private isDroneMode = false;
   private selectedGadget: GadgetId = "gale_mortar";
   private seekerLocked = false;
+  private freeLookPointerLock = false;
+  private steadyCharge = false;
 
   private yaw = 0;
   private pitch = 0.18;
@@ -218,10 +217,8 @@ export class InputController {
   private spaceTapCooldownSec = 0;
 
   private aimPower = DEFAULT_AIM_POWER;
-  private wheelAdjustDir: -1 | 0 | 1 = 0;
-  private wheelAdjustTimerSec = 0;
 
-  // Unified Charge-to-Notch launch state (never mutates dialed aimPower)
+  // Unified Hold-to-Stretch launch state
   private lmbHeld = false;
   private lmbStartedLocked = false;
   private lmbHoldSec = 0;
@@ -230,10 +227,11 @@ export class InputController {
   private chargeKeyCode: string | null = null;
   private chargePower = DEFAULT_AIM_POWER;
   private chargeDir: 1 | -1 = 1;
+  private chargeElapsedSec = 0;
   private lmbChargeCancelled = false;
   private lmbActionConsumed = false;
 
-  // Optic Visor sticky toggle (V) + Hold-RMB zoom state
+  // Optic Visor sticky toggle (V) + optional Free-Look Hold-RMB zoom state
   private firstPersonToggled = false;
   private rmbHeld = false;
   private rmbZoomActive = false;
@@ -417,6 +415,34 @@ export class InputController {
     return this.invertY;
   }
 
+  /** Enable or disable optional FPS-style Pointer Lock mouse-look (default false: always-visible cursor). */
+  public setFreeLookPointerLock(enabled: boolean): void {
+    const next = Boolean(enabled);
+    this.freeLookPointerLock = next;
+    if (!next) {
+      this.exitPointerLock();
+      if (this.rmbZoomActive) {
+        this.rmbZoomActive = false;
+        this.syncEffectiveFirstPerson(true);
+      }
+    }
+  }
+
+  /** Return true when optional FPS-style Pointer Lock free-look is enabled. */
+  public isFreeLookPointerLock(): boolean {
+    return this.freeLookPointerLock;
+  }
+
+  /** Enable or disable Optic Visor steady Launch Charge (-30% sweep speed). */
+  public setSteadyCharge(enabled: boolean): void {
+    this.steadyCharge = Boolean(enabled);
+  }
+
+  /** Return true when Optic Visor steady Launch Charge slowdown is active. */
+  public isSteadyCharge(): boolean {
+    return this.steadyCharge;
+  }
+
   /** Apply a new custom keyboard binding map while preserving Arrow-key & mouse defaults. */
   public setKeybinds(keybinds: KeybindMap): void {
     this.keybinds = { ...keybinds };
@@ -453,19 +479,19 @@ export class InputController {
     return !this.isDroneMode && (this.firstPersonToggled || this.rmbZoomActive);
   }
 
-  /** Pure read-only check for whether a ballistic Charge-to-Notch sweep is currently active. */
+  /** Pure read-only check for whether a ballistic Hold-to-Stretch charge sweep is currently active. */
   public isCharging(): boolean {
     return this.chargeActive;
   }
 
-  /** Fire the currently selected gadget immediately for automated/tutorial one-click fire (never awards Perfect Launch). */
+  /** Fire the currently selected gadget immediately for automated/tutorial one-click fire. */
   public triggerUiFire(): void {
     this.fireCurrentGadget();
   }
 
   /**
-   * Begin Charge-to-Notch sweep from the on-screen HUD LAUNCH button.
-   * Fires immediately for instant gadgets (utilities, Gale Scatter, GPS-locked Seeker Firefly).
+   * Begin Hold-to-Stretch sweep from the on-screen HUD HOLD TO FIRE button.
+   * Fires immediately for instant gadgets (utilities, Gale Scatter, Seeker Firefly).
    */
   public startUiFireCharge(): void {
     if (this.disposed || !this.canFire) {
@@ -481,17 +507,19 @@ export class InputController {
       this.fireCurrentGadget();
       return;
     }
-    this.beginCharge("ui");
+    if (!this.chargeActive) {
+      this.beginCharge("ui");
+    }
   }
 
-  /** Release an active HUD LAUNCH button charge and fire at the live chargePower (checking Perfect Launch). */
+  /** Release an active HUD HOLD TO FIRE button charge and fire at the live chargePower. */
   public releaseUiFireCharge(): void {
     if (this.chargeActive && this.chargeSource === "ui") {
       this.releaseChargeAndFire();
     }
   }
 
-  /** Stop any active launch charge or RMB visor zoom cleanly while leaving dialed aimPower intact. */
+  /** Stop any active launch charge or RMB visor zoom cleanly. */
   public cancelCharge(): void {
     this.resetPointerAndChargeState(true);
   }
@@ -586,7 +614,7 @@ export class InputController {
     this.droneOrbitHandler = handler;
   }
 
-  /** Advance hold-to-charge sweep, keyboard power dial, Q/E turning, double-tap Space timer, and return movement/aim snapshot. */
+  /** Advance hold-to-stretch charge sweep, Q/E turning, double-tap Space timer, and return movement/aim snapshot. */
   public update(dtSec: number): MovementInput {
     const safeDt = Number.isFinite(dtSec)
       ? Math.max(0, Math.min(dtSec, 0.25))
@@ -595,14 +623,8 @@ export class InputController {
     if (this.spaceTapCooldownSec > 0) {
       this.spaceTapCooldownSec = Math.max(0, this.spaceTapCooldownSec - safeDt);
     }
-    if (this.wheelAdjustTimerSec > 0) {
-      this.wheelAdjustTimerSec = Math.max(0, this.wheelAdjustTimerSec - safeDt);
-      if (this.wheelAdjustTimerSec <= 0) {
-        this.wheelAdjustDir = 0;
-      }
-    }
 
-    // Smooth Q (left) / E (right) keyboard camera turning (only when not rebound to a gameplay action)
+    // Smooth Q (left) / E (right) keyboard camera turning (active even while charging for upwind fine-steering)
     const canTurnQ = !this.isCodeBound("KeyQ");
     const canTurnE = !this.isCodeBound("KeyE");
     const turnDir =
@@ -622,7 +644,7 @@ export class InputController {
     let distanceAdjustDir: -1 | 0 | 1 = 0;
 
     if (this.canFire && this.isDroneMode && safeDt > 0) {
-      // Tactical Drone Recon shot fine-tuning: Move Left/Right yaw, Move Forward/Back pitch, Up/Down or [/] or +/- power
+      // Tactical Drone Recon fine facing adjustment: Move Left/Right yaw, Move Forward/Back pitch
       const fineYawDir =
         (this.keysHeld.has(this.keybinds.moveLeft) || this.keysHeld.has("ArrowLeft") ? 1 : 0) -
         (this.keysHeld.has(this.keybinds.moveRight) || this.keysHeld.has("ArrowRight") ? 1 : 0);
@@ -640,34 +662,6 @@ export class InputController {
           MAX_PITCH,
         );
       }
-
-      if (!isInstantFireGadget(this.selectedGadget)) {
-        const incHeld =
-          this.keysHeld.has("ArrowUp") ||
-          this.keysHeld.has("Equal") ||
-          this.keysHeld.has("NumpadAdd") ||
-          this.keysHeld.has("BracketRight");
-        const decHeld =
-          this.keysHeld.has("ArrowDown") ||
-          this.keysHeld.has("Minus") ||
-          this.keysHeld.has("NumpadSubtract") ||
-          this.keysHeld.has("BracketLeft");
-        if (incHeld && !decHeld) {
-          distanceAdjustDir = 1;
-          this.aimPower = clamp(
-            this.aimPower + DRONE_FINE_POWER_RATE * safeDt,
-            MIN_AIM_POWER,
-            MAX_AIM_POWER,
-          );
-        } else if (decHeld && !incHeld) {
-          distanceAdjustDir = -1;
-          this.aimPower = clamp(
-            this.aimPower - DRONE_FINE_POWER_RATE * safeDt,
-            MIN_AIM_POWER,
-            MAX_AIM_POWER,
-          );
-        }
-      }
     } else if (
       this.canFire &&
       !this.isDroneMode &&
@@ -678,7 +672,7 @@ export class InputController {
         this.seekerLocked,
       );
 
-      // 1. Unified Charge-to-Notch sweep (active from locked LMB, stationary unlocked LMB >= 0.10s, Enter/R, or HUD hold)
+      // Unified Hold-to-Stretch sweep (locked LMB, stationary unlocked LMB >= 0.12s, Enter/R, Gamepad RT, or HUD HOLD TO FIRE)
       if (this.chargeActive) {
         if (!usesChargeMeter) {
           this.clearChargeState();
@@ -696,51 +690,17 @@ export class InputController {
         // Unlocked stillness guard: orbiting by dragging >= DRAG_THRESHOLD_PX never charges
         if (this.pointerDragDist < DRAG_THRESHOLD_PX && safeDt > 0) {
           this.lmbHoldSec += safeDt;
-          if (this.lmbHoldSec >= UNLOCKED_CHARGE_HOLD_SEC) {
-            const excessDt = this.lmbHoldSec - UNLOCKED_CHARGE_HOLD_SEC;
-            this.beginCharge("lmb");
+          if (this.lmbHoldSec >= HOLD_TO_CHARGE_DELAY_SEC) {
+            const excessDt = this.lmbHoldSec - HOLD_TO_CHARGE_DELAY_SEC;
+            this.beginCharge("lmb", null, HOLD_TO_CHARGE_DELAY_SEC);
             this.advanceChargeSweep(excessDt);
             distanceAdjustDir = this.chargeDir;
           }
         }
       }
-
-      // 2. Trackpad-friendly keyboard power dial keys ([ / ] and - / +) for Target Notch
-      if (!this.chargeActive && safeDt > 0) {
-        const incHeld =
-          this.keysHeld.has("BracketRight") ||
-          this.keysHeld.has("Equal") ||
-          this.keysHeld.has("NumpadAdd");
-        const decHeld =
-          this.keysHeld.has("BracketLeft") ||
-          this.keysHeld.has("Minus") ||
-          this.keysHeld.has("NumpadSubtract");
-        if (incHeld && !decHeld) {
-          distanceAdjustDir = 1;
-          this.aimPower = clamp(
-            this.aimPower + POWER_ADJUST_RATE * safeDt,
-            MIN_AIM_POWER,
-            MAX_AIM_POWER,
-          );
-        } else if (decHeld && !incHeld) {
-          distanceAdjustDir = -1;
-          this.aimPower = clamp(
-            this.aimPower - POWER_ADJUST_RATE * safeDt,
-            MIN_AIM_POWER,
-            MAX_AIM_POWER,
-          );
-        }
-      }
-
-      // 3. Brief HUD/audio indicator after Scroll Wheel notch adjustments
-      if (distanceAdjustDir === 0 && this.wheelAdjustDir !== 0) {
-        distanceAdjustDir = this.wheelAdjustDir;
-      }
     } else if (this.chargeActive) {
       this.clearChargeState();
     }
-
-    const dialing = this.chargeActive || distanceAdjustDir !== 0;
 
     let forward = 0;
     let right = 0;
@@ -783,12 +743,7 @@ export class InputController {
       this.backflipQueued = false;
     }
 
-    const effectiveChargePower = this.chargeActive
-      ? this.chargePower
-      : this.aimPower;
-    const inSweetSpot =
-      this.chargeActive &&
-      Math.abs(this.chargePower - this.aimPower) <= PERFECT_LAUNCH_TOLERANCE;
+    const effectivePower = this.chargeActive ? this.chargePower : this.aimPower;
 
     return {
       forward,
@@ -798,12 +753,12 @@ export class InputController {
       glideHeld,
       yaw: this.yaw,
       pitch: this.pitch,
-      aimPower: this.aimPower,
+      aimPower: effectivePower,
       distanceAdjustDir,
-      charging: dialing,
-      chargePower: effectiveChargePower,
+      charging: this.chargeActive,
+      chargePower: effectivePower,
       lmbCharging: this.chargeActive,
-      inSweetSpot,
+      inSweetSpot: false,
       rmbZooming: this.rmbZoomActive,
     };
   }
@@ -862,8 +817,6 @@ export class InputController {
     this.jumpQueued = false;
     this.backflipQueued = false;
     this.spaceTapCooldownSec = 0;
-    this.wheelAdjustDir = 0;
-    this.wheelAdjustTimerSec = 0;
   }
 
   private resetPointerAndChargeState(emitFirstPersonSync: boolean): void {
@@ -885,12 +838,14 @@ export class InputController {
   private beginCharge(
     source: "lmb" | "key" | "ui",
     keyCode: string | null = null,
+    initialElapsedSec = 0,
   ): void {
     this.chargeActive = true;
     this.chargeSource = source;
     this.chargeKeyCode = keyCode;
     this.chargePower = MIN_AIM_POWER;
     this.chargeDir = 1;
+    this.chargeElapsedSec = Math.max(0, initialElapsedSec);
     if (!this.disposed) {
       this.callbacks.onChargeStart?.(this.selectedGadget);
     }
@@ -902,13 +857,17 @@ export class InputController {
     this.chargeKeyCode = null;
     this.chargePower = this.aimPower;
     this.chargeDir = 1;
+    this.chargeElapsedSec = 0;
   }
 
   private advanceChargeSweep(dtSec: number): void {
     if (!this.chargeActive || dtSec <= 0) {
       return;
     }
-    let remaining = dtSec * CHARGE_SWEEP_RATE;
+    this.chargeElapsedSec += dtSec;
+    const sweepRate =
+      CHARGE_SWEEP_RATE * (this.steadyCharge ? OPTIC_VISOR_SWEEP_MULT : 1.0);
+    let remaining = dtSec * sweepRate;
     while (remaining > 0) {
       if (this.chargeDir === 1) {
         const toTop = MAX_AIM_POWER - this.chargePower;
@@ -939,12 +898,17 @@ export class InputController {
     if (!this.chargeActive) {
       return;
     }
+    if (this.chargeElapsedSec < MIN_BALLISTIC_RELEASE_SEC) {
+      this.clearChargeState();
+      if (!this.disposed && this.canFire && !this.isDroneMode) {
+        this.callbacks.onTapFireHint?.();
+      }
+      return;
+    }
     const releasePower = clamp(this.chargePower, MIN_AIM_POWER, MAX_AIM_POWER);
-    const perfectLaunch =
-      Math.abs(releasePower - this.aimPower) <= PERFECT_LAUNCH_TOLERANCE;
     this.clearChargeState();
     if (!this.disposed && this.canFire && !this.isDroneMode) {
-      this.callbacks.onFire(releasePower, perfectLaunch);
+      this.callbacks.onFire(releasePower, false);
     }
   }
 
@@ -1020,8 +984,8 @@ export class InputController {
     const locked = this.isPointerLocked();
     if (!locked) {
       // Exiting Pointer Lock (e.g. via Escape, which browsers intercept before keydown)
-      // cancels an active locked LMB charge cleanly while leaving dialed aimPower intact.
-      if (this.chargeActive && this.chargeSource === "lmb" && this.lmbStartedLocked) {
+      // cancels any active LMB charge cleanly (including holds promoted mid-press).
+      if (this.chargeActive && this.chargeSource === "lmb") {
         this.clearChargeState();
         if (this.lmbHeld) {
           this.lmbChargeCancelled = true;
@@ -1032,7 +996,7 @@ export class InputController {
 
     // Keep lmbStartedLocked = false when Pointer Lock resolves mid-press so dragging across
     // acquisition still counts as an orbit drag (never misfiring on mouseup); stationary holds
-    // still promote smoothly into Charge-to-Notch after UNLOCKED_CHARGE_HOLD_SEC.
+    // still promote smoothly into Hold-to-Stretch after HOLD_TO_CHARGE_DELAY_SEC.
   }
 
   private handleContextMenu(event: Event): void {
@@ -1063,8 +1027,9 @@ export class InputController {
       mouse.preventDefault();
     }
 
-    // Non-blocking Pointer Lock request on canvas click — never swallows fire or visor zoom!
+    // Only request Pointer Lock when optional FPS-style Free-Look Mouse Lock is enabled
     if (
+      this.freeLookPointerLock &&
       (button === 0 || button === 1 || button === 2) &&
       !startedLocked &&
       (this.canMove || this.canFire) &&
@@ -1073,7 +1038,7 @@ export class InputController {
       this.requestPointerLockSafe();
     }
 
-    // Right-Click: cancel active launch charge OR hold to smoothly zoom into Optic Visor
+    // Right-Click: cancel active launch charge, zoom Optic Visor in Free-Look mode, or Right-Drag to look in Cursor mode
     if (button === 2) {
       this.rmbHeld = true;
       if (
@@ -1090,7 +1055,11 @@ export class InputController {
         this.lmbHoldSec = 0;
         return;
       }
-      if (!this.isDroneMode && (this.canMove || this.canFire)) {
+      if (
+        this.freeLookPointerLock &&
+        !this.isDroneMode &&
+        (this.canMove || this.canFire)
+      ) {
         this.rmbZoomActive = true;
         this.syncEffectiveFirstPerson(true);
       }
@@ -1124,11 +1093,11 @@ export class InputController {
 
     if (this.canFire && !this.isDroneMode && startedLocked) {
       if (!isChargeFireGadget(this.selectedGadget, this.seekerLocked)) {
-        // Instant-fire gadgets (utilities, Gale Scatter, GPS-locked Seeker Firefly) trigger immediately
+        // Instant-fire gadgets (utilities, Gale Scatter, Seeker Firefly) trigger immediately
         this.lmbActionConsumed = true;
         this.fireCurrentGadget();
-      } else {
-        // Ballistic gadgets immediately start smooth Charge-to-Notch sweep from MIN_AIM_POWER
+      } else if (!this.chargeActive) {
+        // Ballistic gadgets immediately start smooth Hold-to-Stretch sweep from MIN_AIM_POWER
         this.beginCharge("lmb");
       }
     }
@@ -1194,8 +1163,19 @@ export class InputController {
       return;
     }
 
-    // Freeze unlocked drag-orbit while actively sweeping a launch charge so aim doesn't drift off target
+    // Freeze unlocked drag-orbit while actively stretching a shot (and ignore micro-jitter < 6px before drag starts)
     if (!locked && this.chargeActive) {
+      return;
+    }
+    if (
+      !locked &&
+      this.lmbHeld &&
+      !this.rmbHeld &&
+      !this.mmbHeld &&
+      this.canFire &&
+      isChargeFireGadget(this.selectedGadget, this.seekerLocked) &&
+      this.pointerDragDist < DRAG_THRESHOLD_PX
+    ) {
       return;
     }
 
@@ -1274,12 +1254,22 @@ export class InputController {
       return;
     }
 
-    // Unlocked clean click on instant-fire gadgets (utilities, Gale Scatter, GPS-locked Seeker Firefly)
+    // Unlocked clean click on instant-fire gadgets (utilities, Gale Scatter, Seeker Firefly)
     if (
       !isChargeFireGadget(this.selectedGadget, this.seekerLocked) &&
       (startedLocked || totalMove < DRAG_THRESHOLD_PX)
     ) {
       this.fireCurrentGadget();
+      return;
+    }
+
+    // Quick stationary Left-Click tap on ballistic weapons (< 0.12s): never shoot a 15% dud — show friendly hold hint!
+    if (
+      isChargeFireGadget(this.selectedGadget, this.seekerLocked) &&
+      !startedLocked &&
+      totalMove < DRAG_THRESHOLD_PX
+    ) {
+      this.callbacks.onTapFireHint?.();
     }
   }
 
@@ -1298,23 +1288,6 @@ export class InputController {
         wheel.preventDefault();
       }
       this.droneOrbitHandler?.(0, 0, Math.sign(deltaY) * 1.8);
-      return;
-    }
-
-    if (this.canFire && !isInstantFireGadget(this.selectedGadget)) {
-      if (typeof wheel.preventDefault === "function") {
-        wheel.preventDefault();
-      }
-      if (!this.chargeActive) {
-        const dir: -1 | 1 = deltaY < 0 ? 1 : -1;
-        this.aimPower = clamp(
-          this.aimPower + dir * WHEEL_POWER_STEP,
-          MIN_AIM_POWER,
-          MAX_AIM_POWER,
-        );
-        this.wheelAdjustDir = dir;
-        this.wheelAdjustTimerSec = WHEEL_FEEDBACK_DURATION_SEC;
-      }
     }
   }
 
@@ -1516,8 +1489,6 @@ export class InputController {
     this.jumpQueued = false;
     this.backflipQueued = false;
     this.spaceTapCooldownSec = 0;
-    this.wheelAdjustDir = 0;
-    this.wheelAdjustTimerSec = 0;
   }
 
   private tryDronePingRaycast(clientX: number, clientY: number): void {

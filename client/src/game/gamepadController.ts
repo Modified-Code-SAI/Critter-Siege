@@ -48,7 +48,7 @@ const TRIGGER_THRESHOLD = 0.35;
 const DOUBLE_TAP_A_WINDOW_SEC = 0.28;
 const STICK_AIM_YAW_RATE = 2.6;
 const STICK_AIM_PITCH_RATE = 1.9;
-const DPAD_POWER_RATE = 0.65;
+const DPAD_PITCH_RATE = 1.15;
 
 // Standard W3C Gamepad mapping indices
 const BTN_A = 0;
@@ -135,8 +135,8 @@ function createEmptyGamepadFrame(connected = false): GamepadFrameState {
 
 /**
  * Pure, testable Gamepad API poller for Critter Siege with configurable radial deadzone,
- * smooth right-stick aiming, RT hold-to-charge & release fire, LT Optic Visor, LB/RB gadget cycle,
- * D-Pad power dialing, double-tap A backflip, Y Drone toggle, B Retreat Burrow / cancel, and Start Pause.
+ * smooth right-stick & D-Pad pitch aiming, RT hold-to-stretch & release fire, LT Optic Visor,
+ * LB/RB gadget cycle, double-tap A backflip, Y Drone toggle, B Retreat Burrow / cancel, and Start Pause.
  */
 export class GamepadController {
   private readonly getGamepads: GamepadProvider;
@@ -242,7 +242,7 @@ export class GamepadController {
     const aimDeltaYaw =
       right.x === 0 ? 0 : -right.x * STICK_AIM_YAW_RATE * this.sensitivity * safeDt;
     const rawPitchSign = this.invertY ? 1 : -1;
-    const aimDeltaPitch =
+    const stickPitch =
       right.y === 0
         ? 0
         : rawPitchSign * right.y * STICK_AIM_PITCH_RATE * this.sensitivity * safeDt;
@@ -257,6 +257,10 @@ export class GamepadController {
     const startDown = isButtonDown(pad, BTN_START);
     const dpadUp = isButtonDown(pad, BTN_DPAD_UP);
     const dpadDown = isButtonDown(pad, BTN_DPAD_DOWN);
+
+    const dpadPitchDir = (dpadUp ? 1 : 0) - (dpadDown ? 1 : 0);
+    const aimDeltaPitch = stickPitch + dpadPitchDir * DPAD_PITCH_RATE * safeDt;
+    const powerDelta = 0;
 
     let jumpPressed = false;
     let backflipPressed = false;
@@ -284,9 +288,6 @@ export class GamepadController {
     const fireChargeStarted = rtDown && !this.prevRT;
     const fireChargeReleased = !rtDown && this.prevRT;
     const pausePressed = startDown && !this.prevStart;
-
-    const powerDir = (dpadUp ? 1 : 0) - (dpadDown ? 1 : 0);
-    const powerDelta = powerDir * DPAD_POWER_RATE * safeDt;
 
     this.prevA = aDown;
     this.prevB = bDown;
