@@ -711,6 +711,7 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       expect(initial.spatialAudioEnabled).toBe(true);
       expect(initial.mouseSensitivity).toBe(1.0);
       expect(initial.invertY).toBe(false);
+      expect(initial.freeLookPointerLock).toBe(false);
       expect(initial.gamepadDeadzone).toBe(0.16);
       expect(initial.colorblindMode).toBe("none");
       expect(initial.uiScale).toBe(1.0);
@@ -731,6 +732,7 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
         highContrastHud: true,
         visualSoundCues: true,
         invertY: true,
+        freeLookPointerLock: true,
       });
 
       expect(clamped.fov).toBe(85);
@@ -743,11 +745,13 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       expect(clamped.colorblindMode).toBe("deuteranopia");
       expect(clamped.highContrastHud).toBe(true);
       expect(clamped.visualSoundCues).toBe(true);
+      expect(clamped.freeLookPointerLock).toBe(true);
       expect(snapshots).toEqual([85]);
       expect(storage.map.has(SETTINGS_STORAGE_KEY)).toBe(true);
 
       // Re-instantiating from same storage restores persisted values
       const reloaded = new SettingsStore(storage, "low").get();
+      expect(reloaded.freeLookPointerLock).toBe(true);
       expect(reloaded.fov).toBe(85);
       expect(reloaded.colorblindMode).toBe("deuteranopia");
       expect(reloaded.highContrastHud).toBe(true);
@@ -1151,7 +1155,7 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       expect(outside.y).toBeCloseTo(0, 4);
     });
 
-    it("handles stick move/aim, RT charge-release, LB/RB cycling, D-Pad power, double-tap A backflip, B burrow/cancel, Y drone, and Start pause", () => {
+    it("handles stick move/aim, RT charge-release, LB/RB cycling, D-Pad pitch aim, double-tap A backflip, B burrow/cancel, Y drone, and Start pause", () => {
       let currentPad: GamepadLike | null = null;
       const gp = new GamepadController(() => (currentPad ? [currentPad] : []));
       gp.setDeadzone(0.2);
@@ -1166,7 +1170,7 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       expect(deadFrame.moveForward).toBe(0);
       expect(deadFrame.aimDeltaYaw).toBe(0);
 
-      // Left stick forward/right + Right stick aim + LT visor + RB cycle + Y drone + Start pause
+      // Left stick forward/right + Right stick aim + LT visor + RB cycle + Y drone + Start pause + D-Pad Up pitch
       currentPad = makePad([0.8, -0.6, 0.5, -0.5], [3, 5, 9, 12], { 6: 0.9, 7: 0.85 });
       const f1 = gp.poll(0.1, false);
       expect(f1.moveRight).toBeGreaterThan(0.5);
@@ -1179,7 +1183,22 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       expect(f1.gadgetCycleDelta).toBe(1);
       expect(f1.toggleDronePressed).toBe(true);
       expect(f1.pausePressed).toBe(true);
-      expect(f1.powerDelta).toBeGreaterThan(0);
+      expect(f1.powerDelta).toBe(0);
+
+      // D-Pad Up/Down alone gently adjusts aimDeltaPitch (never dials power)
+      currentPad = makePad([0, 0, 0, 0], [12]);
+      const dpadUpFrame = gp.poll(0.1, false);
+      expect(dpadUpFrame.aimDeltaPitch).toBeGreaterThan(0);
+      expect(dpadUpFrame.powerDelta).toBe(0);
+
+      currentPad = makePad([0, 0, 0, 0], [13]);
+      const dpadDownFrame = gp.poll(0.1, false);
+      expect(dpadDownFrame.aimDeltaPitch).toBeLessThan(0);
+      expect(dpadDownFrame.powerDelta).toBe(0);
+
+      // Restore buttons held so next frame verifies no re-fired rising edges
+      currentPad = makePad([0.8, -0.6, 0.5, -0.5], [3, 5, 9, 12], { 6: 0.9, 7: 0.85 });
+      gp.poll(0.016, true);
 
       // Holding same buttons does NOT re-fire rising edges
       const f2 = gp.poll(0.1, true);
@@ -1291,6 +1310,20 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       } as unknown as Event);
       expect(store.get().keybinds.toggleArc).toBe("KeyZ");
       expect(arcBindBtn?.textContent).toBe("Z");
+
+      // Free-Look Mouse Lock switch defaults off, uses native HTML switch attribute, toggles store, and resets via Reset Defaults
+      const freeLookSwitch = dialog.querySelector('[data-ref="set-free-look"]');
+      expect(freeLookSwitch).not.toBeNull();
+      expect(freeLookSwitch?.hasAttribute("switch")).toBe(true);
+      expect(freeLookSwitch?.checked).toBe(false);
+      if (freeLookSwitch) {
+        freeLookSwitch.checked = true;
+        freeLookSwitch.dispatchEvent("change");
+      }
+      expect(store.get().freeLookPointerLock).toBe(true);
+      dialog.querySelector('[data-ref="settings-reset"]')?.dispatchEvent("click");
+      expect(store.get().freeLookPointerLock).toBe(false);
+      expect(freeLookSwitch?.checked).toBe(false);
 
       // Accessibility controls sync data-colorblind, data-high-contrast, and --cs-ui-scale onto documentElement
       store.update({

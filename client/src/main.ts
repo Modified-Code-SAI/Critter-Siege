@@ -15,7 +15,6 @@ import {
   isEnemyCritter,
   isUtilityGadget,
   sampleGrappleTarget,
-  solveBallisticAim,
   type BallisticArcMode,
   type BotDifficulty,
   type CarveOp,
@@ -39,11 +38,11 @@ import { SynthAudio, type MusicGameplayContext } from "./audio/synthAudio.js";
 import { CameraRig, type CameraMode } from "./game/cameraRig.js";
 import {
   computeAimDirection,
+  computeArcModeToggleAim,
   computeCompassState,
   computeInitialTurnYaw,
   findNearestEnemyId,
   resolveUtilityGadget,
-  solveCalmAirArcToggle,
 } from "./game/combatActionController.js";
 import { evaluateCountdownCue } from "./game/countdownCue.js";
 import { buildDailySiegePuzzle } from "./game/dailySiegePuzzle.js";
@@ -57,6 +56,7 @@ import {
 } from "./game/grappleAnimation.js";
 import { GamepadController } from "./game/gamepadController.js";
 import {
+  DEFAULT_AIM_POWER,
   InputController,
   isEditableTarget,
   isInstantFireGadget,
@@ -253,7 +253,7 @@ function isMatchingBoreCapsule(
 
 /**
  * Top-level Critter Siege browser application orchestrating 3D SDF island rendering,
- * sculpted critters, 4-mode camera rig, Charge-to-Notch aiming, Shot Cam playback,
+ * sculpted critters, 4-mode camera rig, Hold-to-Stretch aiming, Shot Cam playback,
  * WebAudio synthesis, progression, and Sandbox + WebSocket multiplayer.
  */
 class CritterSiegeApp {
@@ -344,7 +344,7 @@ class CritterSiegeApp {
   private cachedLocalStats: ReturnType<typeof computeCritterStats> | null = null;
 
   private lastChargeTickMs = 0;
-  private wasInSweetSpot = false;
+  private lastTapHintMs = 0;
   private lastCountdownKey = "";
   private quickStartMoved = false;
   private quickStartFired = false;
@@ -1038,6 +1038,17 @@ class CritterSiegeApp {
           }
         },
         onToggleArcMode: () => this.handleToggleArcMode(),
+        onTapFireHint: () => {
+          const now = performance.now();
+          if (now - this.lastTapHintMs >= 1600) {
+            this.lastTapHintMs = now;
+            this.hud.showToast(
+              "Hold Left-Click or Hold FIRE to power up, then release!",
+              "info",
+            );
+          }
+          this.hud.pulseFireButtonHint();
+        },
       },
       (dYaw, dPitch, dZoom) => {
         this.cameraRig.orbitDrone(dYaw, dPitch, dZoom);
@@ -1507,7 +1518,6 @@ class CritterSiegeApp {
     this.dronePing = null;
     this.dronePingCritterId = null;
     this.shotController.clear();
-    this.wasInSweetSpot = false;
     this.lastCountdownKey = "";
     this.movement.resetForRound();
     this.clearGrappleGlides();
@@ -2149,7 +2159,7 @@ class CritterSiegeApp {
         if (state.phase === "ACTIVE") {
           this.hud.showTurnBanner(
             "YOUR TURN",
-            "Scroll Range · Hold LMB Charge & Release on Gold Notch · RMB Visor · C Arc",
+            "Drag to Aim · Hold Left-Click or FIRE to Stretch Shot · C Flat/Lob · Tab Drone",
             "mine",
             localCritter.species,
           );
@@ -2322,6 +2332,13 @@ class CritterSiegeApp {
 
     const aim = this.input.getAim();
     this.input.cancelCharge();
+    if (localCritter.moveStamina <= 0 && this.movement.grounded) {
+      this.movement.pos.set(
+        localCritter.position.x,
+        localCritter.position.y,
+        localCritter.position.z,
+      );
+    }
     this.gameClient.sendMove(
       { x: this.movement.pos.x, y: this.movement.pos.y, z: this.movement.pos.z },
       aim.yaw,
@@ -2341,10 +2358,6 @@ class CritterSiegeApp {
         power,
         perfectLaunch,
       };
-    }
-    if (perfectLaunch) {
-      this.audio.playPerfectLaunch();
-      this.hud.showToast("★ PERFECT LAUNCH! (+10% DMG)", "success");
     }
     this.quickStartFired = true;
     this.tutorialStore.recordAction("fire_shot");
@@ -2541,24 +2554,12 @@ class CritterSiegeApp {
     this.tutorialStore.recordAction("toggle_arc");
 
     const aim = this.input.getAim();
-    const solved = solveCalmAirArcToggle({
-      world: this.activeWorld,
-      state,
-      localId,
-      origin: {
-        x: this.movement.pos.x,
-        y: this.movement.pos.y + 0.6,
-        z: this.movement.pos.z,
-      },
-      currentYaw: aim.yaw,
-      currentLanding: this.trajectoryPreview.getLandingPoint(),
-      selectedGadget: this.selectedGadget,
+    const nextAim = computeArcModeToggleAim(
+      aim.yaw,
+      this.selectedGadget,
       nextMode,
-    });
-    this.input.setAim(solved.yaw, solved.pitch);
-    if (solved.power !== null) {
-      this.input.setAimPower(solved.power);
-    }
+    );
+    this.input.setAim(nextAim.yaw, nextAim.pitch);
 
     this.hud.showToast(
       nextMode === "lob"
@@ -2579,33 +2580,22 @@ class CritterSiegeApp {
       !localId ||
       state.phase !== "ACTIVE" ||
       state.activePlayerId !== localId ||
-      isInstantFireGadget(this.selectedGadget)
+      (isInstantFireGadget(this.selectedGadget) &&
+        this.selectedGadget !== "seeker_firefly")
     ) {
       return false;
     }
     const localCritter = state.critters.find((c) => c.id === localId);
     if (!localCritter || !localCritter.alive) return false;
 
-    const origin: Vec3 = {
-      x: this.movement.pos.x,
-      y: this.movement.pos.y + 0.6,
-      z: this.movement.pos.z,
-    };
+    const origin =
+      localCritter.moveStamina <= 0 && this.movement.grounded
+        ? localCritter.position
+        : this.movement.pos;
     const isSeeker = this.selectedGadget === "seeker_firefly";
-    const sol = solveBallisticAim(this.activeWorld, {
-      origin,
-      target: targetPoint,
-      gadgetId: this.selectedGadget,
-      wind: { x: 0, y: 0, z: 0 },
-      arcMode: this.arcMode,
-      waterLevel: state.waterLevel,
-      prismWalls: state.prismWalls,
-      shooterId: localId,
-      allowFallbackArcMode: true,
-    });
-    this.arcMode = sol.arcModeUsed;
-    this.input.setAim(sol.yaw, sol.pitch);
-    this.input.setAimPower(sol.power);
+    const yaw = Math.atan2(targetPoint.x - origin.x, targetPoint.z - origin.z);
+    const currentPitch = this.input.getAim().pitch;
+    this.input.setAim(yaw, currentPitch);
 
     const distM = Math.max(
       1,
@@ -2614,7 +2604,7 @@ class CritterSiegeApp {
     const label = targetName ?? "Waypoint";
     if (isSeeker) {
       this.hud.showToast(
-        `HOMING LOCK: ${label} (~${distM}m · Ignores Wind) — Press Space / Click Launch!`,
+        `HOMING LOCK: ${label} (~${distM}m · Ignores Wind) — Click Launch or Press Space!`,
         "success",
       );
     } else {
@@ -2622,7 +2612,7 @@ class CritterSiegeApp {
         this.cameraRig.exitDroneRecon();
       }
       this.hud.showToast(
-        `Target Pinned: ${label} (~${distM}m) — Read the wind & Hold LMB to Launch!`,
+        `Facing ${label} (~${distM}m) — Hold FIRE to stretch your arc!`,
         "info",
       );
     }
@@ -2762,7 +2752,10 @@ class CritterSiegeApp {
     }
 
     if (command === "pick_nearest_enemy") {
-      if (isInstantFireGadget(this.selectedGadget)) {
+      if (
+        isInstantFireGadget(this.selectedGadget) &&
+        this.selectedGadget !== "seeker_firefly"
+      ) {
         this.selectGadgetByIndex(0);
       }
       const nearestId = findNearestEnemyId(
@@ -2981,6 +2974,7 @@ class CritterSiegeApp {
 
     this.input.setSensitivity(settings.mouseSensitivity);
     this.input.setInvertY(settings.invertY);
+    this.input.setFreeLookPointerLock(settings.freeLookPointerLock);
     this.input.setKeybinds(settings.keybinds);
 
     this.gamepad.setDeadzone(settings.gamepadDeadzone);
@@ -3196,6 +3190,7 @@ class CritterSiegeApp {
     this.input.setSeekerLocked(
       this.selectedGadget === "seeker_firefly" && this.dronePing !== null,
     );
+    this.input.setSteadyCharge(Boolean(localStats?.extendedTrajectory));
     const blockingModal =
       this.paused ||
       armoryOpen ||
@@ -3223,9 +3218,6 @@ class CritterSiegeApp {
     if (pad.connected && !blockingModal) {
       if (pad.aimDeltaYaw !== 0 || pad.aimDeltaPitch !== 0) {
         this.input.applyExternalAimDelta(pad.aimDeltaYaw, pad.aimDeltaPitch);
-      }
-      if (pad.powerDelta !== 0 && canFire && !isInstantFireGadget(this.selectedGadget)) {
-        this.input.adjustAimPower(pad.powerDelta);
       }
       if (pad.gadgetCycleDelta !== 0 && canFire) {
         this.cycleHotbarGadget(pad.gadgetCycleDelta);
@@ -3286,23 +3278,13 @@ class CritterSiegeApp {
     }
     this.touchJumpQueued = false;
 
-    if (moveInput.inSweetSpot && !this.wasInSweetSpot) {
-      this.audio.playSweetSpotCue();
-    }
-    this.wasInSweetSpot = moveInput.inSweetSpot;
-
     if (canMove && (moveInput.forward !== 0 || moveInput.right !== 0)) {
       this.quickStartMoved = true;
     }
 
-    if (
-      (moveInput.charging || moveInput.distanceAdjustDir !== 0) &&
-      nowMs - this.lastChargeTickMs >= 115
-    ) {
+    if (moveInput.lmbCharging && nowMs - this.lastChargeTickMs >= 115) {
       this.lastChargeTickMs = nowMs;
-      this.audio.playChargeTick(
-        moveInput.lmbCharging ? moveInput.chargePower : moveInput.aimPower,
-      );
+      this.audio.playChargeTick(moveInput.chargePower);
     }
 
     const tutorialState = this.tutorialStore.getSnapshot();
@@ -3593,10 +3575,21 @@ class CritterSiegeApp {
     if (showArc && localCritter && localStats) {
       this.trajectoryVisible = true;
       const aimDir = computeAimDirection(moveInput.yaw, moveInput.pitch);
+      const anchorPos =
+        localCritter.moveStamina <= 0 && this.movement.grounded
+          ? localCritter.position
+          : this.movement.pos;
+      if (localCritter.moveStamina <= 0 && this.movement.grounded) {
+        this.movement.pos.set(
+          localCritter.position.x,
+          localCritter.position.y,
+          localCritter.position.z,
+        );
+      }
       const aimOrigin: Vec3 = {
-        x: this.movement.pos.x,
-        y: this.movement.pos.y + 0.6,
-        z: this.movement.pos.z,
+        x: anchorPos.x,
+        y: anchorPos.y + 0.6,
+        z: anchorPos.z,
       };
       const minDotDistanceM = effectiveCamMode === "first_person" ? 3.2 : 0.85;
       const grappleReach = computeGrappleReach(
@@ -3620,7 +3613,9 @@ class CritterSiegeApp {
           gadgetId: this.selectedGadget,
           origin: aimOrigin,
           direction: aimDir,
-          power: moveInput.aimPower,
+          power: moveInput.lmbCharging
+            ? moveInput.chargePower
+            : DEFAULT_AIM_POWER,
           ...(this.dronePing ? { droneTarget: this.dronePing } : {}),
           grappleReach,
           waterLevel: state.waterLevel,
@@ -3629,8 +3624,6 @@ class CritterSiegeApp {
           elapsedSec: this.elapsedSec,
           minDotDistanceM,
           charging: moveInput.lmbCharging,
-          chargePower: moveInput.chargePower,
-          inSweetSpot: moveInput.inSweetSpot,
           lastShotImpact: showLastShotFlag ? lastRecord.impactPos : null,
         },
         state.wind,
@@ -3650,9 +3643,6 @@ class CritterSiegeApp {
     const aimDistanceMeters = showArc
       ? this.trajectoryPreview.getLandingDistanceMeters()
       : null;
-    const windDrift = showArc
-      ? this.trajectoryPreview.getWindDriftReadout()
-      : null;
     const windDriftZone = showArc
       ? this.trajectoryPreview.getWindDriftZone()
       : null;
@@ -3668,23 +3658,22 @@ class CritterSiegeApp {
       localPlayerId: localId,
       cameraMode: effectiveCamMode,
       selectedGadget: this.selectedGadget,
-      charging: moveInput.charging,
+      charging: moveInput.lmbCharging,
       chargePower: moveInput.chargePower,
       lmbCharging: moveInput.lmbCharging,
-      inSweetSpot: moveInput.inSweetSpot,
+      inSweetSpot: false,
       rmbZooming: moveInput.rmbZooming,
       arcMode: this.arcMode,
-      aimPower: moveInput.aimPower,
+      aimPower: moveInput.lmbCharging
+        ? moveInput.chargePower
+        : DEFAULT_AIM_POWER,
       aimPitchRad: isMyTurn ? moveInput.pitch : (focusCritter?.pitch ?? 0),
       aimDistanceMeters,
       aimTargetLocked: showArc ? this.trajectoryPreview.isTargetLocked() : false,
       aimLandsInWater: showArc
         ? this.trajectoryPreview.isLandingInWater()
         : false,
-      ...(showArc
-        ? { windHaloOverWater: this.trajectoryPreview.isWindDriftHaloInWater() }
-        : {}),
-      windDrift,
+      windDrift: null,
       windDriftZone,
       lastShotPower: lastShotRecord?.power ?? null,
       lastShotBracketHint: lastShotRecord?.bracketHint ?? null,

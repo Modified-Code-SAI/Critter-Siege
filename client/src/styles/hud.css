@@ -347,15 +347,6 @@
   text-shadow: 0 2px 8px rgba(0, 0, 0, 0.85);
 }
 
-.cs-center-charge.cs-center-sweet {
-  filter: drop-shadow(0 0 18px rgba(253, 224, 71, 0.9));
-}
-
-.cs-center-charge.cs-center-sweet .cs-center-charge-pct {
-  color: #fef08a;
-  text-shadow: 0 0 12px rgba(253, 224, 71, 0.9);
-}
-
 /* Minimal Bottom-Left Status Cluster */
 .cs-bottom-left {
   position: absolute;
@@ -1321,20 +1312,8 @@
 }
 
 .cs-power-bar-wrap.cs-power-lmb-charging {
-  border-color: rgba(56, 245, 255, 0.92);
-  box-shadow: 0 0 28px rgba(56, 245, 255, 0.36),
-    0 10px 28px rgba(4, 12, 24, 0.62);
-}
-
-.cs-power-bar-wrap.cs-power-sweet-spot {
-  border-color: rgba(253, 224, 71, 0.98);
-  box-shadow: 0 0 34px rgba(253, 224, 71, 0.62),
-    0 10px 28px rgba(4, 12, 24, 0.65);
-}
-
-.cs-power-bar-wrap.cs-power-overcharge {
-  border-color: rgba(251, 113, 133, 0.96);
-  box-shadow: 0 0 30px rgba(251, 113, 133, 0.44),
+  border-color: rgba(56, 245, 255, 0.94);
+  box-shadow: 0 0 28px rgba(56, 245, 255, 0.38),
     0 10px 28px rgba(4, 12, 24, 0.62);
 }
 
@@ -1455,37 +1434,6 @@
   box-shadow: 0 0 12px rgba(251, 191, 36, 0.35);
 }
 
-.cs-power-chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 9.5px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  background: rgba(255, 255, 255, 0.1);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  color: #e2e8f0;
-  white-space: nowrap;
-  transition: background 0.1s ease, border-color 0.1s ease, color 0.1s ease, box-shadow 0.1s ease, transform 0.1s ease;
-}
-
-.cs-power-dec.cs-power-chip-active {
-  background: rgba(56, 245, 255, 0.28);
-  border-color: #38f5ff;
-  color: #ffffff;
-  box-shadow: 0 0 12px rgba(56, 245, 255, 0.55);
-  transform: scale(1.05);
-}
-
-.cs-power-inc.cs-power-chip-active {
-  background: rgba(251, 191, 36, 0.3);
-  border-color: #fbbf24;
-  color: #fffbeb;
-  box-shadow: 0 0 12px rgba(251, 191, 36, 0.6);
-  transform: scale(1.05);
-}
-
 .cs-power-bar-label {
   display: inline-flex;
   align-items: center;
@@ -1524,57 +1472,21 @@
   height: 100%;
   width: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, rgba(56, 245, 255, 0.55) 0%, rgba(52, 211, 153, 0.65) 100%);
-  box-shadow: 0 0 10px rgba(56, 245, 255, 0.35);
+  background: linear-gradient(90deg, rgba(56, 245, 255, 0.45) 0%, rgba(52, 211, 153, 0.55) 100%);
+  box-shadow: 0 0 8px rgba(56, 245, 255, 0.28);
   transform-origin: left center;
-  transform: scaleX(0.58);
+  transform: scaleX(0.15);
   transition: transform 0.04s linear;
 }
 
 .cs-power-bar-wrap.cs-power-lmb-charging .cs-power-bar-fill {
-  background: linear-gradient(90deg, #38f5ff 0%, #34d399 55%, #7dd3fc 100%);
-  box-shadow: 0 0 14px rgba(56, 245, 255, 0.65);
+  background: linear-gradient(90deg, #38f5ff 0%, #34d399 55%, #fbbf24 100%);
+  box-shadow: 0 0 16px rgba(56, 245, 255, 0.72);
 }
 
-.cs-power-bar-wrap.cs-power-sweet-spot .cs-power-bar-fill {
-  background: linear-gradient(90deg, var(--amber) 0%, var(--sweet-spot, #fde047) 65%, #fef9c3 100%);
-  box-shadow: 0 0 18px color-mix(in srgb, var(--sweet-spot, #fde047) 85%, transparent);
-}
-
-.cs-power-bar-wrap.cs-power-overcharge .cs-power-bar-fill {
-  background: linear-gradient(90deg, var(--amber) 0%, var(--alert-danger, #fb7185) 100%);
-  box-shadow: 0 0 16px color-mix(in srgb, var(--alert-danger, #fb7185) 72%, transparent);
-}
-
-.cs-power-sweet-band {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 6%;
-  transform: translateX(-50%);
-  background: color-mix(in srgb, var(--sweet-spot, #fde047) 28%, transparent);
-  border-left: 1px solid color-mix(in srgb, var(--sweet-spot, #fde047) 58%, transparent);
-  border-right: 1px solid color-mix(in srgb, var(--sweet-spot, #fde047) 58%, transparent);
-  pointer-events: none;
-  z-index: 2;
-}
-
-.cs-power-bar-wrap.cs-power-sweet-spot .cs-power-sweet-band {
-  background: color-mix(in srgb, var(--sweet-spot, #fde047) 62%, transparent);
-  box-shadow: 0 0 14px color-mix(in srgb, var(--sweet-spot, #fde047) 90%, transparent);
-}
-
-.cs-power-target-notch {
-  position: absolute;
-  top: -2px;
-  bottom: -2px;
-  width: 3px;
-  transform: translateX(-50%);
-  border-radius: 2px;
-  background: var(--sweet-spot, #fde047);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--sweet-spot, #fde047) 90%, transparent);
-  pointer-events: none;
-  z-index: 3;
+.cs-power-bar-wrap.cs-power-water .cs-power-bar-fill {
+  background: linear-gradient(90deg, #fb923c 0%, #f97316 65%, #f43f5e 100%);
+  box-shadow: 0 0 16px rgba(251, 146, 60, 0.72);
 }
 
 .cs-power-last-tick {
@@ -1666,6 +1578,25 @@
   background: linear-gradient(135deg, #f97316 0%, #e11d48 55%, #a855f7 100%);
   box-shadow: 0 0 30px rgba(251, 113, 133, 0.72),
     0 0 16px rgba(251, 191, 36, 0.55);
+}
+
+.cs-hold-fire-btn.cs-fire-hint-pulse {
+  animation: csFireHintPulse 0.65s ease-out 1;
+}
+
+@keyframes csFireHintPulse {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(253, 224, 71, 0.85);
+  }
+  40% {
+    transform: scale(1.07);
+    box-shadow: 0 0 0 12px rgba(253, 224, 71, 0.25);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 20px rgba(253, 224, 71, 0);
+  }
 }
 
 /* ── Round Clock, Flood Badge, Music Button & Deluge Alert ───────── */

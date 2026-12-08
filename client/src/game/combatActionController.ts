@@ -3,7 +3,6 @@ import {
   getArcPresetPitch,
   isEnemyCritter,
   isUtilityGadget,
-  solveBallisticAim,
   type BallisticArcMode,
   type CritterState,
   type GadgetId,
@@ -65,57 +64,17 @@ export function resolveUtilityGadget(
 }
 
 /**
- * Solve calm-air (zero-wind!) aim parameters when toggling Direct <-> High Lob so switching arcs
- * preserves the calm-air anchor point without leaking wind compensation or jumping upwind.
+ * Compute clean aim angles when toggling Flat Direct <-> High Lob arc mode:
+ * preserves current horizontal facing (`yaw`) and applies the gadget's crisp Flat/Lob elevation pitch.
  */
-export function solveCalmAirArcToggle(params: {
-  world: SdfWorld;
-  state: MatchState;
-  localId: string;
-  origin: Vec3;
-  currentYaw: number;
-  currentLanding: Vec3 | null;
-  selectedGadget: GadgetId;
-  nextMode: BallisticArcMode;
-}): { yaw: number; pitch: number; power: number | null } {
-  const {
-    world,
-    state,
-    localId,
-    origin,
-    currentYaw,
-    currentLanding,
-    selectedGadget,
-    nextMode,
-  } = params;
-  const withinIsland =
-    currentLanding !== null &&
-    currentLanding.x > 1 &&
-    currentLanding.x < world.worldWidth - 1 &&
-    currentLanding.z > 1 &&
-    currentLanding.z < world.worldDepth - 1;
-
-  if (withinIsland && currentLanding && selectedGadget !== "seeker_firefly") {
-    const sol = solveBallisticAim(world, {
-      origin,
-      target: currentLanding,
-      gadgetId: selectedGadget,
-      // Calm-air solve (zero wind!) preserves the calm-air anchor and prevents a C-key wind cheat
-      wind: { x: 0, y: 0, z: 0 },
-      arcMode: nextMode,
-      waterLevel: state.waterLevel,
-      prismWalls: state.prismWalls,
-      shooterId: localId,
-    });
-    if (sol.errorMeters <= 3.5) {
-      return { yaw: sol.yaw, pitch: sol.pitch, power: sol.power };
-    }
-  }
-
+export function computeArcModeToggleAim(
+  currentYaw: number,
+  selectedGadget: GadgetId,
+  nextMode: BallisticArcMode,
+): { yaw: number; pitch: number } {
   return {
     yaw: currentYaw,
     pitch: getArcPresetPitch(nextMode, selectedGadget),
-    power: null,
   };
 }
 

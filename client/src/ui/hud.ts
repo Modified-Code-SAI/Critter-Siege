@@ -424,7 +424,7 @@ export const MUTATION_STAT_CHIPS: Record<MutationId, readonly [string, string]> 
   anchor_talons: ["+15 Max HP", "40% KB · Slope Cling"],
   twin_pod: ["+12% Blast Dmg", "+1 Mini Dart"],
   burrow_claws: ["+30% Carve", "[F] Foxhole"],
-  optic_visor: ["Extended Arc", "Calm-Air Ring · +25% Carve"],
+  optic_visor: ["Steady Charge", "Longer Guide · +25% Carve"],
   aegis_crest: ["1-Hit Shield/Rd", "+25 HP · 25% KB"],
 };
 
@@ -576,7 +576,7 @@ function isTutorialBannerCommand(
  * configurable round clock + Final-Minute Overdrive Key 7 slot + Final Deluge alert,
  * Anytime Siege Coin Armory modal (`B`), independent Music (`N`), SFX (`M`), and
  * Sarcastic Announcer (`K`) toggles with live sports broadcast ticker, clickable
- * camera pills, live Manual Distance Power Bar, single-click FIRE button, and `?` Quick Controls.
+ * camera pills, live accessible Hold-to-Stretch Power Bar, `HOLD TO FIRE` button, and `?` Quick Controls.
  */
 export class HudController {
   private readonly root: HTMLElement;
@@ -657,22 +657,19 @@ export class HudController {
 
   private readonly lookHintEl: HTMLDivElement;
   private readonly powerBarWrapEl: HTMLDivElement;
+  private readonly powerBarTrackEl: HTMLDivElement;
   private readonly powerBarFillEl: HTMLDivElement;
-  private readonly powerSweetBandEl: HTMLDivElement;
-  private readonly powerTargetNotchEl: HTMLDivElement;
   private readonly powerLastTickEl: HTMLDivElement;
   private readonly powerBracketChipEl: HTMLSpanElement;
   private readonly powerWindRelEl: HTMLSpanElement;
   private readonly powerWindArrowEl: HTMLSpanElement;
   private readonly powerWindTextEl: HTMLSpanElement;
   private readonly powerBarPctEl: HTMLSpanElement;
-  private readonly powerDecChipEl: HTMLSpanElement;
   private readonly powerBarLabelEl: HTMLSpanElement;
-  private readonly powerIncChipEl: HTMLSpanElement;
   private readonly arcModeBtnEl: HTMLButtonElement;
   private lastPowerBarModeSig = "";
+  private lastPowerAriaValue = "";
   private lastArcMode: BallisticArcMode | null = null;
-  private lastTargetNotchLeft = "";
   private lastShotTickLeft = "";
   private lastBracketChipSig = "";
   private lastWindRelSig = "";
@@ -713,6 +710,7 @@ export class HudController {
   private emoteCalloutTimer: ReturnType<typeof setTimeout> | null = null;
   private damageVignetteTimer: ReturnType<typeof setTimeout> | null = null;
   private hitmarkerTimer: ReturnType<typeof setTimeout> | null = null;
+  private fireHintTimer: ReturnType<typeof setTimeout> | null = null;
   private bannerRectRafId: number | null = null;
   private readonly popupTimers = new Set<ReturnType<typeof setTimeout>>();
   private readonly combatFeedTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -1007,22 +1005,22 @@ export class HudController {
       <div class="cs-help-row">
         <div class="cs-help-icon" aria-hidden="true">${getUiIcon("cam_visor", 20)}</div>
         <div class="cs-help-text">
-          <strong>Look, Visor &amp; Drone Recon</strong>
-          <span>Hold <kbd>RMB</kbd> Zoom Visor (wind drift) · <kbd>V</kbd> Sticky Visor · <kbd>Q</kbd>/<kbd>E</kbd> Turn · <kbd>Tab</kbd> Drone (click target to pin &amp; align — Seeker Firefly locks &amp; fires!)</span>
+          <strong>Aim, Visor &amp; Drone Recon</strong>
+          <span>Drag Mouse or <kbd>Q</kbd>/<kbd>E</kbd> Look · <kbd>V</kbd> Optic Visor · <kbd>Tab</kbd> Drone (click any rival to face them — Seeker Firefly locks on!)</span>
         </div>
       </div>
       <div class="cs-help-row">
         <div class="cs-help-icon" aria-hidden="true">${getUiIcon("fire", 20)}</div>
         <div class="cs-help-text">
-          <strong>Aim, Power &amp; Launch</strong>
-          <span>Hold <kbd>LMB</kbd> / <kbd>Enter</kbd> / <kbd>R</kbd> Charge &amp; Release on Gold Notch (+10% Perfect Launch) · <kbd>RMB</kbd> / <kbd>Esc</kbd> Cancel · <kbd>Scroll</kbd> / <kbd>[</kbd><kbd>]</kbd> Range · <kbd>C</kbd> / <kbd>MMB</kbd> Flat/Lob Arc · <kbd>1–7</kbd> Gear</span>
+          <strong>Stretch Shot &amp; Gear</strong>
+          <span>Hold <kbd>LMB</kbd> / <kbd>FIRE</kbd> / <kbd>Enter</kbd> to Stretch Arc, Release to Shoot · <kbd>RMB</kbd> / <kbd>Esc</kbd> Cancel · <kbd>C</kbd> / <kbd>MMB</kbd> Flat/Lob · <kbd>1–7</kbd> Gear</span>
         </div>
       </div>
       <div class="cs-help-row">
         <div class="cs-help-icon" aria-hidden="true">${getUiIcon("broadcast_mic", 20)}</div>
         <div class="cs-help-text">
-          <strong>Specials, Armory, Tutorial &amp; Audio</strong>
-          <span><kbd>T</kbd> Tutorial · <kbd>F</kbd> Special · <kbd>B</kbd> Armory · <kbd>P</kbd> Pause · <kbd>L</kbd> Standings · <kbd>K</kbd> Announcer · <kbd>N</kbd> Music · <kbd>M</kbd> Mute</span>
+          <strong>Armory, Settings &amp; Audio</strong>
+          <span><kbd>B</kbd> Armory · <kbd>F</kbd> Special · <kbd>T</kbd> Tutorial · <kbd>P</kbd> Pause · <kbd>L</kbd> Standings · <kbd>K</kbd> Announcer · <kbd>N</kbd> Music · <kbd>M</kbd> Mute</span>
         </div>
       </div>
     `;
@@ -1195,7 +1193,7 @@ export class HudController {
         <img class="cs-banner-avatar cs-hidden" data-ref="banner-avatar" src="${getSpeciesPortraitUrl("mole")}" alt="" />
         <div class="cs-banner-copy">
           <div class="cs-banner-title" data-ref="banner-title">YOUR TURN</div>
-          <div class="cs-banner-sub" data-ref="banner-sub">Scroll Range · Hold LMB Charge &amp; Release on Gold Notch · RMB Visor · C Arc</div>
+          <div class="cs-banner-sub" data-ref="banner-sub">Drag to Aim · Hold Left-Click or FIRE to Stretch Shot · C Flat/Lob · Tab Drone</div>
         </div>
       </div>
     `;
@@ -1315,12 +1313,12 @@ export class HudController {
       '[data-ref="bt-text"]',
     ) as HTMLDivElement;
 
-    // Bottom-center: Pointer-Lock hint + Live Distance/Power Bar + Quick-Start Pill + Gadget Dock + Armory Pill + Single-Click FIRE
+    // Bottom-center: Drag-to-Look hint + Live Honest Power Bar + Quick-Start Pill + Gadget Dock + Armory Pill + HOLD TO FIRE
     const bottomCenter = document.createElement("div");
     bottomCenter.className = "cs-bottom-center";
     bottomCenter.innerHTML = `
       <div class="cs-look-hint-pill cs-glass cs-hidden" data-ref="look-hint">
-        Click Viewport to Look
+        Drag to Look · Hold <kbd>LMB</kbd> or <kbd>FIRE</kbd> to Shoot · <kbd>C</kbd> Flat/Lob · <kbd>Tab</kbd> Drone
       </div>
       <div class="cs-power-bar-wrap cs-glass cs-hidden" data-ref="power-bar-wrap">
         <div class="cs-power-bar-head">
@@ -1329,37 +1327,33 @@ export class HudController {
               <span class="cs-wind-rel-arrow" data-ref="power-wind-arrow">▲</span>
               <span class="cs-wind-rel-text" data-ref="power-wind-text">CALM</span>
             </span>
-            <span class="cs-power-chip cs-power-dec" data-ref="power-dec">[SCROLL −]</span>
-            <span class="cs-power-bar-label" data-ref="power-bar-label">HOLD LMB CHARGE · SCROLL RANGE · RMB VISOR</span>
-            <span class="cs-power-chip cs-power-inc" data-ref="power-inc">[SCROLL +]</span>
+            <span class="cs-power-bar-label" data-ref="power-bar-label">HOLD LEFT-CLICK OR HOLD FIRE TO STRETCH SHOT</span>
           </div>
           <div class="cs-power-right">
             <span class="cs-power-bracket-chip cs-hidden" data-ref="power-bracket-chip"></span>
             <button type="button" tabindex="-1" class="cs-arc-mode-btn" data-ref="arc-mode-btn" title="Switch Flat Direct vs High Lob Arc (Press C or Middle-Click)">FLAT · C</button>
-            <span class="cs-power-bar-pct" data-ref="power-bar-pct">58%</span>
+            <span class="cs-power-bar-pct" data-ref="power-bar-pct">READY</span>
           </div>
         </div>
-        <div class="cs-power-bar-track">
+        <div class="cs-power-bar-track" data-ref="power-bar-track" role="progressbar" aria-label="Shot launch power" aria-valuemin="15" aria-valuemax="100" aria-valuenow="15">
           <div class="cs-power-bar-fill" data-ref="power-bar-fill"></div>
-          <div class="cs-power-sweet-band" data-ref="power-sweet-band"></div>
-          <div class="cs-power-target-notch" data-ref="power-target-notch"></div>
           <div class="cs-power-last-tick cs-hidden" data-ref="power-last-tick"></div>
         </div>
       </div>
       <div class="cs-quickstart-pill cs-glass cs-hidden" data-ref="quickstart">
         <span><kbd>WASD</kbd> Move</span>
         <span class="cs-qs-dot"></span>
-        <span><kbd>Scroll</kbd> Range · <kbd>Hold LMB</kbd> Launch</span>
+        <span>Drag Aim · <kbd>Hold LMB / FIRE</kbd> Stretch Shot</span>
         <span class="cs-qs-dot"></span>
-        <span><kbd>RMB</kbd> Visor · <kbd>Tab</kbd> Drone</span>
+        <span><kbd>C</kbd> Flat/Lob · <kbd>Tab</kbd> Drone</span>
       </div>
       <div class="cs-dock-row">
         <div class="cs-gadget-dock cs-glass" data-ref="hotbar"></div>
         <button type="button" class="cs-armory-pill-btn cs-glass" data-ref="armory-btn" title="Open Tactical Armory (B)">
           ${getUiIcon("coin", 16)}<span data-ref="armory-coins">0</span><span class="cs-armory-sep">·</span>${getUiIcon("armory", 15)}<span>Armory</span><kbd>B</kbd>
         </button>
-        <button type="button" tabindex="-1" class="cs-hold-fire-btn cs-hidden" data-ref="hold-fire" title="Hold to Charge & Release on Gold Notch (Hold LMB / Enter / R)">
-          ${getUiIcon("fire", 18)}<span data-ref="hold-fire-label">HOLD LAUNCH · 58%</span>
+        <button type="button" tabindex="-1" class="cs-hold-fire-btn cs-hidden" data-ref="hold-fire" title="Hold to Stretch Shot, Release to Fire (Hold LMB / Enter / R)">
+          ${getUiIcon("fire", 18)}<span data-ref="hold-fire-label">HOLD TO FIRE</span>
         </button>
       </div>
     `;
@@ -1370,14 +1364,11 @@ export class HudController {
     this.powerBarWrapEl = bottomCenter.querySelector(
       '[data-ref="power-bar-wrap"]',
     ) as HTMLDivElement;
+    this.powerBarTrackEl = bottomCenter.querySelector(
+      '[data-ref="power-bar-track"]',
+    ) as HTMLDivElement;
     this.powerBarFillEl = bottomCenter.querySelector(
       '[data-ref="power-bar-fill"]',
-    ) as HTMLDivElement;
-    this.powerSweetBandEl = bottomCenter.querySelector(
-      '[data-ref="power-sweet-band"]',
-    ) as HTMLDivElement;
-    this.powerTargetNotchEl = bottomCenter.querySelector(
-      '[data-ref="power-target-notch"]',
     ) as HTMLDivElement;
     this.powerLastTickEl = bottomCenter.querySelector(
       '[data-ref="power-last-tick"]',
@@ -1397,14 +1388,8 @@ export class HudController {
     this.powerBarPctEl = bottomCenter.querySelector(
       '[data-ref="power-bar-pct"]',
     ) as HTMLSpanElement;
-    this.powerDecChipEl = bottomCenter.querySelector(
-      '[data-ref="power-dec"]',
-    ) as HTMLSpanElement;
     this.powerBarLabelEl = bottomCenter.querySelector(
       '[data-ref="power-bar-label"]',
-    ) as HTMLSpanElement;
-    this.powerIncChipEl = bottomCenter.querySelector(
-      '[data-ref="power-inc"]',
     ) as HTMLSpanElement;
     this.arcModeBtnEl = bottomCenter.querySelector(
       '[data-ref="arc-mode-btn"]',
@@ -1464,6 +1449,32 @@ export class HudController {
       if (e.button !== 0) {
         return;
       }
+      // Dragging pointer > 56px outside HOLD TO FIRE button cancels cleanly instead of firing
+      if (
+        typeof this.holdFireBtnEl.getBoundingClientRect === "function" &&
+        typeof e.clientX === "number" &&
+        typeof e.clientY === "number"
+      ) {
+        const rect = this.holdFireBtnEl.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const dx =
+            e.clientX < rect.left
+              ? rect.left - e.clientX
+              : e.clientX > rect.right
+                ? e.clientX - rect.right
+                : 0;
+          const dy =
+            e.clientY < rect.top
+              ? rect.top - e.clientY
+              : e.clientY > rect.bottom
+                ? e.clientY - rect.bottom
+                : 0;
+          if (Math.hypot(dx, dy) > 56) {
+            this.callbacks.onUiFireCancel?.();
+            return;
+          }
+        }
+      }
       (this.callbacks.onReleaseFireCharge ?? this.callbacks.onUiFireRelease)?.();
     });
 
@@ -1483,7 +1494,7 @@ export class HudController {
       <div class="cs-visor-reticle">
         <div class="cs-visor-wing cs-vw-left">
           <span class="cs-vw-line" data-ref="visor-range">RNG --</span>
-          <span class="cs-vw-line cs-vw-sub" data-ref="visor-power">PWR 58%</span>
+          <span class="cs-vw-line cs-vw-sub" data-ref="visor-power">PWR READY</span>
         </div>
         <svg class="cs-visor-svg" viewBox="0 0 156 156" width="156" height="156" aria-hidden="true">
           <circle class="cs-vr-ring" cx="78" cy="78" r="32" fill="none" stroke-width="1.5" stroke-dasharray="6 5"></circle>
@@ -1498,11 +1509,11 @@ export class HudController {
           <circle class="cs-vr-dot" cx="78" cy="78" r="2.7"></circle>
         </svg>
         <div class="cs-visor-wing cs-vw-right">
-          <span class="cs-vw-line" data-ref="visor-elev">ELV +18°</span>
+          <span class="cs-vw-line" data-ref="visor-elev">ARC FLAT</span>
           <span class="cs-vw-line cs-vw-sub" data-ref="visor-wind">WND 0.0</span>
-          <span class="cs-vw-line cs-vw-drift cs-hidden" data-ref="visor-drift">DRIFT 0.0m</span>
+          <span class="cs-vw-line cs-vw-drift cs-hidden" data-ref="visor-drift">HOMING · NO WIND</span>
         </div>
-        <div class="cs-visor-status" data-ref="visor-status">OPTIC VISOR · [V] EXIT</div>
+        <div class="cs-visor-status" data-ref="visor-status">OPTIC VISOR · HOLD TO FIRE · [V] EXIT</div>
       </div>
     `;
     this.root.appendChild(this.visorOverlay);
@@ -2066,6 +2077,19 @@ export class HudController {
     }, 3000);
   }
 
+  /** Gently pulse the HOLD TO FIRE button when the user quick-taps a ballistic weapon. */
+  public pulseFireButtonHint(): void {
+    this.holdFireBtnEl.classList.remove("cs-fire-hint-pulse");
+    this.restartCssAnimation(this.holdFireBtnEl, ["cs-fire-hint-pulse"]);
+    if (this.fireHintTimer !== null) {
+      clearTimeout(this.fireHintTimer);
+    }
+    this.fireHintTimer = setTimeout(() => {
+      this.holdFireBtnEl.classList.remove("cs-fire-hint-pulse");
+      this.fireHintTimer = null;
+    }, 700);
+  }
+
   /** Enable or disable the accessible Visual Sound Cues HUD overlay. */
   public setVisualSoundCuesEnabled(enabled: boolean): void {
     this.visualSoundCuesEnabled = Boolean(enabled);
@@ -2321,10 +2345,10 @@ export class HudController {
     this.lastTopTelemetrySig = "";
     this.lastCompassSig = "";
     this.lastPowerBarModeSig = "";
+    this.lastPowerAriaValue = "";
     this.lastArcMode = null;
     this.lastPowerFillVal = "";
     this.lastPowerPctText = "";
-    this.lastTargetNotchLeft = "";
     this.lastShotTickLeft = "";
     this.lastBracketChipSig = "";
     this.lastWindRelSig = "";
@@ -2376,6 +2400,11 @@ export class HudController {
       clearTimeout(this.hitmarkerTimer);
       this.hitmarkerTimer = null;
     }
+    if (this.fireHintTimer !== null) {
+      clearTimeout(this.fireHintTimer);
+      this.fireHintTimer = null;
+    }
+    this.holdFireBtnEl.classList.remove("cs-fire-hint-pulse");
     this.hitmarkerEl.classList.remove(
       "cs-hm-active",
       "cs-hm-hit",
@@ -2635,24 +2664,14 @@ export class HudController {
     const canFireNow =
       canFireInTurn && cameraMode !== "spectator_drone";
 
-    // Live Charge-to-Notch Power Bar + Sweet-Spot Band + Previous-Shot Tick + Shooter-Relative Wind Arrow
-    const isLmbCharging = Boolean(frame.lmbCharging);
-    const inSweetSpot = isLmbCharging && Boolean(frame.inSweetSpot);
-    const rawTarget =
-      frame.aimPower !== undefined ? frame.aimPower : frame.chargePower;
-    const targetFrac = Math.max(
-      0.15,
-      Math.min(1, Number.isFinite(rawTarget) ? rawTarget : 0.58),
-    );
-    const targetPct = Math.round(targetFrac * 100);
-    const rawCharge = isLmbCharging ? frame.chargePower : targetFrac;
+    // Live Hold-to-Stretch Power Bar + Previous-Shot Tick + Shooter-Relative Wind Arrow
+    const isLmbCharging = Boolean(frame.lmbCharging || frame.charging);
+    const rawCharge = isLmbCharging ? frame.chargePower : 0.15;
     const chargeFrac = Math.max(
       0.15,
-      Math.min(1, Number.isFinite(rawCharge) ? rawCharge : targetFrac),
+      Math.min(1, Number.isFinite(rawCharge) ? rawCharge : 0.15),
     );
     const powerPct = Math.round(chargeFrac * 100);
-    const isOvercharge =
-      isLmbCharging && !inSweetSpot && chargeFrac > targetFrac + 0.03;
     const hasDistMeters =
       frame.aimDistanceMeters !== undefined &&
       frame.aimDistanceMeters !== null &&
@@ -2661,8 +2680,6 @@ export class HudController {
     const distMetersText = hasDistMeters
       ? `~${Math.max(1, Math.round(frame.aimDistanceMeters ?? 0))}m · ${powerPct}%`
       : `${powerPct}%`;
-    const adjustDir: -1 | 0 | 1 = frame.distanceAdjustDir ?? 0;
-    const isAdjusting = isLmbCharging || Boolean(frame.charging) || adjustDir !== 0;
     const isInstant =
       selectedGadget === "quake_club" ||
       selectedGadget === "vine_grapple" ||
@@ -2671,66 +2688,55 @@ export class HudController {
     const isSeekerSelected = selectedGadget === "seeker_firefly";
     const isSeekerLocked = isSeekerSelected && Boolean(frame.seekerHomingLocked);
     const showPowerBar = (canFireNow || canAimInDrone) && !isInstant;
+    const waterWarningActive =
+      isLmbCharging && !isSeekerLocked && Boolean(frame.aimLandsInWater);
 
-    this.centerChargeEl.classList.toggle("cs-hidden", !isAdjusting || isDrone);
-    this.centerChargeEl.classList.toggle("cs-center-sweet", inSweetSpot);
-    if (isAdjusting && !isDrone) {
+    this.centerChargeEl.classList.toggle("cs-hidden", !isLmbCharging || isDrone);
+    if (isLmbCharging && !isDrone) {
       const arcTotal = 255;
       this.centerChargeArcEl.style.strokeDashoffset = `${(arcTotal * (1 - chargeFrac)).toFixed(1)}`;
-      this.centerChargePctEl.textContent = inSweetSpot
-        ? `★ ${powerPct}% ★`
-        : distMetersText;
+      this.centerChargePctEl.textContent = distMetersText;
     }
 
     this.powerBarWrapEl.classList.toggle("cs-hidden", !showPowerBar);
-    this.powerBarWrapEl.classList.toggle("cs-power-adjusting", isAdjusting);
+    this.powerBarWrapEl.classList.toggle("cs-power-adjusting", isLmbCharging);
     this.powerBarWrapEl.classList.toggle("cs-power-lmb-charging", isLmbCharging);
-    this.powerBarWrapEl.classList.toggle("cs-power-sweet-spot", inSweetSpot);
-    this.powerBarWrapEl.classList.toggle("cs-power-overcharge", isOvercharge);
-    this.powerDecChipEl.classList.toggle("cs-power-chip-active", adjustDir === -1);
-    this.powerIncChipEl.classList.toggle("cs-power-chip-active", adjustDir === 1);
     if (showPowerBar) {
-      const modeSig = inSweetSpot
-        ? "sweet"
+      const modeSig = waterWarningActive
+        ? "water_charging"
         : isLmbCharging
           ? "charging"
           : canAimInDrone
             ? isSeekerSelected
               ? "drone_seeker"
               : "drone"
-            : "normal";
+            : isSeekerSelected
+              ? isSeekerLocked
+                ? "seeker_locked"
+                : "seeker_idle"
+              : "idle";
       if (this.lastPowerBarModeSig !== modeSig) {
         this.lastPowerBarModeSig = modeSig;
-        if (inSweetSpot) {
-          this.powerDecChipEl.textContent = "[★ +10% ★]";
-          this.powerBarLabelEl.textContent = "★ SWEET SPOT — RELEASE NOW! ★";
-          this.powerIncChipEl.textContent = "[RELEASE]";
-        } else if (isLmbCharging) {
-          this.powerDecChipEl.textContent = "[RMB CANCEL]";
-          this.powerBarLabelEl.textContent = "RELEASE ON GOLD NOTCH · RMB CANCEL";
-          this.powerIncChipEl.textContent = "[CHARGING]";
-        } else if (canAimInDrone && isSeekerSelected) {
-          this.powerDecChipEl.textContent = "[NO WIND]";
-          this.powerBarLabelEl.textContent = "CLICK TARGET FOR HOMING LOCK · SPACE FIRE";
-          this.powerIncChipEl.textContent = "[GPS LOCK]";
-        } else if (canAimInDrone) {
-          this.powerDecChipEl.textContent = "[PIN TARGET]";
-          this.powerBarLabelEl.textContent = "CLICK TARGET TO PIN & AIM · TAB EXIT";
-          this.powerIncChipEl.textContent = "[TAB EXIT]";
-        } else {
-          this.powerDecChipEl.textContent = "[SCROLL −]";
+        if (waterWarningActive) {
           this.powerBarLabelEl.textContent =
-            "HOLD LMB CHARGE · SCROLL RANGE · RMB VISOR";
-          this.powerIncChipEl.textContent = "[SCROLL +]";
+            "⚠ WATER SPLASH! — AIM HIGHER OR RELEASE SOONER";
+        } else if (isLmbCharging) {
+          this.powerBarLabelEl.textContent =
+            "RELEASE TO FIRE! · RIGHT-CLICK OR ESC TO CANCEL";
+        } else if (canAimInDrone && isSeekerSelected) {
+          this.powerBarLabelEl.textContent =
+            "CLICK ANY RIVAL FOR HOMING LOCK · CLICK TO FIRE";
+        } else if (canAimInDrone) {
+          this.powerBarLabelEl.textContent =
+            "CLICK ANY RIVAL TO FACE THEM · TAB EXIT";
+        } else if (isSeekerSelected) {
+          this.powerBarLabelEl.textContent = isSeekerLocked
+            ? "HOMING LOCK READY — CLICK TO LAUNCH!"
+            : "OPEN DRONE [TAB] TO LOCK ONTO A RIVAL";
+        } else {
+          this.powerBarLabelEl.textContent =
+            "HOLD LEFT-CLICK OR HOLD FIRE TO STRETCH SHOT";
         }
-      }
-
-      // Gold Target Notch & ±3% Sweet-Spot Band positioned at dialed aimPower
-      const nextNotchLeft = `${(targetFrac * 100).toFixed(1)}%`;
-      if (nextNotchLeft !== this.lastTargetNotchLeft) {
-        this.lastTargetNotchLeft = nextNotchLeft;
-        this.powerTargetNotchEl.style.left = nextNotchLeft;
-        this.powerSweetBandEl.style.left = nextNotchLeft;
       }
 
       // Amber Previous-Shot Power Tick & Last-Shot Bracket Chip
@@ -2802,17 +2808,30 @@ export class HudController {
           effectiveArcMode === "lob",
         );
       }
-      const nextFillScale = `scaleX(${chargeFrac.toFixed(3)})`;
+
+      const displayFrac = isLmbCharging
+        ? chargeFrac
+        : isSeekerLocked
+          ? 1.0
+          : 0.15;
+      const nextFillScale = `scaleX(${displayFrac.toFixed(3)})`;
       if (nextFillScale !== this.lastPowerFillVal) {
         this.lastPowerFillVal = nextFillScale;
         this.powerBarFillEl.style.transform = nextFillScale;
       }
-      const targetTag = isSeekerLocked
-        ? " · HOMING LOCK"
-        : frame.aimLandsInWater
-          ? " · WATER"
-          : "";
-      const nextPctText = `${distMetersText}${targetTag}`;
+      const nextAriaVal = String(Math.round(displayFrac * 100));
+      if (nextAriaVal !== this.lastPowerAriaValue) {
+        this.lastPowerAriaValue = nextAriaVal;
+        this.powerBarTrackEl.setAttribute("aria-valuenow", nextAriaVal);
+      }
+
+      const nextPctText = isSeekerLocked
+        ? hasDistMeters
+          ? `~${Math.max(1, Math.round(frame.aimDistanceMeters ?? 0))}m · HOMING LOCK`
+          : "HOMING LOCK"
+        : isLmbCharging
+          ? `${distMetersText}${waterWarningActive ? " · WATER" : ""}`
+          : "READY";
       if (nextPctText !== this.lastPowerPctText) {
         this.lastPowerPctText = nextPctText;
         this.powerBarPctEl.textContent = nextPctText;
@@ -2824,8 +2843,8 @@ export class HudController {
       );
     }
 
-    // Compact Pointer-Lock free-look indicator
-    const showLookHint = canInteract && !isAdjusting;
+    // Compact Cursor / Free-Look indicator
+    const showLookHint = canInteract && !isLmbCharging;
     this.lookHintEl.classList.toggle("cs-hidden", !showLookHint);
     if (showLookHint) {
       const locked = Boolean(frame.pointerLocked);
@@ -2833,10 +2852,10 @@ export class HudController {
         this.lastPointerLocked = locked;
         if (locked) {
           this.lookHintEl.classList.add("cs-look-locked");
-          this.lookHintEl.innerHTML = `Free-Look Active · <kbd>ESC</kbd> Cursor`;
+          this.lookHintEl.innerHTML = `Free-Look Active · Hold <kbd>LMB</kbd> to Shoot · <kbd>Esc</kbd> Show Cursor`;
         } else {
           this.lookHintEl.classList.remove("cs-look-locked");
-          this.lookHintEl.innerHTML = `Hold <kbd>LMB</kbd> Charge · <kbd>Scroll</kbd> Range · <kbd>RMB</kbd> Visor · <kbd>Tab</kbd> Drone`;
+          this.lookHintEl.innerHTML = `Drag to Look · Hold <kbd>LMB</kbd> or <kbd>FIRE</kbd> to Shoot · <kbd>C</kbd> Flat/Lob · <kbd>Tab</kbd> Drone`;
         }
       }
     }
@@ -2850,7 +2869,7 @@ export class HudController {
     this.armoryBtnEl.disabled = armoryLockedOut;
     this.armoryBtnEl.classList.toggle("cs-active", this.armoryOpen);
 
-    // Accessible Hold-to-Launch button next to Gadget Dock (hidden in Drone Recon unless Seeker Firefly is selected)
+    // Accessible HOLD TO FIRE button next to Gadget Dock (hidden in Drone Recon unless Seeker Firefly is selected)
     const showHoldFireBtn =
       canFireNow && (!isDrone || selectedGadget === "seeker_firefly");
     this.holdFireBtnEl.classList.toggle("cs-hidden", !showHoldFireBtn);
@@ -2858,22 +2877,20 @@ export class HudController {
       const isOverdriveSelected = Boolean(
         GADGET_CATALOG[selectedGadget]?.isOverdrive,
       );
-      const fireLabel =
-        isLmbCharging && inSweetSpot
-          ? "★ RELEASE! ★"
-          : isLmbCharging
-            ? "RELEASE TO FIRE"
-            : selectedGadget === "seeker_firefly"
-              ? "LAUNCH MISSILE"
-              : selectedGadget === "quake_club"
-                ? "LAUNCH BLAST"
-                : selectedGadget === "vine_grapple"
-                  ? "LAUNCH HOOK"
-                  : selectedGadget === "prism_wall" ||
-                      selectedGadget === "mend_brew"
-                    ? "USE GADGET"
-                    : `HOLD LAUNCH · ${targetPct}%`;
-      this.holdFireBtnEl.classList.toggle("cs-charging", isAdjusting);
+      const fireLabel = isLmbCharging
+        ? `RELEASE! · ${powerPct}%`
+        : selectedGadget === "seeker_firefly"
+          ? "LAUNCH MISSILE"
+          : selectedGadget === "quake_club"
+            ? "FIRE BLAST"
+            : selectedGadget === "vine_grapple"
+              ? "ZIP GRAPPLE"
+              : selectedGadget === "prism_wall"
+                ? "PLACE WALL"
+                : selectedGadget === "mend_brew"
+                  ? "HEAL +45 HP"
+                  : "HOLD TO FIRE";
+      this.holdFireBtnEl.classList.toggle("cs-charging", isLmbCharging);
       this.holdFireBtnEl.classList.toggle("cs-overdrive-fire", isOverdriveSelected);
       if (fireLabel !== this.lastFireBtnSig) {
         this.lastFireBtnSig = fireLabel;
@@ -2887,7 +2904,7 @@ export class HudController {
       !frame.showQuickStartHint ||
         Boolean(frame.tutorialState?.enabled) ||
         showPowerBar ||
-        isAdjusting ||
+        isLmbCharging ||
         isDrone ||
         cameraMode === "shot_cam" ||
         this.armoryOpen,
@@ -2969,7 +2986,7 @@ export class HudController {
       this.syncHotbarDom(localCritter, selectedGadget, frame.dronePingActive);
     }
 
-    // First-Person Optic Visor ballistic rangefinder HUD
+    // First-Person Optic Visor simplified rangefinder HUD
     const isVisor = cameraMode === "first_person";
     this.visorOverlay.classList.toggle("cs-hidden", !isVisor);
     if (isVisor) {
@@ -2977,27 +2994,21 @@ export class HudController {
         frame.aimDistanceMeters !== undefined && frame.aimDistanceMeters !== null
           ? Math.round(frame.aimDistanceMeters)
           : -1;
-      const rawPwr = frame.aimPower ?? frame.chargePower;
-      const pwrPct = Math.round(
-        Math.max(0, Math.min(1, Number.isFinite(rawPwr) ? rawPwr : 0)) * 100,
-      );
-      const elevDeg = Math.round(((frame.aimPitchRad ?? 0) * 180) / Math.PI);
+      const pwrPct = isLmbCharging ? powerPct : -1;
+      const arcLabel = (frame.arcMode ?? "direct") === "lob" ? "LOB" : "FLAT";
       const windCompass = getWindCompassLabel(
         matchState.wind.x,
         matchState.wind.z,
       );
       const windFixed = windSpeed.toFixed(1);
-      const driftSig = frame.windDrift
-        ? `${frame.windDrift.totalMeters.toFixed(1)},${frame.windDrift.lateralMeters.toFixed(1)},${frame.windDrift.rangeMeters.toFixed(1)}`
-        : "";
-      const visorSig = `${distRound}|${pwrPct}|${elevDeg}|${windFixed}|${windCompass}|${selectedGadget}|${isSeekerLocked ? 1 : 0}|${driftSig}|${frame.aimLandsInWater ? 1 : 0}|${isLmbCharging ? 1 : 0}|${inSweetSpot ? 1 : 0}|${frame.rmbZooming ? 1 : 0}`;
+      const visorSig = `${distRound}|${pwrPct}|${arcLabel}|${windFixed}|${windCompass}|${selectedGadget}|${isSeekerLocked ? 1 : 0}|${frame.aimLandsInWater ? 1 : 0}|${isLmbCharging ? 1 : 0}`;
       if (visorSig !== this.lastVisorSig) {
         this.lastVisorSig = visorSig;
-        const distText = distRound >= 0 ? `RNG ~${distRound}m` : "RNG --";
-        const elevSign = elevDeg >= 0 ? "+" : "";
-        this.visorRangeEl.textContent = distText;
-        this.visorPowerEl.textContent = `PWR ${pwrPct}%`;
-        this.visorElevEl.textContent = `ELV ${elevSign}${elevDeg}°`;
+        this.visorRangeEl.textContent =
+          distRound >= 0 ? `RNG ~${distRound}m` : "RNG --";
+        this.visorPowerEl.textContent =
+          pwrPct >= 0 ? `PWR ${pwrPct}%` : "PWR READY";
+        this.visorElevEl.textContent = `ARC ${arcLabel}`;
         this.visorWindEl.textContent = `WND ${windFixed} ${windCompass}`;
         if (selectedGadget === "seeker_firefly") {
           this.visorDriftEl.textContent = frame.seekerHomingLocked
@@ -3005,21 +3016,6 @@ export class HudController {
             : "HOMING · NO WIND";
           this.visorDriftEl.classList.remove("cs-hidden");
           this.visorDriftEl.classList.add("cs-vw-drift-homing");
-        } else if (frame.windDrift && frame.windDrift.totalMeters >= 0.45) {
-          const lat = frame.windDrift.lateralMeters;
-          const rng = frame.windDrift.rangeMeters;
-          const absLat = Math.abs(lat);
-          const absRng = Math.abs(rng);
-          let driftLabel: string;
-          if (absLat >= 0.45 && absRng >= 0.6) {
-            driftLabel = `DRIFT ${absLat.toFixed(1)}m ${lat > 0 ? "→ R" : "← L"} · ${rng > 0 ? "+" : "−"}${absRng.toFixed(1)}m`;
-          } else if (absLat >= 0.45) {
-            driftLabel = `DRIFT ${absLat.toFixed(1)}m ${lat > 0 ? "→ R" : "← L"}`;
-          } else {
-            driftLabel = `WIND ${rng > 0 ? "PUSH +" : "PULL −"}${absRng.toFixed(1)}m`;
-          }
-          this.visorDriftEl.textContent = driftLabel;
-          this.visorDriftEl.classList.remove("cs-hidden", "cs-vw-drift-homing");
         } else {
           this.visorDriftEl.classList.add("cs-hidden");
           this.visorDriftEl.classList.remove("cs-vw-drift-homing");
@@ -3029,15 +3025,13 @@ export class HudController {
           "cs-visor-water",
           !isSeekerLocked && Boolean(frame.aimLandsInWater),
         );
-        this.visorStatusEl.textContent = inSweetSpot
-          ? "★ SWEET SPOT · RELEASE LMB! ★"
+        this.visorStatusEl.textContent = waterWarningActive
+          ? "⚠ WATER SPLASH! — AIM HIGHER OR RELEASE SOONER"
           : isLmbCharging
-            ? "CHARGING · RELEASE ON NOTCH · RMB CANCEL"
+            ? "RELEASE TO FIRE! · RMB / ESC CANCEL"
             : isSeekerLocked
-              ? "HOMING LOCK · LMB FIRE"
-              : frame.aimLandsInWater
-                ? "WATER IMPACT WARNING"
-                : "OPTIC VISOR · HOLD LMB TO CHARGE";
+              ? "HOMING LOCK · CLICK TO FIRE"
+              : "OPTIC VISOR · HOLD TO FIRE · [V] EXIT";
       }
     }
 
@@ -3052,10 +3046,10 @@ export class HudController {
           : "SPECTATOR DRONE · NUDGE USED";
       } else if (canAimInDrone && selectedGadget === "seeker_firefly") {
         nextBadgeText =
-          "DRONE RECON · CLICK TARGET FOR HOMING LOCK (IGNORES WIND) · [SPACE] FIRE";
+          "DRONE RECON · CLICK ANY RIVAL FOR HOMING LOCK · CLICK TO FIRE";
       } else {
         nextBadgeText = canAimInDrone
-          ? "DRONE RECON · CLICK TARGET TO PIN & AIM · [TAB] EXIT"
+          ? "DRONE RECON · CLICK ANY RIVAL TO FACE THEM · [TAB] EXIT"
           : "DRONE RECON · CLICK ISLAND TO PING · [TAB] EXIT";
       }
       if (nextBadgeText !== this.lastDroneBadgeText) {
@@ -3604,7 +3598,7 @@ export class HudController {
 
       const nextTitle = m.isLocal
         ? ""
-        : "Click for Calm-Air Range Estimate / Seeker Lock";
+        : "Click to face rival / Seeker Homing Lock";
       if (entry.lastTitle !== nextTitle) {
         entry.lastTitle = nextTitle;
         el.title = nextTitle;

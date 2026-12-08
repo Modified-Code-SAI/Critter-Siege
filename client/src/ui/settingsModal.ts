@@ -37,7 +37,7 @@ const ACTION_LABELS: Readonly<Record<BindableAction, string>> = {
   moveLeft: "Move Left",
   moveRight: "Move Right",
   jump: "Jump / Glide",
-  fire: "Charge & Fire",
+  fire: "Hold to Stretch & Fire",
   toggleDrone: "Tactical Drone Recon",
   toggleArc: "Toggle Arc Mode",
   retreatBurrow: "Retreat Foxhole Burrow",
@@ -148,6 +148,7 @@ export class SettingsModal {
   private readonly sensSlider: HTMLInputElement;
   private readonly sensValEl: HTMLSpanElement;
   private readonly invertYCheck: HTMLInputElement;
+  private readonly freeLookCheck: HTMLInputElement;
   private readonly deadzoneSlider: HTMLInputElement;
   private readonly deadzoneValEl: HTMLSpanElement;
 
@@ -285,6 +286,10 @@ export class SettingsModal {
                 <label class="cs-setting-label" for="cs-set-invert-y">Invert Vertical Aim (Y-Axis)</label>
                 <input type="checkbox" id="cs-set-invert-y" class="cs-settings-check" data-ref="set-invert-y" />
               </div>
+              <div class="cs-setting-row cs-setting-toggle-row">
+                <label class="cs-setting-label" for="cs-set-free-look">Free-Look Mouse Lock (FPS Style)</label>
+                <input type="checkbox" switch id="cs-set-free-look" class="cs-settings-check" data-ref="set-free-look" />
+              </div>
               <div class="cs-setting-slider-row">
                 <div class="cs-setting-slider-head">
                   <label class="cs-setting-label" for="cs-set-deadzone">Gamepad Stick Deadzone</label>
@@ -374,6 +379,7 @@ export class SettingsModal {
     this.sensSlider = this.dialog.querySelector('[data-ref="set-sens"]') as HTMLInputElement;
     this.sensValEl = this.dialog.querySelector('[data-ref="val-sens"]') as HTMLSpanElement;
     this.invertYCheck = this.dialog.querySelector('[data-ref="set-invert-y"]') as HTMLInputElement;
+    this.freeLookCheck = this.dialog.querySelector('[data-ref="set-free-look"]') as HTMLInputElement;
     this.deadzoneSlider = this.dialog.querySelector('[data-ref="set-deadzone"]') as HTMLInputElement;
     this.deadzoneValEl = this.dialog.querySelector('[data-ref="val-deadzone"]') as HTMLSpanElement;
 
@@ -520,6 +526,7 @@ export class SettingsModal {
     syncSliderCssProps(this.sensSlider, sensText);
 
     this.invertYCheck.checked = settings.invertY;
+    this.freeLookCheck.checked = settings.freeLookPointerLock;
 
     const dzPct = Math.round(settings.gamepadDeadzone * 100);
     this.deadzoneSlider.value = String(dzPct);
@@ -752,6 +759,9 @@ export class SettingsModal {
     });
     this.listen(this.invertYCheck, "change", () => {
       this.store.update({ invertY: this.invertYCheck.checked });
+    });
+    this.listen(this.freeLookCheck, "change", () => {
+      this.store.update({ freeLookPointerLock: this.freeLookCheck.checked });
     });
     this.listen(this.deadzoneSlider, "input", () => {
       const pct = Number(this.deadzoneSlider.value);

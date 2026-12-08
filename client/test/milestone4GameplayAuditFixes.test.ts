@@ -12,7 +12,7 @@ import {
   type Vec3,
 } from "@critter/shared";
 import { CameraRig } from "../src/game/cameraRig.js";
-import { solveCalmAirArcToggle } from "../src/game/combatActionController.js";
+import { computeArcModeToggleAim } from "../src/game/combatActionController.js";
 import { buildDailySiegePuzzle } from "../src/game/dailySiegePuzzle.js";
 import {
   projectDroneMarkers,
@@ -312,7 +312,7 @@ describe("Milestone 4 — Gameplay, Camera, Controls, Trajectory, Progression & 
       h.controller.dispose();
     });
 
-    it("cancels active charge when pressing KeyC (arc toggle) or KeyG (utility) and prevents wheel scroll while charging", () => {
+    it("cancels active charge when pressing KeyC (arc toggle) or KeyG (utility) and keeps wheel a clean no-op outside Drone", () => {
       const h = createInputHarness();
       h.controller.setGameplayActive(true);
       h.controller.setCanAct(true, true, false);
@@ -327,15 +327,13 @@ describe("Milestone 4 — Gameplay, Camera, Controls, Trajectory, Progression & 
       } as unknown as Event);
       expect(h.controller.update(0.05).charging).toBe(true);
 
-      // Wheel while charging must still call preventDefault() so page doesn't scroll
-      let wheelPrevented = false;
+      // Wheel outside Drone is a clean no-op (never alters aim power)
+      const powerBeforeWheel = h.controller.getAimPower();
       h.canvasBus.dispatch("wheel", {
         deltaY: 120,
-        preventDefault: () => {
-          wheelPrevented = true;
-        },
+        preventDefault: () => undefined,
       } as unknown as Event);
-      expect(wheelPrevented).toBe(true);
+      expect(h.controller.getAimPower()).toBe(powerBeforeWheel);
 
       // KeyC cancels charge cleanly
       h.windowBus.dispatch("keydown", {
@@ -498,7 +496,6 @@ function must<T>(value: T | null | undefined, label = "value"): T {
         gadgetId: "gale_mortar" as const,
         waterLevel: state.waterLevel,
         charging: true,
-        chargePower: MIN_AIM_POWER,
       };
 
       preview.update(
@@ -529,7 +526,7 @@ function must<T>(value: T | null | undefined, label = "value"): T {
 
       expect(blockedLanding).not.toBeNull();
       expect(openLanding).not.toBeNull();
-      expect(typeof preview.isWindDriftHaloInWater()).toBe("boolean");
+      expect(typeof preview.isLandingInWater()).toBe("boolean");
       preview.dispose();
     });
   });
@@ -682,29 +679,40 @@ function must<T>(value: T | null | undefined, label = "value"): T {
       expect(store.getSnapshot().enabled).toBe(false);
     });
 
-    it("getCompactWeaponCue suppresses WATER SPLASH warning when windHaloOverWater is false", () => {
-      const cue = getCompactWeaponCue({
+    it("getCompactWeaponCue warns on live WATER SPLASH and shows strong wind curve cue when safe on land", () => {
+      const waterCue = getCompactWeaponCue({
         gadgetId: "gale_mortar",
         cameraMode: "over_shoulder",
         arcMode: "direct",
-        windSpeed: 5.2,
-        windDrift: {
-          sideMeters: 4.5,
-          sideLabel: "RIGHT",
-          rangeMeters: 0,
-          rangeLabel: "NEUTRAL",
-          totalMeters: 4.5,
-        },
+        windSpeed: 2.5,
+        windDrift: null,
         aimTargetLocked: false,
         aimLandsInWater: true,
-        windHaloOverWater: false,
         dronePingActive: false,
         seekerHomingLocked: false,
         anyRivalGuarded: false,
         isMyTurn: true,
-        phase: "AIMING",
+        phase: "ACTIVE",
       });
-      expect(cue.headline).not.toContain("WATER SPLASH");
+      expect(waterCue.tone).toBe("warn");
+      expect(waterCue.headline).toContain("WATER SPLASH");
+
+      const safeLandCue = getCompactWeaponCue({
+        gadgetId: "gale_mortar",
+        cameraMode: "over_shoulder",
+        arcMode: "direct",
+        windSpeed: 2.5,
+        windDrift: null,
+        aimTargetLocked: false,
+        aimLandsInWater: false,
+        dronePingActive: false,
+        seekerHomingLocked: false,
+        anyRivalGuarded: false,
+        isMyTurn: true,
+        phase: "ACTIVE",
+      });
+      expect(safeLandCue.tone).toBe("wind");
+      expect(safeLandCue.headline).not.toContain("WATER SPLASH");
     });
 
     it("ProgressionStore preserves in-memory progress when setItem throws, backs up corrupt payloads, and gates matchesPlayed on finished/won", () => {
@@ -741,48 +749,39 @@ function must<T>(value: T | null | undefined, label = "value"): T {
   });
 
   describe("Extracted controllers (CombatAction, LocalMovement, ShotPlayback)", () => {
-    it("solveCalmAirArcToggle solves with zero wind so toggling C does not jump upwind under strong crosswind", () => {
-      const { world, state } = makeTestMatch("ffa");
+    it("computeArcModeToggleAim preserves current yaw and applies crisp Flat Direct vs High Lob pitch presets", () => {
+      const flatAim = computeArcModeToggleAim(1.23, "gale_mortar", "direct");
+      const lobAim = computeArcModeToggleAim(1.23, "gale_mortar", "lob");
+
+      expect(flatAim.yaw).toBeCloseTo(1.23, 5);
+      expect(lobAim.yaw).toBeCloseTo(1.23, 5);
+      expect(lobAim.pitch).toBeGreaterThan(flatAim.pitch + 0.3);
+    });
+
+    it("LocalMovementController snaps tightly (> 0.05m) when moveStamina <= 0 while grounded so preview muzzle matches server applyFire", () => {
+      const { state } = makeTestMatch("ffa");
       const p1 = must(state.critters[0], "p1");
-      const origin: Vec3 = {
-        x: p1.position.x,
-        y: p1.position.y + 0.8,
-        z: p1.position.z,
-      };
-      const target: Vec3 = {
-        x: world.centerX,
-        y: (world.getSurfaceY(world.centerX, world.centerZ) ?? 8) + 0.2,
-        z: world.centerZ,
-      };
+      const ctrl = new LocalMovementController();
 
-      // Compare calm-air solve under zero wind vs gale-force crosswind: results MUST be identical!
-      state.wind = { x: 0, y: 0, z: 0 };
-      const calm = solveCalmAirArcToggle({
-        world,
-        state,
-        localId: p1.id,
-        origin,
-        currentYaw: 0,
-        currentLanding: target,
-        selectedGadget: "gale_mortar",
-        nextMode: "high_lob",
-      });
+      // Establish active turn key
+      ctrl.syncFromSnapshot(p1, state, true, false, false);
+      expect(ctrl.pos.x).toBeCloseTo(p1.position.x, 4);
 
-      state.wind = { x: 18, y: 0, z: -15 };
-      const windy = solveCalmAirArcToggle({
-        world,
-        state,
-        localId: p1.id,
-        origin,
-        currentYaw: 0,
-        currentLanding: target,
-        selectedGadget: "gale_mortar",
-        nextMode: "high_lob",
-      });
+      // With stamina > 0, small 0.8m grounded offset does NOT snap (avoids online walking rubberband)
+      p1.moveStamina = 50;
+      ctrl.pos.set(p1.position.x + 0.8, p1.position.y, p1.position.z);
+      ctrl.grounded = true;
+      ctrl.syncFromSnapshot(p1, state, true, false, false);
+      expect(ctrl.pos.x).toBeCloseTo(p1.position.x + 0.8, 4);
 
-      expect(windy.yaw).toBeCloseTo(calm.yaw, 5);
-      expect(windy.pitch).toBeCloseTo(calm.pitch, 5);
-      expect(windy.power).toBe(calm.power);
+      // Once moveStamina hits 0 while grounded, even a 0.15m offset snaps cleanly to exact server position
+      p1.moveStamina = 0;
+      ctrl.pos.set(p1.position.x + 0.15, p1.position.y, p1.position.z);
+      ctrl.syncFromSnapshot(p1, state, true, false, false);
+      expect(ctrl.pos.x).toBeCloseTo(p1.position.x, 5);
+      expect(ctrl.pos.y).toBeCloseTo(p1.position.y, 5);
+      expect(ctrl.pos.z).toBeCloseTo(p1.position.z, 5);
+      expect(ctrl.moveStamina).toBe(0);
     });
 
     it("LocalMovementController reports drowning at most once per fall and preserves airborne velocity at 0 stamina", () => {

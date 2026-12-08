@@ -212,13 +212,21 @@ describe("getCompactWeaponCue", () => {
     }
   });
 
-  it("adapts the 1-line cue to Retreat, Rival Turn, Seeker Homing Lock, Water Warning, and Wind Drift without oracle target-lock on standard ballistics", () => {
+  it("adapts the 1-line cue to Retreat, Rival Turn, Seeker Homing Lock, Water Warning, and Strong Wind with plain Hold-to-Stretch language", () => {
     const pickEnemyStep = TUTORIAL_STEPS.find((s) => s.id === "pick_enemy");
     const fireLaunchStep = TUTORIAL_STEPS.find((s) => s.id === "fire_launch");
-    expect(pickEnemyStep?.subline).toContain("pin them");
-    expect(pickEnemyStep?.subline).toContain("wind");
-    expect(fireLaunchStep?.subline).toContain("gold notch");
-    expect(fireLaunchStep?.subline).toContain("+10% Perfect Launch");
+    expect(pickEnemyStep?.headline).toContain("FACE THEM");
+    expect(fireLaunchStep?.headline).toBe("HOLD FIRE TO STRETCH, RELEASE TO SHOOT!");
+    expect(fireLaunchStep?.subline).toContain("Hold Left-Click");
+    expect(fireLaunchStep?.subline).toContain("glowing ring");
+
+    // Verify ZERO obsolete Gold Notch or Scroll Range jargon remains in walkthrough steps
+    for (const step of TUTORIAL_STEPS) {
+      const combined = `${step.headline} ${step.subline}`.toLowerCase();
+      expect(combined).not.toContain("gold notch");
+      expect(combined).not.toContain("scroll range");
+      expect(combined).not.toContain("+10% perfect launch");
+    }
 
     const retreat = getCompactWeaponCue(makeBaseContext({ phase: "RETREAT" }));
     expect(retreat.tone).toBe("ready");
@@ -253,22 +261,23 @@ describe("getCompactWeaponCue", () => {
     expect(water.tone).toBe("warn");
     expect(water.headline).toContain("WATER SPLASH");
 
-    // Even if aimTargetLocked were passed true for gale_mortar, no oracle TARGET LOCKED / TARGET IN BLAST ZONE cue appears
+    // Even if aimTargetLocked were passed true for gale_mortar, no oracle TARGET LOCKED / gold notch jargon appears
     const noOracleLock = getCompactWeaponCue(
       makeBaseContext({ aimTargetLocked: true, anyRivalGuarded: true }),
     );
     expect(noOracleLock.headline).not.toContain("TARGET IN BLAST ZONE");
     expect(noOracleLock.headline).not.toContain("TARGET LOCKED");
-    expect(noOracleLock.headline).toContain("gold notch");
+    expect(noOracleLock.headline.toLowerCase()).not.toContain("gold notch");
+    expect(noOracleLock.headline).toContain("Hold FIRE");
 
     const windy = getCompactWeaponCue(
       makeBaseContext({
         windSpeed: 2.8,
-        windDrift: { totalMeters: 4.1, lateralMeters: 3.6, rangeMeters: 1.0 },
+        windDrift: null,
       }),
     );
     expect(windy.tone).toBe("wind");
-    expect(windy.headline).toContain("LEFT (upwind)");
-    expect(windy.headline).toContain("gold notch");
+    expect(windy.headline).toContain("Strong wind (2.8 m/s)");
+    expect(windy.headline).toContain("glowing ring");
   });
 });

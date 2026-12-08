@@ -459,11 +459,12 @@ describe("CameraRig", () => {
     controller.setCanAct(true, true, false);
     controller.setAim(0, 0.18);
     expect(controller.isPointerLocked()).toBe(false);
+    expect(controller.isFreeLookPointerLock()).toBe(false);
 
-    // 1. Unlocked LMB drag (>6px) requests pointer lock and orbits look smoothly without misfiring
+    // 1. Default Cursor Mode: LMB drag (>6px) smoothly orbits look without requesting pointer lock or misfiring
     const initialPower = controller.getAimPower();
     canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(pointerLockRequests).toBe(1);
+    expect(pointerLockRequests).toBe(0);
     const snap = controller.update(0.08);
     expect(snap.charging).toBe(false);
     expect(snap.aimPower).toBeCloseTo(initialPower, 5);
@@ -473,7 +474,7 @@ describe("CameraRig", () => {
     windowBus.dispatch("mouseup", { button: 0, clientX: 440, clientY: 280 } as unknown as Event);
     expect(firedPowers.length).toBe(0);
 
-    // 2. Unlocked LMB / RMB drag (>6px) during RETREAT (!canFire) smoothly orbits yaw/pitch; RMB zooms Visor while held and exits on release
+    // 2. Default Cursor Mode during RETREAT (!canFire): LMB & RMB drag smoothly rotate yaw/pitch without toggling Visor
     controller.setCanAct(true, false, false);
     const yawBeforeDrag = controller.update(0).yaw;
     canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
@@ -484,16 +485,19 @@ describe("CameraRig", () => {
 
     const yawBeforeRmbDrag = controller.update(0).yaw;
     canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(fpStates).toEqual([true]);
+    expect(fpStates).toEqual([]);
     windowBus.dispatch("mousemove", { clientX: 350, clientY: 310 } as unknown as Event);
     windowBus.dispatch("mouseup", { button: 2, clientX: 350, clientY: 310 } as unknown as Event);
     expect(controller.update(0).yaw).not.toBeCloseTo(yawBeforeRmbDrag, 3);
-    expect(fpStates).toEqual([true, false]);
-    fpStates.length = 0;
+    expect(fpStates).toEqual([]);
 
-    // 3. Engage Pointer Lock -> free mouse-look with NO button held, wheel dials power, Hold-RMB zooms Optic Visor, Shift fires exact power
+    // 3. Optional Free-Look Mouse Lock mode -> canvas click requests pointer lock, free mouse-look, Hold-RMB zooms Visor
     controller.setCanAct(true, true, false);
-    controller.setAimPower(0.58);
+    controller.setFreeLookPointerLock(true);
+    canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+    expect(pointerLockRequests).toBe(1);
+    windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
+
     lockedEl = mockCanvas;
     docBus.dispatch("pointerlockchange", {} as Event);
     expect(controller.isPointerLocked()).toBe(true);
@@ -504,34 +508,25 @@ describe("CameraRig", () => {
     expect(afterFreeLook.yaw).toBeLessThan(yawLockedBefore);
     expect(afterFreeLook.pitch).toBeGreaterThan(0.18);
 
-    // Scroll wheel up smoothly dials power up and persists
-    canvasBus.dispatch("wheel", { deltaY: -120, preventDefault: () => undefined } as unknown as Event);
-    canvasBus.dispatch("wheel", { deltaY: -120, preventDefault: () => undefined } as unknown as Event);
-    const mid = controller.update(0.05);
-    expect(mid.aimPower).toBeCloseTo(0.66, 3);
-    expect(firedPowers.length).toBe(0);
-
-    // Hold RMB while locked zooms into First-Person Optic Visor and exits cleanly on release
+    // Hold RMB while in Free-Look mode zooms into First-Person Optic Visor and exits cleanly on release
     canvasBus.dispatch("mousedown", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
     expect(fpStates).toEqual([true]);
     windowBus.dispatch("mouseup", { button: 2, clientX: 400, clientY: 300 } as unknown as Event);
     expect(fpStates).toEqual([true, false]);
     fpStates.length = 0;
-    expect(controller.getAimPower()).toBeCloseTo(mid.aimPower, 4);
     expect(firedPowers.length).toBe(0);
 
-    // Charge via Enter and release to fire (bare ShiftLeft never misfires; dialed aimPower preserved)
+    // Hold Enter to stretch and release to fire (bare ShiftLeft never misfires)
     windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
     expect(firedPowers.length).toBe(0);
     windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
     const enterChargeSnap = controller.update(0.25);
     expect(enterChargeSnap.lmbCharging).toBe(true);
-    expect(enterChargeSnap.aimPower).toBeCloseTo(mid.aimPower, 4);
+    expect(enterChargeSnap.aimPower).toBeCloseTo(enterChargeSnap.chargePower, 4);
     expect(firedPowers.length).toBe(0);
     windowBus.dispatch("keyup", { code: "Enter" } as unknown as Event);
     expect(firedPowers.length).toBe(1);
     expect(firedPowers[0]).toBeCloseTo(enterChargeSnap.chargePower, 4);
-    expect(controller.getAimPower()).toBeCloseTo(mid.aimPower, 4);
 
     // 4. Q / E smoothly rotate camera yaw (Q turns left +yaw, E turns right -yaw) and E never triggers wind nudge
     controller.setAim(0, 0.18);
@@ -546,22 +541,19 @@ describe("CameraRig", () => {
     expect(afterE.yaw).toBeCloseTo(0, 2);
     expect(nudgeCalls).toBe(0);
 
-    // 5. Accessible FIRE UI API (triggerUiFire) + Enter charge-release fire cleanly even when unlocked
+    // 5. Accessible FIRE UI API (triggerUiFire) + Enter stretch-release fire cleanly even when unlocked
     controller.triggerUiFire();
     expect(firedPowers.length).toBe(2);
-    expect(firedPowers[1]).toBeCloseTo(mid.aimPower, 4);
+    expect(firedPowers[1]).toBeCloseTo(initialPower, 4);
 
     controller.exitPointerLock();
     expect(pointerLockExits).toBe(1);
     expect(controller.isPointerLocked()).toBe(false);
-    // Exiting pointer lock preserves dialed aimPower!
-    expect(controller.getAimPower()).toBeCloseTo(mid.aimPower, 4);
     windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
     const unlockedEnterSnap = controller.update(0.2);
     windowBus.dispatch("keyup", { code: "Enter" } as unknown as Event);
     expect(firedPowers.length).toBe(3);
     expect(firedPowers[2]).toBeCloseTo(unlockedEnterSnap.chargePower, 4);
-    expect(controller.getAimPower()).toBeCloseTo(mid.aimPower, 4);
 
     // 6. Double-tap Space within 280ms while stationary triggers backflipPressed; slow tap or walking does not
     windowBus.dispatch("keydown", { code: "Space", repeat: false } as unknown as Event);
@@ -826,7 +818,7 @@ describe("CameraRig", () => {
     };
     const wind: Vec3 = { x: 0, y: 0, z: 0 };
 
-    // Aim downward at nearby terrain to determine exact calm-air landing point
+    // Aim downward at nearby terrain while charging to determine exact live landing point
     preview.update(
       world,
       {
@@ -835,6 +827,7 @@ describe("CameraRig", () => {
         direction: { x: 0.35, y: -0.9, z: 0 },
         power: 0.45,
         waterLevel: 1.8,
+        charging: true,
         elapsedSec: 0.5,
       },
       wind,
@@ -861,6 +854,7 @@ describe("CameraRig", () => {
         direction: { x: 0.35, y: -0.9, z: 0 },
         power: 0.45,
         waterLevel: 1.8,
+        charging: true,
         enemyTargets: [{ x: hitPos.x + 0.5, y: hitPos.y, z: hitPos.z }],
         elapsedSec: 1.1,
       },
@@ -889,7 +883,7 @@ describe("CameraRig", () => {
     );
     expect(preview.isTargetLocked()).toBe(true);
 
-    // Aim far off the island edge into open ocean -> triggers water landing warning
+    // Aim far off the island edge into open ocean while charging -> triggers water landing warning
     preview.update(
       world,
       {
@@ -898,6 +892,7 @@ describe("CameraRig", () => {
         direction: { x: -0.8, y: 0.1, z: -0.6 },
         power: 0.85,
         waterLevel: 1.8,
+        charging: true,
         enemyTargets: [],
         elapsedSec: 1.5,
       },
@@ -1300,11 +1295,11 @@ describe("CameraRig", () => {
     controller.setSelectedGadget("quake_club");
     const powerBefore = controller.getAimPower();
 
-    // 1. Clicking LMB on instant-fire quake_club fires immediately at power 1.0 without dialing distance, while RMB does not dial or fire
+    // 1. Clicking LMB on instant-fire quake_club fires immediately at power 1.0 without requesting pointer lock or charging
     canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     const lmbSnap = controller.update(0.1);
     windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
-    expect(pointerLockRequests).toBe(1);
+    expect(pointerLockRequests).toBe(0);
     expect(lmbSnap.charging).toBe(false);
     expect(lmbSnap.distanceAdjustDir).toBe(0);
     expect(controller.getAimPower()).toBeCloseTo(powerBefore, 5);

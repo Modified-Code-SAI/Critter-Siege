@@ -167,9 +167,12 @@ export class LocalMovementController {
     const totalDistSq = horizDistSq + dy * dy;
 
     // While airborne (jump, backflip, or geyser) in online play, vertical RTT lag easily exceeds 2.8m.
-    // Only snap back mid-air if horizontal divergence is large (> 4.2m), avoiding mid-air rubberbanding.
+    // Once move stamina hits 0 while grounded, snap tightly (> 0.05m) so preview origin and server
+    // applyFire muzzle stay 100% locked together.
+    const groundSnapTol =
+      isControlling && localCritter.moveStamina <= 0 ? 0.05 : 2.8;
     const diverged = this.grounded
-      ? totalDistSq > 2.8 * 2.8
+      ? totalDistSq > groundSnapTol * groundSnapTol
       : horizDistSq > 4.2 * 4.2 || Math.abs(dy) > 16.0;
 
     if (
@@ -196,6 +199,7 @@ export class LocalMovementController {
 
     if (isControlling) {
       if (
+        localCritter.moveStamina <= 0 ||
         localCritter.moveStamina < this.moveStamina - 6 ||
         (this.grounded && Math.abs(localCritter.moveStamina - this.moveStamina) > 4)
       ) {
