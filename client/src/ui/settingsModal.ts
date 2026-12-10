@@ -40,7 +40,7 @@ const ACTION_LABELS: Readonly<Record<BindableAction, string>> = {
   fire: "Hold to Stretch & Fire",
   overviewZoom: "Overview Zoom Toggle",
   toggleArc: "Toggle Arc Mode",
-  retreatBurrow: "Retreat Foxhole Burrow",
+  retreatBurrow: "Retreat Foxhole / Special",
   openArmory: "Open Armory",
   pause: "Pause / Match Menu",
 };
@@ -60,11 +60,12 @@ const QUALITY_LABELS: Readonly<Record<GraphicsQuality, string>> = {
 };
 
 /**
- * Synchronize colorblind palette, high-contrast HUD flag, and HUD UI scale custom property
- * onto `doc.documentElement` safely (no-op in headless environments without a document).
+ * Synchronize colorblind palette, high-contrast HUD flag, reduced-FX flag, and HUD UI scale
+ * custom property onto `doc.documentElement` safely (no-op in headless environments without a document).
  */
 export function applyAccessibilitySettingsToDom(
-  settings: Pick<UserSettings, "colorblindMode" | "highContrastHud" | "uiScale">,
+  settings: Pick<UserSettings, "colorblindMode" | "highContrastHud" | "uiScale"> &
+    Partial<Pick<UserSettings, "reducedEffects">>,
   doc?: Document | null,
 ): void {
   const targetDoc =
@@ -82,6 +83,9 @@ export function applyAccessibilitySettingsToDom(
     "data-high-contrast",
     settings.highContrastHud ? "1" : "0",
   );
+  if (settings.reducedEffects !== undefined) {
+    rootEl.setAttribute("data-reduced-fx", settings.reducedEffects ? "1" : "0");
+  }
   rootEl.style.setProperty("--cs-ui-scale", settings.uiScale.toFixed(2));
 }
 

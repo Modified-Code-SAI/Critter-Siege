@@ -428,6 +428,7 @@ export class ReplayPlaybackController {
   private speed: ReplayPlaybackSpeed = 1;
   private finished: boolean;
   private emittedInitial = false;
+  private lastExecutedActionType: ClientMessage["type"] | null = null;
   private stepTimer: ReturnType<typeof setTimeout> | null = null;
 
   public constructor(
@@ -535,6 +536,7 @@ export class ReplayPlaybackController {
     const collectedEvents: EngineEvent[] = [];
 
     if (step) {
+      this.lastExecutedActionType = step.action.type;
       collectedEvents.push(...this.advancePhaseForAction(step));
       collectedEvents.push(...this.applyRecordedStep(step));
     }
@@ -566,6 +568,7 @@ export class ReplayPlaybackController {
     this.clearStepTimer();
     this.engine = new MatchEngine(this.replay.config);
     this.currentStep = 0;
+    this.lastExecutedActionType = null;
     this.finished = this.replay.steps.length === 0;
     this.emittedInitial = true;
     this.playing = resumePlaying && !this.finished;
@@ -582,15 +585,33 @@ export class ReplayPlaybackController {
     this.clearStepTimer();
   }
 
+  /** Compute action-aware step cadence so synthetic pre-shot MOVE_STATE steps never insert dead pauses. */
+  public computeNextDelayMs(): number {
+    let mult = 1.0;
+    switch (this.lastExecutedActionType) {
+      case "MOVE_STATE":
+        mult = 0.24;
+        break;
+      case "BUY_ABILITY":
+      case "PICK_MUTATION":
+      case "REROLL_DRAFT":
+      case "DRONE_NUDGE":
+        mult = 0.45;
+        break;
+      default:
+        mult = 1.0;
+        break;
+    }
+    return Math.max(40, Math.round((this.baseStepIntervalMs * mult) / this.speed));
+  }
+
   private scheduleNextTick(overrideDelayMs?: number): void {
     this.clearStepTimer();
     if (!this.playing || this.finished) {
       return;
     }
     const delayMs =
-      overrideDelayMs !== undefined
-        ? overrideDelayMs
-        : Math.max(40, Math.round(this.baseStepIntervalMs / this.speed));
+      overrideDelayMs !== undefined ? overrideDelayMs : this.computeNextDelayMs();
     this.stepTimer = setTimeout(() => {
       this.stepTimer = null;
       if (!this.playing || this.finished) {
@@ -868,13 +889,17 @@ export function isFinalKoShot(params: {
 }
 
 /**
- * Time-dilation controller for "Chipcam" broadcast slow-motion on lethal KOs,
- * multi-barrel chain detonations, and Overdrive Super Weapon impacts.
+ * Time-dilation controller for "Chipcam" broadcast slow-motion on Final-KO shots
+ * plus subtle impact micro-slowmo on regular KOs, barrel chains, and Overdrive blasts.
  */
 export class ChipcamController {
   private remainingRealSec = 0;
   private totalRealSec = 0;
   private targetTimeScale = 0.34;
+
+  private microRemainingRealSec = 0;
+  private microTotalRealSec = 0;
+  private microTargetTimeScale = 0.45;
 
   public triggerSlowMo(durationRealSec = 1.55, minTimeScale = 0.34): void {
     this.totalRealSec = Math.max(0.2, durationRealSec);
@@ -882,26 +907,93 @@ export class ChipcamController {
     this.targetTimeScale = clamp(minTimeScale, 0.15, 1.0);
   }
 
+  /**
+   * Trigger a crisp impact micro-slowmo burst (regular KOs, barrel chains, Overdrives)
+   * without triggering the full Final-KO Chipcam broadcast badge or pausing sandbox turns.
+   */
+  public triggerMicroSlowMo(durationRealSec = 0.45, minTimeScale = 0.45): void {
+    const dur = Math.max(0.12, Math.min(0.85, durationRealSec));
+    const scale = clamp(minTimeScale, 0.25, 0.9);
+    if (this.microRemainingRealSec > 0) {
+      this.microTotalRealSec = Math.max(this.microTotalRealSec, dur);
+      this.microRemainingRealSec = Math.max(this.microRemainingRealSec, dur);
+      this.microTargetTimeScale = Math.min(this.microTargetTimeScale, scale);
+      return;
+    }
+    this.microTotalRealSec = dur;
+    this.microRemainingRealSec = dur;
+    this.microTargetTimeScale = scale;
+  }
+
   public reset(): void {
     this.remainingRealSec = 0;
     this.totalRealSec = 0;
+    this.microRemainingRealSec = 0;
+    this.microTotalRealSec = 0;
   }
 
+  /** True only while full broadcast Final-KO Chipcam slow-mo is active. */
   public isActive(): boolean {
     return this.remainingRealSec > 0;
   }
 
-  public step(realDtSec: number): number {
-    if (this.remainingRealSec <= 0) {
-      return realDtSec;
-    }
-    this.remainingRealSec = Math.max(0, this.remainingRealSec - realDtSec);
-    const progress = 1 - this.remainingRealSec / this.totalRealSec;
-    const scale =
-      progress < 0.7
+  /** True while subtle impact micro-slowmo is active. */
+  public isMicroSlowMoActive(): boolean {
+    return this.microRemainingRealSec > 0;
+  }
+
+  /** True while either broadcast Chipcam or impact micro-slowmo is active. */
+  public isAnySlowMoActive(): boolean {
+    return this.remainingRealSec > 0 || this.microRemainingRealSec > 0;
+  }
+
+  /** Return the current instantaneous time-dilation scale in [0.15..1.0]. */
+  public getCurrentTimeScale(): number {
+    if (this.remainingRealSec > 0 && this.totalRealSec > 0) {
+      const progress = 1 - this.remainingRealSec / this.totalRealSec;
+      return progress < 0.7
         ? this.targetTimeScale
         : this.targetTimeScale +
-          (1 - this.targetTimeScale) * ((progress - 0.7) / 0.3);
-    return realDtSec * scale;
+            (1 - this.targetTimeScale) * ((progress - 0.7) / 0.3);
+    }
+    if (this.microRemainingRealSec > 0 && this.microTotalRealSec > 0) {
+      const progress = 1 - this.microRemainingRealSec / this.microTotalRealSec;
+      // Ease swiftly back to 1.0 over the back half for snappy tactical recovery
+      return progress < 0.45
+        ? this.microTargetTimeScale
+        : this.microTargetTimeScale +
+            (1 - this.microTargetTimeScale) * ((progress - 0.45) / 0.55);
+    }
+    return 1.0;
+  }
+
+  public step(realDtSec: number): number {
+    const safeDt = Number.isFinite(realDtSec) ? Math.max(0, realDtSec) : 0;
+    if (this.remainingRealSec <= 0 && this.microRemainingRealSec <= 0) {
+      return safeDt;
+    }
+    if (this.remainingRealSec > 0) {
+      this.remainingRealSec = Math.max(0, this.remainingRealSec - safeDt);
+      const progress = 1 - this.remainingRealSec / Math.max(1e-4, this.totalRealSec);
+      const scale =
+        progress < 0.7
+          ? this.targetTimeScale
+          : this.targetTimeScale +
+            (1 - this.targetTimeScale) * ((progress - 0.7) / 0.3);
+      if (this.microRemainingRealSec > 0) {
+        this.microRemainingRealSec = Math.max(0, this.microRemainingRealSec - safeDt);
+      }
+      return safeDt * scale;
+    }
+
+    this.microRemainingRealSec = Math.max(0, this.microRemainingRealSec - safeDt);
+    const progress =
+      1 - this.microRemainingRealSec / Math.max(1e-4, this.microTotalRealSec);
+    const scale =
+      progress < 0.45
+        ? this.microTargetTimeScale
+        : this.microTargetTimeScale +
+          (1 - this.microTargetTimeScale) * ((progress - 0.45) / 0.55);
+    return safeDt * scale;
   }
 }

@@ -13,6 +13,11 @@ export interface GraphicsQualityPreset {
   readonly maxPixelRatio: number;
   readonly maxExplosionLights: number;
   readonly debrisMultiplier: number;
+  readonly oceanSegments: number;
+  readonly volumetricSunEnabled: boolean;
+  readonly ambientWildlifeEnabled: boolean;
+  readonly dioramaBlurStrength: number;
+  readonly ditherEnabled: boolean;
 }
 
 export const GRAPHICS_PRESETS: Readonly<
@@ -31,6 +36,11 @@ export const GRAPHICS_PRESETS: Readonly<
     maxPixelRatio: 1,
     maxExplosionLights: 1,
     debrisMultiplier: 0.5,
+    oceanSegments: 40,
+    volumetricSunEnabled: false,
+    ambientWildlifeEnabled: false,
+    dioramaBlurStrength: 0,
+    ditherEnabled: false,
   }),
   medium: Object.freeze({
     quality: "medium",
@@ -45,6 +55,11 @@ export const GRAPHICS_PRESETS: Readonly<
     maxPixelRatio: 1.5,
     maxExplosionLights: 2,
     debrisMultiplier: 0.8,
+    oceanSegments: 68,
+    volumetricSunEnabled: true,
+    ambientWildlifeEnabled: false,
+    dioramaBlurStrength: 0,
+    ditherEnabled: true,
   }),
   high: Object.freeze({
     quality: "high",
@@ -59,6 +74,11 @@ export const GRAPHICS_PRESETS: Readonly<
     maxPixelRatio: 2,
     maxExplosionLights: 3,
     debrisMultiplier: 1.0,
+    oceanSegments: 96,
+    volumetricSunEnabled: true,
+    ambientWildlifeEnabled: true,
+    dioramaBlurStrength: 0,
+    ditherEnabled: true,
   }),
   ultra: Object.freeze({
     quality: "ultra",
@@ -73,6 +93,11 @@ export const GRAPHICS_PRESETS: Readonly<
     maxPixelRatio: 2,
     maxExplosionLights: 4,
     debrisMultiplier: 1.25,
+    oceanSegments: 128,
+    volumetricSunEnabled: true,
+    ambientWildlifeEnabled: true,
+    dioramaBlurStrength: 0.22,
+    ditherEnabled: true,
   }),
 });
 

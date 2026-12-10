@@ -522,6 +522,14 @@ export function computeStemMixTargets(ctx: MusicGameplayContext): StemMixTargets
       }
       reverbWet += floodIntensity * 0.06;
     }
+
+    if (ctx.overdriveActive) {
+      cello += 0.12;
+      if (percussion > 0) {
+        percussion += 0.14;
+      }
+      filterHz += 900;
+    }
   }
 
   // Turn ownership softens rival turns so player turns feel poised and expressive

@@ -14,7 +14,11 @@ export interface MusicContextInput {
   readonly chargePower: number;
   readonly isShotFlight: boolean;
   readonly cameraMode: CameraMode;
+  readonly overdriveActive?: boolean;
 }
+
+/** Alias for {@link MusicContextInput} used by external callers. */
+export type MusicGameplayInput = MusicContextInput;
 
 
 function finiteOr(value: number, fallback: number): number {
@@ -129,6 +133,13 @@ export function deriveMusicGameplayContext(
     );
   }
 
+  const overdriveActive =
+    input.overdriveActive !== undefined
+      ? Boolean(input.overdriveActive)
+      : state.overdriveGrantedRound !== undefined &&
+        Number.isFinite(state.overdriveGrantedRound) &&
+        state.overdriveGrantedRound >= state.round;
+
   let mood: MusicMood;
   if (state.phase === "MATCH_OVER") {
     const localWon =
@@ -150,6 +161,7 @@ export function deriveMusicGameplayContext(
     mood = "shop";
   } else {
     const urgent =
+      overdriveActive ||
       state.roundTimeRemainingSec <= 60 ||
       (isMyTurn && state.phaseTimeRemainingSec <= 6) ||
       (Boolean(localCritter?.alive) && hpRatio < 0.35) ||
@@ -175,6 +187,7 @@ export function deriveMusicGameplayContext(
     waterLevel,
     floodIntensity,
     isShowdown,
+    ...(overdriveActive ? { overdriveActive: true } : {}),
   };
 }
 

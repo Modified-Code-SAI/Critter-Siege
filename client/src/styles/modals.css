@@ -20,6 +20,18 @@
   flex-direction: column;
   gap: 14px;
   background: var(--glass-bg-strong);
+  animation: csModalEnter 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes csModalEnter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .cs-modal-sm {
@@ -113,12 +125,12 @@
   font-weight: 800;
   padding: 4px 8px;
   border-radius: 8px;
-  background: rgba(52, 211, 153, 0.2);
+  background: color-mix(in srgb, var(--emerald) 22%, transparent);
   color: #a7f3d0;
 }
 
 .cs-stat-chip-alt {
-  background: rgba(77, 244, 255, 0.16);
+  background: color-mix(in srgb, var(--cyan) 18%, transparent);
   color: #cffafe;
 }
 
@@ -127,7 +139,7 @@
   font-weight: 800;
   padding: 5px 8px;
   border-radius: 8px;
-  background: rgba(251, 191, 36, 0.2);
+  background: color-mix(in srgb, var(--amber) 22%, transparent);
   color: #fde68a;
 }
 
@@ -146,8 +158,9 @@
 }
 
 .cs-winner-title {
+  font-family: var(--font-display);
   font-size: 28px !important;
-  color: #fef08a;
+  color: var(--sweet-spot);
 }
 
 .cs-scoreboard {
@@ -160,6 +173,7 @@
   padding: 8px 10px;
   text-align: left;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  font-variant-numeric: tabular-nums;
 }
 
 .cs-scoreboard th {
@@ -172,15 +186,73 @@
   color: var(--text-dim);
 }
 
+.cs-rank-medal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-dim);
+}
+
+.cs-rank-1 {
+  background: rgba(250, 204, 21, 0.24);
+  border: 1px solid rgba(250, 204, 21, 0.65);
+  color: #fef08a;
+}
+
+.cs-rank-2 {
+  background: rgba(226, 232, 240, 0.2);
+  border: 1px solid rgba(226, 232, 240, 0.5);
+  color: #f1f5f9;
+}
+
+.cs-rank-3 {
+  background: rgba(217, 119, 6, 0.24);
+  border: 1px solid rgba(251, 146, 60, 0.55);
+  color: #fed7aa;
+}
+
 .cs-row-local {
   background: rgba(77, 244, 255, 0.1);
 }
 
 .cs-essence-summary {
-  background: rgba(8, 17, 30, 0.56);
+  background: rgba(8, 17, 30, 0.62);
   border: 1px solid rgba(77, 244, 255, 0.28);
   border-radius: 14px;
   padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cs-essence-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cs-essence-chip {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e0f2fe;
+  font-variant-numeric: tabular-nums;
+}
+
+.cs-essence-chip-win {
+  background: color-mix(in srgb, var(--emerald) 20%, transparent);
+  border-color: color-mix(in srgb, var(--emerald) 55%, transparent);
+  color: #a7f3d0;
 }
 
 .cs-essence-total {
@@ -188,6 +260,7 @@
   justify-content: space-between;
   font-size: 14px;
   color: #fef08a;
+  font-variant-numeric: tabular-nums;
 }
 
 .cs-essence-total span {
@@ -196,10 +269,58 @@
   gap: 4px;
 }
 
+.cs-rankup-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #e0f2fe;
+}
+
+.cs-rankup-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(251, 191, 36, 0.28), rgba(56, 245, 255, 0.28));
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  color: #fef08a;
+  font-size: 10.5px;
+  letter-spacing: 0.05em;
+}
+
+.cs-ach-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.cs-ach-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 10px;
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: #fef3c7;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.cs-ach-pill small {
+  color: #a7f3d0;
+  font-size: 10px;
+}
+
 .cs-modal-actions {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
 

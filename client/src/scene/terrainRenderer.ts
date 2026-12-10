@@ -7,6 +7,7 @@ import {
   type ChunkMeshData,
   type SdfWorld,
   type ThemeId,
+  type Vec3,
 } from "@critter/shared";
 import { parseChunkKey } from "./terrainMeshWorker.js";
 import { TerrainMeshWorkerClient } from "./terrainMeshWorkerClient.js";
@@ -1486,12 +1487,15 @@ function buildBoxProjectedUvs(
 
 const DEFAULT_WATER_LEVEL = 2.0;
 const DEFAULT_SUN_DIR = new THREE.Vector3(1.25, 1.65, 0.95).normalize();
+const MAX_ACTIVE_CRATERS = 8;
+const CRATER_HEAT_DECAY_RATE = 0.14;
 
 /**
  * Chunked Three.js Surface Nets renderer for sculpted Critter Siege SDF islands.
- * Uses hand-painted storybook gouache grass & carved sandstone triplanar textures,
- * scalloped mossy cliff-lip overhangs, warm-vs-cool stylized shadow contrast, and
- * wet shoreline shading via MeshStandardMaterial onBeforeCompile with strict GPU disposal.
+ * Uses hand-painted storybook gouache grass & dual-scale carved sandstone triplanar textures,
+ * signed Whiteout/UDN cliff normal mapping, scalloped mossy cliff-lip overhangs, animated
+ * underwater seabed caustics, decaying cooling blast-crater embers, warm-vs-cool stylized
+ * shadow contrast, and wet shoreline shading via MeshStandardMaterial onBeforeCompile.
  */
 export class TerrainRenderer {
   public readonly group: THREE.Group;
@@ -1510,6 +1514,17 @@ export class TerrainRenderer {
   private readonly sunDirUniform: { value: THREE.Vector3 } = {
     value: DEFAULT_SUN_DIR.clone(),
   };
+  private readonly timeUniform: { value: number } = { value: 0 };
+  private readonly craterPosRadUniform: { value: THREE.Vector4[] } = {
+    value: Array.from(
+      { length: MAX_ACTIVE_CRATERS },
+      () => new THREE.Vector4(0, -999, 0, 0),
+    ),
+  };
+  private readonly craterHeatUniform: { value: number[] } = {
+    value: new Array<number>(MAX_ACTIVE_CRATERS).fill(0),
+  };
+  private nextCraterSlot = 0;
   private readonly material: THREE.MeshStandardMaterial;
   private readonly chunkMeshes: Map<string, THREE.Mesh> = new Map();
   private readonly chunkGenerations: Map<string, number> = new Map();
@@ -1548,6 +1563,9 @@ export class TerrainRenderer {
       shader.uniforms.uCliffPaintMap = this.cliffPaintUniform;
       shader.uniforms.uWaterLevel = this.waterLevelUniform;
       shader.uniforms.uSunDir = this.sunDirUniform;
+      shader.uniforms.uTime = this.timeUniform;
+      shader.uniforms.uCraterPosRad = this.craterPosRadUniform;
+      shader.uniforms.uCraterHeat = this.craterHeatUniform;
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -1572,6 +1590,9 @@ uniform sampler2D uGrassPaintMap;
 uniform sampler2D uCliffPaintMap;
 uniform float uWaterLevel;
 uniform vec3 uSunDir;
+uniform float uTime;
+uniform vec4 uCraterPosRad[${MAX_ACTIVE_CRATERS}];
+uniform float uCraterHeat[${MAX_ACTIVE_CRATERS}];
 varying vec3 vTerrainWorldPos;
 varying vec3 vTerrainWorldNormal;`,
         )
@@ -1614,14 +1635,43 @@ vec3 grassPaint = mix( grassPaintFine, grassPaintMacro, macroBlend );
 
 vec3 cliffPaintX = texture2D( uCliffPaintMap, triUvX ).rgb;
 vec3 cliffPaintZ = texture2D( uCliffPaintMap, triUvZ ).rgb;
-vec3 cliffWallPaint = cliffPaintX * wallW.x + cliffPaintZ * wallW.y;
+vec3 cliffWallPaintFine = cliffPaintX * wallW.x + cliffPaintZ * wallW.y;
+vec3 cliffMacroX = texture2D( uCliffPaintMap, triUvX * 0.39 + vec2( 0.27, 0.13 ) ).rgb;
+vec3 cliffMacroZ = texture2D( uCliffPaintMap, triUvZ * 0.39 + vec2( 0.19, 0.31 ) ).rgb;
+vec3 cliffWallPaintMacro = cliffMacroX * wallW.x + cliffMacroZ * wallW.y;
+float cliffMacroBlend = 0.24 + 0.14 * sin( vTerrainWorldPos.y * 0.18 + vTerrainWorldPos.x * 0.09 - vTerrainWorldPos.z * 0.08 );
+vec3 cliffWallPaint = mix( cliffWallPaintFine, cliffWallPaintMacro, cliffMacroBlend );
 
-// Preserve raw vertex luminance before richness curve to detect snow caps & scorched craters
+// Preserve raw vertex luminance & chroma before richness curve to separate true blast scorch from dark crevice AO
 vec3 rawVertexCol = diffuseColor.rgb;
 float rawVertexLum = dot( rawVertexCol, vec3( 0.299, 0.587, 0.114 ) );
-float unscorchedMask = smoothstep( 0.18, 0.40, rawVertexLum );
-float snowMask = smoothstep( 0.78, 0.90, min( rawVertexCol.r, min( rawVertexCol.g, rawVertexCol.b ) ) )
+float rawMaxCh = max( rawVertexCol.r, max( rawVertexCol.g, rawVertexCol.b ) );
+float rawMinCh = min( rawVertexCol.r, min( rawVertexCol.g, rawVertexCol.b ) );
+float rawSat = ( rawMaxCh - rawMinCh ) / max( rawMaxCh, 0.001 );
+// True charred blast scorch is both dark AND desaturated, keeping shaded emerald/terracotta crevices lush
+float scorchDetect = ( 1.0 - smoothstep( 0.15, 0.34, rawVertexLum ) ) * ( 1.0 - smoothstep( 0.18, 0.42, rawSat ) * 0.65 );
+float unscorchedMask = clamp( 1.0 - scorchDetect, 0.0, 1.0 );
+float snowMask = smoothstep( 0.78, 0.90, rawMinCh )
   * smoothstep( 0.45, 0.68, triN.y );
+
+// Evaluate decaying blast crater ring buffer for fresh hot ember veins & charred ash rim
+float freshCraterEmber = 0.0;
+float freshCraterAsh = 0.0;
+for ( int ci = 0; ci < ${MAX_ACTIVE_CRATERS}; ci++ ) {
+  vec4 cpr = uCraterPosRad[ci];
+  float cHeat = uCraterHeat[ci];
+  if ( cpr.w > 0.05 ) {
+    float cDist = length( vTerrainWorldPos - cpr.xyz );
+    float normR = cDist / max( cpr.w, 0.25 );
+    float ashBand = 1.0 - smoothstep( 0.78, 1.24, normR );
+    freshCraterAsh = max( freshCraterAsh, ashBand * 0.72 );
+    if ( cHeat > 0.01 ) {
+      float innerGlow = 1.0 - smoothstep( 0.55, 1.08, normR );
+      freshCraterEmber = max( freshCraterEmber, innerGlow * cHeat );
+    }
+  }
+}
+unscorchedMask *= ( 1.0 - freshCraterAsh * 0.55 );
 
 // Scalloped mossy cliff-lip overhang & clean material masks (grass / sand / snow / crater floor vs steep cliff)
 float aboveShore = smoothstep( uWaterLevel + 0.85, uWaterLevel + 1.75, vTerrainWorldPos.y );
@@ -1659,9 +1709,9 @@ vec3 paintedGrassCol = diffuseColor.rgb * mix( vec3( 1.0 ), grassPaintFactor, 0.
 paintedGrassCol = mix( paintedGrassCol, grassPaint * 1.10 * dappleTint, 0.20 * ( 1.0 - snowMask ) );
 
 // Organic horizontal ground shading for meadow, sandy beaches, snow caps & flat scorched craters (zero cliff strata)
-float groundGrain = 0.88 + triGroundHeight * 0.24;
+float groundGrain = 0.84 + triGroundHeight * 0.30;
 vec3 sandRipples = diffuseColor.rgb * mix( 0.90, 1.10, triGroundHeight ) * mix( vec3( 0.97, 0.98, 1.02 ), vec3( 1.04, 1.01, 0.94 ), sunDapple );
-vec3 scorchedGroundCol = diffuseColor.rgb * groundGrain;
+vec3 scorchedGroundCol = diffuseColor.rgb * groundGrain * vec3( 0.82, 0.78, 0.75 );
 vec3 snowCol = diffuseColor.rgb * ( 0.93 + triGroundHeight * 0.14 );
 vec3 organicGroundCol = mix( sandRipples, paintedGrassCol, aboveShore );
 organicGroundCol = mix( scorchedGroundCol, organicGroundCol, unscorchedMask );
@@ -1674,8 +1724,14 @@ vec3 cliffChroma = clamp( ( cliffWallPaint / max( cliffPaintLum, 0.02 ) ) * 0.52
 vec3 paintedCliffCol = diffuseColor.rgb * cliffRelief * mix( vec3( 1.0 ), cliffChroma, 0.52 * unscorchedMask );
 paintedCliffCol = mix( paintedCliffCol, cliffWallPaint * 1.14, 0.22 * unscorchedMask * ( 1.0 - snowMask ) );
 paintedCliffCol = mix( diffuseColor.rgb * ( 0.90 + triGroundHeight * 0.20 ), paintedCliffCol, wallSideMask );
+// Subtle coastal talus/salt-bleached rock transition right above waterline
+float coastalTalus = ( 1.0 - aboveShore ) * wallSideMask * smoothstep( uWaterLevel + 0.15, uWaterLevel + 1.15, vTerrainWorldPos.y );
+paintedCliffCol = mix( paintedCliffCol, paintedCliffCol * vec3( 1.06, 1.04, 0.98 ), coastalTalus * 0.28 );
 
 diffuseColor.rgb = mix( paintedCliffCol, organicGroundCol, groundFlatMask );
+
+// Charred powdery ash darkening inside freshly blasted crater cavities
+diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 0.44, 0.40, 0.38 ), freshCraterAsh * 0.62 );
 
 // Scalloped mossy lip accent + crisp cool overhang shadow band tucked right below the grass rim
 diffuseColor.rgb = mix(
@@ -1702,7 +1758,19 @@ float wetBand =
   ( 1.0 - smoothstep( uWaterLevel + 0.25, uWaterLevel + 0.95, vTerrainWorldPos.y ) );
 float submergedWet = 1.0 - smoothstep( uWaterLevel - 0.35, uWaterLevel + 0.05, vTerrainWorldPos.y );
 float wetness = clamp( max( wetBand, submergedWet * 0.95 ), 0.0, 1.0 );
-diffuseColor.rgb *= mix( 1.0, 0.78, wetness );`,
+diffuseColor.rgb *= mix( 1.0, 0.78, wetness );
+
+// Animated underwater sunlight caustics shimmering across shallow submerged sandy coves & reef rock
+float subDepth = uWaterLevel + 0.30 - vTerrainWorldPos.y;
+if ( subDepth > 0.0 ) {
+  float depthFade = smoothstep( 0.0, 0.45, subDepth ) * ( 1.0 - smoothstep( 1.2, 4.8, subDepth ) );
+  float upCatch = smoothstep( 0.15, 0.75, triN.y ) * ( 0.35 + 0.65 * sunFacing );
+  vec2 cUv = vTerrainWorldPos.xz * 0.62;
+  float ca1 = sin( cUv.x * 1.4 + uTime * 1.7 + sin( cUv.y * 1.15 - uTime * 1.1 ) );
+  float ca2 = cos( cUv.y * 1.35 - uTime * 1.45 + cos( cUv.x * 1.25 + uTime * 0.95 ) );
+  float causticNet = pow( clamp( 1.0 - abs( ca1 + ca2 ) * 0.55, 0.0, 1.0 ), 3.2 );
+  diffuseColor.rgb += vec3( 0.20, 0.44, 0.42 ) * causticNet * depthFade * upCatch;
+}`,
         )
         .replace(
           "#include <roughnessmap_fragment>",
@@ -1710,7 +1778,19 @@ diffuseColor.rgb *= mix( 1.0, 0.78, wetness );`,
 float biomeRough = mix( 0.76 + triRough * 0.14, 0.90 + ( triRough - 0.5 ) * 0.06, grassMask );
 biomeRough = mix( biomeRough, 0.84 + ( triGroundHeight - 0.5 ) * 0.08, sandMask );
 biomeRough = mix( biomeRough, 0.62 + triRough * 0.10, snowMask );
-roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
+biomeRough = mix( biomeRough, 0.96, clamp( freshCraterAsh + ( 1.0 - unscorchedMask ) * 0.45, 0.0, 1.0 ) );
+roughnessFactor = clamp( mix( biomeRough, 0.24, wetness ), 0.18, 0.98 );`,
+        )
+        .replace(
+          "#include <emissivemap_fragment>",
+          `#include <emissivemap_fragment>
+if ( freshCraterEmber > 0.01 ) {
+  float veinPattern = smoothstep( 0.38, 0.86, 1.0 - triCliffHeight ) *
+    ( 0.55 + 0.45 * sin( vTerrainWorldPos.x * 2.4 + vTerrainWorldPos.z * 2.1 - uTime * 2.6 ) );
+  float pulse = 0.78 + 0.22 * sin( uTime * 4.2 + vTerrainWorldPos.x * 0.7 );
+  vec3 emberCol = mix( vec3( 1.15, 0.24, 0.03 ), vec3( 1.85, 0.78, 0.16 ), veinPattern );
+  totalEmissiveRadiance += emberCol * freshCraterEmber * ( 0.28 + veinPattern * 0.95 ) * pulse * ( 1.0 - wetness );
+}`,
         )
         .replace(
           "#include <normal_fragment_maps>",
@@ -1722,8 +1802,10 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
     vec3 tNormZ = texture2D( normalMap, triUvZ ).xyz * 2.0 - 1.0;
     tNormX.xy *= normalScale * wetNormalDamp;
     tNormZ.xy *= normalScale * wetNormalDamp;
-    vec3 worldCliffX = vec3( triN.x, triN.y + tNormX.y, triN.z + tNormX.x );
-    vec3 worldCliffZ = vec3( triN.x + tNormZ.x, triN.y + tNormZ.y, triN.z );
+    float signX = triN.x >= 0.0 ? 1.0 : -1.0;
+    float signZ = triN.z >= 0.0 ? 1.0 : -1.0;
+    vec3 worldCliffX = vec3( triN.x, triN.y + tNormX.y, triN.z + tNormX.x * signX );
+    vec3 worldCliffZ = vec3( triN.x + tNormZ.x * signZ, triN.y + tNormZ.y, triN.z );
     vec3 blendedWorldN = normalize( worldCliffX * wallW.x + worldCliffZ * wallW.y );
     vec3 cliffViewN = normalize( ( viewMatrix * vec4( blendedWorldN, 0.0 ) ).xyz );
     normal = normalize( mix( normal, cliffViewN, cliffNormWeight ) );
@@ -1740,6 +1822,57 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
         );
     };
     this.rebuildAll(world);
+  }
+
+  /** Advance animated underwater seabed caustics and exponential cooling of recent blast-crater embers. */
+  public update(dtSec: number, elapsedSec: number): void {
+    if (Number.isFinite(elapsedSec)) {
+      this.timeUniform.value = elapsedSec;
+    }
+    const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.2)) : 0;
+    if (safeDt <= 0) {
+      return;
+    }
+    const decay = Math.exp(-CRATER_HEAT_DECAY_RATE * safeDt);
+    const heats = this.craterHeatUniform.value;
+    for (let i = 0; i < heats.length; i++) {
+      const h = heats[i] ?? 0;
+      if (h > 0) {
+        const next = h * decay;
+        heats[i] = next < 0.008 ? 0 : next;
+      }
+    }
+  }
+
+  /** Register a fresh explosion crater so its cavity displays charred ash and glowing cooling ember veins. */
+  public registerBlastCrater(center: Vec3, radius: number): void {
+    if (
+      !Number.isFinite(center.x) ||
+      !Number.isFinite(center.y) ||
+      !Number.isFinite(center.z) ||
+      !Number.isFinite(radius) ||
+      radius <= 0
+    ) {
+      return;
+    }
+    const slot = this.nextCraterSlot % MAX_ACTIVE_CRATERS;
+    this.nextCraterSlot = (this.nextCraterSlot + 1) % MAX_ACTIVE_CRATERS;
+    const vec = this.craterPosRadUniform.value[slot];
+    if (vec) {
+      vec.set(center.x, center.y, center.z, Math.min(18, Math.max(0.5, radius)));
+    }
+    this.craterHeatUniform.value[slot] = 1.0;
+  }
+
+  /** Return count of currently glowing (hot) recent blast craters for diagnostics/tests. */
+  public getActiveCraterCount(): number {
+    let count = 0;
+    for (const h of this.craterHeatUniform.value) {
+      if (h > 0.01) {
+        count += 1;
+      }
+    }
+    return count;
   }
 
   /** Swap painted biome grass, cliff strata, packed relief, and Sobel normal maps cleanly. */
@@ -1820,6 +1953,7 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
     op: CarveOp,
     dirtyKeysHint?: readonly string[],
   ): Promise<void> {
+    this.registerBlastCrater(op.center, op.radius);
     const gen = this.worldGeneration;
     const dispatchChunkGen = ++this.nextChunkGen;
     const chunks = await this.meshWorker.applyCarveAsync(
@@ -1849,6 +1983,9 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
     if (ops.length === 0) {
       return;
     }
+    for (const op of ops) {
+      this.registerBlastCrater(op.center, op.radius);
+    }
     const gen = this.worldGeneration;
     const dispatchChunkGen = ++this.nextChunkGen;
     const chunks = await this.meshWorker.applyCarvesAsync(
@@ -1874,6 +2011,7 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
     if (world.theme !== this.activeTheme) {
       this.setTheme(world.theme);
     }
+    this.clearActiveCraters();
     this.worldGeneration += 1;
     this.chunkGenerations.clear();
     this.nextChunkGen += 1;
@@ -1891,6 +2029,7 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
 
   /** Dispose all chunk geometries, procedural textures, normal maps, and the shared terrain material. */
   public dispose(): void {
+    this.clearActiveCraters();
     this.worldGeneration += 1;
     this.chunkGenerations.clear();
     this.meshWorker.dispose();
@@ -1900,6 +2039,14 @@ roughnessFactor = clamp( mix( biomeRough, 0.26, wetness ), 0.18, 0.98 );`,
     this.reliefTexture.dispose();
     this.normalTexture.dispose();
     this.material.dispose();
+  }
+
+  private clearActiveCraters(): void {
+    this.nextCraterSlot = 0;
+    for (let i = 0; i < MAX_ACTIVE_CRATERS; i++) {
+      this.craterPosRadUniform.value[i]?.set(0, -999, 0, 0);
+      this.craterHeatUniform.value[i] = 0;
+    }
   }
 
   private clearAllChunks(): void {

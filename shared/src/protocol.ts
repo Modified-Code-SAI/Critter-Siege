@@ -152,6 +152,16 @@ export type ClientMessage =
       type: "TEAM_PING";
       position: Vec3;
       label?: string;
+    }
+  | {
+      type: "PING";
+      clientTimeMs?: number;
+    }
+  | {
+      type: "REMATCH_LOBBY";
+    }
+  | {
+      type: "END_RETREAT";
     };
 
 /** Messages pushed from the authoritative room server to connected clients. */
@@ -204,6 +214,11 @@ export type ServerMessage =
       position: Vec3;
       label: string;
       timestampMs: number;
+    }
+  | {
+      type: "PONG";
+      clientTimeMs?: number;
+      serverTimeMs: number;
     }
   | {
       type: "ERROR";
@@ -914,6 +929,19 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
     }
     case "TEAM_PING":
       return parseTeamPing(raw);
+    case "PING": {
+      if (raw.clientTimeMs !== undefined) {
+        if (!isFiniteNumber(raw.clientTimeMs) || raw.clientTimeMs < 0) {
+          return null;
+        }
+        return { type: "PING", clientTimeMs: raw.clientTimeMs };
+      }
+      return { type: "PING" };
+    }
+    case "REMATCH_LOBBY":
+      return { type: "REMATCH_LOBBY" };
+    case "END_RETREAT":
+      return { type: "END_RETREAT" };
     default:
       return null;
   }
@@ -958,6 +986,10 @@ function isValidLobbyState(value: unknown): value is LobbyState {
     (value.botDifficulty !== undefined &&
       parseBotDifficulty(value.botDifficulty) === null) ||
     (value.isPublic !== undefined && typeof value.isPublic !== "boolean") ||
+    (value.spectatorCount !== undefined &&
+      (!isFiniteNumber(value.spectatorCount) ||
+        !Number.isInteger(value.spectatorCount) ||
+        value.spectatorCount < 0)) ||
     typeof value.started !== "boolean" ||
     !Array.isArray(value.players)
   ) {
@@ -1175,6 +1207,24 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
         position,
         label: raw.label,
         timestampMs: raw.timestampMs,
+      };
+    }
+    case "PONG": {
+      if (!isFiniteNumber(raw.serverTimeMs) || raw.serverTimeMs < 0) {
+        return null;
+      }
+      if (
+        raw.clientTimeMs !== undefined &&
+        (!isFiniteNumber(raw.clientTimeMs) || raw.clientTimeMs < 0)
+      ) {
+        return null;
+      }
+      return {
+        type: "PONG",
+        serverTimeMs: raw.serverTimeMs,
+        ...(raw.clientTimeMs !== undefined
+          ? { clientTimeMs: raw.clientTimeMs }
+          : {}),
       };
     }
     case "ERROR": {

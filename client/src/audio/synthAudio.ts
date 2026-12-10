@@ -8,9 +8,14 @@ import type {
 } from "@critter/shared";
 import type { AnnouncerAudioPlayer } from "./announcer.js";
 import {
+  MIN_EXP_GAIN,
+  createSoftClipCurve,
   createWhiteNoiseBuffer,
+  deterministicJitter,
+  expRamp,
   getAudioContextCtor,
   getSafeCurrentTime,
+  linearRamp,
   setParamImmediate,
   setParamSmooth,
   setParamValue,
@@ -27,6 +32,30 @@ export type { MusicGameplayContext, MusicMood, MusicStingerKind, VoiceBarkKind }
 
 const BASE_SFX_GAIN = 0.45;
 const SUBTERRANEAN_ECHO_MAX_WET = 0.28;
+
+interface ActiveProjectileFlightVoice {
+  readonly gadgetId: string;
+  readonly osc: OscillatorNode;
+  readonly subOsc: OscillatorNode | null;
+  readonly lfo: OscillatorNode | null;
+  readonly lfoGain: GainNode | null;
+  readonly noiseSrc: AudioBufferSourceNode | null;
+  readonly filter: BiquadFilterNode;
+  readonly gain: GainNode;
+  readonly panner: PannerNode | null;
+  readonly nodes: AudioNode[];
+  readonly baseHz: number;
+  readonly baseFilterHz: number;
+}
+
+interface ActiveChargeTensionVoice {
+  readonly osc: OscillatorNode;
+  readonly noiseSrc: AudioBufferSourceNode | null;
+  readonly filter: BiquadFilterNode;
+  readonly gain: GainNode;
+  readonly nodes: AudioNode[];
+  lastQuartile: number;
+}
 
 function isFiniteVec3(v: Vec3 | undefined): v is Vec3 {
   return (
@@ -45,19 +74,33 @@ function isFiniteVec3(v: Vec3 | undefined): v is Vec3 {
 export class SynthAudio {
   private ctx: AudioContext | null = null;
   private sfxBus: GainNode | null = null;
+  private sfxDriveNode: WaveShaperNode | null = null;
+  private sfxInputNode: AudioNode | null = null;
   private sharedSafetyLimiter: DynamicsCompressorNode | null = null;
   private outputBus: AudioNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private noiseOffsetSec = 0;
+  private sfxVariationSeq = 0;
+
+  // Cached camera listener position for tabletop distance presence & air-absorption EQ
+  private listenerPos: Vec3 | null = null;
 
   // Subterranean cavity echo send (lazily constructed when listener enters carved tunnels/craters)
   private subEchoSend: GainNode | null = null;
   private subEchoNodes: AudioNode[] = [];
   private subterraneanEnclosed = 0;
 
-  // Active 3D spatial PannerNodes & cleanup timers
-  private readonly activePanners = new Set<PannerNode>();
+  // Active 3D spatial PannerNodes, auxiliary tabletop acoustic nodes & cleanup timers
+  private readonly activePanners = new Set<AudioNode>();
   private readonly pannerCleanupTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  // Active continuous procedural voices (projectile flight whistle + hold-to-stretch tension)
+  private flightVoice: ActiveProjectileFlightVoice | null = null;
+  private chargeVoice: ActiveChargeTensionVoice | null = null;
+
+  // Debounce timestamps for rapid UI hover & footstep foley
+  private lastUiHoverMs = -Infinity;
+  private lastFootstepMs = -Infinity;
 
   // Independent 4-channel mix levels (0..1) and spatialization toggle
   private masterVolume = 1.0;
@@ -86,6 +129,8 @@ export class SynthAudio {
     this.muted = muted;
     this.music.setMasterMuted(muted);
     if (muted) {
+      this.stopProjectileFlight();
+      this.stopChargeTension();
       for (const player of this.announcerPlayers) {
         player.stop();
       }
@@ -169,6 +214,8 @@ export class SynthAudio {
     if (!isFiniteVec3(pos) || !isFiniteVec3(forward) || !isFiniteVec3(up)) {
       return;
     }
+
+    this.listenerPos = { x: pos.x, y: pos.y, z: pos.z };
 
     const fLen = Math.hypot(forward.x, forward.y, forward.z);
     const fx = fLen > 1e-4 ? forward.x / fLen : 0;
@@ -335,9 +382,9 @@ export class SynthAudio {
     return nextMuted;
   }
 
-  /** Briefly duck background music volume so impacts punch cleanly through the mix. */
-  public duckMusic(depth?: number, durationSec?: number): void {
-    this.music.duck(depth, durationSec);
+  /** Briefly duck background music & ambience volume so impacts/announcer punch cleanly through the mix. */
+  public duckMusic(depth?: number, durationSec?: number, source?: string): void {
+    this.music.duck(depth, durationSec, source);
   }
 
   /** Play a short procedural musical stinger for major match events. */
@@ -366,6 +413,7 @@ export class SynthAudio {
       typeof AbortController === "function" ? new AbortController() : null;
     let activeSource: AudioBufferSourceNode | null = null;
     let activeGain: GainNode | null = null;
+    let activeEqNodes: AudioNode[] = [];
     let playerVolume = clamp(this.masterVolume * this.announcerVolume, 0, 1);
     let playSeq = 0;
     let loadingPlaySeq: number | null = null;
@@ -467,13 +515,25 @@ export class SynthAudio {
       return loadPromise;
     };
 
+    const disconnectNodes = (nodes: readonly AudioNode[]): void => {
+      for (const n of nodes) {
+        try {
+          n.disconnect();
+        } catch {
+          // Safe cleanup in restricted environments
+        }
+      }
+    };
+
     const stop = (): void => {
       playSeq += 1;
       loadingPlaySeq = null;
       const src = activeSource;
       const gain = activeGain;
+      const eqNodes = activeEqNodes;
       activeSource = null;
       activeGain = null;
+      activeEqNodes = [];
       if (src) {
         src.onended = null;
         try {
@@ -487,6 +547,7 @@ export class SynthAudio {
           // Safe cleanup in restricted environments
         }
       }
+      disconnectNodes(eqNodes);
       if (gain) {
         try {
           gain.disconnect();
@@ -517,10 +578,44 @@ export class SynthAudio {
         const gain = ctx.createGain();
         source.buffer = buffer;
         gain.gain.value = 0.96 * playerVolume;
-        source.connect(gain);
-        gain.connect(bus);
+
+        // Broadcast booth vocal EQ (85 Hz HPF + 3.2 kHz presence shelf) when supported
+        const eqNodes: AudioNode[] = [];
+        const optionalCtx = ctx as Partial<AudioContext>;
+        if (typeof optionalCtx.createBiquadFilter === "function") {
+          try {
+            const hp = optionalCtx.createBiquadFilter();
+            hp.type = "highpass";
+            setParamValue(hp.frequency, 85);
+            setParamValue(hp.Q, 0.7);
+
+            const presence = optionalCtx.createBiquadFilter();
+            presence.type = "peaking";
+            setParamValue(presence.frequency, 3200);
+            setParamValue(presence.Q, 1.1);
+            if ("gain" in presence && presence.gain) {
+              setParamValue(presence.gain, 2.4);
+            }
+
+            source.connect(hp);
+            hp.connect(presence);
+            presence.connect(gain);
+            gain.connect(bus);
+            eqNodes.push(hp, presence);
+          } catch {
+            disconnectNodes(eqNodes);
+            eqNodes.length = 0;
+            source.connect(gain);
+            gain.connect(bus);
+          }
+        } else {
+          source.connect(gain);
+          gain.connect(bus);
+        }
+
         activeSource = source;
         activeGain = gain;
+        activeEqNodes = eqNodes;
         source.onended = () => {
           if (activeSource === source) {
             activeSource = null;
@@ -528,11 +623,15 @@ export class SynthAudio {
           if (activeGain === gain) {
             activeGain = null;
           }
+          if (activeEqNodes === eqNodes) {
+            activeEqNodes = [];
+          }
           try {
             source.disconnect();
           } catch {
             // Safe cleanup in restricted environments
           }
+          disconnectNodes(eqNodes);
           try {
             gain.disconnect();
           } catch {
@@ -548,6 +647,7 @@ export class SynthAudio {
       } catch {
         activeSource = null;
         activeGain = null;
+        activeEqNodes = [];
         if (seq === playSeq && !this.disposed && !playerDisposed && !this.muted) {
           onFallback?.();
         }
@@ -666,30 +766,438 @@ export class SynthAudio {
     return player;
   }
 
-  /** Rising charge whine tick while holding shot power. */
+  /** Rising tactile ratchet/bowstring charge tick while holding shot power. */
   public playChargeTick(power: number): void {
     const ready = this.ensureReady();
     if (!ready) return;
     const { ctx, master } = ready;
 
     const p = clamp(Number.isFinite(power) ? power : 0.5, 0, 1);
-    const now = ctx.currentTime;
+    const now = getSafeCurrentTime(ctx);
+    const seq = this.sfxVariationSeq++;
+    const jitter = 1 + deterministicJitter(0x43484754, seq, 0.025);
 
     const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
     const gain = ctx.createGain();
     osc.type = "triangle";
-    const baseFreq = 220 + p * 540;
-    osc.frequency.setValueAtTime(baseFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.12, now + 0.055);
+    const baseFreq = (210 + p * 460) * jitter;
+    setParamImmediate(osc.frequency, baseFreq, now);
+    expRamp(osc.frequency, baseFreq * 1.1, now + 0.048);
 
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.11 + p * 0.08, now + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    filter.type = "bandpass";
+    setParamValue(filter.Q, 1.8);
+    setParamImmediate(filter.frequency, clamp(baseFreq * 1.9, 320, 2600), now);
 
-    osc.connect(gain);
+    setParamImmediate(gain.gain, MIN_EXP_GAIN, now);
+    linearRamp(gain.gain, 0.095 + p * 0.075, now + 0.008);
+    expRamp(gain.gain, MIN_EXP_GAIN, now + 0.052);
+
+    osc.connect(filter);
+    filter.connect(gain);
     gain.connect(master);
+    osc.onended = () => {
+      for (const n of [osc, filter, gain]) {
+        try {
+          n.disconnect();
+        } catch {
+          // Safe cleanup in restricted environments
+        }
+      }
+    };
     osc.start(now);
-    osc.stop(now + 0.065);
+    osc.stop(now + 0.058);
+
+    // Subtle organic wood/cord tension micro-click
+    this.playFilteredNoise(
+      ctx,
+      master,
+      "bandpass",
+      1500 + p * 1200,
+      900 + p * 700,
+      0.024,
+      0.055 + p * 0.04,
+      2.6,
+      now,
+    );
+  }
+
+  /**
+   * Continuous elastic bowstring/slingshot tension layer for hold-to-stretch aiming.
+   * Smoothly sweeps pitch & tension filter with `power` (0..1), fires crisp tactile
+   * quartile detents at 25/50/75/95%, and releases cleanly when `active` becomes false.
+   */
+  public updateChargeTension(power: number, active: boolean): void {
+    if (!active || this.disposed || this.muted) {
+      this.stopChargeTension();
+      return;
+    }
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const now = getSafeCurrentTime(ctx);
+    const p = clamp(Number.isFinite(power) ? power : 0, 0, 1);
+
+    if (!this.chargeVoice) {
+      try {
+        const osc = ctx.createOscillator();
+        osc.type = "triangle";
+        setParamImmediate(osc.frequency, 150 + p * 270, now);
+
+        const filter = ctx.createBiquadFilter();
+        filter.type = "bandpass";
+        setParamValue(filter.Q, 1.6);
+        setParamImmediate(filter.frequency, 420 + p * 1650, now);
+
+        const gain = ctx.createGain();
+        setParamImmediate(gain.gain, MIN_EXP_GAIN, now);
+        setParamSmooth(gain.gain, 0.055 + p * 0.075, now, 0.04);
+
+        const nodes: AudioNode[] = [osc, filter, gain];
+        osc.connect(filter);
+
+        let noiseSrc: AudioBufferSourceNode | null = null;
+        const noiseBuf = this.getNoiseBuffer(ctx);
+        if (noiseBuf) {
+          noiseSrc = ctx.createBufferSource();
+          noiseSrc.buffer = noiseBuf;
+          noiseSrc.loop = true;
+          const noiseGain = ctx.createGain();
+          setParamValue(noiseGain.gain, 0.28);
+          noiseSrc.connect(noiseGain);
+          noiseGain.connect(filter);
+          nodes.push(noiseSrc, noiseGain);
+          noiseSrc.start(now, (this.noiseOffsetSec = (this.noiseOffsetSec + 0.19) % 2.0));
+        }
+
+        filter.connect(gain);
+        gain.connect(master);
+        osc.start(now);
+
+        this.chargeVoice = {
+          osc,
+          noiseSrc,
+          filter,
+          gain,
+          nodes,
+          lastQuartile: Math.floor(p * 4),
+        };
+      } catch {
+        this.chargeVoice = null;
+        return;
+      }
+    }
+
+    const voice = this.chargeVoice;
+    setParamSmooth(voice.osc.frequency, 150 + p * 270, now, 0.035);
+    setParamSmooth(voice.filter.frequency, 420 + p * 1780, now, 0.04);
+    setParamSmooth(voice.gain.gain, 0.055 + p * 0.085, now, 0.04);
+
+    // Subtle tactile mechanical detent when crossing 25%, 50%, 75%, or 95% power
+    const quartile = p >= 0.95 ? 4 : Math.floor(p * 4);
+    if (quartile !== voice.lastQuartile) {
+      voice.lastQuartile = quartile;
+      const detentHz = 620 + quartile * 145;
+      this.playTone(ctx, master, "sine", detentHz, detentHz * 1.06, 0.032, 0.065, now);
+    }
+  }
+
+  /** Crisp mechanical/bowstring turnaround click when hold-to-stretch bounces at max or min power. */
+  public playChargePeakTick(isHighPeak = true): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const now = getSafeCurrentTime(ctx);
+
+    if (isHighPeak) {
+      this.playFilteredNoise(ctx, master, "bandpass", 3100, 1650, 0.03, 0.12, 2.6, now);
+      this.playTone(ctx, master, "triangle", 980, 1240, 0.06, 0.13, now);
+      this.playTone(ctx, master, "sine", 1480, 1520, 0.075, 0.085, now + 0.01);
+      return;
+    }
+
+    this.playFilteredNoise(ctx, master, "bandpass", 1500, 780, 0.028, 0.09, 2.2, now);
+    this.playTone(ctx, master, "triangle", 460, 340, 0.045, 0.1, now);
+  }
+
+  /**
+   * Start a continuous 3D-spatialized aerodynamic flight audio voice (mortar whistle,
+   * firefly plasma hum, napalm hiss, meteor roar, singularity warp, or nuke howl).
+   */
+  public startProjectileFlight(gadgetId: string, origin?: Vec3): void {
+    this.stopProjectileFlight();
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const now = getSafeCurrentTime(ctx);
+
+    try {
+      const isFirefly = gadgetId === "seeker_firefly";
+      const isNapalm = gadgetId === "napalm_bomb";
+      const isMeteor = gadgetId === "meteor_swarm";
+      const isSingularity = gadgetId === "singularity_rift";
+      const isNuke = gadgetId === "acorn_nuke";
+      const isDrill = gadgetId === "burrow_bore";
+      const isScatter = gadgetId === "spore_burst";
+
+      const baseHz = isNuke
+        ? 640
+        : isFirefly
+          ? 520
+          : isSingularity
+            ? 145
+            : isDrill
+              ? 240
+              : isMeteor
+                ? 360
+                : isScatter
+                  ? 480
+                  : 560;
+      const baseFilterHz = isNapalm
+        ? 1400
+        : isMeteor
+          ? 980
+          : isNuke
+            ? 1100
+            : isFirefly
+              ? 1900
+              : 1250;
+
+      const osc = ctx.createOscillator();
+      osc.type = isSingularity || isDrill ? "sawtooth" : isNuke ? "triangle" : "sine";
+      setParamImmediate(osc.frequency, baseHz, now);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      setParamValue(filter.Q, isFirefly || isNuke ? 2.4 : isSingularity ? 3.2 : 1.5);
+      setParamImmediate(filter.frequency, baseFilterHz, now);
+
+      const gain = ctx.createGain();
+      setParamImmediate(gain.gain, MIN_EXP_GAIN, now);
+      setParamSmooth(gain.gain, isNuke ? 0.2 : isNapalm || isMeteor ? 0.17 : 0.12, now, 0.055);
+
+      const nodes: AudioNode[] = [osc, filter, gain];
+      const oscMix = ctx.createGain();
+      setParamValue(oscMix.gain, isNapalm ? 0.2 : isNuke || isFirefly ? 0.65 : 0.42);
+      osc.connect(oscMix);
+      oscMix.connect(filter);
+      nodes.push(oscMix);
+
+      let subOsc: OscillatorNode | null = null;
+      if (isNuke || isSingularity || isMeteor) {
+        subOsc = ctx.createOscillator();
+        subOsc.type = "sine";
+        setParamImmediate(subOsc.frequency, isNuke ? 72 : isSingularity ? 68 : 95, now);
+        const subMix = ctx.createGain();
+        setParamValue(subMix.gain, 0.45);
+        subOsc.connect(subMix);
+        subMix.connect(gain);
+        subOsc.start(now);
+        nodes.push(subOsc, subMix);
+      }
+
+      let lfo: OscillatorNode | null = null;
+      let lfoGain: GainNode | null = null;
+      if (isFirefly || isSingularity || isScatter || isNuke) {
+        lfo = ctx.createOscillator();
+        lfo.type = "sine";
+        setParamImmediate(
+          lfo.frequency,
+          isFirefly ? 14 : isScatter ? 11 : isSingularity ? 6.5 : 4.2,
+          now,
+        );
+        lfoGain = ctx.createGain();
+        setParamValue(
+          lfoGain.gain,
+          isFirefly ? 34 : isScatter ? 22 : isSingularity ? 18 : 28,
+        );
+        lfo.connect(lfoGain);
+        lfoGain.connect(osc.frequency);
+        lfo.start(now);
+        nodes.push(lfo, lfoGain);
+      }
+
+      let noiseSrc: AudioBufferSourceNode | null = null;
+      const noiseBuf = this.getNoiseBuffer(ctx);
+      if (noiseBuf) {
+        noiseSrc = ctx.createBufferSource();
+        noiseSrc.buffer = noiseBuf;
+        noiseSrc.loop = true;
+        const noiseMix = ctx.createGain();
+        setParamValue(noiseMix.gain, isNapalm || isMeteor ? 0.85 : 0.55);
+        noiseSrc.connect(noiseMix);
+        noiseMix.connect(filter);
+        noiseSrc.start(now, (this.noiseOffsetSec = (this.noiseOffsetSec + 0.27) % 2.0));
+        nodes.push(noiseSrc, noiseMix);
+      }
+
+      filter.connect(gain);
+
+      let panner: PannerNode | null = null;
+      const optionalCtx = ctx as Partial<AudioContext>;
+      if (
+        this.spatialAudioEnabled &&
+        isFiniteVec3(origin) &&
+        typeof optionalCtx.createPanner === "function"
+      ) {
+        try {
+          panner = optionalCtx.createPanner();
+          try {
+            panner.panningModel = "HRTF";
+          } catch {
+            // Fallback to equalpower
+          }
+          panner.distanceModel = "inverse";
+          panner.refDistance = 14;
+          panner.maxDistance = 190;
+          panner.rolloffFactor = 0.85;
+          this.setPannerPosition(panner, origin, now);
+          gain.connect(panner);
+          panner.connect(master);
+          nodes.push(panner);
+        } catch {
+          panner = null;
+          gain.connect(master);
+        }
+      } else {
+        gain.connect(master);
+      }
+
+      osc.start(now);
+
+      this.flightVoice = {
+        gadgetId,
+        osc,
+        subOsc,
+        lfo,
+        lfoGain,
+        noiseSrc,
+        filter,
+        gain,
+        panner,
+        nodes,
+        baseHz,
+        baseFilterHz,
+      };
+    } catch {
+      this.flightVoice = null;
+    }
+  }
+
+  /** Update active projectile flight 3D position and Doppler/descent pitch modulation per frame. */
+  public updateProjectileFlight(pos: Vec3, vel: Vec3): void {
+    const voice = this.flightVoice;
+    if (!voice || !this.ctx || this.disposed || this.muted) {
+      return;
+    }
+    const now = getSafeCurrentTime(this.ctx);
+
+    if (voice.panner && isFiniteVec3(pos)) {
+      this.setPannerPosition(voice.panner, pos, now);
+    }
+
+    if (isFiniteVec3(vel)) {
+      const speed = Math.hypot(vel.x, vel.y, vel.z);
+      const speedNorm = clamp(speed / 28, 0.15, 1.6);
+      // Classic artillery shell whistle: descends in pitch as the shell plunges downward (vel.y < 0)
+      const diveFactor = clamp(-vel.y / 22, -0.45, 0.65);
+      const pitchMult =
+        voice.gadgetId === "acorn_nuke"
+          ? clamp(1.12 - diveFactor * 0.48, 0.52, 1.35)
+          : clamp(0.88 + speedNorm * 0.22 - diveFactor * 0.24, 0.58, 1.45);
+      const nextHz = clamp(voice.baseHz * pitchMult, 65, 2400);
+      const nextFilterHz = clamp(
+        voice.baseFilterHz * (0.72 + speedNorm * 0.55),
+        260,
+        4200,
+      );
+      const targetGain = clamp(
+        (voice.gadgetId === "acorn_nuke" ? 0.16 : 0.085) * (0.65 + speedNorm * 0.55),
+        0.04,
+        0.24,
+      );
+
+      setParamSmooth(voice.osc.frequency, nextHz, now, 0.045);
+      setParamSmooth(voice.filter.frequency, nextFilterHz, now, 0.05);
+      setParamSmooth(voice.gain.gain, targetGain, now, 0.05);
+    }
+  }
+
+  /** Smoothly stop and clean up any active projectile flight whistle voice. */
+  public stopProjectileFlight(): void {
+    const voice = this.flightVoice;
+    if (!voice) {
+      return;
+    }
+    this.flightVoice = null;
+    const now = this.ctx ? getSafeCurrentTime(this.ctx) : 0;
+    const stopAt = now + 0.045;
+
+    setParamSmooth(voice.gain.gain, MIN_EXP_GAIN, now, 0.014);
+    const cleanup = (): void => {
+      for (const node of voice.nodes) {
+        try {
+          node.disconnect();
+        } catch {
+          // Safe cleanup in restricted environments
+        }
+      }
+    };
+    voice.osc.onended = cleanup;
+
+    for (const src of [voice.osc, voice.subOsc, voice.lfo, voice.noiseSrc]) {
+      if (!src) continue;
+      try {
+        src.stop(stopAt);
+      } catch {
+        try {
+          src.stop();
+        } catch {
+          // Ignore already stopped
+        }
+      }
+    }
+    if (!this.ctx || this.disposed) {
+      cleanup();
+    }
+  }
+
+  private stopChargeTension(): void {
+    const voice = this.chargeVoice;
+    if (!voice) {
+      return;
+    }
+    this.chargeVoice = null;
+    const now = this.ctx ? getSafeCurrentTime(this.ctx) : 0;
+    const stopAt = now + 0.035;
+
+    setParamSmooth(voice.gain.gain, MIN_EXP_GAIN, now, 0.012);
+    const cleanup = (): void => {
+      for (const node of voice.nodes) {
+        try {
+          node.disconnect();
+        } catch {
+          // Safe cleanup in restricted environments
+        }
+      }
+    };
+    voice.osc.onended = cleanup;
+
+    for (const src of [voice.osc, voice.noiseSrc]) {
+      if (!src) continue;
+      try {
+        src.stop(stopAt);
+      } catch {
+        try {
+          src.stop();
+        } catch {
+          // Ignore already stopped
+        }
+      }
+    }
+    if (!this.ctx || this.disposed) {
+      cleanup();
+    }
   }
 
   /**
@@ -834,16 +1342,18 @@ export class SynthAudio {
     if (!ready) return;
     const { ctx } = ready;
     const master = this.createSpatialOutput(worldPos, kind === "nuke" ? 2.6 : 1.7);
-    const now = ctx.currentTime;
+    const now = getSafeCurrentTime(ctx);
 
     const r = clamp(Number.isFinite(radius) ? radius : 3.5, 1.0, 9.0);
     const scale = clamp(r / 3.5, 0.72, 1.48);
+    const seq = this.sfxVariationSeq++;
+    const pitchVar = 1 + deterministicJitter(0x53555052, seq, 0.045);
 
     if (kind === "napalm") {
       // Roaring fire crackle + low incendiary thump + sizzling ember wash
-      this.duckMusic(0.38, 0.65);
-      this.playTone(ctx, master, "sine", 118, 36, 0.42 * scale, 0.44 * scale, now);
-      this.playTone(ctx, master, "sawtooth", 168, 54, 0.3 * scale, 0.18 * scale, now);
+      this.duckMusic(0.38, 0.65, "explosion");
+      this.playTone(ctx, master, "sine", 118 * pitchVar, 36, 0.42 * scale, 0.44 * scale, now);
+      this.playTone(ctx, master, "sawtooth", 168 * pitchVar, 54, 0.3 * scale, 0.18 * scale, now);
       this.playFilteredNoise(ctx, master, "lowpass", 920, 210, 0.65 * scale, 0.36 * scale, 0.9, now);
       this.playFilteredNoise(ctx, master, "bandpass", 2400, 980, 0.52 * scale, 0.26 * scale, 1.5, now + 0.05);
       this.playFilteredNoise(ctx, master, "highpass", 3100, 1400, 0.44 * scale, 0.16 * scale, 1.1, now + 0.14);
@@ -852,9 +1362,9 @@ export class SynthAudio {
 
     if (kind === "lightning") {
       // Sharp electric snap + ionized crackle + rolling thunder tail
-      this.duckMusic(0.4, 0.7);
-      this.playTone(ctx, master, "square", 1480, 220, 0.085, 0.22, now);
-      this.playTone(ctx, master, "sawtooth", 840, 110, 0.14, 0.2, now + 0.012);
+      this.duckMusic(0.4, 0.7, "explosion");
+      this.playTone(ctx, master, "square", 1480 * pitchVar, 220, 0.085, 0.22, now);
+      this.playTone(ctx, master, "sawtooth", 840 * pitchVar, 110, 0.14, 0.2, now + 0.012);
       this.playFilteredNoise(ctx, master, "highpass", 3800, 1100, 0.15, 0.36, 1.6, now);
       this.playTone(ctx, master, "sine", 94, 30, 0.62 * scale, 0.42 * scale, now + 0.04);
       this.playFilteredNoise(ctx, master, "lowpass", 640, 120, 0.78 * scale, 0.34 * scale, 0.85, now + 0.07);
@@ -863,9 +1373,10 @@ export class SynthAudio {
 
     if (kind === "meteor") {
       // Heavy rocky crash + seismic boom + cascading boulder debris
-      this.duckMusic(0.45, 0.75);
-      this.playTone(ctx, master, "sine", 128, 28, 0.56 * scale, 0.5 * scale, now);
-      this.playTone(ctx, master, "triangle", 250, 56, 0.36 * scale, 0.26 * scale, now);
+      this.duckMusic(0.45, 0.75, "explosion");
+      this.playTone(ctx, master, "sine", 128 * pitchVar, 28, 0.56 * scale, 0.5 * scale, now);
+      this.playTone(ctx, master, "triangle", 250 * pitchVar, 56, 0.36 * scale, 0.26 * scale, now);
+      this.playFilteredNoise(ctx, master, "highpass", 3600, 1200, 0.032, 0.32 * scale, 1.1, now);
       this.playFilteredNoise(ctx, master, "bandpass", 1650, 320, 0.45 * scale, 0.36 * scale, 1.1, now);
       this.playFilteredNoise(ctx, master, "lowpass", 880, 140, 0.72 * scale, 0.36 * scale, 0.9, now + 0.06);
       this.playTone(ctx, master, "triangle", 420, 180, 0.12, 0.14, now + 0.14);
@@ -874,9 +1385,9 @@ export class SynthAudio {
 
     if (kind === "singularity") {
       // Deep warping bass drop + vacuum pull + crystalline shimmer shatter
-      this.duckMusic(0.48, 0.85);
-      this.playTone(ctx, master, "sine", 240, 32, 0.68 * scale, 0.5 * scale, now);
-      this.playTone(ctx, master, "sawtooth", 142, 46, 0.54 * scale, 0.2 * scale, now);
+      this.duckMusic(0.48, 0.85, "explosion");
+      this.playTone(ctx, master, "sine", 240 * pitchVar, 32, 0.68 * scale, 0.5 * scale, now);
+      this.playTone(ctx, master, "sawtooth", 142 * pitchVar, 46, 0.54 * scale, 0.2 * scale, now);
       this.playFilteredNoise(ctx, master, "bandpass", 1900, 260, 0.56 * scale, 0.28 * scale, 2.8, now);
       // Shimmering rift shatter burst
       this.playTone(ctx, master, "triangle", 1180, 1760, 0.18, 0.16, now + 0.16);
@@ -885,8 +1396,9 @@ export class SynthAudio {
       return;
     }
 
-    // "nuke": massive sub-bass shockwave + long rumbling fallout tail + heavy music duck
-    this.duckMusic(0.65, 1.5);
+    // "nuke": massive sub-bass shockwave + supersonic crack + long rumbling fallout tail + heavy music duck
+    this.duckMusic(0.65, 1.5, "explosion");
+    this.playFilteredNoise(ctx, master, "highpass", 3400, 900, 0.045, 0.42, 0.9, now);
     this.playTone(ctx, master, "sine", 108, 24, 0.95 * scale, 0.58, now);
     this.playTone(ctx, master, "sawtooth", 140, 32, 0.72 * scale, 0.26, now);
     this.playTone(ctx, master, "triangle", 220, 44, 0.58 * scale, 0.24, now + 0.03);
@@ -899,42 +1411,59 @@ export class SynthAudio {
     this.playFilteredNoise(ctx, master, "lowpass", 340, 80, 0.9 * scale, 0.22, 0.7, now + 0.78);
   }
 
-  /** Layered low-end explosion thump plus smooth crumbling rock & gravel debris cascade (optionally 3D spatialized). */
+  /** Layered low-end explosion thump, shockwave crack, distant valley echo & crumbling rock debris cascade (optionally 3D spatialized). */
   public playExplosion(radius: number, worldPos?: Vec3): void {
     const ready = this.ensureReady();
     if (!ready) return;
     const { ctx } = ready;
-    const master = this.createSpatialOutput(worldPos, 1.45);
-    const now = ctx.currentTime;
+    const master = this.createSpatialOutput(worldPos, 1.55);
+    const now = getSafeCurrentTime(ctx);
 
-    this.duckMusic(0.35, 0.55);
+    this.duckMusic(0.35, 0.55, "explosion");
 
     const r = clamp(Number.isFinite(radius) ? radius : 2.0, 0.8, 5.0);
     const scale = clamp(r / 2.4, 0.55, 1.4);
     const duration = 0.34 * scale;
 
-    // Sub-bass boom
-    this.playTone(ctx, master, "sine", 115, 34, duration, 0.42 * scale, now);
-    // Mid-low earthen punch
-    this.playTone(ctx, master, "triangle", 210, 58, duration * 0.7, 0.2 * scale, now);
-    // Crumbling rock & dust tail
+    // Deterministic micro-variation so consecutive blasts feel organic instead of identical
+    const seq = this.sfxVariationSeq++;
+    const pitchVar = 1 + deterministicJitter(0x4558504c, seq, 0.065);
+    const filterVar = 1 + deterministicJitter(0x44454252, seq, 0.09);
+
+    // 1. Crisp 28ms supersonic shockwave crack transient
+    this.playFilteredNoise(
+      ctx,
+      master,
+      "highpass",
+      3200 * filterVar,
+      1150,
+      0.028,
+      0.26 * scale,
+      1.1,
+      now,
+    );
+    // 2. Sub-bass boom
+    this.playTone(ctx, master, "sine", 115 * pitchVar, 33, duration, 0.44 * scale, now);
+    // 3. Mid-low earthen punch
+    this.playTone(ctx, master, "triangle", 210 * pitchVar, 58, duration * 0.7, 0.22 * scale, now);
+    // 4. Crumbling rock & dust tail
     this.playFilteredNoise(
       ctx,
       master,
       "lowpass",
-      1150,
+      1150 * filterVar,
       190,
       duration * 1.25,
       0.32 * scale,
       0.9,
       now,
     );
-    // Layered gravel & pebble cascade tail for tactile crater destruction foley
+    // 5. Layered gravel & pebble cascade tail for tactile crater destruction foley
     this.playFilteredNoise(
       ctx,
       master,
       "bandpass",
-      1850,
+      1850 * filterVar,
       580,
       0.16 * scale,
       0.14 * scale,
@@ -945,13 +1474,27 @@ export class SynthAudio {
       ctx,
       master,
       "bandpass",
-      2450,
+      2450 * filterVar,
       780,
       0.19 * scale,
       0.11 * scale,
       2.0,
       now + 0.19,
     );
+    // 6. Subtle valley reflection tail for dramatic open-sky depth on larger blasts
+    if (r >= 2.0) {
+      this.playFilteredNoise(
+        ctx,
+        master,
+        "lowpass",
+        520,
+        150,
+        0.38 * scale,
+        0.11 * scale,
+        0.75,
+        now + 0.13,
+      );
+    }
   }
 
   /**
@@ -966,7 +1509,7 @@ export class SynthAudio {
     if (!ready) return;
     const { ctx } = ready;
     const master = this.createSpatialOutput(worldPos, 1.25);
-    const now = ctx.currentTime;
+    const now = getSafeCurrentTime(ctx);
 
     if (kind === "wood") {
       // Multi-transient cracking timber splinters + hollow trunk thud
@@ -994,17 +1537,25 @@ export class SynthAudio {
     this.playFilteredNoise(ctx, master, "bandpass", 1350, 580, 0.18, 0.12, 1.2, now + 0.15);
   }
 
-  /** Water splash cascade with subtle bubble plop when a critter or shot hits the ocean. */
+  /** Water splash cascade with deep plunge thump, foamy spray, and organic bubble plops. */
   public playSplash(worldPos?: Vec3): void {
     const ready = this.ensureReady();
     if (!ready) return;
     const { ctx } = ready;
-    const master = this.createSpatialOutput(worldPos, 0.95);
-    const now = ctx.currentTime;
+    const master = this.createSpatialOutput(worldPos, 1.05);
+    const now = getSafeCurrentTime(ctx);
+    const seq = this.sfxVariationSeq++;
+    const pitchVar = 1 + deterministicJitter(0x53504c53, seq, 0.07);
 
-    this.playFilteredNoise(ctx, master, "bandpass", 1500, 360, 0.36, 0.28, 1.1, now);
-    this.playTone(ctx, master, "sine", 280, 540, 0.1, 0.16, now + 0.05);
-    this.playTone(ctx, master, "sine", 360, 620, 0.09, 0.12, now + 0.13);
+    // Deep water displacement plunge thump
+    this.playTone(ctx, master, "sine", 145 * pitchVar, 52, 0.15, 0.22, now);
+    // Wide foamy spray wash + crisp droplet shimmer
+    this.playFilteredNoise(ctx, master, "bandpass", 1550 * pitchVar, 360, 0.38, 0.3, 1.05, now);
+    this.playFilteredNoise(ctx, master, "highpass", 2900, 1100, 0.26, 0.14, 1.1, now + 0.03);
+    // Ascending bubble plops
+    this.playTone(ctx, master, "sine", 280 * pitchVar, 550 * pitchVar, 0.1, 0.16, now + 0.055);
+    this.playTone(ctx, master, "sine", 370 * pitchVar, 640 * pitchVar, 0.09, 0.12, now + 0.135);
+    this.playTone(ctx, master, "sine", 460 * pitchVar, 790 * pitchVar, 0.07, 0.09, now + 0.21);
   }
 
   /** Bright ascending harmonic arpeggio chime on Evo Pod draft / mutation equip. */
@@ -1083,9 +1634,9 @@ export class SynthAudio {
     const ready = this.ensureReady();
     if (!ready) return;
     const { ctx, master } = ready;
-    const now = ctx.currentTime;
+    const now = getSafeCurrentTime(ctx);
 
-    this.duckMusic(0.3, 0.75);
+    this.duckMusic(0.3, 0.75, "flood");
 
     // Low sub-bass surge
     this.playTone(ctx, master, "sine", 72, 38, 0.85, 0.34, now);
@@ -1101,7 +1652,7 @@ export class SynthAudio {
     const ready = this.ensureReady();
     if (!ready) return;
     const { ctx, master } = ready;
-    const now = ctx.currentTime;
+    const now = getSafeCurrentTime(ctx);
 
     if (urgent) {
       this.playFilteredNoise(ctx, master, "bandpass", 3100, 1800, 0.025, 0.17, 3.4, now);
@@ -1120,7 +1671,7 @@ export class SynthAudio {
     const ready = this.ensureReady();
     if (!ready) return;
     const { ctx, master } = ready;
-    const now = ctx.currentTime;
+    const now = getSafeCurrentTime(ctx);
 
     if (urgent) {
       this.playTone(ctx, master, "sine", 980, 995, 0.065, 0.17, now);
@@ -1140,7 +1691,7 @@ export class SynthAudio {
     if (!ready) return;
     const { ctx } = ready;
     const master = this.createSpatialOutput(worldPos, 0.6);
-    const now = ctx.currentTime;
+    const now = getSafeCurrentTime(ctx);
 
     this.playFilteredNoise(ctx, master, "bandpass", 3800, 1900, 0.04, 0.2, 2.4, now);
     this.playTone(ctx, master, "triangle", 1480, 1320, 0.13, 0.16, now);
@@ -1153,7 +1704,7 @@ export class SynthAudio {
     if (!ready) return;
     const { ctx } = ready;
     const master = this.createSpatialOutput(worldPos, 0.4);
-    const now = ctx.currentTime;
+    const now = getSafeCurrentTime(ctx);
 
     this.playTone(ctx, master, "sawtooth", 115, 88, 0.065, 0.13, now);
     this.playTone(ctx, master, "triangle", 172, 130, 0.06, 0.09, now);
@@ -1166,7 +1717,7 @@ export class SynthAudio {
     if (!ready) return;
     const { ctx } = ready;
     const master = this.createSpatialOutput(worldPos, 0.6);
-    const now = ctx.currentTime;
+    const now = getSafeCurrentTime(ctx);
 
     this.playFilteredNoise(ctx, master, "bandpass", 2800, 1150, 0.055, 0.24, 2.2, now);
     this.playTone(ctx, master, "triangle", 860, 740, 0.14, 0.2, now);
@@ -1180,7 +1731,7 @@ export class SynthAudio {
     if (!ready) return;
     const { ctx } = ready;
     const master = this.createSpatialOutput(worldPos, 0.65);
-    const now = ctx.currentTime;
+    const now = getSafeCurrentTime(ctx);
 
     // Heavy iron casing crack
     this.playTone(ctx, master, "sine", 190, 58, 0.15, 0.34, now);
@@ -1191,14 +1742,211 @@ export class SynthAudio {
     this.playFilteredNoise(ctx, master, "highpass", 2600, 1400, 0.1, 0.16, 1.2, now + 0.025);
   }
 
-  /** Tactile soft UI button click. */
+  /** Tactile warm wood-and-brass UI button click with subtle pitch variation. */
   public playUiClick(): void {
     const ready = this.ensureReady();
     if (!ready) return;
     const { ctx, master } = ready;
-    const now = ctx.currentTime;
+    const now = getSafeCurrentTime(ctx);
+    const seq = this.sfxVariationSeq++;
+    const pitchVar = 1 + deterministicJitter(0x5549434b, seq, 0.032);
 
-    this.playTone(ctx, master, "sine", 660, 880, 0.045, 0.11, now);
+    this.playFilteredNoise(ctx, master, "bandpass", 2400 * pitchVar, 1200, 0.022, 0.085, 2.2, now);
+    this.playTone(ctx, master, "triangle", 520 * pitchVar, 740 * pitchVar, 0.038, 0.095, now);
+    this.playTone(ctx, master, "sine", 1040 * pitchVar, 1180 * pitchVar, 0.03, 0.045, now + 0.004);
+  }
+
+  /** Ultra-soft, debounced airy UI hover tick for interactive cards and buttons. */
+  public playUiHover(): void {
+    const nowMs =
+      typeof performance !== "undefined" && typeof performance.now === "function"
+        ? performance.now()
+        : Date.now();
+    if (nowMs - this.lastUiHoverMs < 45) {
+      return;
+    }
+    const ready = this.ensureReady();
+    if (!ready) return;
+    this.lastUiHoverMs = nowMs;
+    const { ctx, master } = ready;
+    const now = getSafeCurrentTime(ctx);
+    const seq = this.sfxVariationSeq++;
+    const pitchVar = 1 + deterministicJitter(0x484f5652, seq, 0.03);
+
+    this.playFilteredNoise(ctx, master, "bandpass", 3100 * pitchVar, 1800, 0.016, 0.038, 2.5, now);
+    this.playTone(ctx, master, "sine", 860 * pitchVar, 960 * pitchVar, 0.022, 0.042, now);
+  }
+
+  /** Soft two-tone wooden slide click for switching lobby/modal tabs. */
+  public playUiTabSwitch(): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const now = getSafeCurrentTime(ctx);
+
+    this.playFilteredNoise(ctx, master, "bandpass", 1900, 980, 0.026, 0.07, 2.0, now);
+    this.playTone(ctx, master, "triangle", 440, 587.33, 0.045, 0.08, now);
+    this.playTone(ctx, master, "sine", 659.25, 783.99, 0.05, 0.06, now + 0.024);
+  }
+
+  /** Tailored mechanical/tactile equip cue when selecting a weapon or gadget from the dock. */
+  public playWeaponEquip(gadgetId: string): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const now = getSafeCurrentTime(ctx);
+
+    if (
+      gadgetId === "napalm_bomb" ||
+      gadgetId === "thunder_barrage" ||
+      gadgetId === "meteor_swarm" ||
+      gadgetId === "singularity_rift" ||
+      gadgetId === "acorn_nuke"
+    ) {
+      // Armed Overdrive safety latch + ominous low core hum
+      this.playFilteredNoise(ctx, master, "bandpass", 3400, 1400, 0.036, 0.14, 2.4, now);
+      this.playTone(ctx, master, "sawtooth", 140, 260, 0.12, 0.1, now + 0.012);
+      this.playTone(ctx, master, "sine", 680, 960, 0.09, 0.12, now + 0.03);
+      return;
+    }
+
+    if (gadgetId === "vine_grapple") {
+      this.playFilteredNoise(ctx, master, "highpass", 2200, 1400, 0.035, 0.1, 1.5, now);
+      this.playTone(ctx, master, "triangle", 720, 1180, 0.055, 0.11, now);
+      return;
+    }
+
+    if (gadgetId === "burrow_bore") {
+      this.playTone(ctx, master, "sawtooth", 150, 220, 0.075, 0.09, now);
+      this.playFilteredNoise(ctx, master, "bandpass", 1800, 1100, 0.05, 0.11, 2.2, now);
+      return;
+    }
+
+    if (gadgetId === "seeker_firefly") {
+      this.playTone(ctx, master, "sine", 880, 1320, 0.065, 0.1, now);
+      this.playTone(ctx, master, "triangle", 1320, 1760, 0.07, 0.065, now + 0.025);
+      return;
+    }
+
+    if (gadgetId === "mend_brew") {
+      this.playTone(ctx, master, "sine", 1180, 1480, 0.065, 0.1, now);
+      this.playTone(ctx, master, "sine", 1568, 1760, 0.08, 0.08, now + 0.03);
+      return;
+    }
+
+    if (gadgetId === "quake_club") {
+      this.playTone(ctx, master, "sine", 180, 84, 0.085, 0.18, now);
+      this.playFilteredNoise(ctx, master, "bandpass", 1500, 620, 0.065, 0.12, 1.2, now);
+      return;
+    }
+
+    // Heavy iron/brass mortar / canister breech click (gale_mortar, spore_burst, default)
+    this.playFilteredNoise(ctx, master, "bandpass", 2600, 1150, 0.034, 0.13, 2.3, now);
+    this.playTone(ctx, master, "triangle", 340, 210, 0.055, 0.14, now);
+    this.playTone(ctx, master, "sine", 940, 1220, 0.045, 0.08, now + 0.018);
+  }
+
+  /** Distinct turn-handoff chime: uplifting woodland brass/bell call for your turn, subtle knock for rivals. */
+  public playTurnStart(isMyTurn: boolean): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const now = getSafeCurrentTime(ctx);
+
+    if (isMyTurn) {
+      // Crisp, warm two-note call (D5 -> A5) + soft wooden tap
+      this.playFilteredNoise(ctx, master, "bandpass", 1800, 900, 0.024, 0.075, 2.0, now);
+      this.playTone(ctx, master, "triangle", 587.33, 592, 0.14, 0.15, now);
+      this.playTone(ctx, master, "sine", 1174.66, 1182, 0.11, 0.06, now);
+      this.playTone(ctx, master, "triangle", 880.0, 886, 0.22, 0.17, now + 0.085);
+      this.playTone(ctx, master, "sine", 1760.0, 1770, 0.16, 0.065, now + 0.085);
+      return;
+    }
+
+    // Subtle low wooden knock signaling rival turn start
+    this.playFilteredNoise(ctx, master, "bandpass", 1100, 520, 0.03, 0.065, 1.9, now);
+    this.playTone(ctx, master, "triangle", 320, 240, 0.065, 0.085, now);
+  }
+
+  /** Alias for {@link playTurnStart} used by HUD/UI callers. */
+  public playTurnStinger(isMyTurn = true): void {
+    this.playTurnStart(isMyTurn);
+  }
+
+  /** Soft, debounced terrain-aware footstep foley (optionally 3D spatialized). */
+  public playFootstep(surface = "grass", worldPos?: Vec3): void {
+    const nowMs =
+      typeof performance !== "undefined" && typeof performance.now === "function"
+        ? performance.now()
+        : Date.now();
+    if (nowMs - this.lastFootstepMs < 110) {
+      return;
+    }
+    const ready = this.ensureReady();
+    if (!ready) return;
+    this.lastFootstepMs = nowMs;
+    const { ctx } = ready;
+    const master = this.createSpatialOutput(worldPos, 0.35);
+    const now = getSafeCurrentTime(ctx);
+    const seq = this.sfxVariationSeq++;
+    const pitchVar = 1 + deterministicJitter(0x464f4f54, seq, 0.11);
+
+    const kind = surface.toLowerCase();
+    if (kind === "rock" || kind === "stone" || kind === "canyon") {
+      this.playFilteredNoise(ctx, master, "bandpass", 2200 * pitchVar, 950, 0.034, 0.085, 2.2, now);
+      this.playTone(ctx, master, "triangle", 210 * pitchVar, 92, 0.04, 0.08, now);
+      return;
+    }
+    if (kind === "snow" || kind === "ice") {
+      this.playFilteredNoise(ctx, master, "highpass", 2600 * pitchVar, 1400, 0.05, 0.085, 1.4, now);
+      this.playTone(ctx, master, "sine", 160 * pitchVar, 75, 0.045, 0.06, now);
+      return;
+    }
+    if (kind === "water" || kind === "wet") {
+      this.playFilteredNoise(ctx, master, "bandpass", 1700 * pitchVar, 620, 0.065, 0.095, 1.3, now);
+      this.playTone(ctx, master, "sine", 320 * pitchVar, 510 * pitchVar, 0.045, 0.055, now + 0.01);
+      return;
+    }
+    // Default soft woodland grass/soil pad
+    this.playFilteredNoise(ctx, master, "bandpass", 1150 * pitchVar, 480, 0.042, 0.075, 1.3, now);
+    this.playTone(ctx, master, "sine", 135 * pitchVar, 64, 0.045, 0.08, now);
+  }
+
+  /** Velocity-scaled grounded landing thud + scuff burst (distinct from jump/UI cues). */
+  public playLanding(impactSpeed = 6, worldPos?: Vec3): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx } = ready;
+    const master = this.createSpatialOutput(worldPos, 0.55);
+    const now = getSafeCurrentTime(ctx);
+    const spd = clamp(Number.isFinite(impactSpeed) ? impactSpeed : 6, 1, 24);
+    const norm = clamp((spd - 1) / 14, 0.2, 1.0);
+    const seq = this.sfxVariationSeq++;
+    const pitchVar = 1 + deterministicJitter(0x4c414e44, seq, 0.07);
+
+    // Earthen body thump
+    this.playTone(
+      ctx,
+      master,
+      "sine",
+      (125 + norm * 30) * pitchVar,
+      44,
+      0.085 + norm * 0.065,
+      0.12 + norm * 0.16,
+      now,
+    );
+    // Scuff / dust settle noise
+    this.playFilteredNoise(
+      ctx,
+      master,
+      "bandpass",
+      (1250 + norm * 850) * pitchVar,
+      420,
+      0.065 + norm * 0.06,
+      0.08 + norm * 0.12,
+      1.35,
+      now + 0.005,
+    );
   }
 
   /**
@@ -1283,9 +2031,9 @@ export class SynthAudio {
     const ready = this.ensureReady();
     if (!ready) return;
     const { ctx, master } = ready;
-    const now = ctx.currentTime;
+    const now = getSafeCurrentTime(ctx);
 
-    this.duckMusic(0.25, 1.35);
+    this.duckMusic(0.25, 1.35, "sting");
 
     const notes: ReadonlyArray<{
       startFreq: number;
@@ -1343,9 +2091,9 @@ export class SynthAudio {
     const ready = this.ensureReady();
     if (!ready) return;
     const { ctx, master } = ready;
-    const now = ctx.currentTime;
+    const now = getSafeCurrentTime(ctx);
 
-    this.duckMusic(0.32, 0.9);
+    this.duckMusic(0.32, 0.9, "sting");
 
     const bursts: ReadonlyArray<{ offset: number; duration: number; gain: number }> = [
       { offset: 0.0, duration: 0.13, gain: 0.15 },
@@ -1393,13 +2141,14 @@ export class SynthAudio {
 
   /**
    * Comical springy cartoon pitch-bend boing plus playful water bubble plops
-   * when a critter gets water-rescued back onto dry land.
+   * when a critter gets water-rescued back onto dry land (optionally 3D spatialized).
    */
-  public playSplashBoing(): void {
+  public playSplashBoing(worldPos?: Vec3): void {
     const ready = this.ensureReady();
     if (!ready) return;
-    const { ctx, master } = ready;
-    const now = ctx.currentTime;
+    const { ctx } = ready;
+    const master = this.createSpatialOutput(worldPos, 0.95);
+    const now = getSafeCurrentTime(ctx);
 
     // Cartoon elastic spring boing oscillator with oscillating pitch bends
     const osc = ctx.createOscillator();
@@ -1417,6 +2166,14 @@ export class SynthAudio {
 
     osc.connect(gain);
     gain.connect(master);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        // Safe cleanup in restricted environments
+      }
+    };
     osc.start(now);
     osc.stop(now + 0.45);
 
@@ -1435,9 +2192,9 @@ export class SynthAudio {
     const ready = this.ensureReady();
     if (!ready) return;
     const { ctx, master } = ready;
-    const now = ctx.currentTime;
+    const now = getSafeCurrentTime(ctx);
 
-    this.duckMusic(0.34, 1.15);
+    this.duckMusic(0.34, 1.15, "sting");
 
     for (let cycle = 0; cycle < 2; cycle++) {
       const start = now + cycle * 0.5;
@@ -1484,11 +2241,11 @@ export class SynthAudio {
     const ready = this.ensureReady();
     if (!ready) return;
     const { ctx, master } = ready;
-    const now = ctx.currentTime;
+    const now = getSafeCurrentTime(ctx);
 
     const safeRound = clamp(Number.isFinite(round) ? Math.round(round) : 1, 1, 5);
     const intensity = 0.72 + (safeRound - 1) * 0.12;
-    this.duckMusic(0.28 + safeRound * 0.04, 0.95);
+    this.duckMusic(0.28 + safeRound * 0.04, 0.95, "sting");
 
     // Rising stadium power-up arpeggio; later rounds add higher harmonic climb & extra impact layers
     const baseNotes = [392.0, 493.88, 587.33, 783.99];
@@ -1550,12 +2307,14 @@ export class SynthAudio {
     }
   }
 
-  /** Release WebAudio resources (including MusicEngine, spatial panners, and subterranean echo) and silence all future calls. */
+  /** Release WebAudio resources (including MusicEngine, continuous voices, spatial panners, and subterranean echo) and silence all future calls. */
   public dispose(): void {
     if (this.disposed) {
       return;
     }
     this.disposed = true;
+    this.stopProjectileFlight();
+    this.stopChargeTension();
     for (const timer of this.pannerCleanupTimers) {
       clearTimeout(timer);
     }
@@ -1576,11 +2335,15 @@ export class SynthAudio {
     this.music.dispose();
 
     const sfxBus = this.sfxBus;
+    const sfxDrive = this.sfxDriveNode;
     const limiter = this.sharedSafetyLimiter;
     const echoNodes = this.subEchoNodes;
     const ctx = this.ctx;
     this.ctx = null;
     this.sfxBus = null;
+    this.sfxDriveNode = null;
+    this.sfxInputNode = null;
+    this.listenerPos = null;
     this.subEchoSend = null;
     this.subEchoNodes = [];
     this.sharedSafetyLimiter = null;
@@ -1594,6 +2357,13 @@ export class SynthAudio {
         } catch {
           // Safe cleanup in restricted environments
         }
+      }
+    }
+    if (sfxDrive && typeof sfxDrive.disconnect === "function") {
+      try {
+        sfxDrive.disconnect();
+      } catch {
+        // Safe cleanup in restricted environments
       }
     }
     if (sfxBus && typeof sfxBus.disconnect === "function") {
@@ -1669,10 +2439,26 @@ export class SynthAudio {
         const sfxBus = ctx.createGain();
         sfxBus.gain.value = this.computeEffectiveSfxGain();
         sfxBus.connect(outputBus);
+
+        // Optional gentle tanh soft-clipper ahead of sfxBus for warm analog punch on heavy blasts
+        let sfxDrive: WaveShaperNode | null = null;
+        if (typeof optionalCtx.createWaveShaper === "function") {
+          try {
+            sfxDrive = optionalCtx.createWaveShaper();
+            sfxDrive.curve = createSoftClipCurve(1.45, 257) as Float32Array<ArrayBuffer>;
+            sfxDrive.oversample = "2x";
+            sfxDrive.connect(sfxBus);
+          } catch {
+            sfxDrive = null;
+          }
+        }
+
         this.ctx = ctx;
         this.sharedSafetyLimiter = limiter;
         this.outputBus = outputBus;
         this.sfxBus = sfxBus;
+        this.sfxDriveNode = sfxDrive;
+        this.sfxInputNode = sfxDrive ?? sfxBus;
         this.syncMusicBusVolume();
         if (this.subterraneanEnclosed > 0.01) {
           this.initSubterraneanEcho(ctx, sfxBus, outputBus);
@@ -1787,12 +2573,23 @@ export class SynthAudio {
     }
   }
 
+  private setPannerPosition(panner: PannerNode, pos: Vec3, now: number): void {
+    if (panner.positionX && panner.positionY && panner.positionZ) {
+      setParamImmediate(panner.positionX, pos.x, now);
+      setParamImmediate(panner.positionY, pos.y, now);
+      setParamImmediate(panner.positionZ, pos.z, now);
+    } else if (typeof panner.setPosition === "function") {
+      panner.setPosition(pos.x, pos.y, pos.z);
+    }
+  }
+
   /**
-   * Create a 3D positioned WebAudio PannerNode routed into `sfxBus` when spatial audio is enabled
-   * and `worldPos` is provided; safely falls back to `sfxBus` in headless/mock AudioContexts.
+   * Create a 3D positioned WebAudio PannerNode routed into `sfxInputNode` when spatial audio is enabled
+   * and `worldPos` is provided; applies tabletop distance presence makeup + air-absorption EQ on
+   * far cross-island events while safely falling back to `sfxBus` in headless/mock AudioContexts.
    */
   private createSpatialOutput(worldPos?: Vec3, releaseAfterSec = 1.8): AudioNode {
-    const fallback = this.sfxBus;
+    const fallback = this.sfxInputNode ?? this.sfxBus;
     const ctx = this.ctx;
     if (
       !fallback ||
@@ -1819,34 +2616,64 @@ export class SynthAudio {
       panner.rolloffFactor = 0.85;
 
       const now = getSafeCurrentTime(ctx);
-      if (panner.positionX && panner.positionY && panner.positionZ) {
-        setParamImmediate(panner.positionX, worldPos.x, now);
-        setParamImmediate(panner.positionY, worldPos.y, now);
-        setParamImmediate(panner.positionZ, worldPos.z, now);
-      } else if (typeof panner.setPosition === "function") {
-        panner.setPosition(worldPos.x, worldPos.y, worldPos.z);
+      this.setPannerPosition(panner, worldPos, now);
+      panner.connect(fallback);
+
+      const trackedNodes: AudioNode[] = [panner];
+      let entryNode: AudioNode = panner;
+
+      // Tabletop camera acoustics: compensate steep inverse-distance drop (> 24u)
+      // and apply gentle air-absorption high-frequency rolloff on far cross-island blasts
+      if (this.listenerPos) {
+        const dist = Math.hypot(
+          worldPos.x - this.listenerPos.x,
+          worldPos.y - this.listenerPos.y,
+          worldPos.z - this.listenerPos.z,
+        );
+        if (dist > 24 && typeof optionalCtx.createBiquadFilter === "function") {
+          try {
+            const farNorm = clamp((dist - 24) / 76, 0, 1);
+            const airLp = optionalCtx.createBiquadFilter();
+            airLp.type = "lowpass";
+            setParamValue(airLp.Q, 0.7);
+            setParamImmediate(airLp.frequency, 15500 - farNorm * 11200, now);
+
+            const presenceMakeup = ctx.createGain();
+            setParamValue(presenceMakeup.gain, clamp(1 + farNorm * 1.15, 1, 2.15));
+
+            airLp.connect(presenceMakeup);
+            presenceMakeup.connect(panner);
+            trackedNodes.push(airLp, presenceMakeup);
+            entryNode = airLp;
+          } catch {
+            entryNode = panner;
+          }
+        }
       }
 
-      panner.connect(fallback);
-      this.activePanners.add(panner);
+      for (const n of trackedNodes) {
+        this.activePanners.add(n);
+      }
       const releaseMs = Math.max(250, Math.round((releaseAfterSec + 0.15) * 1000));
       const timer = setTimeout(() => {
         this.pannerCleanupTimers.delete(timer);
-        this.activePanners.delete(panner);
-        try {
-          panner.disconnect();
-        } catch {
-          // Safe cleanup in restricted environments
+        for (const n of trackedNodes) {
+          this.activePanners.delete(n);
+          try {
+            n.disconnect();
+          } catch {
+            // Safe cleanup in restricted environments
+          }
         }
       }, releaseMs);
       this.pannerCleanupTimers.add(timer);
-      return panner;
+      return entryNode;
     } catch {
       return fallback;
     }
   }
 
-  private ensureReady(): { ctx: AudioContext; master: GainNode } | null {
+  private ensureReady(): { ctx: AudioContext; master: AudioNode } | null {
     if (this.disposed || this.muted) {
       return null;
     }
@@ -1860,7 +2687,7 @@ export class SynthAudio {
       this.music.start();
     }
 
-    return { ctx, master: this.sfxBus };
+    return { ctx, master: this.sfxInputNode ?? this.sfxBus };
   }
 
   private getNoiseBuffer(ctx: AudioContext): AudioBuffer | null {

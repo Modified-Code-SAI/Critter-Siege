@@ -2,6 +2,7 @@ import { clamp } from "@critter/shared";
 import type { SpeciesId } from "@critter/shared";
 import {
   MIN_EXP_GAIN,
+  deterministicJitter,
   expRamp,
   getSafeCurrentTime,
   linearRamp,
@@ -16,7 +17,9 @@ export type VoiceBarkKind =
   | "hit"
   | "ko"
   | "victory"
-  | "emote";
+  | "emote"
+  | "turn"
+  | "charge";
 
 /** Acoustic vocal tract & timbre signature distinguishing each species' procedural voice. */
 export interface SpeciesVoiceProfile {
@@ -226,6 +229,26 @@ const BARK_PATTERNS: Readonly<Record<VoiceBarkKind, readonly BarkSyllable[]>> = 
       noiseBurst: 0.45,
     },
   ],
+  turn: [
+    {
+      offsetSec: 0,
+      durationSec: 0.09,
+      pitchStartMult: 0.95,
+      pitchEndMult: 1.22,
+      gain: 0.2,
+      noiseBurst: 0.35,
+    },
+  ],
+  charge: [
+    {
+      offsetSec: 0,
+      durationSec: 0.14,
+      pitchStartMult: 0.88,
+      pitchEndMult: 1.04,
+      gain: 0.18,
+      noiseBurst: 0.6,
+    },
+  ],
 };
 
 export const VOICE_BARK_GLOBAL_COOLDOWN_MS = 260;
@@ -248,6 +271,7 @@ export class SpeciesVoiceBank {
   private lastGlobalPlayMs = -Infinity;
   private readonly lastKindPlayMs = new Map<VoiceBarkKind, number>();
   private noiseCursorSec = 0;
+  private playCounter = 0;
 
   public constructor(opts?: {
     nowMs?: () => number;
@@ -297,7 +321,18 @@ export class SpeciesVoiceBank {
     this.lastGlobalPlayMs = tMs;
     this.lastKindPlayMs.set(kind, tMs);
 
-    const profile = SPECIES_VOICE_PROFILES[species];
+    const baseProfile = SPECIES_VOICE_PROFILES[species];
+    const seq = this.playCounter++;
+    const pitchScale = 1 + deterministicJitter(0x4241524b, seq, 0.058);
+    const formantScale = 1 + deterministicJitter(0x464f524d, seq, 0.045);
+    const tempoJitter = 1 + deterministicJitter(0x54454d50, seq, 0.05);
+    const profile: SpeciesVoiceProfile = {
+      ...baseProfile,
+      baseHz: clamp(baseProfile.baseHz * pitchScale, 55, 3400),
+      formant1Hz: clamp(baseProfile.formant1Hz * formantScale, 160, 4400),
+      formant2Hz: clamp(baseProfile.formant2Hz * formantScale, 320, 5600),
+      tempoScale: baseProfile.tempoScale * tempoJitter,
+    };
     const syllables = BARK_PATTERNS[kind];
     const now = getSafeCurrentTime(ctx);
 

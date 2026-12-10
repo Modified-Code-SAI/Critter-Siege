@@ -399,7 +399,7 @@ export const APEX_CATALOG: Readonly<Record<ApexId, ApexDefinition>> = {
     id: "apex_hybrid",
     name: "Apex Hybrid",
     description:
-      "3+ cross-discipline hardpoints evolved into a versatile siege predator.",
+      "3+ cross-discipline hardpoints evolved into a versatile siege predator with +10% weapon damage.",
   },
 };
 

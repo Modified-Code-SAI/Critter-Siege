@@ -2016,6 +2016,10 @@ export class SdfWorld {
       }
     }
 
+    if (dirtyChunks.size > 0) {
+      this._carveRev += 1;
+    }
+
     return Array.from(dirtyChunks);
   }
 

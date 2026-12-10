@@ -29,7 +29,7 @@ export interface StudioAudioBus {
   setUserVolume(volume: number): void;
   setFilterCutoff(hz: number, timeConstantSec?: number): void;
   setReverbWet(wet: number, timeConstantSec?: number): void;
-  duck(depth?: number, durationSec?: number): void;
+  duck(depth?: number, durationSec?: number, source?: string): void;
   dispose(): void;
 }
 
@@ -218,13 +218,17 @@ export function createStudioAudioBus(
   const ambienceMuteGain = track(ctx.createGain());
   setParamValue(ambienceMuteGain.gain, AMBIENCE_UNMUTED_GAIN);
 
+  const ambienceDuckGain = track(ctx.createGain());
+  setParamValue(ambienceDuckGain.gain, 1.0);
+
   // 1. Dry music -> tone filter -> duck -> music mute
   musicDryIn.connect(musicToneFilter);
   musicToneFilter.connect(duckGain);
   duckGain.connect(musicMuteGain);
 
-  // 2. Ambience -> ambience mute (independent of music mute)
-  ambienceIn.connect(ambienceMuteGain);
+  // 2. Ambience -> partial duck -> ambience mute (independent of music mute)
+  ambienceIn.connect(ambienceDuckGain);
+  ambienceDuckGain.connect(ambienceMuteGain);
 
   // 3. Optional Stereo Convolution Reverb (2.1s valley IR)
   let hasConvolver = false;
@@ -401,6 +405,13 @@ export function createStudioAudioBus(
   let userVolume = 1.0;
   let disposed = false;
 
+  interface ActiveDuckEntry {
+    depth: number;
+    holdEndTime: number;
+    releaseTc: number;
+  }
+  const activeDucks = new Map<string, ActiveDuckEntry>();
+
   const applyMuteState = (): void => {
     if (disposed) {
       return;
@@ -482,20 +493,89 @@ export function createStudioAudioBus(
       );
     },
 
-    duck(depth = 0.32, durationSec = 0.55): void {
+    duck(depth = 0.32, durationSec = 0.55, source = "default"): void {
       if (disposed) {
         return;
       }
       const safeDepth = safeClamp(depth, 0.05, 0.85, 0.32);
       const safeDuration = safeClamp(durationSec, 0.08, 5.5, 0.55);
       const now = getSafeCurrentTime(ctx);
-      const duckedLevel = clamp(1 - safeDepth, 0.12, 0.95);
       const holdSec = Math.max(0.05, safeDuration * 0.72);
       const releaseTc = Math.max(0.08, safeDuration * 0.16);
+      const sourceKey = source && source.length > 0 ? source : "default";
+
+      // Prune expired ducks so finished windows don't linger
+      for (const [key, entry] of activeDucks) {
+        if (entry.holdEndTime <= now) {
+          activeDucks.delete(key);
+        }
+      }
+
+      const prevForSource = activeDucks.get(sourceKey);
+      const nextHoldEnd = now + holdSec;
+      activeDucks.set(sourceKey, {
+        depth:
+          prevForSource && prevForSource.holdEndTime > nextHoldEnd
+            ? Math.max(prevForSource.depth, safeDepth)
+            : safeDepth,
+        holdEndTime: prevForSource
+          ? Math.max(prevForSource.holdEndTime, nextHoldEnd)
+          : nextHoldEnd,
+        releaseTc: prevForSource
+          ? Math.max(prevForSource.releaseTc, releaseTc)
+          : releaseTc,
+      });
+
+      const entries = Array.from(activeDucks.values());
+      let peakDepth = 0;
+      for (const e of entries) {
+        if (e.depth > peakDepth) peakDepth = e.depth;
+      }
+
+      const musicDuckedNow = clamp(1 - peakDepth, 0.12, 0.95);
+      const ambDuckedNow = clamp(1 - peakDepth * 0.45, 0.48, 0.98);
 
       anchorAndCancelParam(duckGain.gain, now, 1.0);
-      setParamSmooth(duckGain.gain, duckedLevel, now, 0.018);
-      setParamSmooth(duckGain.gain, 1.0, now + holdSec, releaseTc);
+      anchorAndCancelParam(ambienceDuckGain.gain, now, 1.0);
+      setParamSmooth(duckGain.gain, musicDuckedNow, now, 0.018);
+      setParamSmooth(ambienceDuckGain.gain, ambDuckedNow, now, 0.025);
+
+      // Build stepped release schedule across all active duck boundaries so a short
+      // explosion duck never cancels a longer announcer duck mid-sentence.
+      const boundaries = Array.from(
+        new Set(entries.map((e) => e.holdEndTime)),
+      ).sort((a, b) => a - b);
+
+      let prevLevel = musicDuckedNow;
+      for (const boundary of boundaries) {
+        let remainingMaxDepth = 0;
+        let endingReleaseTc = 0.1;
+        for (const e of entries) {
+          if (e.holdEndTime > boundary + 1e-4) {
+            if (e.depth > remainingMaxDepth) remainingMaxDepth = e.depth;
+          } else if (Math.abs(e.holdEndTime - boundary) <= 1e-4) {
+            if (e.releaseTc > endingReleaseTc) endingReleaseTc = e.releaseTc;
+          }
+        }
+        const nextMusicLevel =
+          remainingMaxDepth > 0
+            ? clamp(1 - remainingMaxDepth, 0.12, 0.95)
+            : 1.0;
+        const nextAmbLevel =
+          remainingMaxDepth > 0
+            ? clamp(1 - remainingMaxDepth * 0.45, 0.48, 0.98)
+            : 1.0;
+        if (nextMusicLevel > prevLevel + 1e-4 || remainingMaxDepth === 0) {
+          setParamSmooth(duckGain.gain, nextMusicLevel, boundary, endingReleaseTc);
+          setParamSmooth(
+            ambienceDuckGain.gain,
+            nextAmbLevel,
+            boundary,
+            Math.max(0.08, endingReleaseTc * 1.15),
+          );
+          prevLevel = nextMusicLevel;
+        }
+      }
     },
 
     dispose(): void {
@@ -503,6 +583,7 @@ export function createStudioAudioBus(
         return;
       }
       disposed = true;
+      activeDucks.clear();
       for (const node of ownedNodes) {
         try {
           node.disconnect();

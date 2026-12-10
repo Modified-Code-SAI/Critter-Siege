@@ -267,12 +267,22 @@ export class AmbienceEngine {
       const windGustDepth = trackNode(ctx.createGain());
       setParamImmediate(windGustDepth.gain, 26, now);
 
+      // Second incommensurate slow swell LFO (0.073 Hz) so gusts breathe organically without cycling
+      const windSlowLfo = trackNode(ctx.createOscillator());
+      windSlowLfo.type = "sine";
+      setParamImmediate(windSlowLfo.frequency, 0.073, now);
+
+      const windSlowDepth = trackNode(ctx.createGain());
+      setParamImmediate(windSlowDepth.gain, 16, now);
+
       windSource.connect(windFilter);
       windFilter.connect(windGain);
       windGain.connect(bus.ambienceIn);
 
       windGustLfo.connect(windGustDepth);
       windGustDepth.connect(windFilter.frequency);
+      windSlowLfo.connect(windSlowDepth);
+      windSlowDepth.connect(windFilter.frequency);
 
       // --- Layer 3: Storm & Final Deluge Wash ---
       const stormSource = trackNode(ctx.createBufferSource());
@@ -304,9 +314,10 @@ export class AmbienceEngine {
 
       oceanLfo.start(now);
       windGustLfo.start(now);
+      windSlowLfo.start(now);
 
       this.sources.push(oceanSource, windSource, stormSource);
-      this.oscillators.push(oceanLfo, windGustLfo);
+      this.oscillators.push(oceanLfo, windGustLfo, windSlowLfo);
 
       this.oceanFilter = oceanFilter;
       this.oceanGain = oceanGain;
@@ -351,10 +362,49 @@ export class AmbienceEngine {
     const waterNorm = waterLevel / 24;
     const isLateRound = round >= Math.max(2, maxRounds - 1);
 
+    // Biome-specific acoustic shaping so each island sounds distinct
+    const biomeProfile =
+      ctx.theme === "canyon_arch"
+        ? {
+            oceanFreqOffset: -20,
+            oceanGainScale: 0.85,
+            windFreqOffset: 55,
+            windQOffset: 0.55,
+            windGainScale: 1.1,
+            stormFreqOffset: -70,
+          }
+        : ctx.theme === "twin_pillars"
+          ? {
+              oceanFreqOffset: 42,
+              oceanGainScale: 1.16,
+              windFreqOffset: 80,
+              windQOffset: 0.12,
+              windGainScale: 1.04,
+              stormFreqOffset: 65,
+            }
+          : ctx.theme === "mountain_spine"
+            ? {
+                oceanFreqOffset: -30,
+                oceanGainScale: 0.8,
+                windFreqOffset: 145,
+                windQOffset: 0.42,
+                windGainScale: 1.16,
+                stormFreqOffset: 110,
+              }
+            : {
+                // emerald_spire: lush sheltered woodland breeze & gentle valley surf
+                oceanFreqOffset: 0,
+                oceanGainScale: 1.0,
+                windFreqOffset: 0,
+                windQOffset: 0,
+                windGainScale: 1.0,
+                stormFreqOffset: 0,
+              };
+
     // 1. Ocean Surf: deepens & rises with waterLevel / flood, pulls back subtly in Drone Recon
     const oceanPresence = clamp(waterNorm * 0.78 + floodIntensity * 0.42, 0, 1);
     const oceanFreqTarget = clamp(
-      305 + oceanPresence * 205 - (isDroneView ? 25 : 0),
+      305 + oceanPresence * 205 + biomeProfile.oceanFreqOffset - (isDroneView ? 25 : 0),
       280,
       520,
     );
@@ -366,7 +416,10 @@ export class AmbienceEngine {
           : 1.0;
     const oceanDroneScale = isDroneView ? 0.74 : 1.0;
     const oceanGainTarget = clamp(
-      (0.12 + oceanPresence * 0.15) * oceanMoodScale * oceanDroneScale,
+      (0.12 + oceanPresence * 0.15) *
+        oceanMoodScale *
+        oceanDroneScale *
+        biomeProfile.oceanGainScale,
       0.06,
       0.3,
     );
@@ -386,21 +439,24 @@ export class AmbienceEngine {
       setParamSmooth(this.oceanLfo.frequency, oceanLfoRateTarget, now, 0.6);
     }
 
-    // 2. Live Island Wind: scales with clamped windSpeed (0..18 m/s) + airy altitude shift in Drone Recon
-    const windBaseFreq = 320 + windNorm * 650;
+    // 2. Live Island Wind: scales with clamped windSpeed (0..18 m/s), biome resonance, & Drone Recon
+    const windBaseFreq = 320 + windNorm * 650 + biomeProfile.windFreqOffset;
     const windFreqTarget = clamp(
       windBaseFreq + (isDroneView ? 280 : 0),
       320,
       1250,
     );
     const windQTarget = clamp(
-      isDroneView ? 1.15 + windNorm * 0.65 : 1.35 + windNorm * 1.1,
+      (isDroneView ? 1.15 + windNorm * 0.65 : 1.35 + windNorm * 1.1) +
+        biomeProfile.windQOffset,
       1.0,
       2.5,
     );
     const windMoodScale = ctx.mood === "shop" ? 0.82 : 1.0;
     const windGainTarget = clamp(
-      (0.024 + Math.pow(windNorm, 0.85) * 0.14) * windMoodScale +
+      (0.024 + Math.pow(windNorm, 0.85) * 0.14) *
+        windMoodScale *
+        biomeProfile.windGainScale +
         (isDroneView ? 0.028 : 0),
       0.015,
       0.22,
@@ -450,8 +506,16 @@ export class AmbienceEngine {
     }
 
     const stormEnergy = clamp((stormGainTarget - 0.002) / 0.22, 0, 1);
-    const stormBandFreqTarget = clamp(620 + stormEnergy * 480, 580, 1180);
-    const stormLowFreqTarget = clamp(1500 + stormEnergy * 1100, 1300, 2700);
+    const stormBandFreqTarget = clamp(
+      620 + stormEnergy * 480 + biomeProfile.stormFreqOffset,
+      580,
+      1180,
+    );
+    const stormLowFreqTarget = clamp(
+      1500 + stormEnergy * 1100 + biomeProfile.stormFreqOffset,
+      1300,
+      2700,
+    );
 
     if (this.stormBandFilter) {
       setParamSmooth(

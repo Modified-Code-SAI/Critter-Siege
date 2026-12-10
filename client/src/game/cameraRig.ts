@@ -25,6 +25,12 @@ export interface CameraUpdateContext {
   world: SdfWorld;
   dtSec: number;
   waterLevel?: number;
+  /** Optional world-space landing/cursor lead point to subtly frame long stretching shots. */
+  aimLeadPoint?: Vec3 | null;
+  /** Optional normalized hold-to-stretch charge tension in [0..1] for subtle FOV focus pull. */
+  chargeRatio?: number;
+  /** True while broadcast Final-KO Chipcam slow-motion is active (engages dramatic kill-cam orbit). */
+  chipcamActive?: boolean;
 }
 
 const DEFAULT_FOV = 64;
@@ -50,6 +56,12 @@ const SHOT_CAM_PULLBACK_MARGIN = 0.45;
 const SHOT_CAM_SDF_CLEARANCE = 0.28;
 const SHOT_CAM_MIN_ARM = 1.8;
 
+const KILL_CAM_ORBIT_SPEED = 0.62;
+const MAX_AIM_LEAD_HORIZ_M = 5.4;
+const MAX_AIM_LEAD_VERT_M = 2.0;
+const MAX_CHARGE_FOV_PULL_DEG = 4.2;
+const KILL_CAM_FOV_PULL_DEG = 4.5;
+
 const SHOT_VANTAGE_BACK_DISTANCES: readonly number[] = [
   3.5, 5.5, 7.5, 10, 13, 17, 22, 28,
 ];
@@ -67,11 +79,19 @@ function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
+function shortestAngleDiff(from: number, to: number): number {
+  const diff = (to - from) % (Math.PI * 2);
+  if (diff > Math.PI) return diff - Math.PI * 2;
+  if (diff < -Math.PI) return diff + Math.PI * 2;
+  return diff;
+}
+
 /**
  * Unified Tabletop Three.js camera rig for Critter Siege with smart critter-focused
- * diorama framing, smooth zoom from combat close-up to full-island overview, SDF cliff
- * clearance guard, dramatic automatic Projectile Shot Cam, KO Spectator Drone, and
- * panoramic Round 5 Flood Cam.
+ * diorama framing, smooth angular orbit & zoom from combat close-up to full-island overview,
+ * dynamic hold-to-stretch aim-lead & FOV tension, trauma-based directional screen shake,
+ * SDF cliff clearance guard, dramatic automatic Projectile Shot Cam + Kill-Cam orbit,
+ * KO Spectator Drone, and panoramic Round 5 Flood Cam.
  */
 export class CameraRig {
   public readonly camera: THREE.PerspectiveCamera;
@@ -85,8 +105,11 @@ export class CameraRig {
   private initialized = false;
 
   private tabletopYaw = Math.PI * 0.25;
+  private smoothedTabletopYaw = Math.PI * 0.25;
   private tabletopPitch = TABLETOP_DEFAULT_PITCH;
+  private smoothedTabletopPitch = TABLETOP_DEFAULT_PITCH;
   private tabletopZoom = TABLETOP_DEFAULT_ZOOM;
+  private smoothedTabletopZoom = TABLETOP_DEFAULT_ZOOM;
   private floodOrbitYaw = Math.PI * 0.25;
 
   private readonly currentPos = new THREE.Vector3(
@@ -99,7 +122,10 @@ export class CameraRig {
   private readonly desiredLookAt = new THREE.Vector3();
   private readonly lastShotPos = DEFAULT_ISLAND_CENTER.clone();
   private readonly shotTravelDir = new THREE.Vector3(0, 0, 1);
+  private readonly targetShotTravelDir = new THREE.Vector3(0, 0, 1);
   private hasLastShotPos = false;
+  private shotBankRoll = 0;
+  private killCamOrbitAngle = 0;
   private baseFov = DEFAULT_FOV;
   private currentFov = DEFAULT_FOV;
 
@@ -108,6 +134,7 @@ export class CameraRig {
   private shakeDurationSec = 0;
   private shakeElapsedSec = 0;
   private shakePhase = 0;
+  private readonly shakeRecoilOffset = new THREE.Vector3();
 
   private fovKickDelta = 0;
   private fovKickDurationSec = 0;
@@ -135,11 +162,17 @@ export class CameraRig {
     this.lastLocalAlive = true;
     this.hasLastShotPos = false;
     this.tabletopYaw = Math.PI * 0.25;
+    this.smoothedTabletopYaw = Math.PI * 0.25;
     this.tabletopPitch = TABLETOP_DEFAULT_PITCH;
+    this.smoothedTabletopPitch = TABLETOP_DEFAULT_PITCH;
     this.tabletopZoom = TABLETOP_DEFAULT_ZOOM;
+    this.smoothedTabletopZoom = TABLETOP_DEFAULT_ZOOM;
+    this.shotBankRoll = 0;
+    this.killCamOrbitAngle = 0;
     this.shakeIntensity = 0;
     this.shakeDurationSec = 0;
     this.shakeElapsedSec = 0;
+    this.shakeRecoilOffset.set(0, 0, 0);
     this.fovKickDelta = 0;
     this.fovKickDurationSec = 0;
     this.fovKickElapsedSec = 0;
@@ -168,7 +201,7 @@ export class CameraRig {
     return this.baseFov;
   }
 
-  /** Set the screen-shake intensity multiplier (0..1; 0 disables shake and FOV kicks). */
+  /** Set the screen-shake intensity multiplier (0..1; 0 disables shake, recoil, banking, and FOV kicks). */
   public setShakeScale(scale: number): void {
     const safeScale = clamp(finiteOr(scale, 1.0), 0, 1);
     this.shakeScale = safeScale;
@@ -176,6 +209,8 @@ export class CameraRig {
       this.shakeIntensity = 0;
       this.shakeDurationSec = 0;
       this.shakeElapsedSec = 0;
+      this.shakeRecoilOffset.set(0, 0, 0);
+      this.shotBankRoll = 0;
       this.fovKickDelta = 0;
       this.fovKickDurationSec = 0;
       this.fovKickElapsedSec = 0;
@@ -198,8 +233,14 @@ export class CameraRig {
     const dPitch = finiteOr(deltaPitch, 0);
     const dZoom = finiteOr(deltaZoom, 0);
     this.tabletopYaw += dYaw;
+    this.smoothedTabletopYaw += dYaw;
     this.tabletopPitch = clamp(
       this.tabletopPitch + dPitch,
+      TABLETOP_MIN_PITCH,
+      TABLETOP_MAX_PITCH,
+    );
+    this.smoothedTabletopPitch = clamp(
+      this.smoothedTabletopPitch + dPitch,
       TABLETOP_MIN_PITCH,
       TABLETOP_MAX_PITCH,
     );
@@ -222,6 +263,9 @@ export class CameraRig {
   public orientTabletopBehind(aimYaw: number): void {
     if (Number.isFinite(aimYaw)) {
       this.tabletopYaw = aimYaw + Math.PI + 0.3;
+      if (!this.initialized) {
+        this.smoothedTabletopYaw = this.tabletopYaw;
+      }
     }
   }
 
@@ -255,6 +299,9 @@ export class CameraRig {
   public setShotCamActive(active: boolean, initialDir?: Vec3): void {
     this.shotCamActive = active;
     this.hasLastShotPos = false;
+    if (!active) {
+      this.killCamOrbitAngle = 0;
+    }
     if (
       active &&
       initialDir &&
@@ -263,11 +310,10 @@ export class CameraRig {
     ) {
       const horizLen = Math.hypot(initialDir.x, initialDir.z);
       if (horizLen > 1e-3) {
-        this.shotTravelDir.set(
-          initialDir.x / horizLen,
-          0,
-          initialDir.z / horizLen,
-        );
+        const nx = initialDir.x / horizLen;
+        const nz = initialDir.z / horizLen;
+        this.shotTravelDir.set(nx, 0, nz);
+        this.targetShotTravelDir.set(nx, 0, nz);
       }
     }
     this.syncImmediateMode();
@@ -290,6 +336,60 @@ export class CameraRig {
       safeDuration,
     );
     this.shakeElapsedSec = 0;
+  }
+
+  /**
+   * Additive trauma-based screen shake with optional world-space directional blast recoil impulse.
+   * Respects `shakeScale === 0` (complete no-op when screen shake is disabled).
+   */
+  public addShake(intensity: number, dir?: Vec3): void {
+    if (this.shakeScale <= 0) {
+      return;
+    }
+    const raw = finiteOr(intensity, 0);
+    if (raw <= 0) {
+      return;
+    }
+    const scaled = clamp(raw * this.shakeScale, 0, 1.5);
+    const remaining =
+      this.shakeDurationSec > 0
+        ? Math.max(0, 1 - this.shakeElapsedSec / this.shakeDurationSec)
+        : 0;
+    const combined = Math.min(1.5, this.shakeIntensity * remaining + scaled);
+    const duration = clamp(0.22 + scaled * 0.34, 0.16, 0.95);
+    this.shakeIntensity = combined;
+    this.shakeDurationSec = Math.max(
+      this.shakeDurationSec - this.shakeElapsedSec,
+      duration,
+    );
+    this.shakeElapsedSec = 0;
+
+    if (
+      dir &&
+      Number.isFinite(dir.x) &&
+      Number.isFinite(dir.y) &&
+      Number.isFinite(dir.z)
+    ) {
+      const len = Math.hypot(dir.x, dir.y, dir.z);
+      if (len > 1e-4) {
+        const kick = Math.min(0.85, scaled * 0.55);
+        this.shakeRecoilOffset.x = clamp(
+          this.shakeRecoilOffset.x + (dir.x / len) * kick,
+          -1.1,
+          1.1,
+        );
+        this.shakeRecoilOffset.y = clamp(
+          this.shakeRecoilOffset.y + (dir.y / len) * kick * 0.65,
+          -0.8,
+          0.8,
+        );
+        this.shakeRecoilOffset.z = clamp(
+          this.shakeRecoilOffset.z + (dir.z / len) * kick,
+          -1.1,
+          1.1,
+        );
+      }
+    }
   }
 
   /** Trigger a brief decaying kinetic FOV punch on heavy launches, explosions, and Overdrive impacts. */
@@ -340,6 +440,8 @@ export class CameraRig {
     const targetX = finiteOr(ctx.targetPos.x, ctx.world.centerX);
     const targetY = finiteOr(ctx.targetPos.y, centerY);
     const targetZ = finiteOr(ctx.targetPos.z, ctx.world.centerZ);
+    const chargeRatio = clamp(finiteOr(ctx.chargeRatio ?? 0, 0), 0, 1);
+    const chipcamActive = Boolean(ctx.chipcamActive);
 
     // Leaving RESOLVING into RETREAT or ACTIVE clears shot_cam once shotPos is null
     if (
@@ -349,6 +451,7 @@ export class CameraRig {
       if (ctx.shotPos === null) {
         this.shotCamActive = false;
         this.hasLastShotPos = false;
+        this.killCamOrbitAngle = 0;
       }
     } else if (
       this.shotCamActive &&
@@ -357,6 +460,7 @@ export class CameraRig {
     ) {
       this.shotCamActive = false;
       this.hasLastShotPos = false;
+      this.killCamOrbitAngle = 0;
     }
     this.prevPhase = ctx.phase;
     this.lastLocalAlive = ctx.localAlive;
@@ -365,21 +469,61 @@ export class CameraRig {
     this.mode = this.resolveMode(ctx);
 
     const snapImmediate = !this.initialized;
+    if (snapImmediate) {
+      this.smoothedTabletopYaw = this.tabletopYaw;
+      this.smoothedTabletopPitch = this.tabletopPitch;
+      this.smoothedTabletopZoom = this.tabletopZoom;
+    } else if (safeDt > 0) {
+      // Smooth angular orbit so turn-start swings arc gracefully around the diorama instead of chord-cutting
+      const orbitAlpha = 1 - Math.exp(-7.5 * safeDt);
+      const yawDiff = shortestAngleDiff(this.smoothedTabletopYaw, this.tabletopYaw);
+      this.smoothedTabletopYaw += yawDiff * orbitAlpha;
+      this.smoothedTabletopPitch +=
+        (this.tabletopPitch - this.smoothedTabletopPitch) * orbitAlpha;
+      const zoomAlpha = 1 - Math.exp(-9.5 * safeDt);
+      this.smoothedTabletopZoom +=
+        (this.tabletopZoom - this.smoothedTabletopZoom) * zoomAlpha;
+    }
+
     let dampRate = 9.5;
-    const targetFov = this.baseFov;
+    let targetFov = this.baseFov;
 
     if (this.mode === "flood_cam") {
       dampRate = 4.5;
+      this.shotBankRoll *= Math.exp(-10 * safeDt);
       this.computeFloodCamPose(ctx.world, safeDt, targetY, ctx.waterLevel);
     } else if (this.mode === "shot_cam") {
-      dampRate = 13.5;
-      this.computeShotCamPose(ctx.shotPos, ctx.world);
+      dampRate = chipcamActive ? 8.5 : 13.5;
+      if (chipcamActive && this.shakeScale > 0) {
+        targetFov = clamp(
+          this.baseFov - KILL_CAM_FOV_PULL_DEG * this.shakeScale,
+          44,
+          90,
+        );
+      }
+      this.computeShotCamPose(ctx.shotPos, ctx.world, safeDt, chipcamActive);
     } else if (this.mode === "spectator_drone") {
       dampRate = 8.5;
+      this.shotBankRoll *= Math.exp(-10 * safeDt);
       this.computeSpectatorDronePose(ctx.world);
     } else {
       dampRate = prevMode === "shot_cam" ? 7.5 : 10.0;
-      this.computeTabletopPose(targetX, targetY, targetZ, ctx.world);
+      this.shotBankRoll *= Math.exp(-10 * safeDt);
+      if (chargeRatio > 0.01 && this.shakeScale > 0) {
+        const pull =
+          MAX_CHARGE_FOV_PULL_DEG *
+          Math.pow(chargeRatio, 1.15) *
+          this.shakeScale;
+        targetFov = clamp(this.baseFov - pull, 45, 90);
+      }
+      this.computeTabletopPose(
+        targetX,
+        targetY,
+        targetZ,
+        ctx.world,
+        ctx.aimLeadPoint ?? null,
+        chargeRatio,
+      );
     }
 
     if (snapImmediate) {
@@ -498,38 +642,76 @@ export class CameraRig {
       this.camera.updateProjectionMatrix();
     }
 
-    this.camera.position.copy(this.currentPos);
-    if (this.shakeIntensity > 0 && this.shakeDurationSec > 0) {
-      this.shakeElapsedSec += safeDt;
-      if (this.shakeElapsedSec >= this.shakeDurationSec) {
-        this.shakeIntensity = 0;
-        this.shakeDurationSec = 0;
-        this.shakeElapsedSec = 0;
-      } else {
-        const remain = 1 - this.shakeElapsedSec / this.shakeDurationSec;
-        const amp = this.shakeIntensity * remain * remain;
-        this.shakePhase += safeDt * 58;
-        const sx = Math.sin(this.shakePhase * 1.13) * amp;
-        const sy = Math.cos(this.shakePhase * 1.47) * amp * 0.72;
-        const sz = Math.sin(this.shakePhase * 0.89 + 1.3) * amp * 0.65;
-        this.camera.position.set(
-          this.currentPos.x + sx,
-          this.currentPos.y + sy,
-          this.currentPos.z + sz,
-        );
-        if (
-          (this.mode === "tabletop" || this.mode === "shot_cam") &&
-          ctx.world.isSolid(
-            this.camera.position.x,
-            this.camera.position.y,
-            this.camera.position.z,
-          )
-        ) {
-          this.camera.position.copy(this.currentPos);
-        }
+    // Decay directional blast recoil smoothly
+    if (this.shakeRecoilOffset.lengthSq() > 1e-6) {
+      const recoilDecay = Math.exp(-14 * safeDt);
+      this.shakeRecoilOffset.multiplyScalar(recoilDecay);
+      if (this.shakeRecoilOffset.lengthSq() <= 1e-6) {
+        this.shakeRecoilOffset.set(0, 0, 0);
       }
     }
+
+    let shakeRollRad = 0;
+    this.camera.position.copy(this.currentPos);
+    if (
+      (this.shakeIntensity > 0 && this.shakeDurationSec > 0) ||
+      this.shakeRecoilOffset.lengthSq() > 1e-6
+    ) {
+      let sx = this.shakeRecoilOffset.x;
+      let sy = this.shakeRecoilOffset.y;
+      let sz = this.shakeRecoilOffset.z;
+
+      if (this.shakeIntensity > 0 && this.shakeDurationSec > 0) {
+        this.shakeElapsedSec += safeDt;
+        if (this.shakeElapsedSec >= this.shakeDurationSec) {
+          this.shakeIntensity = 0;
+          this.shakeDurationSec = 0;
+          this.shakeElapsedSec = 0;
+        } else {
+          const remain = 1 - this.shakeElapsedSec / this.shakeDurationSec;
+          // Trauma-squared curve gives crisp initial percussive punch + silky settle
+          const amp = this.shakeIntensity * remain * remain;
+          this.shakePhase += safeDt * 58;
+          const p = this.shakePhase;
+          sx +=
+            (Math.sin(p * 1.13) * 0.68 + Math.sin(p * 2.41 + 0.7) * 0.32) * amp;
+          sy +=
+            (Math.cos(p * 1.47) * 0.65 + Math.sin(p * 2.89 + 1.9) * 0.35) *
+            amp *
+            0.72;
+          sz +=
+            (Math.sin(p * 0.89 + 1.3) * 0.7 +
+              Math.cos(p * 2.17 + 0.4) * 0.3) *
+            amp *
+            0.65;
+          shakeRollRad =
+            (Math.sin(p * 1.73 + 0.5) * 0.7 + Math.cos(p * 3.11) * 0.3) *
+            Math.min(0.038, amp * 0.026);
+        }
+      }
+
+      this.camera.position.set(
+        this.currentPos.x + sx,
+        this.currentPos.y + sy,
+        this.currentPos.z + sz,
+      );
+      if (
+        (this.mode === "tabletop" || this.mode === "shot_cam") &&
+        ctx.world.isSolid(
+          this.camera.position.x,
+          this.camera.position.y,
+          this.camera.position.z,
+        )
+      ) {
+        this.camera.position.copy(this.currentPos);
+      }
+    }
+
     this.camera.lookAt(this.currentLookAt);
+    const totalRoll = shakeRollRad + this.shotBankRoll;
+    if (Math.abs(totalRoll) > 1e-4) {
+      this.camera.rotateZ(totalRoll);
+    }
     this.lastUpdatedMode = this.mode;
   }
 
@@ -573,25 +755,58 @@ export class CameraRig {
     ty: number,
     tz: number,
     world: SdfWorld,
+    aimLeadPoint: Vec3 | null,
+    chargeRatio: number,
   ): void {
+    const zoom = this.smoothedTabletopZoom;
     const minDist = world.mapScale === "grand" ? 16.0 : 14.0;
     const maxDist = Math.max(52.0, world.worldWidth * 0.9);
-    const effectiveDist =
-      minDist + (maxDist - minDist) * Math.pow(this.tabletopZoom, 1.35);
+    const effectiveDist = minDist + (maxDist - minDist) * Math.pow(zoom, 1.35);
 
     const centerY = world.worldHeight * 0.25;
-    const centerBlend = 0.22 + this.tabletopZoom * 0.56;
+    const centerBlend = 0.22 + zoom * 0.56;
     const critterY = ty + 1.0;
 
-    const anchorX = tx + (world.centerX - tx) * centerBlend;
-    const anchorY = critterY + (centerY - critterY) * centerBlend;
-    const anchorZ = tz + (world.centerZ - tz) * centerBlend;
+    let anchorX = tx + (world.centerX - tx) * centerBlend;
+    let anchorY = critterY + (centerY - critterY) * centerBlend;
+    let anchorZ = tz + (world.centerZ - tz) * centerBlend;
 
-    const cosP = Math.cos(this.tabletopPitch);
-    const sinP = Math.sin(this.tabletopPitch);
-    const posX = anchorX + Math.sin(this.tabletopYaw) * cosP * effectiveDist;
+    // Subtle dynamic framing lead toward the stretching landing zone so distant targets stay framed
+    if (
+      aimLeadPoint &&
+      chargeRatio > 0.02 &&
+      Number.isFinite(aimLeadPoint.x) &&
+      Number.isFinite(aimLeadPoint.y) &&
+      Number.isFinite(aimLeadPoint.z)
+    ) {
+      const zoomFade = clamp(1 - zoom * 0.72, 0.2, 1.0);
+      const smoothCharge = chargeRatio * chargeRatio * (3 - 2 * chargeRatio);
+      const leadWeight = 0.24 * smoothCharge * zoomFade;
+      let leadDx = (aimLeadPoint.x - anchorX) * leadWeight;
+      let leadDz = (aimLeadPoint.z - anchorZ) * leadWeight;
+      const leadHoriz = Math.hypot(leadDx, leadDz);
+      if (leadHoriz > MAX_AIM_LEAD_HORIZ_M) {
+        const s = MAX_AIM_LEAD_HORIZ_M / leadHoriz;
+        leadDx *= s;
+        leadDz *= s;
+      }
+      const leadDy = clamp(
+        (aimLeadPoint.y - anchorY) * leadWeight * 0.6,
+        -MAX_AIM_LEAD_VERT_M,
+        MAX_AIM_LEAD_VERT_M,
+      );
+      anchorX += leadDx;
+      anchorY += leadDy;
+      anchorZ += leadDz;
+    }
+
+    const cosP = Math.cos(this.smoothedTabletopPitch);
+    const sinP = Math.sin(this.smoothedTabletopPitch);
+    const posX =
+      anchorX + Math.sin(this.smoothedTabletopYaw) * cosP * effectiveDist;
     let posY = anchorY + sinP * effectiveDist;
-    const posZ = anchorZ + Math.cos(this.tabletopYaw) * cosP * effectiveDist;
+    const posZ =
+      anchorZ + Math.cos(this.smoothedTabletopYaw) * cosP * effectiveDist;
 
     // SDF cliff clearance guard so close Tabletop orbits never clip inside solid rock
     if (world.sample(posX, posY, posZ) < TABLETOP_CLIFF_CLEARANCE) {
@@ -614,19 +829,21 @@ export class CameraRig {
   }
 
   private computeSpectatorDronePose(world: SdfWorld): void {
-    const cosP = Math.cos(this.tabletopPitch);
-    const sinP = Math.sin(this.tabletopPitch);
+    const cosP = Math.cos(this.smoothedTabletopPitch);
+    const sinP = Math.sin(this.smoothedTabletopPitch);
     const centerX = world.centerX;
     const centerY = world.worldHeight * 0.25;
     const centerZ = world.centerZ;
     const minDist = world.mapScale === "grand" ? 26.0 : 20.0;
     const maxDist = Math.max(58.0, world.worldWidth * 1.08);
     const effectiveDist =
-      minDist + (maxDist - minDist) * Math.pow(this.tabletopZoom, 1.2);
+      minDist + (maxDist - minDist) * Math.pow(this.smoothedTabletopZoom, 1.2);
 
-    const posX = centerX + Math.sin(this.tabletopYaw) * cosP * effectiveDist;
+    const posX =
+      centerX + Math.sin(this.smoothedTabletopYaw) * cosP * effectiveDist;
     let posY = centerY + sinP * effectiveDist;
-    const posZ = centerZ + Math.cos(this.tabletopYaw) * cosP * effectiveDist;
+    const posZ =
+      centerZ + Math.cos(this.smoothedTabletopYaw) * cosP * effectiveDist;
 
     if (world.sample(posX, posY, posZ) < TABLETOP_CLIFF_CLEARANCE) {
       const surfY = world.getSurfaceY(posX, posZ);
@@ -679,7 +896,13 @@ export class CameraRig {
     return world.sample(x, y, z) >= Math.max(0, clearance);
   }
 
-  private computeShotCamPose(shotPos: Vec3 | null, world: SdfWorld): void {
+  private computeShotCamPose(
+    shotPos: Vec3 | null,
+    world: SdfWorld,
+    dtSec: number,
+    chipcamActive: boolean,
+  ): void {
+    let targetBankRoll = 0;
     if (shotPos !== null) {
       const sx = finiteOr(shotPos.x, this.lastShotPos.x);
       const sy = finiteOr(shotPos.y, this.lastShotPos.y);
@@ -690,22 +913,60 @@ export class CameraRig {
         const dz = sz - this.lastShotPos.z;
         const horizLen = Math.hypot(dx, dz);
         if (horizLen > 1e-3) {
-          this.shotTravelDir.set(dx / horizLen, 0, dz / horizLen);
+          const nx = dx / horizLen;
+          const nz = dz / horizLen;
+          // Signed horizontal turn rate drives subtle flight banking roll
+          const crossY =
+            this.shotTravelDir.x * nz - this.shotTravelDir.z * nx;
+          targetBankRoll = clamp(
+            -crossY * 0.14 * this.shakeScale,
+            -0.055,
+            0.055,
+          );
+          this.targetShotTravelDir.set(nx, 0, nz);
         }
       }
       this.lastShotPos.set(sx, sy, sz);
       this.hasLastShotPos = true;
     }
 
-    // Slight right/back elevated cinematic framing behind the projectile
-    const sideX = -this.shotTravelDir.z;
-    const sideZ = this.shotTravelDir.x;
+    // Smoothly align travel direction so Scatter bounces & Seeker curves sweep cleanly
+    const dirAlpha = dtSec > 0 ? 1 - Math.exp(-8.5 * dtSec) : 1;
+    this.shotTravelDir.lerp(this.targetShotTravelDir, dirAlpha);
+    const dirLen = Math.hypot(this.shotTravelDir.x, this.shotTravelDir.z);
+    if (dirLen > 1e-4) {
+      this.shotTravelDir.x /= dirLen;
+      this.shotTravelDir.z /= dirLen;
+    }
+    const bankAlpha = dtSec > 0 ? 1 - Math.exp(-9.0 * dtSec) : 1;
+    this.shotBankRoll += (targetBankRoll - this.shotBankRoll) * bankAlpha;
 
-    const idealX =
-      this.lastShotPos.x - this.shotTravelDir.x * 5.2 + sideX * 1.6;
-    const idealY = Math.max(3.2, this.lastShotPos.y + 2.8);
-    const idealZ =
-      this.lastShotPos.z - this.shotTravelDir.z * 5.2 + sideZ * 1.6;
+    // Dramatic Kill-Cam slow orbit & zoom-in during broadcast Chipcam slow-mo
+    let backDist = 5.2;
+    let sideOffset = 1.6;
+    let liftY = 2.8;
+    let dirX = this.shotTravelDir.x;
+    let dirZ = this.shotTravelDir.z;
+    if (chipcamActive) {
+      this.killCamOrbitAngle += dtSec * KILL_CAM_ORBIT_SPEED;
+      const cosA = Math.cos(this.killCamOrbitAngle);
+      const sinA = Math.sin(this.killCamOrbitAngle);
+      dirX = this.shotTravelDir.x * cosA - this.shotTravelDir.z * sinA;
+      dirZ = this.shotTravelDir.x * sinA + this.shotTravelDir.z * cosA;
+      backDist = 3.9;
+      sideOffset = 1.1;
+      liftY = 2.2;
+    } else {
+      this.killCamOrbitAngle = 0;
+    }
+
+    // Slight right/back elevated cinematic framing behind the projectile
+    const sideX = -dirZ;
+    const sideZ = dirX;
+
+    const idealX = this.lastShotPos.x - dirX * backDist + sideX * sideOffset;
+    const idealY = Math.max(3.2, this.lastShotPos.y + liftY);
+    const idealZ = this.lastShotPos.z - dirZ * backDist + sideZ * sideOffset;
 
     this.desiredLookAt.copy(this.lastShotPos);
 

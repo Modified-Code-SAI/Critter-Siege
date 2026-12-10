@@ -6,6 +6,8 @@ import {
   MUTATION_CATALOG,
   computeApexSynergy,
   computeCritterStats,
+  computeGrappleReach,
+  computeRetreatMoveDistance,
   isEnemyCritter,
   validateAndBuildStartingLoadout,
 } from "./catalog.js";
@@ -24,8 +26,10 @@ import {
   GRAVITY,
   computeLaunchSpeed,
   computePreviewBlastRadius,
+  findRayGrapplePod,
   getGravityScale,
   safeNormalizeVec3,
+  sampleGrappleTarget,
   settleCritterPosition,
   simulateAimLandingPoint,
 } from "./physics.js";
@@ -46,14 +50,74 @@ import type {
 export interface BotPlan {
   moveTarget: Vec3;
   preUtilities?: Array<{
-    gadgetId: "mend_brew" | "prism_wall";
+    gadgetId: "mend_brew" | "prism_wall" | "vine_grapple" | "sky_bomber_drop";
     direction: Vec3;
+    target?: Vec3;
   }>;
   gadgetId: GadgetId;
   direction: Vec3;
   power: number;
   droneTarget?: Vec3;
 }
+
+/** Deterministic RETREAT-phase tactical action for an AI bot critter. */
+export type BotRetreatPlan =
+  | { kind: "burrow"; direction: Vec3 }
+  | { kind: "move"; target: Vec3; yaw: number }
+  | { kind: "hold" };
+
+interface BotSpeciesArchetype {
+  podHuntMult: number;
+  highGroundWeight: number;
+  brawlDistBonus: number;
+  ringOutPriority: number;
+  coverWeight: number;
+}
+
+const BOT_SPECIES_ARCHETYPES: Readonly<Record<SpeciesId, BotSpeciesArchetype>> = {
+  mole: {
+    podHuntMult: 1.0,
+    highGroundWeight: 1.0,
+    brawlDistBonus: 0,
+    ringOutPriority: 1.0,
+    coverWeight: 1.15,
+  },
+  norway_rat: {
+    podHuntMult: 1.35,
+    highGroundWeight: 1.1,
+    brawlDistBonus: 0,
+    ringOutPriority: 1.0,
+    coverWeight: 1.2,
+  },
+  badger: {
+    podHuntMult: 0.9,
+    highGroundWeight: 0.9,
+    brawlDistBonus: 1.2,
+    ringOutPriority: 1.15,
+    coverWeight: 1.0,
+  },
+  glider_squirrel: {
+    podHuntMult: 1.15,
+    highGroundWeight: 1.5,
+    brawlDistBonus: 0,
+    ringOutPriority: 1.1,
+    coverWeight: 1.25,
+  },
+  hedgehog: {
+    podHuntMult: 0.95,
+    highGroundWeight: 1.15,
+    brawlDistBonus: 0.8,
+    ringOutPriority: 1.25,
+    coverWeight: 1.1,
+  },
+  armadillo: {
+    podHuntMult: 1.0,
+    highGroundWeight: 1.0,
+    brawlDistBonus: 0.6,
+    ringOutPriority: 1.1,
+    coverWeight: 1.4,
+  },
+};
 
 const BOT_SPECIES_LOADOUTS: Readonly<Record<SpeciesId, readonly GadgetId[]>> = {
   mole: ["gale_mortar", "burrow_bore", "mend_brew"],
@@ -735,8 +799,12 @@ function chooseMoveTarget(
   const walkReach = Math.min(isGrand ? 10.5 : 6.5, remainingStaminaDist);
 
   // 1. Opportunistically grab nearby uncollected Evo Pods safely above water
+  const archetype = BOT_SPECIES_ARCHETYPES[bot.species];
   let bestPodPos: Vec3 | null = null;
-  let bestPodDist = Math.min(isGrand ? 20.0 : 12.0, remainingStaminaDist + 2.0);
+  let bestPodDist = Math.min(
+    (isGrand ? 20.0 : 12.0) * archetype.podHuntMult,
+    remainingStaminaDist + 2.0,
+  );
   for (const pod of state.evoPods) {
     if (pod.collected || pod.position.y <= state.waterLevel + 1.0) {
       continue;
@@ -881,7 +949,8 @@ function chooseMoveTarget(
       primaryEnemy.position.x - bot.position.x,
       primaryEnemy.position.z - bot.position.z,
     );
-    const engageRange = isGrand ? 56.0 : 26.0;
+    const engageRange =
+      (isGrand ? 56.0 : 26.0) - archetype.brawlDistBonus * (isGrand ? 6.0 : 3.0);
     if (obstructed || state.turnNumber <= 3 || enemyDist > engageRange) {
       // Advance toward flanking passes / mid-island bridges
       const goalX = primaryEnemy.position.x * 0.52 + world.centerX * 0.48;
@@ -920,7 +989,9 @@ function findTacticalBarrelTarget(
   let bestScore = Infinity;
 
   for (const h of hazards) {
-    if (!h.active || h.type !== "blast_barrel") continue;
+    if (!h.active || (h.type !== "blast_barrel" && h.type !== "spark_mine")) {
+      continue;
+    }
     const distFromBot = Math.hypot(
       h.position.x - origin.x,
       h.position.y - origin.y,
@@ -928,7 +999,7 @@ function findTacticalBarrelTarget(
     );
     if (distFromBot < 5.5 || distFromBot > maxBarrelRange) continue;
 
-    // Require direct line-of-sight to the barrel seam so the bot can actually detonate it
+    // Require direct line-of-sight to the hazard seam so the bot can actually detonate it
     const barrelAim: Vec3 = {
       x: h.position.x,
       y: h.position.y + 0.5,
@@ -944,13 +1015,14 @@ function findTacticalBarrelTarget(
       continue;
     }
 
+    const triggerEnemyDist = h.type === "spark_mine" ? 4.8 : 6.5;
     const nearEnemy = enemies.some(
       (e) =>
         Math.hypot(
           e.position.x - h.position.x,
           e.position.y - h.position.y,
           e.position.z - h.position.z,
-        ) <= 6.5,
+        ) <= triggerEnemyDist,
     );
     const corridorDist = distToHorizontalSegmentScalars(
       h.position.x,
@@ -960,12 +1032,19 @@ function findTacticalBarrelTarget(
       targetPos.x,
       targetPos.z,
     );
+    // Spark mines are only worth shooting when an enemy is right beside them
     const liesBetween =
-      distFromBot < targetDist + 6.0 && corridorDist <= corridorWidth;
+      h.type === "blast_barrel" &&
+      distFromBot < targetDist + 6.0 &&
+      corridorDist <= corridorWidth;
 
     if (!nearEnemy && !liesBetween) continue;
 
-    const score = (nearEnemy ? 0 : 12) + corridorDist + distFromBot * 0.15;
+    const score =
+      (nearEnemy ? 0 : 12) +
+      (h.type === "spark_mine" ? 2.0 : 0) +
+      corridorDist +
+      distFromBot * 0.15;
     if (score < bestScore) {
       bestScore = score;
       bestBarrelPos = barrelAim;
@@ -975,6 +1054,17 @@ function findTacticalBarrelTarget(
   return bestBarrelPos;
 }
 
+const DROPOFF_PROBES: ReadonlyArray<readonly [number, number]> = [
+  [3.5, 0],
+  [-3.5, 0],
+  [0, 3.5],
+  [0, -3.5],
+  [2.5, 2.5],
+  [-2.5, 2.5],
+  [2.5, -2.5],
+  [-2.5, -2.5],
+];
+
 function isTargetNearDropoff(
   world: SdfWorld,
   targetPos: Vec3,
@@ -983,17 +1073,7 @@ function isTargetNearDropoff(
   if (targetPos.y <= waterLevel + 4.5) {
     return true;
   }
-  const probes: ReadonlyArray<readonly [number, number]> = [
-    [3.5, 0],
-    [-3.5, 0],
-    [0, 3.5],
-    [0, -3.5],
-    [2.5, 2.5],
-    [-2.5, 2.5],
-    [2.5, -2.5],
-    [-2.5, -2.5],
-  ];
-  for (const [dx, dz] of probes) {
+  for (const [dx, dz] of DROPOFF_PROBES) {
     const sy = world.getSurfaceY(targetPos.x + dx, targetPos.z + dz);
     if (sy === null || sy <= targetPos.y - 3.0) {
       return true;
@@ -1003,10 +1083,108 @@ function isTargetNearDropoff(
 }
 
 /**
+ * Compute an inland blast offset behind a cliff-edge target so radial outward knockback
+ * punts the target seaward off the ledge into the ocean.
+ */
+function computeCliffRingOutAimPoint(
+  world: SdfWorld,
+  targetPos: Vec3,
+  waterLevel: number,
+): Vec3 | null {
+  let dropX = 0;
+  let dropZ = 0;
+  let dropCount = 0;
+  for (const [dx, dz] of DROPOFF_PROBES) {
+    const sy = world.getSurfaceY(targetPos.x + dx, targetPos.z + dz);
+    if (sy === null || sy <= waterLevel + 0.5 || sy <= targetPos.y - 3.0) {
+      dropX += dx;
+      dropZ += dz;
+      dropCount += 1;
+    }
+  }
+  if (dropCount === 0) {
+    return null;
+  }
+  const len = Math.hypot(dropX, dropZ);
+  if (len < 1e-4) {
+    return null;
+  }
+  // Aim ~0.85m opposite the dropoff direction (inland side of target)
+  const inlandX = targetPos.x - (dropX / len) * 0.85;
+  const inlandZ = targetPos.z - (dropZ / len) * 0.85;
+  const sy = world.getSurfaceY(inlandX, inlandZ);
+  if (sy === null || sy <= waterLevel + 0.4 || Math.abs(sy - targetPos.y) > 1.8) {
+    return null;
+  }
+  return { x: inlandX, y: sy + 0.35, z: inlandZ };
+}
+
+/** Find a centroid aim point that splashes 2+ clustered enemies simultaneously without catching allies. */
+function findMultiTargetSplashPoint(
+  world: SdfWorld,
+  state: MatchState,
+  bot: CritterState,
+  enemies: readonly CritterState[],
+  primaryTarget: CritterState,
+  damageRadius: number,
+): Vec3 | null {
+  if (enemies.length < 2 || damageRadius < 3.0) {
+    return null;
+  }
+  const clusterLimit = damageRadius * 1.45;
+  const cluster = enemies.filter(
+    (e) =>
+      Math.hypot(
+        e.position.x - primaryTarget.position.x,
+        e.position.y - primaryTarget.position.y,
+        e.position.z - primaryTarget.position.z,
+      ) <= clusterLimit,
+  );
+  if (cluster.length < 2) {
+    return null;
+  }
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  for (const e of cluster) {
+    cx += e.position.x;
+    cy += e.position.y;
+    cz += e.position.z;
+  }
+  cx /= cluster.length;
+  cy /= cluster.length;
+  cz /= cluster.length;
+  const sy = world.getSurfaceY(cx, cz);
+  const aimPt: Vec3 = {
+    x: cx,
+    y: sy !== null && Math.abs(sy - cy) <= 2.5 ? sy + 0.35 : cy + 0.45,
+    z: cz,
+  };
+  // Never splash a 2v2 ally
+  if (state.mode === "2v2" && bot.team !== null) {
+    for (const c of state.critters) {
+      if (!c.alive || c.id === bot.id || c.team !== bot.team) continue;
+      if (
+        Math.hypot(
+          aimPt.x - c.position.x,
+          aimPt.y - c.position.y,
+          aimPt.z - c.position.z,
+        ) <=
+        damageRadius + 1.0
+      ) {
+        return null;
+      }
+    }
+  }
+  return aimPt;
+}
+
+/**
  * Plan a deterministic tactical turn for an AI bot critter across both 60m Duel
  * and 144m Grand islands: picks nearest/weakest enemy (never own teammate in 2v2),
  * advances safely toward passes/geysers while avoiding Spark Mines & thorns, queues
- * tactical Mend Brew heals and Prism Wall cover, and leverages all 10 loadout gadgets.
+ * tactical Mend Brew heals, Prism Wall cover, Vine Grapple pod pulls/escapes, and
+ * leverages all 10 loadout gadgets + species archetypes.
  */
 export function planBotTurn(
   state: MatchState,
@@ -1037,9 +1215,14 @@ export function planBotTurn(
     };
   }
 
-  const activeBarrels =
+  const archetype = BOT_SPECIES_ARCHETYPES[bot.species];
+  const activeExplosives =
     difficulty === "grandmaster"
-      ? (state.hazards ?? []).filter((h) => h.active && h.type === "blast_barrel")
+      ? (state.hazards ?? []).filter(
+          (h) =>
+            h.active &&
+            (h.type === "blast_barrel" || h.type === "spark_mine"),
+        )
       : [];
 
   // Pick nearest / weakest / killable enemy using difficulty-tuned deterministic composite score
@@ -1067,24 +1250,24 @@ export function planBotTurn(
       hpWeight = 13.0;
       lethalBonus = enemy.hp <= 75 ? -14.0 : enemy.hp <= 110 ? -7.0 : 0;
       if (isTargetNearDropoff(world, enemy.position, state.waterLevel)) {
-        tacticalBonus -= 3.5;
+        tacticalBonus -= 3.5 * archetype.ringOutPriority;
       }
     } else if (difficulty === "grandmaster") {
       distWeight = 0.65;
       hpWeight = 15.0;
       lethalBonus = enemy.hp <= 85 ? -20.0 : enemy.hp <= 120 ? -9.0 : 0;
       if (isTargetNearDropoff(world, enemy.position, state.waterLevel)) {
-        tacticalBonus -= 8.5;
+        tacticalBonus -= 8.5 * archetype.ringOutPriority;
       }
-      const nearBarrel = activeBarrels.some(
+      const nearExplosive = activeExplosives.some(
         (b) =>
           Math.hypot(
             b.position.x - enemy.position.x,
             b.position.y - enemy.position.y,
             b.position.z - enemy.position.z,
-          ) <= 6.5,
+          ) <= (b.type === "spark_mine" ? 4.8 : 6.5),
       );
-      if (nearBarrel) {
+      if (nearExplosive) {
         tacticalBonus -= 9.0;
       }
     }
@@ -1137,10 +1320,11 @@ export function planBotTurn(
     1.1,
   );
 
-  // Queue non-turn-ending defensive pre-utilities when owned with charges (skipped on casual)
+  // Queue non-turn-ending defensive & tactical pre-utilities when owned with charges (skipped on casual)
   const preUtilities: Array<{
-    gadgetId: "mend_brew" | "prism_wall";
+    gadgetId: "mend_brew" | "prism_wall" | "vine_grapple" | "sky_bomber_drop";
     direction: Vec3;
+    target?: Vec3;
   }> = [];
   if (difficulty !== "casual") {
     const healThresholdRatio =
@@ -1194,6 +1378,94 @@ export function planBotTurn(
         gadgetId: "prism_wall",
         direction: dirTowardTarget,
       });
+    }
+
+    // Tactical Vine Grapple: yank an uncollected Evo Pod in reach with clear LOS,
+    // or climb up to safety when trapped low during rising tide
+    if (
+      !bot.grappleUsedThisTurn &&
+      bot.loadout.includes("vine_grapple") &&
+      (bot.gadgetCharges.vine_grapple ?? 0) > 0
+    ) {
+      const grappleReach = computeGrappleReach(world.mapScale, bot.species);
+      let grappledPod = false;
+      for (const pod of state.evoPods) {
+        if (pod.collected) continue;
+        const podDx = pod.position.x - origin.x;
+        const podDy = pod.position.y - origin.y;
+        const podDz = pod.position.z - origin.z;
+        const podDist = Math.hypot(podDx, podDy, podDz);
+        if (podDist <= 2.5 || podDist > grappleReach) continue;
+        const podDir = safeNormalizeVec3({ x: podDx, y: podDy, z: podDz });
+        if (!podDir) continue;
+        const hitPod = findRayGrapplePod(
+          world,
+          origin,
+          podDir,
+          grappleReach,
+          state.evoPods,
+        );
+        if (hitPod && hitPod.id === pod.id) {
+          preUtilities.push({
+            gadgetId: "vine_grapple",
+            direction: podDir,
+            target: { ...pod.position },
+          });
+          grappledPod = true;
+          break;
+        }
+      }
+
+      const floodDanger =
+        (state.round >= state.maxRounds &&
+          state.roundTimeRemainingSec <=
+            Math.min(60, (state.roundDurationSec || 120) * 0.5)) ||
+        state.turnNumber >= Math.max(1, state.critters.length) * 8;
+      if (!grappledPod && floodDanger && moveTarget.y <= state.waterLevel + 2.5) {
+        for (let i = 0; i < 6; i++) {
+          const ang = (i * Math.PI) / 3;
+          const probeDir = safeNormalizeVec3({
+            x: Math.cos(ang) * 0.72,
+            y: 0.68,
+            z: Math.sin(ang) * 0.72,
+          });
+          if (!probeDir) continue;
+          const hit = sampleGrappleTarget(
+            world,
+            origin,
+            probeDir,
+            grappleReach,
+            state.waterLevel,
+          );
+          if (hit && !hit.isPod && hit.target.y >= moveTarget.y + 2.0) {
+            preUtilities.push({
+              gadgetId: "vine_grapple",
+              direction: probeDir,
+              target: hit.target,
+            });
+            break;
+          }
+        }
+      }
+    }
+
+    // Tactical Sky Bomber Drop when airborne over an enemy
+    if (
+      bot.apex === "sky_bomber" &&
+      !bot.skyBomberDropUsedThisTurn &&
+      !world.isSolid(moveTarget.x, moveTarget.y - 1.5, moveTarget.z)
+    ) {
+      const enemyUnder = enemies.some(
+        (e) =>
+          Math.hypot(e.position.x - moveTarget.x, e.position.z - moveTarget.z) <=
+            4.5 && e.position.y < moveTarget.y - 1.0,
+      );
+      if (enemyUnder) {
+        preUtilities.push({
+          gadgetId: "sky_bomber_drop",
+          direction: { x: 0, y: -1, z: 0 },
+        });
+      }
     }
   }
   const withPreUtilities =
@@ -1600,9 +1872,39 @@ export function planBotTurn(
     }
   }
 
-  // 5. Fire wall-clearing high mortar arc (or Spore Burst cluster) over dividing barriers
+  // 5. Fire wall-clearing high mortar arc (or Spore Burst cluster) over dividing barriers,
+  //    preferring multi-enemy splash centroids or cliff-edge ring-out inland offsets on tactical+
   const gadgetId: GadgetId =
     dist >= 10.0 && hasCharge("spore_burst") ? "spore_burst" : "gale_mortar";
+
+  let effectiveAimPos = targetAimPos;
+  if (difficulty !== "casual") {
+    const previewBlast = computePreviewBlastRadius(
+      gadgetId,
+      world.mapScale,
+      botCarveMult,
+    );
+    const multiSplash = findMultiTargetSplashPoint(
+      world,
+      state,
+      bot,
+      enemies,
+      target,
+      previewBlast.damageRadius,
+    );
+    if (multiSplash) {
+      effectiveAimPos = multiSplash;
+    } else if (nearDropoff && gadgetId === "gale_mortar") {
+      const ringOutPt = computeCliffRingOutAimPoint(
+        world,
+        target.position,
+        state.waterLevel,
+      );
+      if (ringOutPt) {
+        effectiveAimPos = ringOutPt;
+      }
+    }
+  }
 
   let solved = applyBotAimDispersion(
     solveBotBallisticShot(
@@ -1610,7 +1912,7 @@ export function planBotTurn(
       state,
       bot.id,
       origin,
-      targetAimPos,
+      effectiveAimPos,
       perceivedWind,
       gadgetId,
       obstructed,
@@ -1638,7 +1940,7 @@ export function planBotTurn(
         state,
         bot.id,
         origin,
-        targetAimPos,
+        effectiveAimPos,
         perceivedWind,
         gadgetId,
         true,
@@ -1677,5 +1979,199 @@ export function planBotTurn(
     gadgetId,
     direction: solved.direction,
     power: solved.power,
+  };
+}
+
+/**
+ * Plan a hazard-safe, cover-seeking RETREAT-phase action for an AI bot critter.
+ * Prefers Burrow Claws foxholes when equipped; otherwise evaluates 8 radial safe walk steps
+ * within the bot's retreat distance budget to break enemy LOS, avoid Spark Mines/thorns,
+ * climb away from rising tide, and snatch adjacent Evo Pods.
+ */
+export function planBotRetreat(
+  state: MatchState,
+  world: SdfWorld,
+  botId: string,
+  difficulty: BotDifficulty = "tactical",
+): BotRetreatPlan {
+  const bot = state.critters.find((c) => c.id === botId);
+  if (!bot || !bot.alive) {
+    return { kind: "hold" };
+  }
+
+  if (
+    bot.equipped.offense === "burrow_claws" &&
+    !bot.retreatBurrowUsedThisTurn
+  ) {
+    // Burrow slightly inward toward center & downward so we never tunnel out into ocean
+    const toCenterX = world.centerX - bot.position.x;
+    const toCenterZ = world.centerZ - bot.position.z;
+    const horiz = Math.hypot(toCenterX, toCenterZ);
+    const bx = horiz > 0.5 ? toCenterX / horiz : Math.sin(bot.yaw);
+    const bz = horiz > 0.5 ? toCenterZ / horiz : Math.cos(bot.yaw);
+    const burrowDir = safeNormalizeVec3({ x: bx, y: -0.25, z: bz }) ?? {
+      x: Math.sin(bot.yaw),
+      y: -0.25,
+      z: Math.cos(bot.yaw),
+    };
+    return { kind: "burrow", direction: burrowDir };
+  }
+
+  const maxRetreat = computeRetreatMoveDistance(
+    world.mapScale,
+    bot.species,
+    bot.equipped,
+  );
+  const staminaBudget = (clamp(bot.moveStamina, 0, 40) / 40) * maxRetreat;
+  if (staminaBudget < 0.6) {
+    return { kind: "hold" };
+  }
+
+  const hazards = state.hazards ?? [];
+  const enemies = state.critters.filter(
+    (c) => c.alive && isEnemyCritter(bot, c, state.mode),
+  );
+  const archetype = BOT_SPECIES_ARCHETYPES[bot.species];
+  const roundDuration =
+    state.roundDurationSec > 0 ? state.roundDurationSec : 120;
+  const floodUrgent =
+    (state.round >= state.maxRounds &&
+      state.roundTimeRemainingSec <= Math.min(60, roundDuration * 0.5)) ||
+    state.turnNumber >= Math.max(1, state.critters.length) * 8;
+
+  const scoreCandidate = (pos: Vec3): number => {
+    let score = 0;
+    // Huge reward for breaking direct enemy line-of-sight (tactical cover!)
+    if (enemies.length > 0 && difficulty !== "casual") {
+      let hiddenCount = 0;
+      for (const e of enemies) {
+        if (!world.hasDirectLineOfSight(pos, e.position, 1.1)) {
+          hiddenCount += 1;
+        }
+      }
+      score += (hiddenCount / enemies.length) * 18.0 * archetype.coverWeight;
+    }
+
+    // Height safety bonus (strongly amplified during rising tide)
+    const heightWeight = floodUrgent ? 3.2 : 1.0 * archetype.highGroundWeight;
+    score += (pos.y - bot.position.y) * heightWeight;
+
+    // Penalize ending retreat right on a cliff edge
+    if (isTargetNearDropoff(world, pos, state.waterLevel)) {
+      score -= 6.0;
+    }
+
+    // Gentle inward stability bias
+    const prevCenterDist = Math.hypot(
+      bot.position.x - world.centerX,
+      bot.position.z - world.centerZ,
+    );
+    const nextCenterDist = Math.hypot(
+      pos.x - world.centerX,
+      pos.z - world.centerZ,
+    );
+    score += clamp((prevCenterDist - nextCenterDist) * 0.6, -3.0, 4.0);
+
+    // Opportunistic Evo Pod grab if directly within retreat step
+    for (const pod of state.evoPods) {
+      if (pod.collected) continue;
+      if (
+        Math.hypot(
+          pod.position.x - pos.x,
+          pod.position.y - pos.y,
+          pod.position.z - pos.z,
+        ) <= 2.2
+      ) {
+        score += 12.0;
+        break;
+      }
+    }
+    return score;
+  };
+
+  let bestPos: Vec3 | null = null;
+  let bestScore = scoreCandidate(bot.position) + 0.75;
+
+  // Evaluate 8 radial directions + direct inward step using hazard-safe walker
+  const goalTargets: Array<[number, number]> = [[world.centerX, world.centerZ]];
+  for (let i = 0; i < 8; i++) {
+    const ang = (i * Math.PI) / 4;
+    goalTargets.push([
+      bot.position.x + Math.cos(ang) * staminaBudget,
+      bot.position.z + Math.sin(ang) * staminaBudget,
+    ]);
+  }
+
+  for (const [gx, gz] of goalTargets) {
+    const cand = findSafeWalkStep(
+      world,
+      bot.position,
+      gx,
+      gz,
+      staminaBudget,
+      state.waterLevel,
+      hazards,
+    );
+    const moved = Math.hypot(
+      cand.x - bot.position.x,
+      cand.z - bot.position.z,
+    );
+    if (moved < 0.5) continue;
+    const sc = scoreCandidate(cand);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestPos = cand;
+    }
+  }
+
+  if (!bestPos) {
+    return { kind: "hold" };
+  }
+  const dx = bestPos.x - bot.position.x;
+  const dz = bestPos.z - bot.position.z;
+  return {
+    kind: "move",
+    target: bestPos,
+    yaw: Math.atan2(dx, dz),
+  };
+}
+
+/**
+ * Plan a subtle crosswind Drone Wind Nudge for a KO'd 2v2 bot teammate
+ * when an enemy critter is currently ACTIVE, disrupting enemy aim deterministically.
+ */
+export function planBotDroneNudge(
+  state: MatchState,
+  botId: string,
+): Vec3 | null {
+  if (state.mode !== "2v2" || state.phase !== "ACTIVE" || !state.activePlayerId) {
+    return null;
+  }
+  const bot = state.critters.find((c) => c.id === botId);
+  if (!bot || bot.alive || bot.droneNudgeUsedThisTurn || !bot.team) {
+    return null;
+  }
+  const active = state.critters.find((c) => c.id === state.activePlayerId);
+  if (!active || !active.alive || !isEnemyCritter(bot, active, state.mode)) {
+    return null;
+  }
+  const livingAlly = state.critters.find(
+    (c) => c.alive && c.team === bot.team && c.id !== bot.id,
+  );
+  if (!livingAlly) {
+    return null;
+  }
+  const dx = livingAlly.position.x - active.position.x;
+  const dz = livingAlly.position.z - active.position.z;
+  const len = Math.hypot(dx, dz);
+  if (len < 1e-4) {
+    return { x: 1.2, y: 0, z: 0 };
+  }
+  // Push crosswind perpendicular to the enemy->ally shot line
+  const sign = (state.turnNumber + bot.seatIndex) % 2 === 0 ? 1 : -1;
+  return {
+    x: Number(((-dz / len) * 1.25 * sign).toFixed(4)),
+    y: 0,
+    z: Number(((dx / len) * 1.25 * sign).toFixed(4)),
   };
 }

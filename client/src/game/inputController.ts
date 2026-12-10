@@ -17,6 +17,8 @@ export interface InputCallbacks {
   onToggleArcMode?: () => void;
   onChargeStart?: (gadgetId: GadgetId) => void;
   onTapFireHint?: () => void;
+  /** Optional tactile audio/haptic callback fired whenever Hold-to-Stretch peaks at 100% (`true`) or bottoms at 15% (`false`). */
+  onChargeTurnaround?: (isHighPeak: boolean) => void;
 }
 
 /** Per-frame polled movement, aim, backflip, and Hold-to-Stretch charge snapshot. */
@@ -103,6 +105,7 @@ export const DEFAULT_AIM_POWER = 0.58;
 export const CHARGE_SWEEP_RATE = 0.38;
 export const OPTIC_VISOR_SWEEP_MULT = 0.7;
 export const MIN_BALLISTIC_RELEASE_SEC = 0.09;
+export const CHARGE_PEAK_DWELL_SEC = 0.095;
 
 const MIN_PITCH = -0.85;
 const MAX_PITCH = 1.15;
@@ -110,6 +113,7 @@ const MAX_PITCH = 1.15;
 const KEY_ORBIT_SPEED_RAD = 2.15;
 const TABLETOP_ORBIT_SENSITIVITY = 0.0065;
 const DOUBLE_TAP_SPACE_WINDOW_SEC = 0.28;
+const LMB_TURN_BUFFER_SEC = 0.18;
 const MAX_MOUSE_DELTA_PX = 48;
 
 const DIGIT_TO_INDEX: Readonly<Record<string, number>> = {
@@ -169,7 +173,8 @@ export function isChargeFireGadget(
  *   `onCursorAim` both while idle AND live mid-stretch (frozen while holding HUD `ui` FIRE
  *   or right-dragging to orbit, and ignoring non-canvas HUD hover when idle).
  * - Left-Click fires instant gadgets immediately, or begins Hold-to-Stretch immediately on
- *   ballistic gadgets (with a `0.09s` accidental-tap guard invoking `onTapFireHint`).
+ *   ballistic gadgets (with a `0.09s` accidental-tap guard invoking `onTapFireHint`, `0.095s`
+ *   peak/floor turnaround dwell, and `0.18s` turn-start hold buffer).
  * - Right-Click cancels active charge without orbiting, or Right-Drags to orbit the island when idle.
  * - Middle-Click & `C` toggle `FLAT` / `HIGH LOB` cleanly (even mid-stretch without resetting power).
  * - Scroll Wheel zooms the Tabletop camera; `Q`/`E` rotate the camera; `Tab` toggles overview zoom; `Esc` cancels charge.
@@ -201,11 +206,13 @@ export class InputController {
 
   // Unified Hold-to-Stretch launch state
   private lmbHeld = false;
+  private lmbBufferSec = 0;
   private chargeActive = false;
   private chargeSource: "lmb" | "key" | "ui" | null = null;
   private chargeKeyCode: string | null = null;
   private chargePower = DEFAULT_AIM_POWER;
   private chargeDir: 1 | -1 = 1;
+  private chargeDwellSec = 0;
   private chargeElapsedSec = 0;
   private lmbChargeCancelled = false;
   private lmbActionConsumed = false;
@@ -546,6 +553,24 @@ export class InputController {
       }
     }
 
+    if (this.lmbBufferSec > 0) {
+      this.lmbBufferSec = Math.max(0, this.lmbBufferSec - safeDt);
+      if (
+        this.lmbHeld &&
+        !this.lmbChargeCancelled &&
+        !this.lmbActionConsumed &&
+        !this.chargeActive &&
+        this.gameplayActive &&
+        this.canFire &&
+        !this.isSpectatorMode
+      ) {
+        this.lmbBufferSec = 0;
+        if (isChargeFireGadget(this.selectedGadget, this.seekerLocked)) {
+          this.beginCharge("lmb");
+        }
+      }
+    }
+
     let distanceAdjustDir: -1 | 0 | 1 = 0;
 
     if (
@@ -680,6 +705,7 @@ export class InputController {
   private resetPointerAndChargeState(): void {
     this.clearChargeState();
     this.lmbHeld = false;
+    this.lmbBufferSec = 0;
     this.lmbChargeCancelled = false;
     this.lmbActionConsumed = false;
     this.rmbHeld = false;
@@ -696,6 +722,7 @@ export class InputController {
     this.chargeKeyCode = keyCode;
     this.chargePower = MIN_AIM_POWER;
     this.chargeDir = 1;
+    this.chargeDwellSec = 0;
     this.chargeElapsedSec = Math.max(0, initialElapsedSec);
     if (!this.disposed) {
       this.callbacks.onChargeStart?.(this.selectedGadget);
@@ -708,6 +735,7 @@ export class InputController {
     this.chargeKeyCode = null;
     this.chargePower = this.aimPower;
     this.chargeDir = 1;
+    this.chargeDwellSec = 0;
     this.chargeElapsedSec = 0;
   }
 
@@ -718,27 +746,45 @@ export class InputController {
     this.chargeElapsedSec += dtSec;
     const sweepRate =
       CHARGE_SWEEP_RATE * (this.steadyCharge ? OPTIC_VISOR_SWEEP_MULT : 1.0);
-    let remaining = dtSec * sweepRate;
-    while (remaining > 0) {
+    let remainingSec = dtSec;
+    let safety = 0;
+    while (remainingSec > 1e-7 && safety < 16) {
+      safety += 1;
+      // Intentional brief dwell at 100% max / 15% min so max-power releases feel crisp
+      if (this.chargeDwellSec > 0) {
+        const spentDwell = Math.min(this.chargeDwellSec, remainingSec);
+        this.chargeDwellSec -= spentDwell;
+        remainingSec -= spentDwell;
+        continue;
+      }
+      const deltaPower = remainingSec * sweepRate;
       if (this.chargeDir === 1) {
         const toTop = MAX_AIM_POWER - this.chargePower;
-        if (remaining >= toTop) {
+        if (deltaPower >= toTop) {
           this.chargePower = MAX_AIM_POWER;
           this.chargeDir = -1;
-          remaining -= toTop;
+          this.chargeDwellSec = CHARGE_PEAK_DWELL_SEC;
+          remainingSec -= toTop / sweepRate;
+          if (!this.disposed) {
+            this.callbacks.onChargeTurnaround?.(true);
+          }
         } else {
-          this.chargePower += remaining;
-          remaining = 0;
+          this.chargePower += deltaPower;
+          remainingSec = 0;
         }
       } else {
         const toBottom = this.chargePower - MIN_AIM_POWER;
-        if (remaining >= toBottom) {
+        if (deltaPower >= toBottom) {
           this.chargePower = MIN_AIM_POWER;
           this.chargeDir = 1;
-          remaining -= toBottom;
+          this.chargeDwellSec = CHARGE_PEAK_DWELL_SEC;
+          remainingSec -= toBottom / sweepRate;
+          if (!this.disposed) {
+            this.callbacks.onChargeTurnaround?.(false);
+          }
         } else {
-          this.chargePower -= remaining;
-          remaining = 0;
+          this.chargePower -= deltaPower;
+          remainingSec = 0;
         }
       }
     }
@@ -852,6 +898,7 @@ export class InputController {
     this.lmbActionConsumed = false;
 
     if (this.canFire) {
+      this.lmbBufferSec = 0;
       if (Number.isFinite(cx) && Number.isFinite(cy)) {
         this.callbacks.onCursorAim?.(cx, cy);
       }
@@ -863,6 +910,9 @@ export class InputController {
         // Ballistic gadgets immediately start Hold-to-Stretch sweep from MIN_AIM_POWER
         this.beginCharge("lmb");
       }
+    } else {
+      // Brief turn-start hold buffer so pressing LMB slightly before turn handoff feels seamless
+      this.lmbBufferSec = LMB_TURN_BUFFER_SEC;
     }
   }
 
@@ -946,6 +996,7 @@ export class InputController {
     const wasCancelled = this.lmbChargeCancelled;
     const wasConsumed = this.lmbActionConsumed;
     this.lmbHeld = false;
+    this.lmbBufferSec = 0;
     this.lmbChargeCancelled = false;
     this.lmbActionConsumed = false;
 

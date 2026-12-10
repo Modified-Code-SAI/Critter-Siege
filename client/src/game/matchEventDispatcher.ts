@@ -12,7 +12,7 @@ import type { SarcasticAnnouncer } from "../audio/announcer.js";
 import type { SynthAudio } from "../audio/synthAudio.js";
 import type { CameraRig } from "./cameraRig.js";
 import {
-  createGrappleAnimState,
+  createScaledGrappleAnimState,
   type GrappleAnimState,
 } from "./grappleAnimation.js";
 import type { InputController } from "./inputController.js";
@@ -24,6 +24,28 @@ import type {
 import type { CritterRigSync } from "../scene/critterRigSync.js";
 import type { VfxSystem } from "../scene/vfx.js";
 import type { HudController } from "../ui/hud.js";
+
+interface ExtendedDispatcherAudio {
+  playTurnStart?: (isMyTurn: boolean) => void;
+  playSplashBoing: (worldPos?: Vec3) => void;
+}
+
+interface ExtendedDispatcherVfx {
+  spawnEvolutionBurst?: (pos: Vec3, color?: number) => void;
+  spawnVictoryBurst?: (pos: Vec3, color?: number) => void;
+  spawnKoBurst?: (pos: Vec3, color?: number) => void;
+}
+
+interface ExtendedDispatcherRig {
+  triggerVictoryCelebration?: () => void;
+}
+
+function parseColorHex(hex?: string): number | undefined {
+  if (!hex || typeof hex !== "string") return undefined;
+  const cleaned = hex.trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) return undefined;
+  return Number.parseInt(cleaned, 16);
+}
 
 function shouldPlayEvolutionStinger(
   eventPlayerId: string,
@@ -51,6 +73,7 @@ export interface MatchEventStateRefs {
     worldPos: Vec3,
     text: string,
     tone: "damage" | "heal" | "shield" | "event",
+    tier?: "normal" | "big" | "crit" | "ko",
   ) => void;
   grappleGlides: Map<string, GrappleAnimState>;
   movement: LocalMovementController;
@@ -64,6 +87,8 @@ export interface MatchEventStateRefs {
   input: InputController;
   triggerPostImpactPulse?: (intensity: number) => void;
   onVisualSoundCue?: (label: string, worldPos?: Vec3) => void;
+  onMicroSlowMo?: (durationSec: number, minTimeScale: number) => void;
+  onImpactRumble?: (strong: number, weak: number, durationMs: number) => void;
 }
 
 /**
@@ -141,6 +166,8 @@ export class MatchEventDispatcher {
           }
           this.ctx.setLastTurnPhase(ev.phase);
           if (ev.phase === "ACTIVE") {
+            const isNewActiveTurn =
+              prevPhase !== "ACTIVE" || ev.activePlayerId !== prevActiveId;
             this.ctx.setShotFiredThisActiveTurn(false);
             this.ctx.shotController.clearPendingMeta();
             this.ctx.setLastActivePlayerId(ev.activePlayerId);
@@ -149,6 +176,11 @@ export class MatchEventDispatcher {
                 .getMatchState()
                 ?.critters.find((c) => c.id === ev.activePlayerId)?.name ?? "",
             );
+            if (isNewActiveTurn) {
+              (this.ctx.audio as unknown as ExtendedDispatcherAudio).playTurnStart?.(
+                localId !== null && ev.activePlayerId === localId,
+              );
+            }
           }
           this.ctx.syncInputGameplayActive();
           break;
@@ -191,7 +223,7 @@ export class MatchEventDispatcher {
         }
         case "VINE_GRAPPLED": {
           const isPodPull = Boolean(ev.isPodPull);
-          const glide = createGrappleAnimState(ev.from, ev.to, isPodPull);
+          const glide = createScaledGrappleAnimState(ev.from, ev.to, isPodPull);
           this.ctx.grappleGlides.set(ev.playerId, glide);
           if (ev.playerId !== localId) {
             this.ctx.audio.playLaunch("vine_grapple");
@@ -307,6 +339,13 @@ export class MatchEventDispatcher {
           const evolved = this.ctx
             .getMatchState()
             ?.critters.find((c) => c.id === ev.playerId);
+          if (evolved) {
+            const evoPos = this.ctx.rigSync.getLivePosition(evolved);
+            (this.ctx.vfx as unknown as ExtendedDispatcherVfx).spawnEvolutionBurst?.(
+              evoPos,
+              parseColorHex(evolved.color),
+            );
+          }
           const evolvedName = evolved?.name ?? "Contender";
           this.ctx.announcer.announce(ev.apex ? "apex_unlocked" : "evo_draft", {
             actor: evolvedName,
@@ -539,11 +578,14 @@ export class MatchEventDispatcher {
       };
       this.ctx.vfx.spawnSplash(splashPos);
       this.ctx.audio.playSplash(splashPos);
-      this.ctx.audio.playSplashBoing();
+      (this.ctx.audio as unknown as ExtendedDispatcherAudio).playSplashBoing(
+        splashPos,
+      );
       this.ctx.spawnWorldPopup(
         { x: ev.position.x, y: ev.position.y + 1.4, z: ev.position.z },
         `RESCUE! -${Math.round(ev.damage)}`,
         "damage",
+        "big",
       );
       const rescued = state?.critters.find((c) => c.id === ev.playerId);
       if (rescued) {
@@ -578,12 +620,16 @@ export class MatchEventDispatcher {
       this.ctx.audio.playExplosion(2.8, ev.position);
       this.ctx.onVisualSoundCue?.("Barrel Explosion", ev.position);
       this.ctx.cameraRig.triggerShake(0.9, 0.38);
+      this.ctx.cameraRig.addShake?.(0.35, { x: 0, y: 1, z: 0 });
       this.ctx.cameraRig.triggerFovKick(5.4, 0.28);
       this.ctx.triggerPostImpactPulse?.(0.68);
+      this.ctx.onMicroSlowMo?.(0.45, 0.45);
+      this.ctx.onImpactRumble?.(0.85, 0.65, 220);
       this.ctx.spawnWorldPopup(
         { x: ev.position.x, y: ev.position.y + 1.5, z: ev.position.z },
         "CHAIN BLAST!",
         "event",
+        "big",
       );
       this.ctx.hud.showToast("BOOM! Blast Barrel chain detonation!", "error");
       this.ctx.hud.pushCombatFeed("Blast Barrel Chain Detonation!", "hazard");
@@ -611,10 +657,12 @@ export class MatchEventDispatcher {
       this.ctx.cameraRig.triggerShake(0.7, 0.32);
       this.ctx.cameraRig.triggerFovKick(3.4, 0.22);
       this.ctx.triggerPostImpactPulse?.(0.45);
+      this.ctx.onImpactRumble?.(0.65, 0.5, 160);
       this.ctx.spawnWorldPopup(
         { x: ev.position.x, y: ev.position.y + 1.4, z: ev.position.z },
         `ZAP! -${SPARK_MINE_DAMAGE}`,
         "damage",
+        "big",
       );
       this.ctx.hud.showToast(
         `ZAP! Spark Mine proximity blast (-${SPARK_MINE_DAMAGE} HP)!`,
@@ -648,6 +696,7 @@ export class MatchEventDispatcher {
       );
       if (localId && ev.affectedCritterIds.includes(localId)) {
         this.ctx.movement.launchGeyser(this.ctx.getWorld().mapScale === "grand");
+        this.ctx.cameraRig.addShake?.(0.24, { x: 0, y: 1, z: 0 });
       }
       this.ctx.hud.showToast("WHOOSH! Thermal Geyser launch!", "info");
     } else if (ev.hazardType === "thorn_patch") {
@@ -699,10 +748,19 @@ export class MatchEventDispatcher {
       state.critters.find((c) => c.alive) ??
       state.critters[0];
     if (winner) {
+      const winnerPos = this.ctx.rigSync.getLivePosition(winner);
       this.ctx.audio.playSpeciesBark?.(
         winner.species,
         "victory",
-        this.ctx.rigSync.getLivePosition(winner),
+        winnerPos,
+      );
+      const rig = this.ctx.rigSync.get(winner.id) as unknown as
+        | ExtendedDispatcherRig
+        | undefined;
+      rig?.triggerVictoryCelebration?.();
+      (this.ctx.vfx as unknown as ExtendedDispatcherVfx).spawnVictoryBurst?.(
+        winnerPos,
+        parseColorHex(winner.color),
       );
     }
   }

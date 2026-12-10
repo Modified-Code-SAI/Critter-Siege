@@ -277,6 +277,67 @@ function resolveRadialHazardBlast(
     }
   }
 
+  // Post-carve floor settling for surviving critters outside damageRadius whose footing was carved away
+  const affectedSet = new Set<string>(affectedCritterIds);
+  for (const target of critters) {
+    if (!target.alive || affectedSet.has(target.id)) continue;
+    if (
+      target.position.y <= waterLevel ||
+      world.isSolid(target.position.x, target.position.y - 0.35, target.position.z)
+    ) {
+      continue;
+    }
+    const targetStats = computeCritterStats(target.species, target.equipped);
+    const settled = settleCritterPosition(
+      world,
+      EMPTY_CARVE_OPS,
+      target.position,
+      { x: 0, y: 0, z: 0 },
+      waterLevel,
+    );
+    const fallDmg = computeFallDamage(
+      settled.fallDrop,
+      targetStats.fallDamageResist,
+    );
+    target.position = settled.position;
+    target.velocity = { x: 0, y: 0, z: 0 };
+    if (fallDmg > 0) {
+      target.hp = Math.max(0, target.hp - fallDmg);
+    }
+    const isSelf = shooter !== null && target.id === shooter.id;
+    const isFriendly =
+      shooter !== null && !isSelf && areTeammates(shooter, target);
+    if (shooter && !isSelf && !isFriendly && fallDmg > 0) {
+      shooter.damageDealt += fallDmg;
+      if (onEnemyDamage) {
+        postHazardEvents.push(...onEnemyDamage(shooter, fallDmg, hazardType));
+      }
+    }
+    if (target.hp <= 0) {
+      target.alive = false;
+      target.hp = 0;
+      if (shooter && !isSelf && !isFriendly) {
+        const koEvs = onEnemyKo(shooter);
+        if (koEvs) {
+          postHazardEvents.push(...koEvs);
+        }
+      }
+    } else if (settled.drowned) {
+      if (onWaterContact) {
+        postHazardEvents.push(...onWaterContact(target, shooter));
+      } else {
+        target.alive = false;
+        target.hp = 0;
+        if (shooter && !isSelf && !isFriendly) {
+          const koEvs = onEnemyKo(shooter);
+          if (koEvs) {
+            postHazardEvents.push(...koEvs);
+          }
+        }
+      }
+    }
+  }
+
   events.push({
     type: "HAZARD_TRIGGERED",
     hazardId: hazard.id,

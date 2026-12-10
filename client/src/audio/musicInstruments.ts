@@ -60,13 +60,15 @@ function routeVoiceOutput(
   reverbLevel: number,
   delayLevel: number,
   pan = 0,
-): void {
+): AudioNode[] {
   const ctx = bus.ctx;
+  const created: AudioNode[] = [];
   let stage: AudioNode = source;
   const panner = createOptionalPanner(ctx, pan);
   if (panner) {
     source.connect(panner);
     stage = panner;
+    created.push(panner);
   }
 
   if (dryLevel > 0.0005) {
@@ -77,6 +79,7 @@ function routeVoiceOutput(
       dryGain.gain.value = clamp(dryLevel, 0, 1.5);
       stage.connect(dryGain);
       dryGain.connect(bus.musicDryIn);
+      created.push(dryGain);
     }
   }
 
@@ -85,6 +88,7 @@ function routeVoiceOutput(
     revSend.gain.value = clamp(reverbLevel, 0, 1.5);
     stage.connect(revSend);
     revSend.connect(bus.reverbSend);
+    created.push(revSend);
   }
 
   if (delayLevel > 0.0005) {
@@ -92,7 +96,10 @@ function routeVoiceOutput(
     delSend.gain.value = clamp(delayLevel, 0, 1.5);
     stage.connect(delSend);
     delSend.connect(bus.delaySend);
+    created.push(delSend);
   }
+
+  return created;
 }
 
 function deriveHarmonicNotes(chord: ChordVoicing): {
@@ -202,14 +209,19 @@ export class AcousticVoiceBank {
 
       const spreadPan =
         notes.length > 1 ? -0.48 + (i / (notes.length - 1)) * 0.96 : 0;
-      routeVoiceOutput(env, bus, 0.68, 0.74, 0.0, spreadPan);
+      const routeNodes = routeVoiceOutput(env, bus, 0.68, 0.74, 0.0, spreadPan);
 
       coreOsc.start(start);
       bowOsc.start(start);
       coreOsc.stop(stopTime);
       bowOsc.stop(stopTime);
 
-      this.trackVoice(ctx, env, [coreOsc, bowOsc], stopTime, true);
+      this.trackVoice(ctx, env, [coreOsc, bowOsc], stopTime, true, [
+        coreMix,
+        bowMix,
+        toneFilter,
+        ...routeNodes,
+      ]);
     }
   }
 
@@ -292,7 +304,7 @@ export class AcousticVoiceBank {
     );
 
     pluckFilter.connect(env);
-    routeVoiceOutput(env, bus, 0.84, 0.46, 0.34, safePan);
+    const routeNodes = routeVoiceOutput(env, bus, 0.84, 0.46, 0.34, safePan);
 
     fundOsc.start(start);
     harm2Osc.start(start);
@@ -300,7 +312,12 @@ export class AcousticVoiceBank {
     fundOsc.stop(stopTime);
     harm2Osc.stop(stopTime);
     harm3Osc.stop(stopTime);
-    this.trackVoice(ctx, env, [fundOsc, harm2Osc, harm3Osc], stopTime, false);
+    this.trackVoice(ctx, env, [fundOsc, harm2Osc, harm3Osc], stopTime, false, [
+      harm2Env,
+      harm3Env,
+      pluckFilter,
+      ...routeNodes,
+    ]);
   }
 
   /** Breathy woodland flute with portamento glide, breath-chiff attack, and delayed 5.2 Hz vibrato. */
@@ -407,7 +424,7 @@ export class AcousticVoiceBank {
       peak * 0.16,
     );
 
-    routeVoiceOutput(env, bus, 0.82, 0.58, 0.22, 0.12);
+    const routeNodes = routeVoiceOutput(env, bus, 0.82, 0.58, 0.22, 0.12);
 
     sineOsc.start(start);
     triOsc.start(start);
@@ -416,7 +433,13 @@ export class AcousticVoiceBank {
     triOsc.stop(stopTime);
     vibLfo.stop(stopTime);
 
-    this.trackVoice(ctx, env, [sineOsc, triOsc, vibLfo], stopTime, false);
+    this.trackVoice(ctx, env, [sineOsc, triOsc, vibLfo], stopTime, false, [
+      vibDepth,
+      sineMix,
+      triMix,
+      fluteFilter,
+      ...routeNodes,
+    ]);
   }
 
   /** Deep warm bowed cello / contrabass with smooth 220-680 Hz bow-pressure tone shaping. */
@@ -483,14 +506,20 @@ export class AcousticVoiceBank {
     subCleanHp.connect(bodyFilter);
     bodyFilter.connect(env);
 
-    routeVoiceOutput(env, bus, 0.92, 0.34, 0.0, -0.14);
+    const routeNodes = routeVoiceOutput(env, bus, 0.92, 0.34, 0.0, -0.14);
 
     sawOsc.start(start);
     triOsc.start(start);
     sawOsc.stop(stopTime);
     triOsc.stop(stopTime);
 
-    this.trackVoice(ctx, env, [sawOsc, triOsc], stopTime, false);
+    this.trackVoice(ctx, env, [sawOsc, triOsc], stopTime, false, [
+      sawMix,
+      triMix,
+      subCleanHp,
+      bodyFilter,
+      ...routeNodes,
+    ]);
   }
 
   /** Organic hand-struck frame drum with natural skin pitch drop and warm palm transient. */
@@ -557,13 +586,24 @@ export class AcousticVoiceBank {
       safeGain * (accent ? 0.28 : 0.22),
     );
 
-    routeVoiceOutput(env, bus, 0.9, 0.28, 0.0, accent ? -0.08 : 0.14);
+    const routeNodes = routeVoiceOutput(
+      env,
+      bus,
+      0.9,
+      0.28,
+      0.0,
+      accent ? -0.08 : 0.14,
+    );
 
     skinOsc.start(start);
     bodyOsc.start(start);
     skinOsc.stop(stopTime);
     bodyOsc.stop(stopTime);
-    this.trackVoice(ctx, env, [skinOsc, bodyOsc], stopTime, false);
+    this.trackVoice(ctx, env, [skinOsc, bodyOsc], stopTime, false, [
+      bodyMix,
+      drumLp,
+      ...routeNodes,
+    ]);
   }
 
   /** Soft organic brushed seed-pod / brushwork percussion shaker. */
@@ -610,12 +650,12 @@ export class AcousticVoiceBank {
     hp.connect(bp);
     bp.connect(env);
 
-    routeVoiceOutput(env, bus, 0.78, 0.22, 0.0, 0.24);
+    const routeNodes = routeVoiceOutput(env, bus, 0.78, 0.22, 0.0, 0.24);
 
     const stopTime = start + 0.095;
     src.start(start);
     src.stop(stopTime);
-    this.trackVoice(ctx, env, [src], stopTime, false);
+    this.trackVoice(ctx, env, [src], stopTime, false, [hp, bp, ...routeNodes]);
   }
 
   /** Deep resonant orchestral timpani tuned accurately to the supplied MIDI pitch. */
@@ -685,13 +725,17 @@ export class AcousticVoiceBank {
       safeGain * 0.32,
     );
 
-    routeVoiceOutput(env, bus, 0.9, 0.44, 0.0, -0.18);
+    const routeNodes = routeVoiceOutput(env, bus, 0.9, 0.44, 0.0, -0.18);
 
     headOsc.start(start);
     kettleOsc.start(start);
     headOsc.stop(stopTime);
     kettleOsc.stop(stopTime);
-    this.trackVoice(ctx, env, [headOsc, kettleOsc], stopTime, false);
+    this.trackVoice(ctx, env, [headOsc, kettleOsc], stopTime, false, [
+      kettleEnv,
+      lp,
+      ...routeNodes,
+    ]);
   }
 
   /** Subtle airy fifth/ninth harmonic swell whose glow and brightness scale with shot charge intensity. */
@@ -760,8 +804,11 @@ export class AcousticVoiceBank {
     }
 
     filter.connect(env);
-    routeVoiceOutput(env, bus, 0.36, 0.82, 0.36, 0);
-    this.trackVoice(ctx, env, shimmerOscs, stopTime, false);
+    const routeNodes = routeVoiceOutput(env, bus, 0.36, 0.82, 0.36, 0);
+    this.trackVoice(ctx, env, shimmerOscs, stopTime, false, [
+      filter,
+      ...routeNodes,
+    ]);
   }
 
   /** Biome-key-aware orchestral stingers deriving all pitches directly from the active chord. */
@@ -860,6 +907,33 @@ export class AcousticVoiceBank {
     }
   }
 
+  /** Subtle bar-boundary timpani + ascending harp swell to bridge escalations into intense/flood moods. */
+  public playTransitionFill(
+    bus: StudioAudioBus,
+    chord: ChordVoicing,
+    time: number,
+    intensity = 0.7,
+  ): void {
+    if (this.disposed) {
+      return;
+    }
+    const safeInt = safeClamp(intensity, 0.1, 1, 0.7);
+    const start = safeTime(bus.ctx, time);
+    const { root, pluck } = deriveHarmonicNotes(chord);
+
+    // Rising felt timpani pickup into downbeat
+    this.playTimpani(bus, root, start, 0.65, 0.24 * safeInt);
+    this.playTimpani(bus, root + 7, start + 0.16, 0.8, 0.32 * safeInt);
+
+    // Quick stereo harp shimmer across 3 upper chord tones
+    const count = Math.min(3, pluck.length);
+    for (let i = 0; i < count; i++) {
+      const midi = pickAt(pluck, i, root + 24);
+      const pan = -0.35 + (i / Math.max(1, count - 1)) * 0.7;
+      this.playPluckNote(bus, midi, start + 0.04 + i * 0.055, 0.42 * safeInt, pan);
+    }
+  }
+
   /** Smoothly fade out any currently sounding pad voices (e.g. on abrupt mood/biome change). */
   public fadeOutActivePads(fadeSec = 0.25): void {
     const safeFade = safeClamp(fadeSec, 0.02, 2.0, 0.25);
@@ -896,6 +970,7 @@ export class AcousticVoiceBank {
     oscs: readonly AudioScheduledSourceNode[],
     stopTime: number,
     isPad: boolean,
+    extraNodes: readonly AudioNode[] = [],
   ): void {
     if (this.activeVoices.length >= 32) {
       this.pruneExpiredVoices();
@@ -914,6 +989,13 @@ export class AcousticVoiceBank {
           env.disconnect();
         } catch {
           // Safe cleanup in restricted environments
+        }
+        for (const node of extraNodes) {
+          try {
+            node.disconnect();
+          } catch {
+            // Safe cleanup in restricted environments
+          }
         }
       };
     }
@@ -974,11 +1056,11 @@ export class AcousticVoiceBank {
 
       osc.connect(env);
       const pan = -0.45 + (i / Math.max(1, midiNotes.length - 1)) * 0.9;
-      routeVoiceOutput(env, bus, 0.42, 0.88, 0.45, pan);
+      const routeNodes = routeVoiceOutput(env, bus, 0.42, 0.88, 0.45, pan);
 
       osc.start(start + i * 0.04);
       osc.stop(stopTime);
-      this.trackVoice(ctx, env, [osc], stopTime, false);
+      this.trackVoice(ctx, env, [osc], stopTime, false, routeNodes);
     }
   }
 
@@ -1019,6 +1101,16 @@ export class AcousticVoiceBank {
     src.connect(filter);
     filter.connect(env);
     env.connect(destination);
+
+    src.onended = () => {
+      for (const node of [src, filter, env]) {
+        try {
+          node.disconnect();
+        } catch {
+          // Safe cleanup in restricted environments
+        }
+      }
+    };
 
     src.start(start);
     src.stop(start + durationSec + 0.02);

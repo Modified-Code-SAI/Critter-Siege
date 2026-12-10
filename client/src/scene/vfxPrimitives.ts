@@ -2,6 +2,7 @@ import * as THREE from "three";
 import {
   emitInstanceFromPool,
   emitSpriteFromPool,
+  type DynamicMeshFreePool,
   type ExplosionLightPool,
 } from "./vfxPools.js";
 import type {
@@ -40,6 +41,7 @@ export interface VfxSharedGeometries {
 export interface VfxPrimitiveContext {
   readonly particleGroup: THREE.Group;
   readonly particles: DynamicParticle[];
+  readonly dynamicPool: DynamicMeshFreePool;
   readonly sharedGeos: VfxSharedGeometries;
   readonly dodecaShardPool: InstancedParticlePool;
   readonly tetraShardPool: InstancedParticlePool;
@@ -73,6 +75,7 @@ export interface ShockwaveRingOptions {
   rotZ?: number;
   spinY?: number;
   quaternion?: THREE.Quaternion;
+  easeOut?: boolean;
 }
 
 export function spawnShockwaveRing(
@@ -80,35 +83,33 @@ export function spawnShockwaveRing(
   opts: ShockwaveRingOptions,
 ): void {
   const opacity = opts.opacity ?? 0.94;
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: opts.color,
-    transparent: true,
-    opacity,
-    ...(opts.additive === false ? {} : { blending: THREE.AdditiveBlending }),
-    depthWrite: false,
-  });
-  const ringMesh = new THREE.Mesh(ctx.sharedGeos.shockRing, ringMat);
-  ringMesh.position.set(opts.x, opts.y, opts.z);
+  const p = ctx.dynamicPool.acquire("shockwave", ctx.sharedGeos.shockRing);
+  p.material.color.setHex(opts.color);
+  p.material.opacity = opacity;
+  p.material.blending =
+    opts.additive === false ? THREE.NormalBlending : THREE.AdditiveBlending;
+
+  p.mesh.position.set(opts.x, opts.y, opts.z);
   if (opts.quaternion) {
-    ringMesh.quaternion.copy(opts.quaternion);
+    p.mesh.quaternion.copy(opts.quaternion);
   } else {
-    ringMesh.rotation.set(opts.rotX ?? Math.PI * 0.5, 0, opts.rotZ ?? 0);
+    p.mesh.rotation.set(opts.rotX ?? Math.PI * 0.5, 0, opts.rotZ ?? 0);
   }
-  ctx.particleGroup.add(ringMesh);
-  ctx.particles.push({
-    mesh: ringMesh,
-    material: ringMat,
-    velocity: new THREE.Vector3(opts.vx ?? 0, opts.vy ?? 0.2, opts.vz ?? 0),
-    spin: new THREE.Vector3(0, opts.spinY ?? 0, 0),
-    gravity: 0,
-    age: 0,
-    maxAge: opts.maxAge,
-    startScale: opts.startScale,
-    endScale: opts.endScale,
-    baseScaleVec: new THREE.Vector3(1, 1, 1),
-    baseOpacity: opacity,
-    kind: "shockwave",
-  });
+  p.mesh.scale.setScalar(opts.startScale);
+  p.velocity.set(opts.vx ?? 0, opts.vy ?? 0.2, opts.vz ?? 0);
+  p.spin.set(0, opts.spinY ?? 0, 0);
+  p.gravity = 0;
+  p.age = 0;
+  p.maxAge = opts.maxAge;
+  p.startScale = opts.startScale;
+  p.endScale = opts.endScale;
+  p.baseScaleVec.set(1, 1, 1);
+  p.baseOpacity = opacity;
+  p.kind = "shockwave";
+  p.easeOut = opts.easeOut !== false;
+
+  ctx.particleGroup.add(p.mesh);
+  ctx.particles.push(p);
 }
 
 export interface FlashDomeOptions {
@@ -122,36 +123,35 @@ export interface FlashDomeOptions {
   endScale: number;
   vy?: number;
   scaleY?: number;
+  easeOut?: boolean;
 }
 
 export function spawnFlashDome(
   ctx: VfxPrimitiveContext,
   opts: FlashDomeOptions,
 ): void {
-  const mat = new THREE.MeshBasicMaterial({
-    color: opts.color,
-    transparent: true,
-    opacity: opts.opacity,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const sphere = new THREE.Mesh(ctx.sharedGeos.flashSphere, mat);
-  sphere.position.set(opts.x, opts.y, opts.z);
-  ctx.particleGroup.add(sphere);
-  ctx.particles.push({
-    mesh: sphere,
-    material: mat,
-    velocity: new THREE.Vector3(0, opts.vy ?? 0.3, 0),
-    spin: new THREE.Vector3(0, 0, 0),
-    gravity: 0,
-    age: 0,
-    maxAge: opts.maxAge,
-    startScale: opts.startScale,
-    endScale: opts.endScale,
-    baseScaleVec: new THREE.Vector3(1, opts.scaleY ?? 1, 1),
-    baseOpacity: opts.opacity,
-    kind: "shockwave",
-  });
+  const p = ctx.dynamicPool.acquire("flashDome", ctx.sharedGeos.flashSphere);
+  p.material.color.setHex(opts.color);
+  p.material.opacity = opts.opacity;
+  p.material.blending = THREE.AdditiveBlending;
+
+  const sy = opts.scaleY ?? 1;
+  p.mesh.position.set(opts.x, opts.y, opts.z);
+  p.mesh.scale.set(opts.startScale, opts.startScale * sy, opts.startScale);
+  p.velocity.set(0, opts.vy ?? 0.3, 0);
+  p.spin.set(0, 0, 0);
+  p.gravity = 0;
+  p.age = 0;
+  p.maxAge = opts.maxAge;
+  p.startScale = opts.startScale;
+  p.endScale = opts.endScale;
+  p.baseScaleVec.set(1, sy, 1);
+  p.baseOpacity = opts.opacity;
+  p.kind = "shockwave";
+  p.easeOut = opts.easeOut !== false;
+
+  ctx.particleGroup.add(p.mesh);
+  ctx.particles.push(p);
 }
 
 export interface EnergyBeamOptions {
@@ -188,6 +188,8 @@ export function spawnEnergyBeam(
   const midY = (opts.from.y + opts.to.y) * 0.5;
   const midZ = (opts.from.z + opts.to.z) * 0.5;
   const additive = opts.additive !== false;
+  const poolKind =
+    opts.geometry === ctx.sharedGeos.grappleBeam ? "grappleBeam" : "energyBeam";
 
   const layers: ReadonlyArray<{
     color: number;
@@ -216,33 +218,31 @@ export function spawnEnergyBeam(
   ];
 
   for (const layer of layers) {
-    const mat = new THREE.MeshBasicMaterial({
-      color: layer.color,
-      transparent: true,
-      opacity: layer.opacity,
-      ...(additive ? { blending: THREE.AdditiveBlending } : {}),
-      depthWrite: false,
-    });
-    const mesh = new THREE.Mesh(opts.geometry, mat);
+    const p = ctx.dynamicPool.acquire(poolKind, opts.geometry);
+    p.material.color.setHex(layer.color);
+    p.material.opacity = layer.opacity;
+    p.material.blending = additive
+      ? THREE.AdditiveBlending
+      : THREE.NormalBlending;
+
     const beamLen = len + layer.lenPad;
-    mesh.position.set(midX, midY, midZ);
-    mesh.quaternion.copy(quat);
-    mesh.scale.set(layer.startScale, beamLen, layer.startScale);
-    ctx.particleGroup.add(mesh);
-    ctx.particles.push({
-      mesh,
-      material: mat,
-      velocity: new THREE.Vector3(0, 0, 0),
-      spin: new THREE.Vector3(0, 0, 0),
-      gravity: 0,
-      age: 0,
-      maxAge: layer.maxAge,
-      startScale: layer.startScale,
-      endScale: layer.endScale,
-      baseScaleVec: new THREE.Vector3(1, beamLen, 1),
-      baseOpacity: layer.opacity,
-      kind: "beam",
-    });
+    p.mesh.position.set(midX, midY, midZ);
+    p.mesh.quaternion.copy(quat);
+    p.mesh.scale.set(layer.startScale, beamLen, layer.startScale);
+    p.velocity.set(0, 0, 0);
+    p.spin.set(0, 0, 0);
+    p.gravity = 0;
+    p.age = 0;
+    p.maxAge = layer.maxAge;
+    p.startScale = layer.startScale;
+    p.endScale = layer.endScale;
+    p.baseScaleVec.set(1, beamLen, 1);
+    p.baseOpacity = layer.opacity;
+    p.kind = "beam";
+    p.easeOut = false;
+
+    ctx.particleGroup.add(p.mesh);
+    ctx.particles.push(p);
   }
   return true;
 }
@@ -262,12 +262,15 @@ export interface RadialSparkBurstOptions {
   elevRange?: number;
   spin?: readonly [number, number, number];
   gravity: number;
+  drag?: number;
   maxAgeMin: number;
   maxAgeRange: number;
   startScale: number;
   endScale: number;
   scaleVec?: readonly [number, number, number];
+  alignToVelocity?: boolean;
   colorAt: (index: number) => number;
+  endColorAt?: (index: number) => number;
 }
 
 export function spawnRadialSparkBurst(
@@ -287,7 +290,8 @@ export function spawnRadialSparkBurst(
     let vy: number;
     let vz: number;
     if (useElev) {
-      const elev = (opts.elevMin ?? 0.2) + ctx.nextRand() * (opts.elevRange ?? 0.8);
+      const elev =
+        (opts.elevMin ?? 0.2) + ctx.nextRand() * (opts.elevRange ?? 0.8);
       vx = Math.cos(a) * Math.cos(elev) * spd;
       vy = Math.sin(elev) * spd + opts.vyMin;
       vz = Math.sin(a) * Math.cos(elev) * spd;
@@ -310,6 +314,7 @@ export function spawnRadialSparkBurst(
         spinY: spin[1],
         spinZ: spin[2],
         gravity: opts.gravity,
+        drag: opts.drag ?? 1.4,
         maxAge: opts.maxAgeMin + ctx.nextRand() * opts.maxAgeRange,
         startScale: opts.startScale,
         endScale: opts.endScale,
@@ -317,6 +322,8 @@ export function spawnRadialSparkBurst(
         sy: scaleVec[1],
         sz: scaleVec[2],
         colorHex: opts.colorAt(i),
+        ...(opts.endColorAt ? { endColorHex: opts.endColorAt(i) } : {}),
+        alignToVelocity: opts.alignToVelocity !== false,
       },
       ctx.nextRand,
       ctx.dummyObj,
@@ -372,7 +379,8 @@ export function spawnRadialShardBurst(
       ? (i / opts.count) * Math.PI * 2 + ctx.nextRand() * angleJitter
       : ctx.nextRand() * Math.PI * 2;
     const elev = opts.elevMin + ctx.nextRand() * opts.elevRange;
-    const speed = (opts.speedMin + ctx.nextRand() * opts.speedRange) * speedMult;
+    const speed =
+      (opts.speedMin + ctx.nextRand() * opts.speedRange) * speedMult;
 
     emitInstanceFromPool(
       opts.poolAt(i),
@@ -387,6 +395,7 @@ export function spawnRadialShardBurst(
         spinY: (ctx.nextRand() - 0.5) * opts.spinRange,
         spinZ: (ctx.nextRand() - 0.5) * opts.spinRange,
         gravity: opts.gravity,
+        drag: 0.45,
         maxAge: opts.maxAgeMin + ctx.nextRand() * opts.maxAgeRange,
         startScale: opts.startScale,
         endScale: opts.endScale,
@@ -417,13 +426,16 @@ export interface RadialSmokeBurstOptions {
   vyMin: number;
   vyRange: number;
   gravity: number;
+  drag?: number;
   maxAgeMin: number;
   maxAgeRange: number;
   startScale: number;
   endScale: number;
   baseOpacity: number;
   rotSpeedRange: number;
+  easeOut?: boolean;
   colorAt: (index: number) => number;
+  endColorAt?: (index: number) => number;
 }
 
 export function spawnRadialSmokeBurst(
@@ -449,12 +461,15 @@ export function spawnRadialSmokeBurst(
         vy: opts.vyMin + ctx.nextRand() * opts.vyRange,
         vz: Math.sin(angle) * hSpd,
         gravity: opts.gravity,
+        drag: opts.drag ?? 1.15,
         maxAge: opts.maxAgeMin + ctx.nextRand() * opts.maxAgeRange,
         startScale: opts.startScale,
         endScale: opts.endScale,
         colorHex: opts.colorAt(i),
+        ...(opts.endColorAt ? { endColorHex: opts.endColorAt(i) } : {}),
         baseOpacity: opts.baseOpacity,
         rotationSpeed: (ctx.nextRand() - 0.5) * opts.rotSpeedRange,
+        easeOut: opts.easeOut !== false,
       },
       ctx.nextRand,
     );
