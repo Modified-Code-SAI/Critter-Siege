@@ -9,6 +9,7 @@ import {
   type Vec3,
 } from "@critter/shared";
 import {
+  DynamicMeshFreePool,
   ExplosionLightPool,
   GLOW_SPRITE_POOL_CAPACITY_HW,
   GLOW_SPRITE_POOL_CAPACITY_SW,
@@ -38,6 +39,7 @@ import {
   type VfxSharedGeometries,
 } from "./vfxPrimitives.js";
 import {
+  ProjectileRibbonTrail,
   createBombVisual,
   createDrillVisual,
   createDroneLockReticle,
@@ -54,7 +56,9 @@ import {
 import {
   buildOrthonormalBasis,
   createBokehTexture,
+  createScorchDecalTexture,
   createSmokeTexture,
+  createSoftBeamFadeTexture,
   disposeMaterial,
   disposeObjectMaterialsOnly,
   disposeObjectTree,
@@ -132,17 +136,31 @@ interface CraterSmolder {
   fiery: boolean;
 }
 
+interface ScorchDecalSlot {
+  active: boolean;
+  group: THREE.Group;
+  sootMat: THREE.MeshBasicMaterial;
+  emberMat: THREE.MeshBasicMaterial;
+  emberAge: number;
+  emberMaxAge: number;
+}
+
+const SCORCH_DECAL_POOL_CAPACITY_HW = 14;
+const SCORCH_DECAL_POOL_CAPACITY_SW = 6;
+
 /**
  * Stylized 3D VFX system for Critter Siege: pooled InstancedMesh jagged rock shards,
- * additive billboard blast flashes & comet halos, soft billowing smoke/steam plumes,
- * dynamic blast illumination light, round bokeh pollen motes, parachuting Evo Pods,
- * scaled wind ribbons, and drone pings.
+ * velocity-aligned glowing streak sparks, additive billboard blast flashes & comet halos,
+ * soft billowing smoke/steam plumes, pooled crater scorch decals, continuous tapered 3D
+ * projectile ribbon trails, zero-allocation dynamic shockwave/dome/beam pool, dynamic blast
+ * illumination lights, round bokeh pollen motes, parachuting Evo Pods, wind ribbons, and pings.
  */
 export class VfxSystem {
   public readonly group: THREE.Group;
 
   private readonly particleGroup: THREE.Group;
   private readonly poolGroup: THREE.Group;
+  private readonly scorchDecalGroup: THREE.Group;
   private readonly evoPodGroup: THREE.Group;
   private readonly prismWallGroup: THREE.Group;
   private readonly windGroup: THREE.Group;
@@ -157,8 +175,14 @@ export class VfxSystem {
   private readonly glowTexture: THREE.Texture;
   private readonly smokeTexture: THREE.Texture;
   private readonly bokehTexture: THREE.Texture;
+  private readonly scorchDecalTexture: THREE.Texture;
+  private readonly softBeamFadeTexture: THREE.Texture;
+  private readonly scorchDecalGeo: THREE.CircleGeometry;
+  private readonly scorchDecalSlots: ScorchDecalSlot[] = [];
+  private scorchDecalCursor = 0;
   private readonly sharedGeos: VfxSharedGeometries;
 
+  private readonly dynamicPool: DynamicMeshFreePool;
   private readonly dodecaShardPool: InstancedParticlePool;
   private readonly tetraShardPool: InstancedParticlePool;
   private readonly sparkPool: InstancedParticlePool;
@@ -193,6 +217,7 @@ export class VfxSystem {
   private readonly grappleTethers = new Map<string, GrappleTetherVisual>();
   private readonly windRibbons: WindRibbon[] = [];
 
+  private readonly projectileRibbon: ProjectileRibbonTrail;
   private readonly projectileGroup: THREE.Group;
   private readonly projectileCoreMat: THREE.MeshStandardMaterial;
   private readonly projectileRingMat: THREE.MeshBasicMaterial;
@@ -256,6 +281,9 @@ export class VfxSystem {
     const smokeCap = isSoftwareGl
       ? SMOKE_SPRITE_POOL_CAPACITY_SW
       : SMOKE_SPRITE_POOL_CAPACITY_HW;
+    const scorchCap = isSoftwareGl
+      ? SCORCH_DECAL_POOL_CAPACITY_SW
+      : SCORCH_DECAL_POOL_CAPACITY_HW;
 
     this.group = new THREE.Group();
     this.group.name = "vfx_system";
@@ -267,6 +295,10 @@ export class VfxSystem {
     this.poolGroup = new THREE.Group();
     this.poolGroup.name = "vfx_particle_pools";
     this.group.add(this.poolGroup);
+
+    this.scorchDecalGroup = new THREE.Group();
+    this.scorchDecalGroup.name = "vfx_scorch_decals";
+    this.group.add(this.scorchDecalGroup);
 
     this.evoPodGroup = new THREE.Group();
     this.evoPodGroup.name = "vfx_evo_pods";
@@ -283,6 +315,55 @@ export class VfxSystem {
     this.glowTexture = getSharedGlowTexture();
     this.smokeTexture = createSmokeTexture();
     this.bokehTexture = createBokehTexture();
+    this.scorchDecalTexture = createScorchDecalTexture();
+    this.softBeamFadeTexture = createSoftBeamFadeTexture();
+
+    this.scorchDecalGeo = new THREE.CircleGeometry(1.0, 22);
+    for (let i = 0; i < scorchCap; i++) {
+      const decalGroup = new THREE.Group();
+      decalGroup.name = `vfx_scorch_decal_${i}`;
+      decalGroup.visible = false;
+
+      const sootMat = new THREE.MeshBasicMaterial({
+        map: this.scorchDecalTexture,
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+      });
+      const sootMesh = new THREE.Mesh(this.scorchDecalGeo, sootMat);
+      sootMesh.rotation.x = -Math.PI * 0.5;
+      sootMesh.renderOrder = 1;
+
+      const emberMat = new THREE.MeshBasicMaterial({
+        map: this.glowTexture,
+        color: 0xff6b1a,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+      });
+      const emberMesh = new THREE.Mesh(this.scorchDecalGeo, emberMat);
+      emberMesh.rotation.x = -Math.PI * 0.5;
+      emberMesh.position.y = 0.02;
+      emberMesh.scale.setScalar(0.62);
+      emberMesh.renderOrder = 2;
+
+      decalGroup.add(sootMesh, emberMesh);
+      this.scorchDecalGroup.add(decalGroup);
+      this.scorchDecalSlots.push({
+        active: false,
+        group: decalGroup,
+        sootMat,
+        emberMat,
+        emberAge: 0,
+        emberMaxAge: 4.5,
+      });
+    }
 
     const ribbonGeo = new THREE.CylinderGeometry(0.02, 0.062, 4.6, 6, 1, true);
     ribbonGeo.rotateX(Math.PI * 0.5);
@@ -308,14 +389,16 @@ export class VfxSystem {
       hookProngCurve: new THREE.TubeGeometry(hookCurve, 12, 0.024, 6, false),
       hookProngTip: new THREE.ConeGeometry(0.032, 0.13, 8),
       droneBeaconPillar: new THREE.CylinderGeometry(
-        0.18,
-        0.72,
+        0.09,
+        0.48,
         DRONE_BEACON_PILLAR_HEIGHT,
         12,
         1,
         true,
       ),
     };
+
+    this.dynamicPool = new DynamicMeshFreePool(isSoftwareGl ? 18 : 42);
 
     const shardMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -390,10 +473,14 @@ export class VfxSystem {
     this.debrisMultiplier = isSoftwareGl ? 0.5 : 1.0;
     this.group.add(this.blastLight.group);
 
+    this.projectileRibbon = new ProjectileRibbonTrail(isSoftwareGl ? 16 : 28);
+    this.group.add(this.projectileRibbon.mesh);
+
     const randBound = (): number => this.nextRand();
     this.primCtx = {
       particleGroup: this.particleGroup,
       particles: this.particles,
+      dynamicPool: this.dynamicPool,
       sharedGeos: this.sharedGeos,
       dodecaShardPool: this.dodecaShardPool,
       tetraShardPool: this.tetraShardPool,
@@ -892,8 +979,9 @@ export class VfxSystem {
   }
 
   /**
-   * Spawn a stylized blast with an expanding shockwave ring, luminous additive glow flash,
-   * soft billowing smoke billboards, dynamic blast light, and 22-30 pooled tumbling rock shards.
+   * Spawn a multi-layered AAA blast: incandescent core flash dome, dual shockwave rings,
+   * velocity-aligned cooling ember streak sparks, warm-to-soot billowing smoke, dynamic
+   * blast light, pooled tumbling rock chunks, and a lingering crater scorch/ember decal.
    */
   public spawnExplosion(position: Vec3, radius: number, isPull = false): void {
     if (!isFiniteVec3(position)) {
@@ -901,30 +989,64 @@ export class VfxSystem {
     }
     const safeRadius = Number.isFinite(radius) ? Math.max(0.6, radius) : 1.6;
     const accentColor = isPull ? 0x38f2ff : 0xff8a2b;
-    const coreColor = isPull ? 0xb4fbff : 0xffdf80;
+    const coreColor = isPull ? 0xe0fbff : 0xfff6cc;
 
     this.blastLight.trigger(
       position.x,
       position.y + 0.85,
       position.z,
       accentColor,
-      Math.min(10, 3.2 + safeRadius * 1.4),
-      Math.max(12, safeRadius * 6.5),
-      0.42,
+      Math.min(11, 3.6 + safeRadius * 1.5),
+      Math.max(13, safeRadius * 6.8),
+      0.44,
     );
 
-    spawnShockwaveRing(this.primCtx, {
+    // 1. White-hot incandescent core flash dome (snaps fast with ease-out)
+    spawnFlashDome(this.primCtx, {
       x: position.x,
-      y: position.y + 0.06,
+      y: position.y + 0.14,
       z: position.z,
-      color: accentColor,
+      color: coreColor,
       opacity: 0.92,
-      vy: 0.15,
-      maxAge: 0.48,
-      startScale: isPull ? safeRadius * 2.1 : 0.35,
-      endScale: isPull ? 0.25 : safeRadius * 2.2,
+      maxAge: 0.2,
+      startScale: safeRadius * 0.42,
+      endScale: safeRadius * 1.38,
+      vy: 0.35,
+      scaleY: 0.86,
+      easeOut: true,
     });
 
+    // 2. Primary horizontal shockwave ring + secondary tilted blast-skirt ring
+    spawnShockwaveRing(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.08,
+      z: position.z,
+      color: accentColor,
+      opacity: 0.94,
+      vy: 0.16,
+      maxAge: 0.46,
+      startScale: isPull ? safeRadius * 2.15 : 0.32,
+      endScale: isPull ? 0.25 : safeRadius * 2.35,
+      easeOut: true,
+    });
+    if (!isPull && safeRadius >= 1.1) {
+      spawnShockwaveRing(this.primCtx, {
+        x: position.x,
+        y: position.y + 0.16,
+        z: position.z,
+        color: 0xffd27d,
+        opacity: 0.68,
+        rotX: Math.PI * 0.5 + 0.28,
+        rotZ: (this.nextRand() - 0.5) * 0.55,
+        vy: 0.38,
+        maxAge: 0.36,
+        startScale: 0.26,
+        endScale: safeRadius * 1.85,
+        easeOut: true,
+      });
+    }
+
+    // 3. Layered additive bloom flash sprites
     emitSpriteFromPool(
       this.glowSpritePool,
       {
@@ -935,12 +1057,14 @@ export class VfxSystem {
         vy: 0.5,
         vz: 0,
         gravity: 0,
-        maxAge: 0.28,
-        startScale: safeRadius * 1.15,
-        endScale: safeRadius * 2.95,
+        maxAge: 0.26,
+        startScale: safeRadius * 1.2,
+        endScale: safeRadius * 3.05,
         colorHex: coreColor,
-        baseOpacity: 0.95,
+        endColorHex: accentColor,
+        baseOpacity: 0.96,
         rotationSpeed: 0,
+        easeOut: true,
       },
       this.primCtx.nextRand,
     );
@@ -951,39 +1075,84 @@ export class VfxSystem {
         y: position.y + 0.25,
         z: position.z,
         vx: 0,
-        vy: 0.8,
+        vy: 0.85,
         vz: 0,
         gravity: 0,
         maxAge: 0.42,
-        startScale: safeRadius * 1.4,
-        endScale: safeRadius * 3.4,
+        startScale: safeRadius * 1.45,
+        endScale: safeRadius * 3.55,
         colorHex: accentColor,
-        baseOpacity: 0.65,
+        endColorHex: isPull ? 0x0ea5e9 : 0x991b1b,
+        baseOpacity: 0.68,
         rotationSpeed: 0,
+        easeOut: true,
       },
       this.primCtx.nextRand,
     );
 
+    // 4. Velocity-aligned incandescent ember streak sparks (cool from white-gold to deep ember)
+    const sparkCount = Math.max(
+      6,
+      Math.round((10 + Math.min(10, Math.floor(safeRadius * 3.5))) * this.debrisMultiplier),
+    );
+    spawnRadialSparkBurst(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.2,
+      z: position.z,
+      count: sparkCount,
+      offsetR: 0.18,
+      angleJitter: 0.42,
+      speedMin: 4.4,
+      speedRange: 6.4 * Math.min(1.5, safeRadius * 0.6),
+      vyMin: 2.2,
+      vyRange: 5.2,
+      elevMin: 0.12,
+      elevRange: 0.95,
+      gravity: isPull ? 2.5 : 14.5,
+      drag: 1.65,
+      maxAgeMin: 0.34,
+      maxAgeRange: 0.36,
+      startScale: 1.15,
+      endScale: 0.12,
+      scaleVec: [0.68, 1.35, 0.68],
+      alignToVelocity: true,
+      colorAt: (i) =>
+        isPull
+          ? i % 2 === 0
+            ? 0xe0fbff
+            : 0x38bdf8
+          : i % 3 === 0
+            ? 0xfff7cc
+            : i % 2 === 0
+              ? 0xffb703
+              : 0xff6b1a,
+      endColorAt: () => (isPull ? 0x0284c7 : 0xb91c1c),
+    });
+
+    // 5. Warm-lit-to-soot billowing smoke plumes with exponential drag & ease-out bloom
     spawnRadialSmokeBurst(this.primCtx, {
       x: position.x,
       y: position.y + 0.18,
       z: position.z,
-      count: 7,
-      spreadMin: 0.32 * safeRadius * 0.42,
-      spreadRange: 0.6 * safeRadius * 0.42,
+      count: 8,
+      spreadMin: 0.28 * safeRadius * 0.42,
+      spreadRange: 0.62 * safeRadius * 0.42,
       yJitter: 0.35,
-      horizSpeedMin: 0.75,
-      horizSpeedRange: 0.95,
-      vyMin: 1.35,
-      vyRange: 1.55,
+      horizSpeedMin: 0.85,
+      horizSpeedRange: 1.15,
+      vyMin: 1.45,
+      vyRange: 1.75,
       gravity: -0.55,
-      maxAgeMin: 0.8,
-      maxAgeRange: 0.4,
-      startScale: 0.9 + safeRadius * 0.22,
-      endScale: 2.8 + safeRadius * 0.55,
-      baseOpacity: 0.56,
-      rotSpeedRange: 1.1,
-      colorAt: (i) => (isPull ? 0xb4f3ff : i % 2 === 0 ? 0xf4ece2 : 0xd9cfc4),
+      drag: 1.35,
+      maxAgeMin: 0.82,
+      maxAgeRange: 0.42,
+      startScale: 0.85 + safeRadius * 0.24,
+      endScale: 2.9 + safeRadius * 0.58,
+      baseOpacity: 0.6,
+      rotSpeedRange: 1.25,
+      easeOut: true,
+      colorAt: (i) => (isPull ? 0xb4f3ff : i % 2 === 0 ? 0xffd7a8 : 0xb8a898),
+      endColorAt: (i) => (isPull ? 0x38bdf8 : i % 2 === 0 ? 0x4b4644 : 0x353130),
     });
 
     const speedMult = Math.min(1.6, safeRadius * 0.65);
@@ -1056,9 +1225,647 @@ export class VfxSystem {
       colorAt: (i) => ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0xb96c43,
     });
 
+    if (!isPull && safeRadius >= 1.2) {
+      this.spawnScorchDecal(position, safeRadius * 0.92, safeRadius >= 2.6);
+    }
     if (!isPull && safeRadius >= 1.5) {
       this.spawnCraterSmolder(position, safeRadius, 4.4, false);
     }
+  }
+
+  /** Stamp a pooled ground crater scorch decal with a cooling glowing ember core. */
+  public spawnScorchDecal(
+    position: Vec3,
+    radius: number,
+    fiery = false,
+  ): void {
+    if (!isFiniteVec3(position) || this.scorchDecalSlots.length === 0) {
+      return;
+    }
+    const safeRadius = Number.isFinite(radius)
+      ? Math.max(0.7, Math.min(7.5, radius))
+      : 1.8;
+    const slot =
+      this.scorchDecalSlots[
+        this.scorchDecalCursor % this.scorchDecalSlots.length
+      ];
+    this.scorchDecalCursor =
+      (this.scorchDecalCursor + 1) % this.scorchDecalSlots.length;
+    if (!slot) {
+      return;
+    }
+
+    slot.active = true;
+    slot.emberAge = 0;
+    slot.emberMaxAge = fiery ? 6.5 : 4.2;
+    slot.group.visible = true;
+    slot.group.position.set(position.x, position.y + 0.05, position.z);
+    slot.group.rotation.y = this.nextRand() * Math.PI * 2;
+    slot.group.scale.setScalar(safeRadius);
+    slot.sootMat.opacity = fiery ? 0.8 : 0.66;
+    slot.emberMat.color.setHex(fiery ? 0xff4d1a : 0xff7b1a);
+    slot.emberMat.opacity = fiery ? 0.68 : 0.46;
+  }
+
+  /** Return count of currently stamped visible crater scorch decals. */
+  public getActiveScorchDecalCount(): number {
+    let count = 0;
+    for (const slot of this.scorchDecalSlots) {
+      if (slot.active) count += 1;
+    }
+    return count;
+  }
+
+  /**
+   * Spawn a crisp 3D directional muzzle flash burst, velocity-stretched launch sparks,
+   * and a puff of propellant smoke at the weapon origin.
+   */
+  public spawnMuzzleFlash(
+    origin: Vec3,
+    dir: Vec3,
+    color = 0xffb347,
+    isOverdrive = false,
+  ): void {
+    if (!isFiniteVec3(origin)) {
+      return;
+    }
+    const unitDir = this.resolveUnitDirection(dir, this.tempDir);
+    buildOrthonormalBasis(unitDir, this.tempRight, this.tempUp);
+    const flashColor = Number.isFinite(color) ? color : 0xffb347;
+    const scaleMult = isOverdrive ? 1.55 : 1.0;
+
+    const tipX = origin.x + unitDir.x * 0.45;
+    const tipY = origin.y + unitDir.y * 0.45;
+    const tipZ = origin.z + unitDir.z * 0.45;
+
+    this.blastLight.trigger(
+      tipX,
+      tipY + 0.25,
+      tipZ,
+      flashColor,
+      isOverdrive ? 7.5 : 4.2,
+      isOverdrive ? 14 : 9,
+      0.16,
+    );
+
+    const ringQuat = this.tempQuat.setFromUnitVectors(FORWARD_Z, unitDir);
+    spawnShockwaveRing(this.primCtx, {
+      x: tipX,
+      y: tipY,
+      z: tipZ,
+      color: isOverdrive ? 0xfef08a : flashColor,
+      opacity: 0.92,
+      vx: unitDir.x * 2.2,
+      vy: unitDir.y * 2.2,
+      vz: unitDir.z * 2.2,
+      quaternion: ringQuat,
+      maxAge: 0.2,
+      startScale: 0.16 * scaleMult,
+      endScale: 0.95 * scaleMult,
+      easeOut: true,
+    });
+
+    emitSpriteFromPool(
+      this.glowSpritePool,
+      {
+        x: tipX,
+        y: tipY,
+        z: tipZ,
+        vx: unitDir.x * 1.4,
+        vy: unitDir.y * 1.4,
+        vz: unitDir.z * 1.4,
+        gravity: 0,
+        maxAge: 0.15,
+        startScale: 0.72 * scaleMult,
+        endScale: 1.55 * scaleMult,
+        colorHex: 0xfff8dc,
+        endColorHex: flashColor,
+        baseOpacity: 0.96,
+        rotationSpeed: 0,
+        easeOut: true,
+      },
+      this.primCtx.nextRand,
+    );
+
+    const sparkCount = isOverdrive ? 12 : 7;
+    for (let i = 0; i < sparkCount; i++) {
+      const a = (i / sparkCount) * Math.PI * 2 + this.nextRand() * 0.4;
+      const spread = 0.22 + this.nextRand() * 0.46;
+      const spd = (5.5 + this.nextRand() * 6.0) * scaleMult;
+      const vx =
+        (unitDir.x +
+          this.tempRight.x * Math.cos(a) * spread +
+          this.tempUp.x * Math.sin(a) * spread) *
+        spd;
+      const vy =
+        (unitDir.y +
+          this.tempRight.y * Math.cos(a) * spread +
+          this.tempUp.y * Math.sin(a) * spread) *
+        spd;
+      const vz =
+        (unitDir.z +
+          this.tempRight.z * Math.cos(a) * spread +
+          this.tempUp.z * Math.sin(a) * spread) *
+        spd;
+
+      emitInstanceFromPool(
+        this.sparkPool,
+        {
+          x: tipX,
+          y: tipY,
+          z: tipZ,
+          vx,
+          vy,
+          vz,
+          spinX: 8,
+          spinY: 8,
+          spinZ: 8,
+          gravity: 8.5,
+          drag: 2.2,
+          maxAge: 0.18 + this.nextRand() * 0.12,
+          startScale: 0.95 * scaleMult,
+          endScale: 0.08,
+          sx: 0.65,
+          sy: 1.35,
+          sz: 0.65,
+          colorHex: i % 2 === 0 ? 0xfff7cc : flashColor,
+          endColorHex: 0xff5a1f,
+          alignToVelocity: true,
+        },
+        this.primCtx.nextRand,
+        this.dummyObj,
+        this.scratchColor,
+      );
+    }
+
+    // Brief propellant smoke puff
+    for (let i = 0; i < (isOverdrive ? 4 : 2); i++) {
+      const a = this.nextRand() * Math.PI * 2;
+      const r = 0.2 + this.nextRand() * 0.35;
+      emitSpriteFromPool(
+        this.smokeSpritePool,
+        {
+          x: tipX,
+          y: tipY,
+          z: tipZ,
+          vx: unitDir.x * 1.8 + this.tempRight.x * Math.cos(a) * r * 2.2,
+          vy: unitDir.y * 1.8 + 0.55 + this.tempUp.y * Math.sin(a) * r * 2.2,
+          vz: unitDir.z * 1.8 + this.tempRight.z * Math.cos(a) * r * 2.2,
+          gravity: -0.35,
+          drag: 2.0,
+          maxAge: 0.42 + this.nextRand() * 0.2,
+          startScale: 0.35 * scaleMult,
+          endScale: 1.25 * scaleMult,
+          colorHex: 0xf4eee4,
+          endColorHex: 0x8f8880,
+          baseOpacity: 0.44,
+          rotationSpeed: (this.nextRand() - 0.5) * 1.6,
+          easeOut: true,
+        },
+        this.primCtx.nextRand,
+      );
+    }
+  }
+
+  /** Spawn a crisp impact starburst & velocity sparks directly on a struck critter. */
+  public spawnHitImpactBurst(
+    pos: Vec3,
+    intensity = 1,
+    directHit = false,
+  ): void {
+    if (!isFiniteVec3(pos)) {
+      return;
+    }
+    const clamped = Number.isFinite(intensity)
+      ? Math.max(0.4, Math.min(1.8, intensity))
+      : 1;
+    const hitY = pos.y + 0.72;
+
+    if (directHit) {
+      spawnShockwaveRing(this.primCtx, {
+        x: pos.x,
+        y: hitY,
+        z: pos.z,
+        color: 0xfef08a,
+        opacity: 0.96,
+        vy: 0.1,
+        rotX: Math.PI * 0.32,
+        rotZ: 0.35,
+        maxAge: 0.28,
+        startScale: 0.2,
+        endScale: 1.75 * clamped,
+        easeOut: true,
+      });
+    }
+
+    emitSpriteFromPool(
+      this.glowSpritePool,
+      {
+        x: pos.x,
+        y: hitY,
+        z: pos.z,
+        vx: 0,
+        vy: 0.2,
+        vz: 0,
+        gravity: 0,
+        maxAge: 0.2,
+        startScale: 0.85 * clamped,
+        endScale: (directHit ? 2.45 : 1.75) * clamped,
+        colorHex: directHit ? 0xfff7cc : 0xffb347,
+        endColorHex: 0xff4d1a,
+        baseOpacity: 0.92,
+        rotationSpeed: 0,
+        easeOut: true,
+      },
+      this.primCtx.nextRand,
+    );
+
+    spawnRadialSparkBurst(this.primCtx, {
+      x: pos.x,
+      y: hitY,
+      z: pos.z,
+      count: directHit ? 14 : 8,
+      speedMin: 3.6 * clamped,
+      speedRange: 5.2 * clamped,
+      vyMin: 1.8,
+      vyRange: 3.8,
+      elevMin: -0.1,
+      elevRange: 1.0,
+      gravity: 13.0,
+      drag: 1.8,
+      maxAgeMin: 0.24,
+      maxAgeRange: 0.2,
+      startScale: 1.05 * clamped,
+      endScale: 0.1,
+      scaleVec: [0.65, 1.35, 0.65],
+      alignToVelocity: true,
+      colorAt: (i) =>
+        directHit && i % 2 === 0 ? 0xfff7cc : i % 2 === 0 ? 0xfbbf24 : 0xf97316,
+      endColorAt: () => 0xdc2626,
+    });
+  }
+
+  /** Spawn a luminous cyan hexagonal energy ripple when an Aegis Shield absorbs damage. */
+  public spawnShieldBlockBurst(pos: Vec3): void {
+    if (!isFiniteVec3(pos)) {
+      return;
+    }
+    const cy = pos.y + 0.72;
+
+    spawnFlashDome(this.primCtx, {
+      x: pos.x,
+      y: cy,
+      z: pos.z,
+      color: 0x67e8f9,
+      opacity: 0.76,
+      maxAge: 0.34,
+      startScale: 0.78,
+      endScale: 1.85,
+      vy: 0.05,
+      easeOut: true,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: cy,
+      z: pos.z,
+      color: 0x38f5ff,
+      opacity: 0.95,
+      vy: 0.08,
+      rotX: Math.PI * 0.5,
+      maxAge: 0.4,
+      startScale: 0.45,
+      endScale: 2.25,
+      easeOut: true,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: cy,
+      z: pos.z,
+      color: 0xe0faff,
+      opacity: 0.85,
+      vy: 0.08,
+      rotX: Math.PI * 0.25,
+      rotZ: 0.55,
+      spinY: 3.5,
+      maxAge: 0.36,
+      startScale: 0.42,
+      endScale: 1.95,
+      easeOut: true,
+    });
+
+    spawnRadialSparkBurst(this.primCtx, {
+      x: pos.x,
+      y: cy,
+      z: pos.z,
+      count: 14,
+      offsetR: 0.45,
+      speedMin: 3.2,
+      speedRange: 4.4,
+      vyMin: 1.4,
+      vyRange: 2.8,
+      gravity: 5.5,
+      drag: 1.9,
+      maxAgeMin: 0.32,
+      maxAgeRange: 0.22,
+      startScale: 1.0,
+      endScale: 0.12,
+      scaleVec: [0.7, 1.3, 0.7],
+      alignToVelocity: true,
+      colorAt: (i) => (i % 2 === 0 ? 0xe0faff : 0x38f5ff),
+      endColorAt: () => 0x0284c7,
+    });
+  }
+
+  /** Spawn a dramatic KO elimination starburst, rising soul/confetti pop, and colored shockwave. */
+  public spawnKoBurst(pos: Vec3, color = 0xfef08a): void {
+    if (!isFiniteVec3(pos)) {
+      return;
+    }
+    const accent = Number.isFinite(color) ? color : 0xfef08a;
+    const cy = pos.y + 0.72;
+
+    this.blastLight.trigger(pos.x, cy + 0.5, pos.z, accent, 8.5, 16, 0.46);
+
+    spawnFlashDome(this.primCtx, {
+      x: pos.x,
+      y: cy,
+      z: pos.z,
+      color: 0xfffbeb,
+      opacity: 0.9,
+      maxAge: 0.26,
+      startScale: 0.55,
+      endScale: 2.15,
+      vy: 0.6,
+      easeOut: true,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: cy,
+      z: pos.z,
+      color: accent,
+      opacity: 0.96,
+      vy: 0.35,
+      maxAge: 0.52,
+      startScale: 0.35,
+      endScale: 3.2,
+      easeOut: true,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: cy + 0.1,
+      z: pos.z,
+      color: 0xffffff,
+      opacity: 0.86,
+      vy: 0.65,
+      rotX: Math.PI * 0.35,
+      rotZ: 0.4,
+      maxAge: 0.42,
+      startScale: 0.3,
+      endScale: 2.4,
+      easeOut: true,
+    });
+
+    spawnRadialSparkBurst(this.primCtx, {
+      x: pos.x,
+      y: cy,
+      z: pos.z,
+      count: 20,
+      speedMin: 4.5,
+      speedRange: 6.5,
+      vyMin: 3.2,
+      vyRange: 5.5,
+      elevMin: 0.15,
+      elevRange: 1.0,
+      gravity: 9.5,
+      drag: 1.5,
+      maxAgeMin: 0.48,
+      maxAgeRange: 0.35,
+      startScale: 1.35,
+      endScale: 0.12,
+      scaleVec: [0.75, 1.45, 0.75],
+      alignToVelocity: true,
+      colorAt: (i) => (i % 3 === 0 ? 0xffffff : i % 2 === 0 ? accent : 0xfef08a),
+    });
+
+    spawnRadialSmokeBurst(this.primCtx, {
+      x: pos.x,
+      y: cy,
+      z: pos.z,
+      count: 6,
+      spreadMin: 0.2,
+      spreadRange: 0.35,
+      horizSpeedMin: 1.1,
+      horizSpeedRange: 1.2,
+      vyMin: 1.8,
+      vyRange: 1.8,
+      gravity: -0.6,
+      drag: 1.4,
+      maxAgeMin: 0.7,
+      maxAgeRange: 0.32,
+      startScale: 0.65,
+      endScale: 2.25,
+      baseOpacity: 0.52,
+      rotSpeedRange: 1.5,
+      easeOut: true,
+      colorAt: () => 0xfef9c3,
+      endColorAt: () => 0x94a3b8,
+    });
+  }
+
+  /** Spawn an ascending prismatic helix burst when a critter equips a Mutation or Apex upgrade. */
+  public spawnEvolutionBurst(pos: Vec3, color = 0x38f2ff): void {
+    if (!isFiniteVec3(pos)) {
+      return;
+    }
+    const accent = Number.isFinite(color) ? color : 0x38f2ff;
+
+    this.blastLight.trigger(pos.x, pos.y + 1.0, pos.z, accent, 7.0, 14, 0.48);
+
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.18,
+      z: pos.z,
+      color: accent,
+      opacity: 0.94,
+      vy: 2.2,
+      maxAge: 0.52,
+      startScale: 0.55,
+      endScale: 2.35,
+      easeOut: true,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.6,
+      z: pos.z,
+      color: 0xfef08a,
+      opacity: 0.88,
+      vy: 3.1,
+      maxAge: 0.44,
+      startScale: 0.45,
+      endScale: 1.85,
+      easeOut: true,
+    });
+
+    spawnRadialSparkBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.35,
+      z: pos.z,
+      count: 16,
+      offsetR: 0.48,
+      speedMin: 1.4,
+      speedRange: 2.2,
+      vyMin: 4.2,
+      vyRange: 4.5,
+      gravity: 3.5,
+      drag: 1.2,
+      maxAgeMin: 0.55,
+      maxAgeRange: 0.35,
+      startScale: 1.2,
+      endScale: 0.1,
+      scaleVec: [0.7, 1.4, 0.7],
+      alignToVelocity: true,
+      colorAt: (i) => (i % 3 === 0 ? 0xffffff : i % 2 === 0 ? accent : 0xfef08a),
+    });
+  }
+
+  /** Spawn a celebratory golden-and-team-colored fountain burst for the round/match victor. */
+  public spawnVictoryBurst(pos: Vec3, color = 0xfacc15): void {
+    if (!isFiniteVec3(pos)) {
+      return;
+    }
+    const accent = Number.isFinite(color) ? color : 0xfacc15;
+    const cy = pos.y + 0.85;
+
+    this.blastLight.trigger(pos.x, cy + 0.8, pos.z, 0xfef08a, 8.0, 16, 0.65);
+
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.2,
+      z: pos.z,
+      color: 0xfacc15,
+      opacity: 0.94,
+      vy: 1.4,
+      maxAge: 0.65,
+      startScale: 0.45,
+      endScale: 3.1,
+      easeOut: true,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.45,
+      z: pos.z,
+      color: accent,
+      opacity: 0.88,
+      vy: 2.4,
+      maxAge: 0.55,
+      startScale: 0.38,
+      endScale: 2.5,
+      easeOut: true,
+    });
+
+    spawnRadialSparkBurst(this.primCtx, {
+      x: pos.x,
+      y: cy,
+      z: pos.z,
+      count: 24,
+      offsetR: 0.25,
+      speedMin: 2.6,
+      speedRange: 4.8,
+      vyMin: 5.8,
+      vyRange: 5.5,
+      gravity: 9.2,
+      drag: 1.1,
+      maxAgeMin: 0.75,
+      maxAgeRange: 0.5,
+      startScale: 1.3,
+      endScale: 0.16,
+      scaleVec: [0.85, 1.3, 0.85],
+      alignToVelocity: true,
+      colorAt: (i) =>
+        i % 4 === 0
+          ? 0xffffff
+          : i % 3 === 0
+            ? 0xfacc15
+            : i % 2 === 0
+              ? accent
+              : 0x38bdf8,
+    });
+  }
+
+  /** Spawn soft terrain takeoff/landing/footstep dust puffs beneath a critter's paws. */
+  public spawnFootstepDust(pos: Vec3, intensity = 1): void {
+    if (!isFiniteVec3(pos)) {
+      return;
+    }
+    const clamped = Number.isFinite(intensity)
+      ? Math.max(0.35, Math.min(2.0, intensity))
+      : 1;
+    const puffCount = clamped >= 1.15 ? 5 : 3;
+
+    spawnRadialSmokeBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.08,
+      z: pos.z,
+      count: puffCount,
+      spreadMin: 0.12 * clamped,
+      spreadRange: 0.22 * clamped,
+      horizSpeedMin: 0.75 * clamped,
+      horizSpeedRange: 0.95 * clamped,
+      vyMin: 0.45 * clamped,
+      vyRange: 0.65 * clamped,
+      gravity: -0.15,
+      drag: 2.2,
+      maxAgeMin: 0.36,
+      maxAgeRange: 0.18,
+      startScale: 0.28 * clamped,
+      endScale: 0.95 * clamped,
+      baseOpacity: Math.min(0.46, 0.32 * clamped),
+      rotSpeedRange: 1.4,
+      easeOut: true,
+      colorAt: (i) => (i % 2 === 0 ? 0xd8cbb8 : 0xbca993),
+    });
+
+    if (clamped >= 1.1) {
+      spawnShockwaveRing(this.primCtx, {
+        x: pos.x,
+        y: pos.y + 0.06,
+        z: pos.z,
+        color: 0xe6dac8,
+        opacity: 0.45,
+        additive: false,
+        vy: 0.04,
+        maxAge: 0.3,
+        startScale: 0.22,
+        endScale: 1.05 * clamped,
+        easeOut: true,
+      });
+    }
+  }
+
+  /** Spawn a collapsing warning telegraph ring on terrain ahead of sky-strike Overdrive impacts. */
+  public spawnStrikeTelegraph(
+    pos: Vec3,
+    radius = 2.6,
+    color = 0xff5a1f,
+  ): void {
+    if (!isFiniteVec3(pos)) {
+      return;
+    }
+    const safeRadius = Number.isFinite(radius)
+      ? Math.max(0.8, Math.min(8.0, radius))
+      : 2.6;
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.1,
+      z: pos.z,
+      color,
+      opacity: 0.9,
+      vy: 0.02,
+      maxAge: 0.46,
+      startScale: safeRadius * 1.9,
+      endScale: 0.25,
+      easeOut: false,
+    });
   }
 
   /** Register a lightweight lingering smoke & glowing ember emitter inside a fresh blast crater. */
@@ -1115,13 +1922,20 @@ export class VfxSystem {
     return this.craterSmolders.length;
   }
 
-  /** Clear all transient particles, pools, smolders, grapple tethers, projectiles, and blast light (rematch / return-to-lobby). */
+  /** Clear all transient particles, pools, scorch decals, smolders, ribbon trail, grapple tethers, projectiles, and blast light. */
   public clearTransientEffects(): void {
     for (const p of this.particles) {
       this.disposeParticle(p);
     }
     this.particles.length = 0;
     this.craterSmolders.length = 0;
+
+    for (const slot of this.scorchDecalSlots) {
+      slot.active = false;
+      slot.group.visible = false;
+      slot.emberMat.opacity = 0;
+    }
+    this.scorchDecalCursor = 0;
 
     clearInstancedPool(this.dodecaShardPool);
     clearInstancedPool(this.tetraShardPool);
@@ -1137,6 +1951,7 @@ export class VfxSystem {
     this.grappleTethers.clear();
 
     this.blastLight.reset();
+    this.projectileRibbon.clear();
     this.setProjectileVisual(null);
     this.clearScatterBomblets();
   }
@@ -1228,6 +2043,7 @@ export class VfxSystem {
       Math.max(18, safeRadius * 7.0),
       0.58,
     );
+    this.spawnScorchDecal(pos, safeRadius * 1.12, true);
 
     spawnShockwaveRing(this.primCtx, {
       x: pos.x,
@@ -1564,6 +2380,7 @@ export class VfxSystem {
       Math.max(20, safeRadius * 7.5),
       0.5,
     );
+    this.spawnScorchDecal(pos, safeRadius * 1.15, true);
 
     const entryAzimuth = this.nextRand() * Math.PI * 2;
     const lateralDist = 10.5 + this.nextRand() * 4.0;
@@ -2004,6 +2821,7 @@ export class VfxSystem {
       Math.max(28, safeRadius * 8.0),
       0.9,
     );
+    this.spawnScorchDecal(pos, safeRadius * 1.28, true);
 
     spawnFlashDome(this.primCtx, {
       x: pos.x,
@@ -3203,7 +4021,7 @@ export class VfxSystem {
     this.windRibbonInstanced.instanceMatrix.needsUpdate = true;
   }
 
-  /** Position the active 3D projectile visual and emit gadget-specific trails. */
+  /** Position the active 3D projectile visual and emit gadget-specific trails & continuous tapered ribbon. */
   public setProjectileVisual(
     position: Vec3 | null,
     gadgetColor?: number,
@@ -3216,6 +4034,7 @@ export class VfxSystem {
       this.drillGroup.visible = false;
       this.scatterCanisterGroup.visible = false;
       this.gpsLockBeam.visible = false;
+      this.projectileRibbon.release();
       this.hasLastProjectilePos = false;
       this.trailEmitCounter = 0;
       this.drillIsBoring = false;
@@ -3286,6 +4105,23 @@ export class VfxSystem {
       this.bombFlameSprite.scale.set(flicker, flicker * 1.12, 1);
       this.bombFlameCoreSprite.scale.set(flicker * 0.52, flicker * 0.58, 1);
 
+      this.projectileRibbon.pushSample(
+        px,
+        py,
+        pz,
+        gadgetId === "acorn_nuke"
+          ? 0xfffbeb
+          : gadgetId === "napalm_bomb"
+            ? 0xfef08a
+            : 0xfde047,
+        gadgetId === "acorn_nuke"
+          ? 0xf59e0b
+          : gadgetId === "napalm_bomb"
+            ? 0xdc2626
+            : 0xff6b1a,
+        gadgetId === "acorn_nuke" ? 0.36 : gadgetId === "napalm_bomb" ? 0.28 : 0.18,
+      );
+
       if (movedEnough) {
         this.trailEmitCounter += 1;
         this.tempVec
@@ -3342,6 +4178,8 @@ export class VfxSystem {
       this.scatterFuseSprite.scale.set(flicker, flicker * 1.12, 1);
       this.scatterFuseCoreSprite.scale.set(flicker * 0.5, flicker * 0.56, 1);
 
+      this.projectileRibbon.pushSample(px, py, pz, 0xfef08a, 0xf97316, 0.2);
+
       if (movedEnough) {
         this.trailEmitCounter += 1;
         this.tempVec
@@ -3372,6 +4210,15 @@ export class VfxSystem {
       this.missileGroup.visible = true;
       this.missileGroup.position.set(px, py, pz);
       this.missileGroup.quaternion.setFromUnitVectors(UP_Y, dir);
+
+      this.projectileRibbon.pushSample(
+        px - dir.x * 0.36,
+        py - dir.y * 0.36,
+        pz - dir.z * 0.36,
+        0xe0faff,
+        0x06b6d4,
+        0.22,
+      );
 
       const target = options?.targetPos;
       if (isFiniteVec3(target)) {
@@ -3420,6 +4267,15 @@ export class VfxSystem {
       }
       const thrustScale = this.drillIsBoring ? 1.18 : 0.72;
       this.drillThrusterSprite.scale.set(thrustScale, thrustScale, 1);
+
+      this.projectileRibbon.pushSample(
+        px - dir.x * 0.34,
+        py - dir.y * 0.34,
+        pz - dir.z * 0.34,
+        0xfde047,
+        0xea580c,
+        this.drillIsBoring ? 0.28 : 0.2,
+      );
 
       if (movedEnough) {
         this.trailEmitCounter += 1;
@@ -3475,6 +4331,15 @@ export class VfxSystem {
     this.projectileGroup.visible = true;
     this.projectileGroup.position.set(px, py, pz);
     this.projectileGroup.scale.set(cometScale, cometScale, cometScale);
+
+    this.projectileRibbon.pushSample(
+      px,
+      py,
+      pz,
+      ringColor,
+      color,
+      isOverdriveComet ? 0.32 : 0.2,
+    );
 
     if (movedEnough) {
       this.trailEmitCounter += 1;
@@ -3685,6 +4550,7 @@ export class VfxSystem {
 
         const pillarMat = new THREE.MeshBasicMaterial({
           color: 0xffffff,
+          alphaMap: this.softBeamFadeTexture,
           transparent: true,
           opacity: 0.34,
           blending: THREE.AdditiveBlending,
@@ -3743,7 +4609,7 @@ export class VfxSystem {
     }
   }
 
-  /** Advance active VFX particle lifetimes, pooled shards/sprites, sunlit pollen drift, and cleanup. */
+  /** Advance active VFX particle lifetimes, pooled shards/sprites, scorch embers, ribbon fade, sunlit pollen drift, and cleanup. */
   public update(dtSec: number, elapsedSec: number): void {
     const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0;
     const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
@@ -3769,9 +4635,20 @@ export class VfxSystem {
         }
         pollenPos.needsUpdate = true;
       }
+
+      // Cool glowing ember rings inside stamped crater scorch decals
+      for (const slot of this.scorchDecalSlots) {
+        if (!slot.active || slot.emberMat.opacity <= 0.005) {
+          continue;
+        }
+        slot.emberAge += safeDt;
+        const frac = Math.min(1, slot.emberAge / slot.emberMaxAge);
+        const emberGlow = Math.pow(1 - frac, 1.8) * (0.85 + 0.15 * Math.sin(t * 6.5));
+        slot.emberMat.opacity = emberGlow > 0.01 ? emberGlow * 0.62 : 0;
+      }
     }
 
-    // Advance shockwave rings, flash domes & beams (O(1) swap-and-pop removal)
+    // Advance shockwave rings, flash domes & beams (O(1) swap-and-pop removal & pool recycle)
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       if (!p) continue;
@@ -3796,7 +4673,8 @@ export class VfxSystem {
       p.mesh.rotation.y += p.spin.y * safeDt;
       p.mesh.rotation.z += p.spin.z * safeDt;
 
-      const s = p.startScale + (p.endScale - p.startScale) * frac;
+      const tScale = p.easeOut ? 1 - Math.pow(1 - frac, 3) : frac;
+      const s = p.startScale + (p.endScale - p.startScale) * tScale;
       if (p.kind === "beam") {
         p.mesh.scale.set(
           p.baseScaleVec.x * s,
@@ -3811,12 +4689,8 @@ export class VfxSystem {
         );
       }
 
-      if (
-        p.material instanceof THREE.MeshBasicMaterial ||
-        p.material instanceof THREE.MeshStandardMaterial
-      ) {
-        p.material.opacity = Math.max(0, p.baseOpacity * (1 - frac));
-      }
+      const fade = (1 - frac) * (1 - frac * 0.35);
+      p.material.opacity = Math.max(0, p.baseOpacity * fade);
     }
 
     updateInstancedPool(this.dodecaShardPool, safeDt, this.dummyObj);
@@ -3824,6 +4698,7 @@ export class VfxSystem {
     updateInstancedPool(this.sparkPool, safeDt, this.dummyObj);
     updateInstancedPool(this.dropletPool, safeDt, this.dummyObj);
     this.blastLight.update(safeDt);
+    this.projectileRibbon.update(safeDt);
 
     if (this.craterSmolders.length > 0 && safeDt > 0) {
       const windDriftX = this.lastWind.x * 0.24;
@@ -3965,13 +4840,24 @@ export class VfxSystem {
     }
   }
 
-  /** Dispose all active particles, InstancedMeshes, pools, textures, Evo Pods, Prism Walls, ribbons, markers, and shared geometries. */
+  /** Dispose all active particles, InstancedMeshes, pools, scorch decals, ribbon trail, textures, Evo Pods, Prism Walls, ribbons, markers, and shared geometries. */
   public dispose(): void {
     for (const p of this.particles) {
       this.disposeParticle(p);
     }
     this.particles.length = 0;
+    this.dynamicPool.dispose();
     this.craterSmolders.length = 0;
+
+    for (const slot of this.scorchDecalSlots) {
+      slot.sootMat.dispose();
+      slot.emberMat.dispose();
+    }
+    this.scorchDecalSlots.length = 0;
+    this.scorchDecalGroup.clear();
+    this.scorchDecalGeo.dispose();
+
+    this.projectileRibbon.dispose();
 
     // Dispose all 4 particle InstancedMesh instance buffers & pooled materials (sharedGeos disposed once below)
     this.dodecaShardPool.mesh.dispose();
@@ -4046,11 +4932,13 @@ export class VfxSystem {
     // Note: glowTexture is a shared singleton disposed by disposeSharedGlowTexture() on app teardown
     this.smokeTexture.dispose();
     this.bokehTexture.dispose();
+    this.scorchDecalTexture.dispose();
+    this.softBeamFadeTexture.dispose();
   }
 
   private disposeParticle(p: DynamicParticle): void {
     this.particleGroup.remove(p.mesh);
-    p.material.dispose();
+    this.dynamicPool.release(p);
   }
 
   private resolveUnitDirection(

@@ -59,6 +59,7 @@ import type {
   PrismWallState,
   RoundClockChoice,
   TeamId,
+  TrickshotTag,
   TurnPhase,
   Vec3,
 } from "./types.js";
@@ -1255,6 +1256,21 @@ export class MatchEngine {
     }
 
     // Review Focus #2: Self-KO or thorns KO skips RETREAT entirely
+    return this.enterDraftOrNextTurn();
+  }
+
+  /** Allow the active critter to conclude RETREAT early once repositioned, tightening match tempo. */
+  public applyEndRetreat(playerId: string): EngineEvent[] {
+    if (this.phase !== "RETREAT" || playerId !== this.activePlayerId) {
+      return [];
+    }
+    const koLimitWinner = this.findKoLimitWinner();
+    if (koLimitWinner) {
+      return this.concludeMatchByKoLimit(koLimitWinner);
+    }
+    if (this.checkRoundEnded()) {
+      return this.finishRound();
+    }
     return this.enterDraftOrNextTurn();
   }
 
@@ -2511,15 +2527,38 @@ export class MatchEngine {
       }
     }
 
-    events.push({
+    const shotSimTags = new Set<TrickshotTag>(simulation.trickshotTags ?? []);
+    if (this.config.mode === "2v2") {
+      // Remove enemy-targeted tags if only teammates were hit
+      const enemySimHits = resolvedHits.filter((h) => {
+        const t = this.findCritter(h.critterId);
+        return (
+          t !== undefined &&
+          t.id !== shooter.id &&
+          !this.areTeammates(shooter, t) &&
+          (h.damage > 0 || h.drowned || h.shieldAbsorbed)
+        );
+      });
+      if (enemySimHits.length === 0) {
+        shotSimTags.clear();
+      } else if (enemySimHits.length < 2) {
+        shotSimTags.delete("multi_hit");
+      }
+    }
+
+    const shotResolvedEvent: Extract<EngineEvent, { type: "SHOT_RESOLVED" }> = {
       type: "SHOT_RESOLVED",
       shooterId: shooter.id,
       gadgetId,
       simulation: {
         ...simulation,
         hits: resolvedHits,
+        ...(shotSimTags.size > 0
+          ? { trickshotTags: Array.from(shotSimTags) }
+          : {}),
       },
-    });
+    };
+    events.push(shotResolvedEvent);
 
     const preBarrelPositions = new Map<string, Vec3>();
     for (const c of this.critters) {
@@ -2530,27 +2569,37 @@ export class MatchEngine {
     const damagingImpacts = simulation.impacts.filter(
       (imp) => imp.damageRadius > 0 || imp.baseDamage > 0,
     );
-    events.push(
-      ...Hazards.resolveBarrelChainDetonations({
-        world: this._world,
-        hazards: this.hazards,
-        critters: this.critters,
-        shooter,
-        initialImpacts: damagingImpacts,
-        waterLevel: this.waterLevel,
-        preImpactPositions,
-        areTeammates: (a, b) => this.areTeammates(a, b),
-        onEnemyDamage: (attacker, damage, source) =>
-          this.awardHazardEnemyDamageCoins(
-            attacker,
-            damage,
-            source ?? "blast_barrel",
-          ),
-        onEnemyKo: (attacker) => this.awardEnemyKo(attacker),
-        onWaterContact: (target, attacker) =>
-          this.resolveWaterContact(target, attacker),
-      }),
-    );
+    const chainEvents = Hazards.resolveBarrelChainDetonations({
+      world: this._world,
+      hazards: this.hazards,
+      critters: this.critters,
+      shooter,
+      initialImpacts: damagingImpacts,
+      waterLevel: this.waterLevel,
+      preImpactPositions,
+      areTeammates: (a, b) => this.areTeammates(a, b),
+      onEnemyDamage: (attacker, damage, source) =>
+        this.awardHazardEnemyDamageCoins(
+          attacker,
+          damage,
+          source ?? "blast_barrel",
+        ),
+      onEnemyKo: (attacker) => this.awardEnemyKo(attacker),
+      onWaterContact: (target, attacker) =>
+        this.resolveWaterContact(target, attacker),
+    });
+    events.push(...chainEvents);
+
+    if (
+      chainEvents.some(
+        (ev) =>
+          ev.type === "HAZARD_TRIGGERED" &&
+          (ev.hazardType === "blast_barrel" || ev.hazardType === "spark_mine"),
+      )
+    ) {
+      shotSimTags.add("barrel_chain");
+      shotResolvedEvent.simulation.trickshotTags = Array.from(shotSimTags);
+    }
 
     // Collect every surviving critter displaced by the shot OR by Blast Barrel chain detonations
     const displacedIds = new Set<string>();

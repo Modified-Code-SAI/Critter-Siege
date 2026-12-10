@@ -24,6 +24,13 @@ export const IDLE_GUIDE_FRACTION_STANDARD = 0.35;
 /** Fraction of the idle wind-curved guide shown with Optic Visor equipped (55%). */
 export const IDLE_GUIDE_FRACTION_EXTENDED = 0.55;
 
+/** Optional 3D Tabletop cursor hover target for rendering a crisp pre-charge ground/rival/pod reticle. */
+export interface TrajectoryCursorTarget {
+  readonly point: Vec3;
+  readonly kind: string;
+  readonly critterId?: string;
+}
+
 /** Aim parameters passed to TrajectoryPreview.update(). */
 export interface TrajectoryPreviewParams {
   gadgetId: GadgetId;
@@ -42,6 +49,8 @@ export interface TrajectoryPreviewParams {
   charging?: boolean;
   /** Exact 3D world impact point from the player's previous turn shot (anchors Last-Shot Crater Flag). */
   lastShotImpact?: Vec3 | null;
+  /** Optional 3D Tabletop cursor hover point for rendering an idle ground/rival/pod reticle. */
+  cursorTarget?: TrajectoryCursorTarget | null;
 }
 
 const MAX_ARC_DOTS = 64;
@@ -140,24 +149,41 @@ export function computeShotBracketHint(
 }
 
 /**
- * Honest, live-wind 3D trajectory preview rendered via an InstancedMesh of smooth spheres:
+ * Honest, live-wind 3D trajectory preview rendered via dual-layer high-contrast InstancedMesh
+ * spheres (dark outline halo + per-instance luminous color gradient):
  * - While idle on ballistic weapons, displays a short wind-curved aiming sightline
- *   (35% standard, 55% with Optic Visor) and hides landing/blast rings.
+ *   (35% standard, 55% with Optic Visor), optional 3D Tabletop hover reticle, and hides landing/blast rings.
  * - While holding Fire (or aiming Seeker Firefly), displays the full real live-wind
- *   trajectory arc + exact surface-aligned landing ring, blast-radius ring, and beacon
- *   matching `simulateShot()` 1:1.
+ *   trajectory arc + apex clearance ring & altitude stem + exact surface-aligned landing ring,
+ *   high-contrast blast-radius ring, and beacon matching `simulateShot()` 1:1.
  * - Also renders persistent Last-Shot Crater Flag, Gale Scatter cone, and Vine Grapple latch beam.
  */
 export class TrajectoryPreview {
   public readonly group: THREE.Group;
 
+  private readonly haloDotGeometry: THREE.SphereGeometry;
+  private readonly haloDotMaterial: THREE.MeshBasicMaterial;
+  private readonly instancedDotHalos: THREE.InstancedMesh;
+
   private readonly dotGeometry: THREE.SphereGeometry;
   private readonly dotMaterial: THREE.MeshBasicMaterial;
   private readonly instancedDots: THREE.InstancedMesh;
 
+  private readonly apexRingGeometry: THREE.TorusGeometry;
+  private readonly apexRingMaterial: THREE.MeshBasicMaterial;
+  private readonly apexRing: THREE.Mesh;
+
+  private readonly apexStemGeometry: THREE.CylinderGeometry;
+  private readonly apexStemMaterial: THREE.MeshBasicMaterial;
+  private readonly apexStem: THREE.Mesh;
+
   private readonly ringGeometry: THREE.TorusGeometry;
   private readonly ringMaterial: THREE.MeshBasicMaterial;
   private readonly landingRing: THREE.Mesh;
+
+  private readonly blastContrastGeometry: THREE.TorusGeometry;
+  private readonly blastContrastMaterial: THREE.MeshBasicMaterial;
+  private readonly blastContrastRing: THREE.Mesh;
 
   private readonly blastRingGeometry: THREE.TorusGeometry;
   private readonly blastRingMaterial: THREE.MeshBasicMaterial;
@@ -166,6 +192,14 @@ export class TrajectoryPreview {
   private readonly targetBeaconGeometry: THREE.CylinderGeometry;
   private readonly targetBeaconMaterial: THREE.MeshBasicMaterial;
   private readonly targetBeacon: THREE.Mesh;
+
+  private readonly cursorReticleGroup: THREE.Group;
+  private readonly cursorRingGeometry: THREE.TorusGeometry;
+  private readonly cursorRingMaterial: THREE.MeshBasicMaterial;
+  private readonly cursorRing: THREE.Mesh;
+  private readonly cursorPipGeometry: THREE.SphereGeometry;
+  private readonly cursorPipMaterial: THREE.MeshBasicMaterial;
+  private readonly cursorPip: THREE.Mesh;
 
   private readonly ghostDotGeometry: THREE.SphereGeometry;
   private readonly ghostDotMaterial: THREE.MeshBasicMaterial;
@@ -199,6 +233,9 @@ export class TrajectoryPreview {
   private readonly grappleRingGeometry: THREE.TorusGeometry;
   private readonly grappleRingMaterial: THREE.MeshBasicMaterial;
   private readonly grappleLatchRing: THREE.Mesh;
+  private readonly grapplePulseGeometry: THREE.SphereGeometry;
+  private readonly grapplePulseMaterial: THREE.MeshBasicMaterial;
+  private readonly grapplePulseBead: THREE.Mesh;
 
   private readonly dummy = new THREE.Object3D();
   private readonly normalVec = new THREE.Vector3();
@@ -211,6 +248,9 @@ export class TrajectoryPreview {
   );
   private readonly arcColorLow = new THREE.Color(0x38f5ff);
   private readonly arcColorHigh = new THREE.Color(0xfbbf24);
+  private readonly arcColorStart = new THREE.Color(0x38f5ff);
+  private readonly arcColorEnd = new THREE.Color(0xfbbf24);
+  private readonly arcColorPulse = new THREE.Color(0xffffff);
   private readonly arcColorScratch = new THREE.Color();
 
   private lastLandingDistanceMeters: number | null = null;
@@ -234,11 +274,30 @@ export class TrajectoryPreview {
     this.group.name = "trajectory_preview";
     this.group.visible = false;
 
-    this.dotGeometry = new THREE.SphereGeometry(0.135, 10, 8);
-    this.dotMaterial = new THREE.MeshBasicMaterial({
-      color: 0x38f5ff,
+    // Dark contrast halo layer behind arc dots so even short 17% arcs pop sharply on bright grass/snow
+    this.haloDotGeometry = new THREE.SphereGeometry(0.215, 8, 6);
+    this.haloDotMaterial = new THREE.MeshBasicMaterial({
+      color: 0x071320,
       transparent: true,
-      opacity: 0.94,
+      opacity: 0.54,
+      depthWrite: false,
+    });
+    this.instancedDotHalos = new THREE.InstancedMesh(
+      this.haloDotGeometry,
+      this.haloDotMaterial,
+      MAX_ARC_DOTS,
+    );
+    this.instancedDotHalos.name = "trajectory_arc_dot_halos";
+    this.instancedDotHalos.count = 0;
+    this.instancedDotHalos.frustumCulled = false;
+    this.instancedDotHalos.renderOrder = 1;
+    this.group.add(this.instancedDotHalos);
+
+    this.dotGeometry = new THREE.SphereGeometry(0.155, 10, 8);
+    this.dotMaterial = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.98,
       depthWrite: false,
     });
 
@@ -250,26 +309,73 @@ export class TrajectoryPreview {
     this.instancedDots.name = "trajectory_arc_dots";
     this.instancedDots.count = 0;
     this.instancedDots.frustumCulled = false;
+    this.instancedDots.renderOrder = 2;
     this.group.add(this.instancedDots);
 
-    this.ringGeometry = new THREE.TorusGeometry(0.42, 0.055, 8, 28);
+    // Subtle arc apex marker + altitude drop-stem for immediate 3D cliff clearance reading
+    this.apexRingGeometry = new THREE.TorusGeometry(0.26, 0.032, 8, 22);
+    this.apexRingMaterial = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    this.apexRing = new THREE.Mesh(this.apexRingGeometry, this.apexRingMaterial);
+    this.apexRing.name = "trajectory_apex_ring";
+    this.apexRing.visible = false;
+    this.apexRing.quaternion.copy(this.flatQuat);
+    this.group.add(this.apexRing);
+
+    this.apexStemGeometry = new THREE.CylinderGeometry(0.018, 0.024, 1, 6, 1, true);
+    this.apexStemGeometry.translate(0, 0.5, 0);
+    this.apexStemMaterial = new THREE.MeshBasicMaterial({
+      color: 0x38f5ff,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.apexStem = new THREE.Mesh(this.apexStemGeometry, this.apexStemMaterial);
+    this.apexStem.name = "trajectory_apex_drop_stem";
+    this.apexStem.visible = false;
+    this.group.add(this.apexStem);
+
+    this.ringGeometry = new THREE.TorusGeometry(0.44, 0.062, 8, 28);
     this.ringMaterial = new THREE.MeshBasicMaterial({
       color: 0x38f5ff,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.96,
       depthWrite: false,
     });
     this.landingRing = new THREE.Mesh(this.ringGeometry, this.ringMaterial);
     this.landingRing.name = "trajectory_landing_ring";
     this.landingRing.visible = false;
+    this.landingRing.renderOrder = 2;
     this.landingRing.quaternion.copy(this.flatQuat);
     this.group.add(this.landingRing);
 
-    this.blastRingGeometry = new THREE.TorusGeometry(1.0, 0.032, 8, 44);
+    this.blastContrastGeometry = new THREE.TorusGeometry(1.0, 0.062, 8, 44);
+    this.blastContrastMaterial = new THREE.MeshBasicMaterial({
+      color: 0x071320,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+    });
+    this.blastContrastRing = new THREE.Mesh(
+      this.blastContrastGeometry,
+      this.blastContrastMaterial,
+    );
+    this.blastContrastRing.name = "trajectory_blast_contrast_ring";
+    this.blastContrastRing.visible = false;
+    this.blastContrastRing.renderOrder = 1;
+    this.blastContrastRing.quaternion.copy(this.flatQuat);
+    this.group.add(this.blastContrastRing);
+
+    this.blastRingGeometry = new THREE.TorusGeometry(1.0, 0.036, 8, 44);
     this.blastRingMaterial = new THREE.MeshBasicMaterial({
       color: 0xfbbf24,
       transparent: true,
-      opacity: 0.74,
+      opacity: 0.86,
       depthWrite: false,
     });
     this.blastRing = new THREE.Mesh(
@@ -278,6 +384,7 @@ export class TrajectoryPreview {
     );
     this.blastRing.name = "trajectory_blast_ring";
     this.blastRing.visible = false;
+    this.blastRing.renderOrder = 2;
     this.blastRing.quaternion.copy(this.flatQuat);
     this.group.add(this.blastRing);
 
@@ -304,6 +411,41 @@ export class TrajectoryPreview {
     this.targetBeacon.name = "trajectory_target_beacon";
     this.targetBeacon.visible = false;
     this.group.add(this.targetBeacon);
+
+    // 3D Tabletop cursor hover reticle (visible while idle when cursorTarget is supplied)
+    this.cursorReticleGroup = new THREE.Group();
+    this.cursorReticleGroup.name = "trajectory_cursor_reticle";
+    this.cursorReticleGroup.visible = false;
+
+    this.cursorRingGeometry = new THREE.TorusGeometry(0.56, 0.048, 8, 28);
+    this.cursorRingMaterial = new THREE.MeshBasicMaterial({
+      color: 0x38f5ff,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+    });
+    this.cursorRing = new THREE.Mesh(
+      this.cursorRingGeometry,
+      this.cursorRingMaterial,
+    );
+    this.cursorRing.name = "trajectory_cursor_reticle_ring";
+    this.cursorRing.quaternion.copy(this.flatQuat);
+    this.cursorReticleGroup.add(this.cursorRing);
+
+    this.cursorPipGeometry = new THREE.SphereGeometry(0.11, 8, 6);
+    this.cursorPipMaterial = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    });
+    this.cursorPip = new THREE.Mesh(
+      this.cursorPipGeometry,
+      this.cursorPipMaterial,
+    );
+    this.cursorPip.name = "trajectory_cursor_reticle_pip";
+    this.cursorReticleGroup.add(this.cursorPip);
+    this.group.add(this.cursorReticleGroup);
 
     // Optional legacy translucent gold Ghost trajectory arc (hidden whenever Last-Shot Crater Flag is active)
     this.ghostDotGeometry = new THREE.SphereGeometry(0.095, 8, 6);
@@ -517,6 +659,20 @@ export class TrajectoryPreview {
     this.grappleLatchRing.name = "grapple_latch_ring";
     this.grappleLatchRing.quaternion.copy(this.flatQuat);
     this.grapplePreviewGroup.add(this.grappleLatchRing);
+
+    this.grapplePulseGeometry = new THREE.SphereGeometry(0.11, 8, 6);
+    this.grapplePulseMaterial = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    this.grapplePulseBead = new THREE.Mesh(
+      this.grapplePulseGeometry,
+      this.grapplePulseMaterial,
+    );
+    this.grapplePulseBead.name = "grapple_pulse_bead";
+    this.grapplePreviewGroup.add(this.grapplePulseBead);
     this.group.add(this.grapplePreviewGroup);
   }
 
@@ -564,9 +720,9 @@ export class TrajectoryPreview {
   }
 
   /**
-   * Re-sample the honest live-wind trajectory arc (partial sightline while idle, full arc + landing/blast
-   * rings while stretching or aiming Seeker Firefly), Last-Shot Crater Flag, Gale Scatter cone,
-   * or Vine Grapple latch marker.
+   * Re-sample the honest live-wind trajectory arc (partial sightline while idle, full arc + apex
+   * + landing/blast rings while stretching or aiming Seeker Firefly), optional 3D Tabletop cursor
+   * hover reticle, Last-Shot Crater Flag, Gale Scatter cone, or Vine Grapple latch marker.
    */
   public update(
     world: SdfWorld,
@@ -579,6 +735,7 @@ export class TrajectoryPreview {
     shooterId?: string,
     arcScale = 1.0,
     carveMultiplier = 1.0,
+    cursorTarget?: TrajectoryCursorTarget | null,
   ): void {
     if (this.disposed || !visible) {
       this.hideAll();
@@ -589,10 +746,16 @@ export class TrajectoryPreview {
       1.0,
       2.4,
     );
+    const resolvedCursorTarget =
+      cursorTarget !== undefined ? cursorTarget : (params.cursorTarget ?? null);
+    const elapsedSec = Number.isFinite(params.elapsedSec)
+      ? (params.elapsedSec ?? 0)
+      : 0;
 
     if (params.gadgetId === "quake_club") {
       this.hideBallisticArcs();
       this.grapplePreviewGroup.visible = false;
+      this.cursorReticleGroup.visible = false;
 
       this.dirVec.set(params.direction.x, params.direction.y, params.direction.z);
       if (
@@ -623,6 +786,7 @@ export class TrajectoryPreview {
     if (params.gadgetId === "vine_grapple") {
       this.hideBallisticArcs();
       this.scatterConeGroup.visible = false;
+      this.cursorReticleGroup.visible = false;
 
       const hit = sampleGrappleTarget(
         world,
@@ -656,8 +820,20 @@ export class TrajectoryPreview {
         this.grappleBeam.quaternion.identity();
       }
 
-      this.grappleRingMaterial.color.setHex(
-        hit.isPod ? GRAPPLE_POD_COLOR : GRAPPLE_TERRAIN_COLOR,
+      const latchColor = hit.isPod ? GRAPPLE_POD_COLOR : GRAPPLE_TERRAIN_COLOR;
+      this.grappleBeamMaterial.color.setHex(latchColor);
+      this.grappleRingMaterial.color.setHex(latchColor);
+      this.grapplePulseMaterial.color.setHex(hit.isPod ? 0xfef08a : 0xa7f3d0);
+
+      // Animate a luminous travelling energy bead from shooter to grapple latch point
+      const pulseT = (elapsedSec * 2.2) % 1.0;
+      this.grapplePulseBead.position.set(
+        params.origin.x + dx * pulseT,
+        params.origin.y + dy * pulseT,
+        params.origin.z + dz * pulseT,
+      );
+      this.grapplePulseBead.scale.setScalar(
+        0.95 + Math.sin(pulseT * Math.PI) * 0.45,
       );
 
       if (hit.isPod) {
@@ -726,7 +902,41 @@ export class TrajectoryPreview {
       carveMultiplier,
     );
 
-    // 2. Persistent Last-Shot Crater Flag (exact world impact from previous turn) vs optional legacy ghost arc
+    // 2. Optional 3D Tabletop Hover Reticle (while idle, gives crisp tactile feedback on ground/rival/pod)
+    let cursorReticleVisible = false;
+    if (
+      !isFullArc &&
+      resolvedCursorTarget &&
+      isFiniteVec3(resolvedCursorTarget.point)
+    ) {
+      const kind = resolvedCursorTarget.kind;
+      const isEnemyHover = kind === "enemy";
+      const isPodHover = kind === "pod";
+      this.cursorRingMaterial.color.setHex(
+        isEnemyHover ? 0xfb7185 : isPodHover ? 0xfacc15 : 0x38f5ff,
+      );
+      this.cursorPipMaterial.color.setHex(
+        isEnemyHover ? 0xfef08a : isPodHover ? 0xfef9c3 : 0xe0f2fe,
+      );
+      this.alignMeshToSurface(
+        this.cursorReticleGroup,
+        world,
+        resolvedCursorTarget.point,
+        0.1,
+        0.08,
+      );
+      const hoverPulse =
+        1.0 + Math.sin(elapsedSec * (isEnemyHover ? 7.5 : 4.2)) * 0.08;
+      const baseScale =
+        (isEnemyHover ? 1.25 : 1.0) * (1.0 + (safeArcScale - 1.0) * 0.65);
+      this.cursorReticleGroup.scale.setScalar(baseScale * hoverPulse);
+      this.cursorReticleGroup.visible = true;
+      cursorReticleVisible = true;
+    } else {
+      this.cursorReticleGroup.visible = false;
+    }
+
+    // 3. Persistent Last-Shot Crater Flag (exact world impact from previous turn) vs optional legacy ghost arc
     const hasLastShotFlag =
       params.lastShotImpact !== undefined &&
       params.lastShotImpact !== null &&
@@ -764,7 +974,11 @@ export class TrajectoryPreview {
       }
     }
 
-    this.group.visible = activeCount > 0 || ghostCount > 0 || hasLastShotFlag;
+    this.group.visible =
+      activeCount > 0 ||
+      ghostCount > 0 ||
+      hasLastShotFlag ||
+      cursorReticleVisible;
   }
 
   /** Dispose all Three.js geometries, materials, and instanced GPU buffers cleanly. */
@@ -773,16 +987,29 @@ export class TrajectoryPreview {
       return;
     }
     this.disposed = true;
+    this.instancedDotHalos.dispose();
     this.instancedDots.dispose();
     this.ghostDots.dispose();
+    this.haloDotGeometry.dispose();
+    this.haloDotMaterial.dispose();
     this.dotGeometry.dispose();
     this.dotMaterial.dispose();
+    this.apexRingGeometry.dispose();
+    this.apexRingMaterial.dispose();
+    this.apexStemGeometry.dispose();
+    this.apexStemMaterial.dispose();
     this.ringGeometry.dispose();
     this.ringMaterial.dispose();
+    this.blastContrastGeometry.dispose();
+    this.blastContrastMaterial.dispose();
     this.blastRingGeometry.dispose();
     this.blastRingMaterial.dispose();
     this.targetBeaconGeometry.dispose();
     this.targetBeaconMaterial.dispose();
+    this.cursorRingGeometry.dispose();
+    this.cursorRingMaterial.dispose();
+    this.cursorPipGeometry.dispose();
+    this.cursorPipMaterial.dispose();
     this.ghostDotGeometry.dispose();
     this.ghostDotMaterial.dispose();
     this.ghostRingGeometry.dispose();
@@ -803,6 +1030,9 @@ export class TrajectoryPreview {
     this.grappleBeamMaterial.dispose();
     this.grappleRingGeometry.dispose();
     this.grappleRingMaterial.dispose();
+    this.grapplePulseGeometry.dispose();
+    this.grapplePulseMaterial.dispose();
+    this.cursorReticleGroup.clear();
     this.lastShotFlagGroup.clear();
     this.scatterConeGroup.clear();
     this.grapplePreviewGroup.clear();
@@ -868,8 +1098,12 @@ export class TrajectoryPreview {
   }
 
   private hideBallisticArcs(): void {
+    this.instancedDotHalos.count = 0;
     this.instancedDots.count = 0;
+    this.apexRing.visible = false;
+    this.apexStem.visible = false;
     this.landingRing.visible = false;
+    this.blastContrastRing.visible = false;
     this.blastRing.visible = false;
     this.targetBeacon.visible = false;
     this.lastLandingDistanceMeters = null;
@@ -887,6 +1121,7 @@ export class TrajectoryPreview {
   private hideAll(): void {
     this.group.visible = false;
     this.hideBallisticArcs();
+    this.cursorReticleGroup.visible = false;
     this.scatterConeGroup.visible = false;
     this.grapplePreviewGroup.visible = false;
   }
@@ -1028,8 +1263,12 @@ export class TrajectoryPreview {
     const points = liveArc.points;
     const fullCount = Math.min(points.length, MAX_ARC_DOTS);
     if (fullCount === 0) {
+      this.instancedDotHalos.count = 0;
       this.instancedDots.count = 0;
+      this.apexRing.visible = false;
+      this.apexStem.visible = false;
       this.landingRing.visible = false;
+      this.blastContrastRing.visible = false;
       this.blastRing.visible = false;
       this.targetBeacon.visible = false;
       this.lastLandingDistanceMeters = null;
@@ -1047,24 +1286,77 @@ export class TrajectoryPreview {
       ? fullCount
       : Math.max(2, Math.min(fullCount, Math.round(fullCount * guideFrac)));
 
+    const gadgetDef = GADGET_CATALOG[params.gadgetId];
+    const isOverdrive = Boolean(gadgetDef?.isOverdrive);
+    const landing = points[fullCount - 1];
+    const hitSolid = liveArc.landingHitSolid;
+    const safeWater = params.waterLevel ?? DEFAULT_WATER_LEVEL;
+    const outOfIslandBounds =
+      landing !== undefined &&
+      (landing.x <= 0.6 ||
+        landing.x >= world.worldWidth - 0.6 ||
+        landing.z <= 0.6 ||
+        landing.z >= world.worldDepth - 0.6);
+    const landsInWater =
+      isFullArc &&
+      landing !== undefined &&
+      !hitSolid &&
+      (landing.y <= safeWater + 0.22 || outOfIslandBounds);
+    // True GPS homing lock ONLY on Seeker Firefly with active droneTarget
+    const targetLocked =
+      isFullArc &&
+      params.gadgetId === "seeker_firefly" &&
+      params.droneTarget !== undefined;
+
+    // Pick vibrant start->end gradient colors per mode (keeps per-dot luminance punchy over green grass)
+    if (!isFullArc) {
+      if (isOverdrive) {
+        this.arcColorStart.setHex(0xfde047);
+        this.arcColorEnd.setHex(0xf97316);
+      } else {
+        this.arcColorStart.setHex(0x67f8ff);
+        this.arcColorEnd.setHex(0x0ea5e9);
+      }
+    } else if (targetLocked) {
+      this.arcColorStart.setHex(0xfef08a);
+      this.arcColorEnd.setHex(0xfb7185);
+    } else if (landsInWater) {
+      this.arcColorStart.setHex(0xfdba74);
+      this.arcColorEnd.setHex(0xf43f5e);
+    } else if (isOverdrive) {
+      this.arcColorStart.setHex(0xfef08a);
+      this.arcColorEnd.setHex(0xf97316);
+    } else {
+      // Crisp electric cyan at muzzle warming into golden-amber / hot coral at high stretch power
+      const warmT = clamp((params.power - 0.55) / 0.45, 0, 1);
+      this.arcColorStart.copy(this.arcColorLow).lerp(this.arcColorHigh, warmT * 0.32);
+      this.arcColorEnd.setHex(0xfbbf24).lerp(this.arcColorLow, (1 - warmT) * 0.45);
+    }
+
     const minDotDist = Math.max(0, params.minDotDistanceM ?? 0);
     const denom = Math.max(1, dotCount - 1);
     const scaleNorm = clamp((arcScale - 1.0) / 1.4, 0, 1);
-    const dotScaleBoost = arcScale * (isFullArc ? 1.18 : 0.96);
+    const dotScaleBoost = arcScale * (isFullArc ? 1.22 : 1.0);
     const elapsedSec = Number.isFinite(params.elapsedSec)
       ? (params.elapsedSec ?? 0)
       : 0;
-    this.dotMaterial.opacity = isFullArc ? 0.97 : 0.76 + scaleNorm * 0.14;
+    this.dotMaterial.color.setHex(0xffffff);
+    this.dotMaterial.opacity = isFullArc ? 0.98 : 0.82 + scaleNorm * 0.12;
+    this.haloDotMaterial.opacity = isFullArc ? 0.58 : 0.44;
 
     const minDotDistSq = minDotDist * minDotDist;
     this.lastRenderedArcPoints = [];
     let written = 0;
+    let apexPt: Vec3 | null = null;
     for (let i = 0; i < dotCount; i++) {
       const pt = points[i];
       if (!pt) {
         continue;
       }
       this.lastRenderedArcPoints.push(pt);
+      if (isFullArc && (!apexPt || pt.y > apexPt.y)) {
+        apexPt = pt;
+      }
       if (minDotDistSq > 0) {
         const ddx = pt.x - params.origin.x;
         const ddy = pt.y - params.origin.y;
@@ -1075,19 +1367,22 @@ export class TrajectoryPreview {
       }
       const progress = i / denom;
       let scale: number;
+      let pulseGlow = 0;
       if (isFullArc) {
-        const marchWave =
-          1.0 +
-          Math.max(0, Math.sin(progress * Math.PI * 5.0 - elapsedSec * 12.0)) *
-            0.32;
-        scale = (1.08 - progress * 0.46) * dotScaleBoost * marchWave;
+        pulseGlow = Math.max(
+          0,
+          Math.sin(progress * Math.PI * 5.0 - elapsedSec * 12.0),
+        );
+        const marchWave = 1.0 + pulseGlow * 0.34;
+        scale = (1.1 - progress * 0.42) * dotScaleBoost * marchWave;
       } else {
         // Smooth tapering idle aiming guide that fades cleanly toward its tip
-        const taper = 1.0 - progress * 0.72;
-        const gentleWave =
-          1.0 +
-          Math.max(0, Math.sin(progress * Math.PI * 3.0 - elapsedSec * 5.5)) *
-            0.14;
+        const taper = 1.0 - progress * 0.68;
+        pulseGlow = Math.max(
+          0,
+          Math.sin(progress * Math.PI * 3.0 - elapsedSec * 5.5),
+        );
+        const gentleWave = 1.0 + pulseGlow * 0.16;
         scale = taper * dotScaleBoost * gentleWave;
       }
       this.dummy.position.set(pt.x, pt.y, pt.z);
@@ -1095,19 +1390,31 @@ export class TrajectoryPreview {
       this.dummy.scale.setScalar(scale);
       this.dummy.updateMatrix();
       this.instancedDots.setMatrixAt(written, this.dummy.matrix);
+      this.instancedDotHalos.setMatrixAt(written, this.dummy.matrix);
+
+      // Per-instance luminous gradient + white-hot travelling wave highlight
+      this.arcColorScratch
+        .copy(this.arcColorStart)
+        .lerp(this.arcColorEnd, progress)
+        .lerp(this.arcColorPulse, pulseGlow * (isFullArc ? 0.55 : 0.3));
+      this.instancedDots.setColorAt(written, this.arcColorScratch);
       written += 1;
     }
 
     this.instancedDots.count = written;
     this.instancedDots.instanceMatrix.needsUpdate = true;
-
-    const gadgetDef = GADGET_CATALOG[params.gadgetId];
-    const isOverdrive = Boolean(gadgetDef?.isOverdrive);
+    if (this.instancedDots.instanceColor) {
+      this.instancedDots.instanceColor.needsUpdate = true;
+    }
+    this.instancedDotHalos.count = written;
+    this.instancedDotHalos.instanceMatrix.needsUpdate = true;
 
     if (!isFullArc) {
-      // Idle aiming guide: show direction & live wind bend only — hide landing & blast rings
-      this.dotMaterial.color.setHex(isOverdrive ? 0xfbbf24 : 0x38f5ff);
+      // Idle aiming guide: show direction & live wind bend only — hide landing, apex, & blast rings
+      this.apexRing.visible = false;
+      this.apexStem.visible = false;
       this.landingRing.visible = false;
+      this.blastContrastRing.visible = false;
       this.blastRing.visible = false;
       this.targetBeacon.visible = false;
       this.lastLandingDistanceMeters = null;
@@ -1117,9 +1424,7 @@ export class TrajectoryPreview {
       return dotCount;
     }
 
-    const landing = points[fullCount - 1];
     if (landing && fullCount >= 2) {
-      const hitSolid = liveArc.landingHitSolid;
       this.landingRing.visible = true;
       this.landingRing.scale.setScalar(1.0 + scaleNorm * 1.05);
       this.applySurfaceOrientation(
@@ -1133,45 +1438,53 @@ export class TrajectoryPreview {
         0.05,
       );
 
+      // Subtle apex peak ring + altitude drop-stem for immediate 3D cliff clearance readability
+      const minApexClearanceY = Math.max(params.origin.y, landing.y) + 1.8;
+      if (apexPt && apexPt.y >= minApexClearanceY) {
+        this.apexRing.position.set(apexPt.x, apexPt.y, apexPt.z);
+        this.apexRing.scale.setScalar(1.0 + scaleNorm * 0.7);
+        this.apexRingMaterial.color.copy(this.arcColorStart).lerp(this.arcColorPulse, 0.45);
+        this.apexRing.visible = true;
+
+        const groundBelowApex =
+          world.getSurfaceY(apexPt.x, apexPt.z) ?? safeWater;
+        const stemBottomY = Math.max(safeWater, groundBelowApex);
+        const stemHeight = apexPt.y - stemBottomY;
+        if (stemHeight > 0.8) {
+          this.apexStem.position.set(apexPt.x, stemBottomY, apexPt.z);
+          this.apexStem.scale.set(
+            1.0 + scaleNorm * 0.5,
+            stemHeight,
+            1.0 + scaleNorm * 0.5,
+          );
+          this.apexStemMaterial.color.copy(this.arcColorStart);
+          this.apexStem.visible = true;
+        } else {
+          this.apexStem.visible = false;
+        }
+      } else {
+        this.apexRing.visible = false;
+        this.apexStem.visible = false;
+      }
+
       const previewRadii = computePreviewBlastRadius(
         params.gadgetId,
         world.mapScale,
         carveMultiplier,
       );
       const visualBlastRadius = Math.max(1.1, previewRadii.visualRadius);
-      const safeWater = params.waterLevel ?? DEFAULT_WATER_LEVEL;
-      const outOfIslandBounds =
-        landing.x <= 0.6 ||
-        landing.x >= world.worldWidth - 0.6 ||
-        landing.z <= 0.6 ||
-        landing.z >= world.worldDepth - 0.6;
-      const landsInWater =
-        !hitSolid && (landing.y <= safeWater + 0.22 || outOfIslandBounds);
 
-      // True GPS homing lock ONLY on Seeker Firefly with active droneTarget
-      const targetLocked =
-        params.gadgetId === "seeker_firefly" &&
-        params.droneTarget !== undefined;
       this.lastTargetLocked = targetLocked;
       this.lastLandingInWater = landsInWater;
 
       if (targetLocked) {
-        this.dotMaterial.color.setHex(0xfde047);
         this.ringMaterial.color.setHex(0xfb7185);
       } else if (landsInWater) {
-        this.dotMaterial.color.setHex(0xfb923c);
         this.ringMaterial.color.setHex(0xfb923c);
       } else if (isOverdrive) {
-        this.dotMaterial.color.setHex(0xfbbf24);
         this.ringMaterial.color.setHex(0xfbbf24);
       } else {
-        // Bright cyan warming subtly toward golden-amber at high launch power
-        const warmT = clamp((params.power - 0.62) / 0.38, 0, 1) * 0.48;
-        this.arcColorScratch
-          .copy(this.arcColorLow)
-          .lerp(this.arcColorHigh, warmT);
-        this.dotMaterial.color.copy(this.arcColorScratch);
-        this.ringMaterial.color.copy(this.arcColorScratch);
+        this.ringMaterial.color.copy(this.arcColorEnd);
       }
 
       const ringPulse = targetLocked
@@ -1187,8 +1500,8 @@ export class TrajectoryPreview {
               : 0xfbbf24,
       );
       this.blastRingMaterial.opacity = targetLocked
-        ? 0.94
-        : 0.82 + scaleNorm * 0.14;
+        ? 0.96
+        : 0.86 + scaleNorm * 0.12;
       this.blastRing.position.copy(this.landingRing.position);
       this.blastRing.quaternion.copy(this.landingRing.quaternion);
       this.blastRing.scale.set(
@@ -1197,6 +1510,15 @@ export class TrajectoryPreview {
         1.0 + scaleNorm * 1.8,
       );
       this.blastRing.visible = true;
+
+      this.blastContrastRing.position.copy(this.landingRing.position);
+      this.blastContrastRing.quaternion.copy(this.landingRing.quaternion);
+      this.blastContrastRing.scale.set(
+        visualBlastRadius * ringPulse,
+        visualBlastRadius * ringPulse,
+        1.0 + scaleNorm * 1.8,
+      );
+      this.blastContrastRing.visible = true;
 
       this.targetBeaconMaterial.color.setHex(
         targetLocked
@@ -1226,7 +1548,10 @@ export class TrajectoryPreview {
       );
       this.lastLandingPoint = { x: landing.x, y: landing.y, z: landing.z };
     } else {
+      this.apexRing.visible = false;
+      this.apexStem.visible = false;
       this.landingRing.visible = false;
+      this.blastContrastRing.visible = false;
       this.blastRing.visible = false;
       this.targetBeacon.visible = false;
       this.lastLandingDistanceMeters = null;

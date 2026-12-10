@@ -1,6 +1,6 @@
 # Critter Siege
 
-A 3D multiplayer tactical artillery and hero-critter evolution game in the browser, featuring smooth sculpted destructible islands, four camera perspectives, procedural audio, and 2–4 player rooms.
+A 3D multiplayer tactical artillery and hero-critter evolution game in the browser, featuring smooth sculpted destructible islands, a unified Tabletop View with automatic Shot Cam, hold-to-stretch ballistics, procedural WebAudio music & SFX, and 2–4 player rooms.
 
 **Play Live:** [https://modified-code-sai.github.io/Critter-Siege/](https://modified-code-sai.github.io/Critter-Siege/)
 
@@ -10,14 +10,16 @@ A 3D multiplayer tactical artillery and hero-critter evolution game in the brows
 
 | Action | Input |
 | --- | --- |
-| Move | `WASD` or Arrow Keys |
-| Jump / Backflip | `Space` / `2× Space` |
-| Free Mouse-Look | Click canvas (`ESC` to release cursor) |
-| Keyboard Turn | `Q` / `E` |
-| Optic Visor / Recon Drone | Hold `RMB` or `V` / `Tab` |
-| Charge & Fire | Hold Click, Hold `Enter`, or `HOLD TO FIRE` button (`RMB` cancels) |
-| Switch Gear | `1`–`7` |
-| Mute Audio / Controls Help | `M` / `?` |
+| Move (Camera-Relative) | `WASD` or Arrow Keys |
+| Jump / High Backflip / Glide | `Space` / `2× Space` / Hold `Space` |
+| Aim | Point Mouse across the island (or click a rival tag) |
+| Rotate Island / Zoom | `Right-Drag` or `Q` / `E` · `Scroll` Zoom · `Tab` Overview Zoom |
+| Stretch & Fire | Hold `LMB`, Hold `Enter` / `R`, or `HOLD TO FIRE` (`RMB` / `Esc` cancels) |
+| Flat Direct / High Lob Arc | `C` or Middle-Click (`MMB`) |
+| Switch Gear / Overdrive | `1`–`7` |
+| Armory / Utility / Special | `B` Armory · `G` Utility · `F` Retreat Foxhole / Sky Bomber Drop |
+| Social & Spectator | `H` Quick Emotes · `Shift+P` Team Ping · `X` Spectator Wind Nudge |
+| Tutorial / Pause / Standings / Audio | `T` Tutorial · `P` Pause · `L` Standings · `K` Announcer · `N` Music · `M` Mute · `?` Controls |
 
 ## Local Development
 

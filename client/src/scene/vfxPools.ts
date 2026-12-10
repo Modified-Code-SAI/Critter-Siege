@@ -1,5 +1,7 @@
 import * as THREE from "three";
 import type {
+  DynamicParticle,
+  DynamicParticlePoolKind,
   InstancedParticlePool,
   PooledInstanceSlot,
   PooledSpriteSlot,
@@ -15,6 +17,10 @@ export const SMOKE_SPRITE_POOL_CAPACITY_SW = 48;
 
 const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
 const WHITE_COLOR = new THREE.Color(0xffffff);
+const UP_Y = new THREE.Vector3(0, 1, 0);
+const SCRATCH_VEL_DIR = new THREE.Vector3();
+const SCRATCH_QUAT = new THREE.Quaternion();
+const SCRATCH_LERP_COLOR = new THREE.Color();
 
 export interface InstanceEmitConfig {
   x: number;
@@ -27,6 +33,7 @@ export interface InstanceEmitConfig {
   spinY: number;
   spinZ: number;
   gravity: number;
+  drag?: number;
   maxAge: number;
   startScale: number;
   endScale: number;
@@ -34,6 +41,9 @@ export interface InstanceEmitConfig {
   sy: number;
   sz: number;
   colorHex: number;
+  endColorHex?: number;
+  alignToVelocity?: boolean;
+  easeOut?: boolean;
 }
 
 export interface SpriteEmitConfig {
@@ -44,12 +54,15 @@ export interface SpriteEmitConfig {
   vy: number;
   vz: number;
   gravity: number;
+  drag?: number;
   maxAge: number;
   startScale: number;
   endScale: number;
   colorHex: number;
+  endColorHex?: number;
   baseOpacity: number;
   rotationSpeed: number;
+  easeOut?: boolean;
 }
 
 export function createInstancedPool(
@@ -76,11 +89,17 @@ export function createInstancedPool(
       rotation: new THREE.Euler(),
       spin: new THREE.Vector3(),
       gravity: 0,
+      drag: 0,
       age: 0,
       maxAge: 1,
       startScale: 1,
       endScale: 0.1,
       baseScaleVec: new THREE.Vector3(1, 1, 1),
+      alignToVelocity: false,
+      easeOut: false,
+      hasColorLerp: false,
+      startColor: new THREE.Color(0xffffff),
+      endColor: new THREE.Color(0xffffff),
     });
   }
   mesh.instanceMatrix.needsUpdate = true;
@@ -128,17 +147,41 @@ export function emitInstanceFromPool(
   );
   slot.spin.set(cfg.spinX, cfg.spinY, cfg.spinZ);
   slot.gravity = cfg.gravity;
+  slot.drag = cfg.drag ?? 0;
   slot.age = 0;
   slot.maxAge = Math.max(0.05, cfg.maxAge);
   slot.startScale = cfg.startScale;
   slot.endScale = cfg.endScale;
   slot.baseScaleVec.set(cfg.sx, cfg.sy, cfg.sz);
+  slot.alignToVelocity = cfg.alignToVelocity === true;
+  slot.easeOut = cfg.easeOut === true;
+  slot.startColor.setHex(cfg.colorHex);
+  if (cfg.endColorHex !== undefined) {
+    slot.hasColorLerp = true;
+    slot.endColor.setHex(cfg.endColorHex);
+  } else {
+    slot.hasColorLerp = false;
+  }
 
   dummyObj.position.copy(slot.position);
-  dummyObj.rotation.copy(slot.rotation);
+  let stretchY = 1;
+  if (slot.alignToVelocity) {
+    const speedSq = slot.velocity.lengthSq();
+    if (speedSq > 1e-4) {
+      const spd = Math.sqrt(speedSq);
+      SCRATCH_VEL_DIR.copy(slot.velocity).divideScalar(spd);
+      SCRATCH_QUAT.setFromUnitVectors(UP_Y, SCRATCH_VEL_DIR);
+      dummyObj.quaternion.copy(SCRATCH_QUAT);
+      stretchY = Math.min(3.4, 1.0 + spd * 0.14);
+    } else {
+      dummyObj.rotation.copy(slot.rotation);
+    }
+  } else {
+    dummyObj.rotation.copy(slot.rotation);
+  }
   dummyObj.scale.set(
     cfg.sx * cfg.startScale,
-    cfg.sy * cfg.startScale,
+    cfg.sy * cfg.startScale * stretchY,
     cfg.sz * cfg.startScale,
   );
   dummyObj.updateMatrix();
@@ -158,6 +201,7 @@ export function updateInstancedPool(
 ): void {
   if (dtSec <= 0) return;
   let dirty = false;
+  let colorDirty = false;
   for (let i = 0; i < pool.slots.length; i++) {
     const slot = pool.slots[i];
     if (!slot || !slot.active) {
@@ -173,26 +217,56 @@ export function updateInstancedPool(
 
     const frac = slot.age / slot.maxAge;
     slot.velocity.y -= slot.gravity * dtSec;
+    if (slot.drag > 0) {
+      const damp = Math.exp(-slot.drag * dtSec);
+      slot.velocity.multiplyScalar(damp);
+    }
     slot.position.addScaledVector(slot.velocity, dtSec);
-    slot.rotation.x += slot.spin.x * dtSec;
-    slot.rotation.y += slot.spin.y * dtSec;
-    slot.rotation.z += slot.spin.z * dtSec;
 
-    const s = slot.startScale + (slot.endScale - slot.startScale) * frac;
+    const tScale = slot.easeOut ? 1 - Math.pow(1 - frac, 3) : frac;
+    const s = slot.startScale + (slot.endScale - slot.startScale) * tScale;
+
     dummyObj.position.copy(slot.position);
-    dummyObj.rotation.copy(slot.rotation);
+    let stretchY = 1;
+    if (slot.alignToVelocity) {
+      const speedSq = slot.velocity.lengthSq();
+      if (speedSq > 1e-4) {
+        const spd = Math.sqrt(speedSq);
+        SCRATCH_VEL_DIR.copy(slot.velocity).divideScalar(spd);
+        SCRATCH_QUAT.setFromUnitVectors(UP_Y, SCRATCH_VEL_DIR);
+        dummyObj.quaternion.copy(SCRATCH_QUAT);
+        stretchY = Math.min(3.4, 1.0 + spd * 0.14);
+      } else {
+        dummyObj.rotation.copy(slot.rotation);
+      }
+    } else {
+      slot.rotation.x += slot.spin.x * dtSec;
+      slot.rotation.y += slot.spin.y * dtSec;
+      slot.rotation.z += slot.spin.z * dtSec;
+      dummyObj.rotation.copy(slot.rotation);
+    }
+
     dummyObj.scale.set(
       slot.baseScaleVec.x * s,
-      slot.baseScaleVec.y * s,
+      slot.baseScaleVec.y * s * stretchY,
       slot.baseScaleVec.z * s,
     );
     dummyObj.updateMatrix();
     pool.mesh.setMatrixAt(i, dummyObj.matrix);
     dirty = true;
+
+    if (slot.hasColorLerp) {
+      SCRATCH_LERP_COLOR.copy(slot.startColor).lerp(slot.endColor, frac);
+      pool.mesh.setColorAt(i, SCRATCH_LERP_COLOR);
+      colorDirty = true;
+    }
   }
 
   if (dirty) {
     pool.mesh.instanceMatrix.needsUpdate = true;
+  }
+  if (colorDirty && pool.mesh.instanceColor) {
+    pool.mesh.instanceColor.needsUpdate = true;
   }
 }
 
@@ -238,12 +312,17 @@ export function createSpritePool(
       sprite,
       velocity: new THREE.Vector3(),
       gravity: 0,
+      drag: 0,
       age: 0,
       maxAge: 1,
       startScale: 1,
       endScale: 1,
       baseOpacity: 1,
       rotationSpeed: 0,
+      easeOut: false,
+      hasColorLerp: false,
+      startColor: new THREE.Color(0xffffff),
+      endColor: new THREE.Color(0xffffff),
     });
   }
   return { slots, cursor: 0 };
@@ -277,12 +356,21 @@ export function emitSpriteFromPool(
   slot.active = true;
   slot.velocity.set(cfg.vx, cfg.vy, cfg.vz);
   slot.gravity = cfg.gravity;
+  slot.drag = cfg.drag ?? 0;
   slot.age = 0;
   slot.maxAge = Math.max(0.05, cfg.maxAge);
   slot.startScale = cfg.startScale;
   slot.endScale = cfg.endScale;
   slot.baseOpacity = cfg.baseOpacity;
   slot.rotationSpeed = cfg.rotationSpeed;
+  slot.easeOut = cfg.easeOut === true;
+  slot.startColor.setHex(cfg.colorHex);
+  if (cfg.endColorHex !== undefined) {
+    slot.hasColorLerp = true;
+    slot.endColor.setHex(cfg.endColorHex);
+  } else {
+    slot.hasColorLerp = false;
+  }
 
   slot.sprite.visible = true;
   slot.sprite.position.set(cfg.x, cfg.y, cfg.z);
@@ -308,12 +396,22 @@ export function updateSpritePool(pool: SpriteParticlePool, dtSec: number): void 
 
     const frac = slot.age / slot.maxAge;
     slot.velocity.y -= slot.gravity * dtSec;
+    if (slot.drag > 0) {
+      const damp = Math.exp(-slot.drag * dtSec);
+      slot.velocity.multiplyScalar(damp);
+    }
     slot.sprite.position.addScaledVector(slot.velocity, dtSec);
-    const s = slot.startScale + (slot.endScale - slot.startScale) * frac;
+    const tScale = slot.easeOut ? 1 - Math.pow(1 - frac, 3) : frac;
+    const s = slot.startScale + (slot.endScale - slot.startScale) * tScale;
     slot.sprite.scale.set(s, s, 1);
     slot.sprite.material.rotation += slot.rotationSpeed * dtSec;
     const fade = (1.0 - frac) * (1.0 - frac * 0.35);
     slot.sprite.material.opacity = Math.max(0, slot.baseOpacity * fade);
+    if (slot.hasColorLerp) {
+      slot.sprite.material.color
+        .copy(slot.startColor)
+        .lerp(slot.endColor, Math.min(1, frac * 1.15));
+    }
   }
 }
 
@@ -327,6 +425,99 @@ export function clearSpritePool(pool: SpriteParticlePool): void {
     }
   }
   pool.cursor = 0;
+}
+
+/**
+ * Free-list recycler for dynamic shockwave rings, flash domes, and energy/grapple beams.
+ * Eliminates per-blast Mesh/Material/Vector3 allocations and mid-match WebGL dispose churn
+ * while keeping `vfx_particles` child count strictly equal to live active effects.
+ */
+export class DynamicMeshFreePool {
+  private readonly pools: Record<DynamicParticlePoolKind, DynamicParticle[]> = {
+    shockwave: [],
+    flashDome: [],
+    energyBeam: [],
+    grappleBeam: [],
+  };
+  private readonly maxPerKind: number;
+
+  public constructor(maxPerKind = 36) {
+    this.maxPerKind = Math.max(8, maxPerKind);
+  }
+
+  public acquire(
+    poolKind: DynamicParticlePoolKind,
+    geometry: THREE.BufferGeometry,
+  ): DynamicParticle {
+    const bucket = this.pools[poolKind];
+    const reused = bucket.pop();
+    if (reused) {
+      reused.age = 0;
+      reused.gravity = 0;
+      reused.velocity.set(0, 0, 0);
+      reused.spin.set(0, 0, 0);
+      reused.baseScaleVec.set(1, 1, 1);
+      reused.mesh.scale.set(1, 1, 1);
+      reused.mesh.rotation.set(0, 0, 0);
+      reused.mesh.quaternion.identity();
+      reused.mesh.visible = true;
+      return reused;
+    }
+
+    const material = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 1,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    return {
+      mesh,
+      material,
+      velocity: new THREE.Vector3(),
+      spin: new THREE.Vector3(),
+      gravity: 0,
+      age: 0,
+      maxAge: 0.4,
+      startScale: 1,
+      endScale: 1,
+      baseScaleVec: new THREE.Vector3(1, 1, 1),
+      baseOpacity: 1,
+      kind: poolKind === "energyBeam" || poolKind === "grappleBeam" ? "beam" : "shockwave",
+      easeOut: true,
+      poolKind,
+    };
+  }
+
+  public release(p: DynamicParticle): void {
+    const bucket = this.pools[p.poolKind];
+    if (bucket.length < this.maxPerKind) {
+      p.mesh.visible = false;
+      p.material.opacity = 0;
+      bucket.push(p);
+    } else {
+      p.material.dispose();
+    }
+  }
+
+  public getPooledCount(): number {
+    return (
+      this.pools.shockwave.length +
+      this.pools.flashDome.length +
+      this.pools.energyBeam.length +
+      this.pools.grappleBeam.length
+    );
+  }
+
+  public dispose(): void {
+    for (const bucket of Object.values(this.pools)) {
+      for (const p of bucket) {
+        p.material.dispose();
+      }
+      bucket.length = 0;
+    }
+  }
 }
 
 /** Single pooled transient PointLight for dynamic crater illumination during explosions. */

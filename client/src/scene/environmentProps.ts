@@ -976,16 +976,66 @@ function distSq3(a: Vec3, b: Vec3): number {
   return dx * dx + dy * dy + dz * dz;
 }
 
+interface SkyBirdSpec {
+  readonly centerX: number;
+  readonly centerZ: number;
+  readonly radius: number;
+  readonly baseY: number;
+  readonly speed: number;
+  readonly phase: number;
+  readonly flapSpeed: number;
+  readonly scale: number;
+}
+
+interface LanternFlickerRef {
+  readonly crystalMat: THREE.MeshStandardMaterial;
+  readonly halo: THREE.Sprite;
+  readonly groundPool: THREE.Mesh;
+  readonly phase: number;
+}
+
+/** Build a lightweight stylized soaring sky-bird (V-wing gull/hawk BufferGeometry, zero BoxGeometry). */
+function createSoaringBirdGeometry(): THREE.BufferGeometry {
+  const positions = new Float32Array([
+    // Slender body keel
+    0, 0.04, 0.42,
+    -0.08, 0.0, -0.35,
+    0.08, 0.0, -0.35,
+    // Left inner wing
+    0, 0.03, 0.22,
+    -0.55, 0.14, 0.02,
+    -0.05, 0.01, -0.22,
+    // Left outer wingtip
+    -0.55, 0.14, 0.02,
+    -1.05, 0.06, -0.22,
+    -0.48, 0.08, -0.18,
+    // Right inner wing
+    0, 0.03, 0.22,
+    0.05, 0.01, -0.22,
+    0.55, 0.14, 0.02,
+    // Right outer wingtip
+    0.55, 0.14, 0.02,
+    0.48, 0.08, -0.18,
+    1.05, 0.06, -0.22,
+  ]);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
 /**
- * Lush instanced 3D scenery (wind-swayed multi-tier pine/oak trees, sculpted grass tufts,
- * flowering shrubs, organically weathered boulders, ancient stone ruins, additive-glow lanterns)
- * AND animated 3D visuals for interactive environmental hazards with non-floating carve pruning.
+ * Lush instanced 3D scenery (wind-swayed biome-authentic trees, backlit foliage SSS,
+ * sculpted grass tufts, flowering shrubs, organically weathered boulders, ancient stone ruins,
+ * flickering lanterns, soaring sky-birds) AND animated 3D visuals for interactive environmental
+ * hazards with non-floating carve pruning.
  */
 export class EnvironmentProps {
   public readonly group: THREE.Group;
 
   private readonly sceneryGroup: THREE.Group;
   private readonly hazardGroup: THREE.Group;
+  private readonly wildlifeGroup: THREE.Group;
   private readonly glowTexture: THREE.Texture;
   private readonly foliagePaintTexture: THREE.Texture;
   private readonly barkPaintTexture: THREE.Texture;
@@ -994,9 +1044,16 @@ export class EnvironmentProps {
   private readonly windVecUniform: { value: THREE.Vector2 } = {
     value: new THREE.Vector2(1.0, 0.35),
   };
+  private readonly sunDirUniform: { value: THREE.Vector3 } = {
+    value: new THREE.Vector3(1.25, 1.65, 0.95).normalize(),
+  };
 
   private readonly anchors: TrackedPropAnchor[] = [];
   private readonly occludableAnchors: TrackedPropAnchor[] = [];
+  private readonly lanternFlickers: LanternFlickerRef[] = [];
+  private readonly skyBirds: SkyBirdSpec[] = [];
+  private skyBirdsInstanced: THREE.InstancedMesh | null = null;
+  private readonly birdDummy = new THREE.Object3D();
   private readonly hazardVisuals = new Map<string, HazardVisual>();
   private readonly activeHazardIds = new Set<string>();
   private readonly aimDirtyMeshes = new Set<THREE.InstancedMesh>();
@@ -1023,6 +1080,10 @@ export class EnvironmentProps {
     this.hazardGroup.name = "interactive_hazards";
     this.group.add(this.hazardGroup);
 
+    this.wildlifeGroup = new THREE.Group();
+    this.wildlifeGroup.name = "ambient_wildlife";
+    this.group.add(this.wildlifeGroup);
+
     this.glowTexture = getSharedGlowTexture();
     const paintTextures = createHandPaintedPropTextures();
     this.foliagePaintTexture = paintTextures.foliagePaintTexture;
@@ -1032,14 +1093,68 @@ export class EnvironmentProps {
     this.rebuild(world, waterLevel, avoidPoints);
   }
 
-  /** Advance lightweight GPU vertex-shader wind sway for instanced foliage & meadows. */
+  /** Update normalized sun direction driving backlit subsurface translucency on foliage canopies. */
+  public setSunDirection(dir: THREE.Vector3): void {
+    if (
+      !Number.isFinite(dir.x) ||
+      !Number.isFinite(dir.y) ||
+      !Number.isFinite(dir.z) ||
+      dir.lengthSq() < 1e-6
+    ) {
+      return;
+    }
+    this.sunDirUniform.value.copy(dir).normalize();
+  }
+
+  /** Advance GPU vertex-shader wind sway, warm lantern hearth flicker, and soaring ambient sky-birds. */
   public updateWind(wind: Vec3, elapsedSec: number): void {
+    const t = Number.isFinite(elapsedSec) ? elapsedSec : this.windTimeUniform.value;
     if (Number.isFinite(elapsedSec)) {
       this.windTimeUniform.value = elapsedSec;
     }
     const wx = Number.isFinite(wind.x) ? wind.x : 0;
     const wz = Number.isFinite(wind.z) ? wind.z : 0;
     this.windVecUniform.value.set(wx, wz);
+
+    // Subtle organic hearth flicker on lantern crystals, glow halos, and ground light pools
+    for (const lantern of this.lanternFlickers) {
+      if (!lantern.halo.parent || !lantern.halo.parent.visible) {
+        continue;
+      }
+      const flk =
+        0.88 +
+        0.08 * Math.sin(t * 5.8 + lantern.phase) +
+        0.04 * Math.sin(t * 13.4 + lantern.phase * 2.1);
+      lantern.crystalMat.emissiveIntensity = 1.42 * flk;
+      const haloScale = 1.48 * (0.94 + (flk - 0.88) * 0.85);
+      lantern.halo.scale.set(haloScale, haloScale, 1);
+      if (lantern.groundPool.material instanceof THREE.MeshBasicMaterial) {
+        lantern.groundPool.material.opacity = 0.36 * flk;
+      }
+    }
+
+    // Soaring ambient sky-birds circling high above the island ridges
+    if (this.skyBirdsInstanced && this.skyBirds.length > 0) {
+      for (let i = 0; i < this.skyBirds.length; i++) {
+        const b = this.skyBirds[i];
+        if (!b) continue;
+        const angle = t * b.speed + b.phase;
+        const px = b.centerX + Math.cos(angle) * b.radius;
+        const pz = b.centerZ + Math.sin(angle) * b.radius;
+        const py = b.baseY + Math.sin(t * 0.75 + b.phase * 1.3) * 1.4;
+        const headingYaw = Math.atan2(-Math.sin(angle), Math.cos(angle));
+        const wingBeat = Math.sin(t * b.flapSpeed + b.phase * 2.7);
+        const bankRoll = 0.22 + wingBeat * 0.14;
+        const wingScaleY = 0.75 + wingBeat * 0.55;
+
+        this.birdDummy.position.set(px, py, pz);
+        this.birdDummy.rotation.set(0.05 * Math.cos(t + b.phase), headingYaw, bankRoll);
+        this.birdDummy.scale.set(b.scale, b.scale * wingScaleY, b.scale);
+        this.birdDummy.updateMatrix();
+        this.skyBirdsInstanced.setMatrixAt(i, this.birdDummy.matrix);
+      }
+      this.skyBirdsInstanced.instanceMatrix.needsUpdate = true;
+    }
   }
 
   /** Rebuild all deterministic instanced scenery for a new world, round, or theme. */
@@ -1265,6 +1380,7 @@ export class EnvironmentProps {
     this.buildInstancedBoulders(boulderSpots, world.theme);
     this.buildInstancedFlora(floraSpots, world.theme);
     this.buildLandmarks(landmarkSpots, world.theme);
+    this.buildAmbientWildlife(world, rng);
 
     this.treeCount = pineSpots.length + oakSpots.length;
     this.boulderCount = boulderSpots.length;
@@ -1352,8 +1468,22 @@ export class EnvironmentProps {
         continue;
       }
       const submerged = anchor.pos.y <= waterLevel + 0.05;
-      const supportLost =
+      let supportLost =
         world.sample(anchor.pos.x, anchor.pos.y - 0.45, anchor.pos.z) > 0.05;
+
+      // Wide landmarks also check 4 cardinal perimeter footing points so craters never leave half a tower floating
+      if (!supportLost && anchor.category === "landmark" && anchor.glbKind) {
+        const r = 0.9;
+        const yCheck = anchor.pos.y - 0.55;
+        let missingCorners = 0;
+        if (world.sample(anchor.pos.x + r, yCheck, anchor.pos.z) > 0.12) missingCorners += 1;
+        if (world.sample(anchor.pos.x - r, yCheck, anchor.pos.z) > 0.12) missingCorners += 1;
+        if (world.sample(anchor.pos.x, yCheck, anchor.pos.z + r) > 0.12) missingCorners += 1;
+        if (world.sample(anchor.pos.x, yCheck, anchor.pos.z - r) > 0.12) missingCorners += 1;
+        if (missingCorners >= 2) {
+          supportLost = true;
+        }
+      }
 
       if (submerged || supportLost) {
         anchor.visible = false;
@@ -1477,7 +1607,7 @@ export class EnvironmentProps {
     return result;
   }
 
-  /** Dispose all instanced scenery meshes, landmarks, active hazards, and shared textures cleanly. */
+  /** Dispose all instanced scenery meshes, ambient wildlife, landmarks, active hazards, and shared textures cleanly. */
   public dispose(): void {
     this.clearScenery();
     for (const visual of this.hazardVisuals.values()) {
@@ -1494,12 +1624,70 @@ export class EnvironmentProps {
   private clearScenery(): void {
     disposeObjectTree(this.sceneryGroup);
     this.sceneryGroup.clear();
+    disposeObjectTree(this.wildlifeGroup);
+    this.wildlifeGroup.clear();
+    this.skyBirdsInstanced = null;
+    this.skyBirds.length = 0;
+    this.lanternFlickers.length = 0;
     this.anchors.length = 0;
     this.occludableAnchors.length = 0;
     this.treeCount = 0;
     this.floraCount = 0;
     this.boulderCount = 0;
     this.landmarkCount = 0;
+  }
+
+  private buildAmbientWildlife(world: SdfWorld, rng: () => number): void {
+    const birdCount = world.mapScale === "grand" ? 10 : 7;
+    const birdGeo = createSoaringBirdGeometry();
+    const plumageHex =
+      world.theme === "canyon_arch"
+        ? 0xd6a674
+        : world.theme === "mountain_spine"
+          ? 0xe8f1fa
+          : 0xfffdf8;
+    const birdMat = new THREE.MeshStandardMaterial({
+      color: plumageHex,
+      emissive: plumageHex,
+      emissiveIntensity: 0.12,
+      roughness: 0.72,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+    const inst = new THREE.InstancedMesh(birdGeo, birdMat, birdCount);
+    inst.name = "ambient_sky_birds";
+    inst.castShadow = false;
+    inst.receiveShadow = false;
+    inst.frustumCulled = false;
+
+    const span = Math.max(world.worldWidth, world.worldDepth);
+    for (let i = 0; i < birdCount; i++) {
+      const orbitR = span * (0.28 + rng() * 0.34);
+      const spec: SkyBirdSpec = {
+        centerX: world.centerX + (rng() - 0.5) * span * 0.28,
+        centerZ: world.centerZ + (rng() - 0.5) * span * 0.28,
+        radius: orbitR,
+        baseY: world.worldHeight * (0.58 + rng() * 0.28) + 4.0,
+        speed: (0.14 + rng() * 0.14) * (i % 2 === 0 ? 1 : -1),
+        phase: rng() * Math.PI * 2,
+        flapSpeed: 3.4 + rng() * 2.2,
+        scale: 0.55 + rng() * 0.38,
+      };
+      this.skyBirds.push(spec);
+      const angle = spec.phase;
+      this.birdDummy.position.set(
+        spec.centerX + Math.cos(angle) * spec.radius,
+        spec.baseY,
+        spec.centerZ + Math.sin(angle) * spec.radius,
+      );
+      this.birdDummy.rotation.set(0, Math.atan2(-Math.sin(angle), Math.cos(angle)), 0.2);
+      this.birdDummy.scale.setScalar(spec.scale);
+      this.birdDummy.updateMatrix();
+      inst.setMatrixAt(i, this.birdDummy.matrix);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    this.skyBirdsInstanced = inst;
+    this.wildlifeGroup.add(inst);
   }
 
   private registerAnchor(anchor: TrackedPropAnchor): void {
@@ -1513,7 +1701,7 @@ export class EnvironmentProps {
     material: THREE.MeshStandardMaterial,
     opts: WindSwayOptions,
   ): void {
-    // Single uniform-driven wind-sway vertex shader shared across pines, oaks, shrubs & grass tufts
+    // Single uniform-driven wind-sway + backlit foliage SSS shader shared across trees, shrubs, tufts & blossoms
     const windParamsUniform = {
       value: new THREE.Vector4(
         opts.minY,
@@ -1530,6 +1718,7 @@ export class EnvironmentProps {
       shader.uniforms.uWindVec = this.windVecUniform;
       shader.uniforms.uWindParams = windParamsUniform;
       shader.uniforms.uWindBaseSway = windBaseSwayUniform;
+      shader.uniforms.uFoliageSunDir = this.sunDirUniform;
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -1538,7 +1727,8 @@ export class EnvironmentProps {
 uniform float uWindTime;
 uniform vec2 uWindVec;
 uniform vec4 uWindParams;
-uniform float uWindBaseSway;`,
+uniform float uWindBaseSway;
+varying float vFoliageHeightT;`,
         )
         .replace(
           "#include <begin_vertex>",
@@ -1554,6 +1744,7 @@ float windMag = clamp( 0.45 + windSpeed * 0.14, 0.35, 1.65 );
 float windPhase = uWindTime * uWindParams.w + windAnchor.x * 0.27 + windAnchor.z * 0.23;
 float windWave = sin( windPhase ) + 0.35 * sin( windPhase * 2.13 + windAnchor.x * 0.11 );
 float swayH = clamp( ( position.y - uWindParams.x ) / uWindParams.y, 0.0, 1.0 );
+vFoliageHeightT = swayH;
 float swayWeight = mix( uWindBaseSway, 1.0, swayH * swayH );
 vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir.x ) * cos( windPhase * 0.85 ) * 0.24 ) * ( uWindParams.z * windMag * swayWeight );
 #ifdef USE_INSTANCING
@@ -1568,6 +1759,24 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
   transformed.x += swayXZ.x;
   transformed.z += swayXZ.y;
 #endif`,
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+uniform vec3 uFoliageSunDir;
+varying float vFoliageHeightT;`,
+        )
+        .replace(
+          "#include <opaque_fragment>",
+          `vec3 fViewN = normalize( vViewPosition );
+vec3 fSunView = normalize( ( viewMatrix * vec4( uFoliageSunDir, 0.0 ) ).xyz );
+float fBack = pow( clamp( dot( fViewN, -fSunView ), 0.0, 1.0 ), 2.6 );
+float fRim = pow( 1.0 - max( dot( normalize( normal ), fViewN ), 0.0 ), 2.2 );
+float fSss = ( fBack * 0.42 + fRim * 0.18 ) * ( 0.35 + 0.65 * vFoliageHeightT );
+outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
+#include <opaque_fragment>`,
         );
     };
   }
@@ -1621,11 +1830,19 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
     const count = spots.length;
     if (count === 0) return;
     const palette = getBiomePropPalette(theme);
+    const isMesa = theme === "canyon_arch";
+    const isCoastal = theme === "twin_pillars";
+    const isAlpine = theme === "mountain_spine";
 
-    const trunkGeo = new THREE.CylinderGeometry(0.11, 0.24, 1.45, 7);
+    const trunkGeo = new THREE.CylinderGeometry(
+      isAlpine ? 0.1 : 0.11,
+      isMesa ? 0.28 : 0.24,
+      isAlpine ? 1.65 : isMesa ? 1.25 : 1.45,
+      7,
+    );
     bakeVerticalVertexGradient(trunkGeo, [0.66, 0.64, 0.62], [1.0, 1.0, 0.98]);
     const trunkMat = new THREE.MeshStandardMaterial({
-      color: 0xb68b67,
+      color: isMesa ? 0x9c6e4e : 0xb68b67,
       map: this.barkPaintTexture,
       vertexColors: true,
       roughness: 0.92,
@@ -1635,9 +1852,12 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
     trunks.castShadow = true;
     trunks.receiveShadow = true;
 
-    const tier1Geo = new THREE.ConeGeometry(1.18, 1.65, 8);
-    const tier2Geo = new THREE.ConeGeometry(0.92, 1.45, 8);
-    const tier3Geo = new THREE.ConeGeometry(0.62, 1.25, 7);
+    // Biome-sculpted 3-tier coniferous silhouettes (all sharing 1 wind-swayed foliage material)
+    const rScale = isMesa ? 1.24 : isAlpine ? 0.82 : isCoastal ? 0.88 : 1.0;
+    const hScale = isMesa ? 0.68 : isAlpine ? 1.28 : isCoastal ? 1.15 : 1.0;
+    const tier1Geo = new THREE.ConeGeometry(1.18 * rScale, 1.65 * hScale, 8);
+    const tier2Geo = new THREE.ConeGeometry(0.92 * rScale, 1.45 * hScale, 8);
+    const tier3Geo = new THREE.ConeGeometry(0.62 * rScale, 1.25 * hScale, 7);
     bakeVerticalVertexGradient(tier1Geo, [0.56, 0.72, 0.78], [1.06, 1.04, 0.88]);
     bakeVerticalVertexGradient(tier2Geo, [0.56, 0.72, 0.78], [1.06, 1.04, 0.88]);
     bakeVerticalVertexGradient(tier3Geo, [0.56, 0.72, 0.78], [1.06, 1.04, 0.88]);
@@ -1674,24 +1894,33 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       const sp = spots[i];
       if (!sp) continue;
       const s = sp.scale;
+      const lean = isMesa ? 0.14 : isCoastal ? 0.08 : 0;
 
       dummy.position.set(sp.pos.x, sp.pos.y + 0.62 * s, sp.pos.z);
-      dummy.rotation.set(0, sp.rotY, 0);
+      dummy.rotation.set(lean * 0.4, sp.rotY, lean);
       dummy.scale.set(s, s, s);
       dummy.updateMatrix();
       trunks.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(sp.pos.x, sp.pos.y + 1.55 * s, sp.pos.z);
-      dummy.rotation.set(0, sp.rotY, 0);
+      dummy.position.set(sp.pos.x, sp.pos.y + (isMesa ? 1.28 : 1.55) * s, sp.pos.z);
+      dummy.rotation.set(lean * 0.25, sp.rotY, lean * 0.5);
       dummy.updateMatrix();
       tier1.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(sp.pos.x, sp.pos.y + 2.38 * s, sp.pos.z);
-      dummy.rotation.set(0, sp.rotY + 0.45, 0);
+      dummy.position.set(
+        sp.pos.x + Math.cos(sp.rotY) * (isMesa ? 0.22 * s : 0),
+        sp.pos.y + (isMesa ? 1.88 : isAlpine ? 2.55 : 2.38) * s,
+        sp.pos.z + Math.sin(sp.rotY) * (isMesa ? 0.22 * s : 0),
+      );
+      dummy.rotation.set(0, sp.rotY + 0.45, lean * 0.35);
       dummy.updateMatrix();
       tier2.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(sp.pos.x, sp.pos.y + 3.12 * s, sp.pos.z);
+      dummy.position.set(
+        sp.pos.x + Math.cos(sp.rotY) * (isMesa ? 0.32 * s : 0),
+        sp.pos.y + (isMesa ? 2.38 : isAlpine ? 3.45 : 3.12) * s,
+        sp.pos.z + Math.sin(sp.rotY) * (isMesa ? 0.32 * s : 0),
+      );
       dummy.rotation.set(0, sp.rotY + 0.9, 0);
       dummy.updateMatrix();
       tier3.setMatrixAt(i, dummy.matrix);
@@ -1748,11 +1977,19 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
     const count = spots.length;
     if (count === 0) return;
     const palette = getBiomePropPalette(theme);
+    const isAcacia = theme === "canyon_arch";
+    const isPalm = theme === "twin_pillars";
+    const isAlpineBirch = theme === "mountain_spine";
 
-    const trunkGeo = new THREE.CylinderGeometry(0.15, 0.28, 1.65, 8);
+    const trunkGeo = new THREE.CylinderGeometry(
+      isPalm ? 0.1 : 0.15,
+      isPalm ? 0.22 : 0.28,
+      isPalm ? 2.65 : isAcacia ? 2.15 : 1.65,
+      8,
+    );
     bakeVerticalVertexGradient(trunkGeo, [0.66, 0.64, 0.62], [1.0, 1.0, 0.98]);
     const trunkMat = new THREE.MeshStandardMaterial({
-      color: 0xc29570,
+      color: isAlpineBirch ? 0xd9d2c7 : isPalm ? 0xb48a62 : 0xc29570,
       map: this.barkPaintTexture,
       vertexColors: true,
       roughness: 0.9,
@@ -1767,7 +2004,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
     bakeVerticalVertexGradient(crownMainGeo, [0.56, 0.72, 0.78], [1.06, 1.04, 0.88]);
     bakeVerticalVertexGradient(crownSideGeo, [0.56, 0.72, 0.78], [1.06, 1.04, 0.88]);
 
-    // Share ONE lush smooth painterly wind-swayed leaf material across all 3 oak crowns
+    // Share ONE lush smooth painterly wind-swayed leaf material across all 3 canopy crowns
     const leafMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.foliagePaintTexture,
@@ -1779,8 +2016,8 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
     this.applyWindSway(leafMat, {
       minY: -1.05,
       heightSpan: 2.1,
-      amp: 0.085,
-      freq: 1.75,
+      amp: isPalm ? 0.13 : 0.085,
+      freq: isPalm ? 1.55 : 1.75,
       baseSway: 0.34,
     });
 
@@ -1802,38 +2039,114 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
       const cosR = Math.cos(sp.rotY);
       const sinR = Math.sin(sp.rotY);
 
-      dummy.position.set(sp.pos.x, sp.pos.y + 0.75 * s, sp.pos.z);
-      dummy.rotation.set(0, sp.rotY, 0);
-      dummy.scale.set(s, s, s);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
+      if (isPalm) {
+        // Leaning coastal palm silhouette with arching elongated frond sprays
+        const leanTilt = 0.24;
+        const topX = sp.pos.x + cosR * 0.52 * s;
+        const topZ = sp.pos.z + sinR * 0.52 * s;
 
-      dummy.position.set(sp.pos.x, sp.pos.y + 2.18 * s, sp.pos.z);
-      dummy.rotation.set(0.15, sp.rotY, 0.1);
-      dummy.scale.set(1.12 * s, 0.88 * s, 1.08 * s);
-      dummy.updateMatrix();
-      crownMain.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(
+          sp.pos.x + cosR * 0.24 * s,
+          sp.pos.y + 1.24 * s,
+          sp.pos.z + sinR * 0.24 * s,
+        );
+        dummy.rotation.set(sinR * leanTilt, sp.rotY, -cosR * leanTilt);
+        dummy.scale.set(s, s, s);
+        dummy.updateMatrix();
+        trunks.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(
-        sp.pos.x + cosR * 0.72 * s,
-        sp.pos.y + 1.88 * s,
-        sp.pos.z + sinR * 0.72 * s,
-      );
-      dummy.scale.set(0.95 * s, 0.82 * s, 0.95 * s);
-      dummy.updateMatrix();
-      crownSideA.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(topX, sp.pos.y + 2.52 * s, topZ);
+        dummy.rotation.set(0.18, sp.rotY, 0.14);
+        dummy.scale.set(1.52 * s, 0.34 * s, 0.58 * s);
+        dummy.updateMatrix();
+        crownMain.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(
-        sp.pos.x - cosR * 0.65 * s,
-        sp.pos.y + 1.98 * s,
-        sp.pos.z - sinR * 0.62 * s,
-      );
-      dummy.scale.set(0.9 * s, 0.8 * s, 0.9 * s);
-      dummy.updateMatrix();
-      crownSideB.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(topX + cosR * 0.35 * s, sp.pos.y + 2.42 * s, topZ + sinR * 0.35 * s);
+        dummy.rotation.set(-0.22, sp.rotY + Math.PI * 0.34, 0.24);
+        dummy.scale.set(1.65 * s, 0.28 * s, 0.55 * s);
+        dummy.updateMatrix();
+        crownSideA.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(topX - cosR * 0.25 * s, sp.pos.y + 2.45 * s, topZ - sinR * 0.25 * s);
+        dummy.rotation.set(0.24, sp.rotY - Math.PI * 0.34, -0.2);
+        dummy.scale.set(1.6 * s, 0.28 * s, 0.55 * s);
+        dummy.updateMatrix();
+        crownSideB.setMatrixAt(i, dummy.matrix);
+      } else if (isAcacia) {
+        // Flat-topped sunlit savanna/mesa acacia umbrella silhouette
+        dummy.position.set(sp.pos.x, sp.pos.y + 0.98 * s, sp.pos.z);
+        dummy.rotation.set(0.08, sp.rotY, -0.1);
+        dummy.scale.set(s, s, s);
+        dummy.updateMatrix();
+        trunks.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(sp.pos.x, sp.pos.y + 2.28 * s, sp.pos.z);
+        dummy.rotation.set(0.04, sp.rotY, 0.04);
+        dummy.scale.set(1.55 * s, 0.38 * s, 1.48 * s);
+        dummy.updateMatrix();
+        crownMain.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(
+          sp.pos.x + cosR * 0.88 * s,
+          sp.pos.y + 2.08 * s,
+          sp.pos.z + sinR * 0.88 * s,
+        );
+        dummy.rotation.set(0, sp.rotY, 0);
+        dummy.scale.set(1.22 * s, 0.34 * s, 1.18 * s);
+        dummy.updateMatrix();
+        crownSideA.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(
+          sp.pos.x - cosR * 0.82 * s,
+          sp.pos.y + 2.16 * s,
+          sp.pos.z - sinR * 0.82 * s,
+        );
+        dummy.rotation.set(0, sp.rotY, 0);
+        dummy.scale.set(1.15 * s, 0.32 * s, 1.12 * s);
+        dummy.updateMatrix();
+        crownSideB.setMatrixAt(i, dummy.matrix);
+      } else {
+        // Storybook oak (emerald_spire) / frost-kissed sub-alpine birch (mountain_spine)
+        dummy.position.set(sp.pos.x, sp.pos.y + 0.75 * s, sp.pos.z);
+        dummy.rotation.set(0, sp.rotY, 0);
+        dummy.scale.set(s, s, s);
+        dummy.updateMatrix();
+        trunks.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(sp.pos.x, sp.pos.y + 2.18 * s, sp.pos.z);
+        dummy.rotation.set(0.15, sp.rotY, 0.1);
+        dummy.scale.set(
+          (isAlpineBirch ? 0.94 : 1.12) * s,
+          (isAlpineBirch ? 1.06 : 0.88) * s,
+          (isAlpineBirch ? 0.94 : 1.08) * s,
+        );
+        dummy.updateMatrix();
+        crownMain.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(
+          sp.pos.x + cosR * 0.72 * s,
+          sp.pos.y + 1.88 * s,
+          sp.pos.z + sinR * 0.72 * s,
+        );
+        dummy.scale.set(0.95 * s, 0.82 * s, 0.95 * s);
+        dummy.updateMatrix();
+        crownSideA.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(
+          sp.pos.x - cosR * 0.65 * s,
+          sp.pos.y + 1.98 * s,
+          sp.pos.z - sinR * 0.62 * s,
+        );
+        dummy.scale.set(0.9 * s, 0.8 * s, 0.9 * s);
+        dummy.updateMatrix();
+        crownSideB.setMatrixAt(i, dummy.matrix);
+      }
 
       const hue = palette.oakHueBase + sp.tint * palette.oakHueSpan;
       color.setHSL(hue, palette.oakSat, palette.oakLightBase + sp.tint * 0.08);
+      if (isAlpineBirch) {
+        color.lerp(ALPINE_FROST_TINT, 0.22);
+      }
       crownMain.setColorAt(i, color);
       color.setHSL(
         hue + 0.02,
@@ -1891,6 +2204,8 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
     const count = spots.length;
     if (count === 0) return;
     const palette = getBiomePropPalette(theme);
+    const isAlpine = theme === "mountain_spine";
+    const isCanyon = theme === "canyon_arch";
 
     const rockGeo = new THREE.DodecahedronGeometry(0.56, 1);
     perturbBoulderGeometry(rockGeo);
@@ -1907,7 +2222,7 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
     rocks.castShadow = true;
     rocks.receiveShadow = true;
 
-    // Only allocate mossCaps slots for actually mossy boulders (zero wasted degenerate instances)
+    // Only allocate cap slots for actually mossy/frosted boulders (zero wasted degenerate instances)
     let mossyTotal = 0;
     for (let i = 0; i < count; i++) {
       if (spots[i]?.mossy) {
@@ -1917,15 +2232,21 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
 
     let mossCaps: THREE.InstancedMesh | null = null;
     if (mossyTotal > 0) {
-      const mossGeo = new THREE.SphereGeometry(0.42, 8, 6);
-      bakeVerticalVertexGradient(mossGeo, [0.56, 0.72, 0.78], [1.06, 1.04, 0.88]);
+      const mossGeo = new THREE.SphereGeometry(0.42, isAlpine ? 6 : 8, isAlpine ? 4 : 6);
+      bakeVerticalVertexGradient(
+        mossGeo,
+        isAlpine ? [0.76, 0.9, 1.0] : [0.56, 0.72, 0.78],
+        isAlpine ? [1.0, 1.0, 1.0] : [1.06, 1.04, 0.88],
+      );
       const mossMat = new THREE.MeshStandardMaterial({
-        color: palette.mossCapColorHex,
-        map: this.foliagePaintTexture,
+        color: isAlpine ? 0xdbf4ff : palette.mossCapColorHex,
+        map: isAlpine ? null : this.foliagePaintTexture,
+        emissive: isAlpine ? 0x2c6896 : 0x000000,
+        emissiveIntensity: isAlpine ? 0.24 : 0,
         vertexColors: true,
-        roughness: 0.9,
-        metalness: 0.02,
-        flatShading: false,
+        roughness: isAlpine ? 0.28 : 0.9,
+        metalness: isAlpine ? 0.14 : 0.02,
+        flatShading: isAlpine || isCanyon,
       });
       mossCaps = new THREE.InstancedMesh(mossGeo, mossMat, mossyTotal);
       mossCaps.receiveShadow = true;
@@ -1963,9 +2284,17 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
 
       const bindings: InstancedBinding[] = [{ mesh: rocks, index: i }];
       if (sp.mossy && mossCaps) {
-        dummy.position.set(sp.pos.x, sp.pos.y + sp.sy * 0.56, sp.pos.z);
-        dummy.rotation.set(0, sp.rotY, 0);
-        dummy.scale.set(sp.sx * 0.92, sp.sy * 0.32, sp.sz * 0.92);
+        dummy.position.set(
+          sp.pos.x,
+          sp.pos.y + sp.sy * (isAlpine ? 0.64 : 0.56),
+          sp.pos.z,
+        );
+        dummy.rotation.set(isAlpine ? 0.15 : 0, sp.rotY, isAlpine ? -0.1 : 0);
+        dummy.scale.set(
+          sp.sx * (isAlpine ? 0.62 : 0.92),
+          sp.sy * (isAlpine ? 0.78 : isCanyon ? 0.24 : 0.32),
+          sp.sz * (isAlpine ? 0.62 : 0.92),
+        );
         dummy.updateMatrix();
         mossCaps.setMatrixAt(mossIdx, dummy.matrix);
         bindings.push({ mesh: mossCaps, index: mossIdx });
@@ -2081,6 +2410,14 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
         emissiveIntensity: 0.25,
         roughness: 0.55,
         metalness: 0.02,
+      });
+      // Sway blossoms together with their host shrubs & grass tufts so flowers never float rigidly detached
+      this.applyWindSway(flowerMat, {
+        minY: -0.11,
+        heightSpan: 0.22,
+        amp: 0.048,
+        freq: 2.35,
+        baseSway: 0.65,
       });
       flowers = new THREE.InstancedMesh(flowerGeo, flowerMat, flowerTotal);
       flowers.castShadow = false;
@@ -2263,6 +2600,12 @@ vec2 swayXZ = ( windDir * ( 0.32 + windWave * 0.68 ) + vec2( -windDir.y, windDir
         lanternPool.position.set(0.36, 0.06, 0);
 
         group.add(post, footing, arm, roof, crystal, lanternHalo, lanternPool);
+        this.lanternFlickers.push({
+          crystalMat: glowMat,
+          halo: lanternHalo,
+          groundPool: lanternPool,
+          phase: i * 1.9 + sp.pos.x * 0.3,
+        });
       } else if (!attachedCachedGlb && sp.kind === "watchtower") {
         const timberMat = new THREE.MeshStandardMaterial({
           color: 0xb98a64,

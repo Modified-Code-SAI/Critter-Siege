@@ -8,8 +8,8 @@ export interface SignedProfileEnvelope {
 
 const PROFILE_INTEGRITY_PEPPER = "critter-siege-v1-integrity-8f42b9c1";
 
-function canonicalizeProfile(profile: PlayerProfile): string {
-  return JSON.stringify({
+function canonicalizeCoreProfile(profile: PlayerProfile): Record<string, unknown> {
+  return {
     displayName: profile.displayName,
     essence: Math.max(0, Math.floor(profile.essence)),
     unlockedSpecies: [...profile.unlockedSpecies].sort(),
@@ -19,12 +19,44 @@ function canonicalizeProfile(profile: PlayerProfile): string {
     selectedColor: profile.selectedColor,
     matchesPlayed: Math.max(0, Math.floor(profile.matchesPlayed)),
     wins: Math.max(0, Math.floor(profile.wins)),
-  });
+  };
 }
 
-/** Dual-round 64-bit FNV-1a digest preventing casual DevTools JSON tampering in localStorage. */
-export function computeProfileDigest(profile: PlayerProfile): string {
-  const payload = `${PROFILE_INTEGRITY_PEPPER}:${canonicalizeProfile(profile)}`;
+function canonicalizeProfile(profile: PlayerProfile, includeCareer = true): string {
+  const core = canonicalizeCoreProfile(profile);
+  if (
+    includeCareer &&
+    (profile.xp !== undefined ||
+      profile.achievements !== undefined ||
+      profile.careerStats !== undefined)
+  ) {
+    const cs = profile.careerStats;
+    return JSON.stringify({
+      ...core,
+      xp: Math.max(0, Math.floor(profile.xp ?? 0)),
+      achievements: [...(profile.achievements ?? [])].sort(),
+      careerStats: cs
+        ? {
+            totalKos: Math.max(0, Math.floor(cs.totalKos ?? 0)),
+            totalDamage: Math.max(0, Math.floor(cs.totalDamage ?? 0)),
+            totalPods: Math.max(0, Math.floor(cs.totalPods ?? 0)),
+            currentWinStreak: Math.max(0, Math.floor(cs.currentWinStreak ?? 0)),
+            bestWinStreak: Math.max(0, Math.floor(cs.bestWinStreak ?? 0)),
+            perfectLaunches: Math.max(0, Math.floor(cs.perfectLaunches ?? 0)),
+            barrelChains: Math.max(0, Math.floor(cs.barrelChains ?? 0)),
+            ringOuts: Math.max(0, Math.floor(cs.ringOuts ?? 0)),
+            longShots: Math.max(0, Math.floor(cs.longShots ?? 0)),
+            apexCount: Math.max(0, Math.floor(cs.apexCount ?? 0)),
+            dailyWins: Math.max(0, Math.floor(cs.dailyWins ?? 0)),
+          }
+        : null,
+    });
+  }
+  return JSON.stringify(core);
+}
+
+function hashPayload(canonical: string): string {
+  const payload = `${PROFILE_INTEGRITY_PEPPER}:${canonical}`;
   let h1 = 0x811c9dc5;
   let h2 = 0xcbf29ce4;
   for (let i = 0; i < payload.length; i++) {
@@ -38,6 +70,11 @@ export function computeProfileDigest(profile: PlayerProfile): string {
     (h1 >>> 0).toString(16).padStart(8, "0") +
     (h2 >>> 0).toString(16).padStart(8, "0")
   );
+}
+
+/** Dual-round 64-bit FNV-1a digest preventing casual DevTools JSON tampering in localStorage. */
+export function computeProfileDigest(profile: PlayerProfile): string {
+  return hashPayload(canonicalizeProfile(profile, true));
 }
 
 export function serializeSignedProfile(profile: PlayerProfile): string {
@@ -107,8 +144,19 @@ export function unwrapStoredProfileRecord(
     ) {
       return null;
     }
-    if (computeProfileDigest(rec.profile) !== rec.sig) {
-      return null;
+    const extendedSig = computeProfileDigest(rec.profile);
+    if (extendedSig !== rec.sig) {
+      // Allow legacy v1 envelopes that were signed strictly over the original 9 core fields (no career fields)
+      const hasCareerFields =
+        rec.profile.xp !== undefined ||
+        rec.profile.achievements !== undefined ||
+        rec.profile.careerStats !== undefined;
+      if (
+        hasCareerFields ||
+        hashPayload(canonicalizeProfile(rec.profile, false)) !== rec.sig
+      ) {
+        return null;
+      }
     }
     return rec.profile as unknown as Record<string, unknown>;
   }

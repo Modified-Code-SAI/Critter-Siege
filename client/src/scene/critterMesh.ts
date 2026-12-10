@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type {
   ApexId,
+  GadgetId,
   HardpointSlot,
   MutationId,
   SpeciesId,
@@ -17,6 +18,8 @@ import {
   disposeMaterial,
   disposeObjectTree,
   disposeSkeletons,
+  getCritterRimUniforms,
+  type CritterRimUniforms,
 } from "./vfxShared.js";
 
 /** Load a species' sculpted Hunyuan3D GLB model if available in browser runtime. */
@@ -1387,48 +1390,343 @@ function buildGlbTeamBadge(teamColor: string, layout: AnchorLayout): THREE.Group
   return group;
 }
 
-function buildAimIndicator(teamColor: string): THREE.Group {
+type WeaponSilhouetteKind =
+  | "mortar"
+  | "missile"
+  | "drill"
+  | "grapple"
+  | "club"
+  | "overdrive";
+
+function resolveWeaponSilhouette(gadgetId: GadgetId): WeaponSilhouetteKind {
+  switch (gadgetId) {
+    case "seeker_firefly":
+    case "thunder_barrage":
+      return "missile";
+    case "burrow_bore":
+      return "drill";
+    case "vine_grapple":
+      return "grapple";
+    case "quake_club":
+    case "shock_magnet":
+    case "gravity_mine":
+    case "prism_wall":
+    case "mend_brew":
+      return "club";
+    case "meteor_swarm":
+    case "singularity_rift":
+    case "acorn_nuke":
+      return "overdrive";
+    case "gale_mortar":
+    case "spore_burst":
+    case "napalm_bomb":
+    default:
+      return "mortar";
+  }
+}
+
+interface AimIndicatorAssembly {
+  group: THREE.Group;
+  barrelPivot: THREE.Group;
+  muzzleFlash: THREE.Group;
+  muzzleFlashMat: THREE.MeshBasicMaterial;
+  variants: Record<WeaponSilhouetteKind, THREE.Group>;
+}
+
+function buildAimIndicator(teamColor: string): AimIndicatorAssembly {
   const group = new THREE.Group();
   group.name = "aim_indicator";
 
-  const barrelMat = makeStandard(0x283546, 0.35, 0.72);
-  const barrel = createMesh(
-    new THREE.CylinderGeometry(0.036, 0.052, 0.44, 12),
-    barrelMat,
-    [0.24, 0, 0.22],
-    [Math.PI * 0.5, 0, 0],
-  );
-  barrel.castShadow = false;
+  const barrelPivot = new THREE.Group();
+  barrelPivot.name = "aim_barrel_pivot";
+  barrelPivot.position.set(0.24, 0, 0);
+  group.add(barrelPivot);
 
+  const ironMat = makeStandard(0x283546, 0.35, 0.74);
+  const brassMat = makeStandard(0xc9963b, 0.3, 0.78);
   const glowMat = makeStandard(0x4df4ff, 0.18, 0.15, {
     emissive: 0x38f5ff,
     emissiveIntensity: 1.2,
     transparent: true,
     opacity: 0.92,
   });
-  const muzzleRing = createMesh(
-    new THREE.TorusGeometry(0.056, 0.015, 8, 18),
-    glowMat,
-    [0.24, 0, 0.44],
-  );
-  muzzleRing.castShadow = false;
+  const teamTipMat = makeStandard(teamColor, 0.2, 0.2, {
+    emissive: teamColor,
+    emissiveIntensity: 0.95,
+    transparent: true,
+    opacity: 0.88,
+  });
 
-  const laserTip = createMesh(
-    new THREE.ConeGeometry(0.038, 0.14, 10),
-    makeStandard(teamColor, 0.2, 0.2, {
-      emissive: teamColor,
-      emissiveIntensity: 0.95,
-      transparent: true,
-      opacity: 0.88,
-    }),
-    [0.24, 0, 0.55],
+  // 1. Mortar / Bomb tube (default)
+  const mortarGroup = new THREE.Group();
+  mortarGroup.name = "weapon_silhouette_mortar";
+  const mortarTube = createMesh(
+    new THREE.CylinderGeometry(0.068, 0.052, 0.44, 14),
+    ironMat,
+    [0, 0, 0.22],
     [Math.PI * 0.5, 0, 0],
   );
-  laserTip.castShadow = false;
+  mortarTube.castShadow = false;
+  const mortarBand = createMesh(
+    new THREE.TorusGeometry(0.072, 0.016, 8, 18),
+    brassMat,
+    [0, 0, 0.42],
+  );
+  mortarBand.castShadow = false;
+  const mortarSight = createMesh(
+    new THREE.ConeGeometry(0.036, 0.12, 10),
+    teamTipMat,
+    [0, 0, 0.53],
+    [Math.PI * 0.5, 0, 0],
+  );
+  mortarSight.castShadow = false;
+  mortarGroup.add(mortarTube, mortarBand, mortarSight);
 
-  group.add(barrel, muzzleRing, laserTip);
+  // 2. Missile / Cyber seeker launcher
+  const missileGroup = new THREE.Group();
+  missileGroup.name = "weapon_silhouette_missile";
+  const podBody = createMesh(
+    new THREE.CylinderGeometry(0.052, 0.062, 0.48, 12),
+    makeStandard(0x334155, 0.32, 0.78),
+    [0, 0, 0.24],
+    [Math.PI * 0.5, 0, 0],
+  );
+  podBody.castShadow = false;
+  const seekerRing = createMesh(
+    new THREE.TorusGeometry(0.064, 0.014, 8, 18),
+    glowMat,
+    [0, 0, 0.46],
+  );
+  seekerRing.castShadow = false;
+  const seekerEye = createMesh(
+    new THREE.SphereGeometry(0.038, 10, 8),
+    glowMat,
+    [0, 0.045, 0.42],
+  );
+  seekerEye.castShadow = false;
+  missileGroup.add(podBody, seekerRing, seekerEye);
+  missileGroup.visible = false;
+
+  // 3. Burrow Bore drill auger cannon
+  const drillGroup = new THREE.Group();
+  drillGroup.name = "weapon_silhouette_drill";
+  const drillCollar = createMesh(
+    new THREE.CylinderGeometry(0.064, 0.068, 0.2, 12),
+    ironMat,
+    [0, 0, 0.16],
+    [Math.PI * 0.5, 0, 0],
+  );
+  drillCollar.castShadow = false;
+  const drillCone = createMesh(
+    new THREE.ConeGeometry(0.072, 0.34, 12),
+    makeStandard(0xf97316, 0.28, 0.65, {
+      emissive: 0xea580c,
+      emissiveIntensity: 0.75,
+    }),
+    [0, 0, 0.42],
+    [Math.PI * 0.5, 0, 0],
+  );
+  drillCone.castShadow = false;
+  drillGroup.add(drillCollar, drillCone);
+  drillGroup.visible = false;
+
+  // 4. Vine Grapple emerald claw launcher
+  const grappleGroup = new THREE.Group();
+  grappleGroup.name = "weapon_silhouette_grapple";
+  const emeraldMat = makeStandard(0x34d399, 0.26, 0.35, {
+    emissive: 0x10b981,
+    emissiveIntensity: 0.75,
+  });
+  const grappleBarrel = createMesh(
+    new THREE.CylinderGeometry(0.044, 0.056, 0.38, 12),
+    ironMat,
+    [0, 0, 0.2],
+    [Math.PI * 0.5, 0, 0],
+  );
+  grappleBarrel.castShadow = false;
+  const vineCoil = createMesh(
+    new THREE.TorusGeometry(0.058, 0.015, 8, 16),
+    emeraldMat,
+    [0, 0, 0.36],
+  );
+  vineCoil.castShadow = false;
+  const clawTipGeo = new THREE.ConeGeometry(0.022, 0.11, 8);
+  for (let i = 0; i < 3; i++) {
+    const a = (i * Math.PI * 2) / 3;
+    const prong = createMesh(
+      clawTipGeo,
+      brassMat,
+      [Math.cos(a) * 0.046, Math.sin(a) * 0.046, 0.46],
+      [Math.PI * 0.42, 0, a],
+    );
+    prong.castShadow = false;
+    grappleGroup.add(prong);
+  }
+  grappleGroup.add(grappleBarrel, vineCoil);
+  grappleGroup.visible = false;
+
+  // 5. Club / Tactical emitter
+  const clubGroup = new THREE.Group();
+  clubGroup.name = "weapon_silhouette_club";
+  const shaft = createMesh(
+    new THREE.CylinderGeometry(0.032, 0.038, 0.38, 10),
+    brassMat,
+    [0, 0, 0.18],
+    [Math.PI * 0.5, 0, 0],
+  );
+  shaft.castShadow = false;
+  const emitterHead = createMesh(
+    new THREE.OctahedronGeometry(0.082, 0),
+    teamTipMat,
+    [0, 0, 0.42],
+  );
+  emitterHead.castShadow = false;
+  const coilRing = createMesh(
+    new THREE.TorusGeometry(0.092, 0.014, 8, 16),
+    glowMat,
+    [0, 0, 0.42],
+  );
+  coilRing.castShadow = false;
+  clubGroup.add(shaft, emitterHead, coilRing);
+  clubGroup.visible = false;
+
+  // 6. Overdrive radiant accelerator core
+  const overdriveGroup = new THREE.Group();
+  overdriveGroup.name = "weapon_silhouette_overdrive";
+  const overCore = createMesh(
+    new THREE.OctahedronGeometry(0.09, 0),
+    makeStandard(0xfef08a, 0.15, 0.25, {
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.4,
+    }),
+    [0, 0, 0.38],
+  );
+  overCore.castShadow = false;
+  const overOuter = createMesh(
+    new THREE.TorusGeometry(0.115, 0.018, 8, 20),
+    makeStandard(0xff7b1a, 0.18, 0.2, {
+      emissive: 0xff5a1f,
+      emissiveIntensity: 1.25,
+    }),
+    [0, 0, 0.38],
+  );
+  overOuter.castShadow = false;
+  const overBase = createMesh(
+    new THREE.CylinderGeometry(0.045, 0.06, 0.28, 12),
+    ironMat,
+    [0, 0, 0.16],
+    [Math.PI * 0.5, 0, 0],
+  );
+  overBase.castShadow = false;
+  overdriveGroup.add(overBase, overCore, overOuter);
+  overdriveGroup.visible = false;
+
+  barrelPivot.add(
+    mortarGroup,
+    missileGroup,
+    drillGroup,
+    grappleGroup,
+    clubGroup,
+    overdriveGroup,
+  );
+
+  // Brief starburst muzzle flash mesh triggered at launch
+  const muzzleFlash = new THREE.Group();
+  muzzleFlash.name = "aim_muzzle_flash";
+  muzzleFlash.position.set(0, 0, 0.56);
+  const muzzleFlashMat = new THREE.MeshBasicMaterial({
+    color: 0xfff4c2,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const flashCore = new THREE.Mesh(
+    new THREE.SphereGeometry(0.11, 10, 8),
+    muzzleFlashMat,
+  );
+  const flashCone = new THREE.Mesh(
+    new THREE.ConeGeometry(0.11, 0.38, 10),
+    muzzleFlashMat,
+  );
+  flashCone.rotation.x = Math.PI * 0.5;
+  flashCone.position.z = 0.16;
+  muzzleFlash.add(flashCore, flashCone);
+  muzzleFlash.visible = false;
+  barrelPivot.add(muzzleFlash);
+
   group.visible = false;
-  return group;
+  return {
+    group,
+    barrelPivot,
+    muzzleFlash,
+    muzzleFlashMat,
+    variants: {
+      mortar: mortarGroup,
+      missile: missileGroup,
+      drill: drillGroup,
+      grapple: grappleGroup,
+      club: clubGroup,
+      overdrive: overdriveGroup,
+    },
+  };
+}
+
+/**
+ * Elevated overhead active-turn diamond/chevron beacon for unmistakable tabletop
+ * turn readability without adding any ground selection rings.
+ */
+function buildActiveTurnBeacon(teamColor: string): {
+  group: THREE.Group;
+  chevronMat: THREE.MeshBasicMaterial;
+  ringMat: THREE.MeshBasicMaterial;
+} {
+  const group = new THREE.Group();
+  group.name = "active_turn_beacon";
+
+  const chevronMat = new THREE.MeshBasicMaterial({
+    color: teamColor,
+    transparent: true,
+    opacity: 0.94,
+    depthWrite: false,
+  });
+  const diamond = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.125, 0),
+    chevronMat,
+  );
+  diamond.name = "active_turn_diamond";
+  diamond.position.y = 0.16;
+  diamond.scale.set(0.85, 1.25, 0.85);
+  diamond.renderOrder = 6;
+
+  const pointer = new THREE.Mesh(
+    new THREE.ConeGeometry(0.095, 0.16, 4),
+    chevronMat,
+  );
+  pointer.name = "active_turn_pointer";
+  pointer.rotation.x = Math.PI;
+  pointer.position.y = -0.02;
+  pointer.renderOrder = 6;
+
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0xfef08a,
+    transparent: true,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const haloRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.19, 0.018, 8, 22),
+    ringMat,
+  );
+  haloRing.name = "active_turn_ring";
+  haloRing.rotation.x = Math.PI * 0.5;
+  haloRing.position.y = 0.16;
+  haloRing.renderOrder = 6;
+
+  group.add(diamond, pointer, haloRing);
+  group.visible = false;
+  return { group, chevronMat, ringMat };
 }
 
 let sharedDropShadowTexture: THREE.CanvasTexture | null = null;
@@ -1475,12 +1773,18 @@ export function disposeSharedCritterTextures(): void {
 }
 
 const BACKFLIP_ANIM_SEC = 0.55;
+const KO_ANIM_SEC = 0.48;
+const SUNLIT_RIM_COLOR = new THREE.Color(1.0, 0.95, 0.84);
+const SHIELD_RIM_COLOR = new THREE.Color(0x63f5ff);
+const VICTORY_RIM_COLOR = new THREE.Color(0xfef08a);
+const HIT_FLASH_COLOR = new THREE.Color(0xfff5d6);
 
 /**
- * Smooth 3D character rig for Critter Siege with automatic Hunyuan3D GLB hero model
- * loading, procedural fallback, 4 calibrated hardpoint anchors, active aiming barrel,
- * airborne ground contact shadow disc, squash-stretch/backflip animation, clean GPU
- * disposal, and floating HP bar sprite.
+ * Smooth 3D character rig for Critter Siege with automatic rigged GLB hero model
+ * loading, procedural fallback, per-instance dynamic rim & hit-flash shader uniforms,
+ * 4 calibrated animated hardpoint anchors, per-gadget weapon silhouettes & muzzle flash,
+ * elevated active-turn overhead beacon, airborne ground contact shadow disc, expressive
+ * squash-stretch/backflip/victory/shield-block animation, clean GPU disposal, and HP sprite.
  */
 export class CritterRig {
   public readonly root: THREE.Group;
@@ -1490,19 +1794,38 @@ export class CritterRig {
   private readonly bodyGroup: THREE.Group;
   private readonly apexGroup: THREE.Group;
   private readonly aimIndicator: THREE.Group;
+  private readonly aimBarrelPivot: THREE.Group;
+  private readonly aimMuzzleFlash: THREE.Group;
+  private readonly aimMuzzleFlashMat: THREE.MeshBasicMaterial;
+  private readonly weaponVariants: Record<WeaponSilhouetteKind, THREE.Group>;
   private readonly aimMuzzleOrb: THREE.Mesh;
   private readonly aimMuzzleOrbMat: THREE.MeshBasicMaterial;
+  private readonly activeTurnBeacon: THREE.Group;
+  private readonly activeTurnChevronMat: THREE.MeshBasicMaterial;
+  private readonly activeTurnRingMat: THREE.MeshBasicMaterial;
   private readonly dropShadow: THREE.Mesh;
   private readonly dropShadowTexture: THREE.CanvasTexture | null;
   private readonly hitFlashMesh: THREE.Mesh;
   private readonly hitFlashMat: THREE.MeshBasicMaterial;
   private readonly teamColor: string;
+  private readonly teamColorObj: THREE.Color;
+  private readonly chargeTintColor = new THREE.Color(0x4df4ff);
+  private readonly scratchRimColor = new THREE.Color();
   private readonly label: string;
 
   private proceduralBody: THREE.Group | null;
   private customModel: THREE.Object3D | null = null;
   private animator: CritterAnimator | null = null;
   private glbTeamBadge: THREE.Group | null = null;
+  private rimUniforms: CritterRimUniforms[] = [];
+  private customRimState: {
+    rimColor: THREE.Color;
+    rimStrength: number;
+    rimPower: number;
+    hitFlash: number;
+    hitFlashColor: THREE.Color;
+  } | null = null;
+  private activeWeaponKind: WeaponSilhouetteKind = "mortar";
   private readonly currentEquipped: Map<HardpointSlot, MutationId> = new Map();
   private currentApex: ApexId | null = null;
 
@@ -1523,13 +1846,20 @@ export class CritterRig {
   private hitFlashBaseScale = 1.0;
   private fireRecoilTimerSec = 0;
   private fireRecoilIntensity = 1;
+  private muzzleFlashTimerSec = 0;
   private landingSquashTimerSec = 0;
   private landingSquashIntensity = 1;
+  private shieldBlockTimerSec = 0;
+  private victoryTimerSec = 0;
+  private evolutionPulseTimerSec = 0;
   private chargeGlowIntensity = 0;
+  private chargeRatio = 0;
   private aliveState = true;
   private koTimerSec = 0;
   private koShadowScale = 1.0;
   private baseRingScale = 1.0;
+  private baseBeaconY = 1.56;
+  private baseApexY = 0;
   private disposed = false;
 
   public constructor(
@@ -1540,6 +1870,7 @@ export class CritterRig {
   ) {
     this.species = species;
     this.teamColor = teamColor;
+    this.teamColorObj = new THREE.Color(teamColor);
     this.label = label;
 
     this.root = new THREE.Group();
@@ -1561,6 +1892,7 @@ export class CritterRig {
         buildSpeciesGeometry(species, teamColor),
       );
       this.bodyGroup.add(this.proceduralBody);
+      this.collectRimUniformsFrom(this.proceduralBody);
     }
 
     this.anchors = {
@@ -1574,7 +1906,12 @@ export class CritterRig {
     this.apexGroup.name = "apex_aura";
     this.bodyGroup.add(this.apexGroup);
 
-    this.aimIndicator = withMaterialCache(() => buildAimIndicator(teamColor));
+    const aimBuilt = withMaterialCache(() => buildAimIndicator(teamColor));
+    this.aimIndicator = aimBuilt.group;
+    this.aimBarrelPivot = aimBuilt.barrelPivot;
+    this.aimMuzzleFlash = aimBuilt.muzzleFlash;
+    this.aimMuzzleFlashMat = aimBuilt.muzzleFlashMat;
+    this.weaponVariants = aimBuilt.variants;
     this.aimIndicator.position.set(0, 0.54, 0.24);
     const orbGeo = new THREE.SphereGeometry(0.095, 12, 10);
     this.aimMuzzleOrbMat = new THREE.MeshBasicMaterial({
@@ -1586,11 +1923,18 @@ export class CritterRig {
     });
     this.aimMuzzleOrb = new THREE.Mesh(orbGeo, this.aimMuzzleOrbMat);
     this.aimMuzzleOrb.name = "aim_muzzle_orb";
-    this.aimMuzzleOrb.position.set(0.24, 0, 0.48);
+    this.aimMuzzleOrb.position.set(0, 0, 0.48);
     this.aimMuzzleOrb.renderOrder = 3;
     this.aimMuzzleOrb.visible = false;
-    this.aimIndicator.add(this.aimMuzzleOrb);
+    this.aimBarrelPivot.add(this.aimMuzzleOrb);
     this.bodyGroup.add(this.aimIndicator);
+
+    const beaconBuilt = buildActiveTurnBeacon(teamColor);
+    this.activeTurnBeacon = beaconBuilt.group;
+    this.activeTurnChevronMat = beaconBuilt.chevronMat;
+    this.activeTurnRingMat = beaconBuilt.ringMat;
+    this.activeTurnBeacon.position.set(0, this.baseBeaconY, 0);
+    this.root.add(this.activeTurnBeacon);
 
     this.dropShadowTexture = getSharedDropShadowTexture();
     const shadowGeo = new THREE.CircleGeometry(0.56, 24);
@@ -1644,7 +1988,8 @@ export class CritterRig {
 
   /**
    * Drop in a custom external 3D model (e.g. a rigged sculpted GLB) while keeping
-   * the 4 physical hardpoint anchors calibrated, skeletal animations, and HP bar intact.
+   * the 4 physical hardpoint anchors calibrated, skeletal animations, per-instance rim
+   * shader uniforms, and HP bar intact.
    */
   public attachCustomModel(model: THREE.Object3D): void {
     if (this.disposed) {
@@ -1669,6 +2014,7 @@ export class CritterRig {
     if (this.customModel) {
       this.bodyGroup.remove(this.customModel);
       if (this.customModel.userData.isCachedGlbClone === true) {
+        this.clearOnBeforeRender(this.customModel);
         disposeSkeletons(this.customModel);
       } else {
         disposeObjectTree(this.customModel);
@@ -1682,10 +2028,60 @@ export class CritterRig {
       this.glbTeamBadge = null;
     }
 
+    this.rimUniforms = [];
+    this.customRimState = {
+      rimColor: new THREE.Color(1.0, 0.95, 0.84),
+      rimStrength: 0.24,
+      rimPower: 3.1,
+      hitFlash: 0,
+      hitFlashColor: new THREE.Color(1.0, 0.96, 0.84),
+    };
+    const rimState = this.customRimState;
+    const isCachedClone = model.userData.isCachedGlbClone === true;
+
     model.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         obj.castShadow = true;
         obj.receiveShadow = true;
+        const bindMeshMat = (mat: THREE.Material): void => {
+          if (mat instanceof THREE.MeshStandardMaterial) {
+            if (!getCritterRimUniforms(mat)) {
+              applyCritterRimShader(
+                mat,
+                Number.isFinite(mat.envMapIntensity) ? mat.envMapIntensity : 1.05,
+              );
+            }
+          }
+        };
+        if (Array.isArray(obj.material)) {
+          for (const m of obj.material) {
+            bindMeshMat(m);
+          }
+        } else if (obj.material) {
+          bindMeshMat(obj.material);
+        }
+
+        if (isCachedClone) {
+          // Bind per-instance rim/hit-flash uniforms via onBeforeRender so cached GLB
+          // template materials stay strictly shared and untouched on rig disposal.
+          obj.onBeforeRender = (
+            _renderer,
+            _scene,
+            _camera,
+            _geometry,
+            mat,
+          ): void => {
+            const u = getCritterRimUniforms(mat);
+            if (!u) return;
+            u.uRimColor.value.copy(rimState.rimColor);
+            u.uRimStrength.value = rimState.rimStrength;
+            u.uRimPower.value = rimState.rimPower;
+            u.uHitFlash.value = rimState.hitFlash;
+            u.uHitFlashColor.value.copy(rimState.hitFlashColor);
+          };
+        } else {
+          this.collectRimUniformsFrom(obj);
+        }
       }
     });
 
@@ -1700,7 +2096,7 @@ export class CritterRig {
       }
     }
 
-    // Calibrate hardpoint anchors, aiming barrel, hitFlash, Aegis shield, team badge, Apex halo, and HP bar to GLB proportions
+    // Calibrate hardpoint anchors, aiming barrel, hitFlash, Aegis shield, team badge, Apex halo, overhead beacon, and HP bar to GLB proportions
     const layout = GLB_ANCHOR_LAYOUTS[this.species];
     this.anchors.back.position.set(
       layout.back[0],
@@ -1722,11 +2118,14 @@ export class CritterRig {
       layout.crest[1],
       layout.crest[2],
     );
+    this.baseApexY = layout.apexOffsetY;
     this.apexGroup.position.y = layout.apexOffsetY;
     this.aimIndicator.position.set(0, layout.aimY, layout.aimZ);
     this.baseRingScale = layout.ringScale;
     this.hitFlashMesh.position.set(0, layout.hitFlashY, 0);
     this.hitFlashBaseScale = layout.hitFlashScale;
+    this.baseBeaconY = layout.hpSpriteY + 0.14;
+    this.activeTurnBeacon.position.y = this.baseBeaconY;
     if (this.hpSprite) {
       this.hpSprite.position.y = layout.hpSpriteY;
     }
@@ -1744,6 +2143,7 @@ export class CritterRig {
     equipped: Partial<Record<HardpointSlot, MutationId>>,
     apex: ApexId | null,
   ): void {
+    let upgraded = false;
     for (const slot of HARDPOINT_SLOTS) {
       const nextMutation = equipped[slot];
       const prevMutation = this.currentEquipped.get(slot);
@@ -1761,6 +2161,7 @@ export class CritterRig {
         );
         anchor.add(attachment);
         this.currentEquipped.set(slot, nextMutation);
+        upgraded = true;
         if (nextMutation === "aegis_crest") {
           this.calibrateAegisShield();
         }
@@ -1773,8 +2174,27 @@ export class CritterRig {
       this.clearGroupChildren(this.apexGroup);
       if (apex !== null) {
         this.apexGroup.add(withMaterialCache(() => buildApexVisual(apex)));
+        upgraded = true;
       }
       this.currentApex = apex;
+    }
+
+    if (upgraded) {
+      this.evolutionPulseTimerSec = 0.55;
+    }
+  }
+
+  /** Switch the visible 3D weapon silhouette mounted on the critter's aiming rig. */
+  public setEquippedGadget(gadgetId: GadgetId): void {
+    const nextKind = resolveWeaponSilhouette(gadgetId);
+    if (nextKind === this.activeWeaponKind) {
+      return;
+    }
+    this.activeWeaponKind = nextKind;
+    for (const [kind, grp] of Object.entries(this.weaponVariants) as Array<
+      [WeaponSilhouetteKind, THREE.Group]
+    >) {
+      grp.visible = kind === nextKind;
     }
   }
 
@@ -1788,13 +2208,16 @@ export class CritterRig {
 
     if (!alive && this.aliveState) {
       this.aliveState = false;
-      this.koTimerSec = 0.42;
+      this.koTimerSec = KO_ANIM_SEC;
       this.koShadowScale = 1.0;
+      this.victoryTimerSec = 0;
+      this.shieldBlockTimerSec = 0;
       this.root.visible = true;
       if (this.hpSprite) {
         this.hpSprite.visible = false;
       }
       this.aimIndicator.visible = false;
+      this.activeTurnBeacon.visible = false;
       this.animator?.triggerKo();
     } else if (alive) {
       if (!this.aliveState) {
@@ -1837,7 +2260,7 @@ export class CritterRig {
     return this.aliveState || this.koTimerSec > 0;
   }
 
-  /** Show or hide the 3D overhead nameplate sprite (hidden for the local critter in Shoulder/Visor aim views). */
+  /** Show or hide the 3D overhead nameplate sprite (hidden in Tabletop/Drone views where 2D tags render). */
   public setNameplateVisible(visible: boolean): void {
     this.nameplateVisible = visible;
     if (this.hpSprite) {
@@ -1848,7 +2271,7 @@ export class CritterRig {
     }
   }
 
-  /** Trigger a punchy brief emissive hit-flash shell & recoil squash when taking damage. */
+  /** Trigger a punchy brief emissive hit-flash shell, silhouette shader flash & recoil squash when taking damage. */
   public triggerHitFlash(intensity = 1): void {
     const clamped = Number.isFinite(intensity)
       ? Math.max(0.4, Math.min(1.6, intensity))
@@ -1859,14 +2282,35 @@ export class CritterRig {
     this.animator?.triggerHitReact();
   }
 
-  /** Trigger a punchy recoil kickback & squash when firing a weapon or melee blast. */
+  /** Trigger a punchy recoil kickback, barrel kick & starburst muzzle flash when firing. */
   public triggerFireRecoil(intensity = 1): void {
     const clamped = Number.isFinite(intensity)
       ? Math.max(0.4, Math.min(1.6, intensity))
       : 1;
     this.fireRecoilIntensity = clamped;
     this.fireRecoilTimerSec = 0.2;
+    this.muzzleFlashTimerSec = 0.11;
+    this.aimMuzzleFlash.visible = true;
+    this.aimMuzzleFlash.rotation.z = this.animTime * 19.0;
     this.animator?.triggerFireRecoil();
+  }
+
+  /** Trigger a cyan Aegis shield ripple flare & defensive skeletal brace when blocking damage. */
+  public triggerShieldBlock(): void {
+    if (!this.aliveState) {
+      return;
+    }
+    this.shieldBlockTimerSec = 0.44;
+    this.animator?.triggerShieldBlock();
+  }
+
+  /** Trigger a celebratory victory hop, golden rim glow, and joyful skeletal cheer. */
+  public triggerVictoryCelebration(): void {
+    if (!this.aliveState) {
+      return;
+    }
+    this.victoryTimerSec = 1.65;
+    this.animator?.triggerVictoryCelebration();
   }
 
   /** Trigger the skeletal launch-jump clip immediately upon jump or backflip takeoff. */
@@ -1921,9 +2365,14 @@ export class CritterRig {
     this.dropShadow.position.set(0, localGroundY + 0.04, 0);
     const altitudeShrink = Math.max(0.42, 1.0 - heightAbove * 0.055);
     const koMult = this.aliveState ? 1.0 : this.koShadowScale;
-    this.dropShadow.scale.setScalar(this.baseRingScale * altitudeShrink * koMult);
+    this.dropShadow.scale.setScalar(
+      this.baseRingScale * altitudeShrink * koMult,
+    );
     if (this.dropShadow.material instanceof THREE.MeshBasicMaterial) {
-      this.dropShadow.material.opacity = Math.max(0.18, 0.62 - heightAbove * 0.04);
+      this.dropShadow.material.opacity = Math.max(
+        0.18,
+        0.62 - heightAbove * 0.04,
+      );
     }
   }
 
@@ -1940,10 +2389,28 @@ export class CritterRig {
     this.chargeGlowIntensity = clamped;
     if (colorHex !== undefined && Number.isFinite(colorHex)) {
       this.aimMuzzleOrbMat.color.setHex(colorHex);
+      this.chargeTintColor.setHex(colorHex);
     }
     if (clamped <= 0.01) {
       this.aimMuzzleOrb.visible = false;
       this.aimMuzzleOrbMat.opacity = 0;
+      this.chargeRatio = 0;
+    }
+  }
+
+  /** Set live hold-to-stretch charge ratio (0..1) driving coiled posture, rim tint, and weapon energy. */
+  public setChargeState(
+    charging: boolean,
+    chargePower: number,
+    colorHex?: number,
+  ): void {
+    const safePower = Number.isFinite(chargePower)
+      ? Math.max(0, Math.min(1, chargePower))
+      : 0;
+    this.chargeRatio = charging ? safePower : 0;
+    if (colorHex !== undefined && Number.isFinite(colorHex)) {
+      this.chargeTintColor.setHex(colorHex);
+      this.aimMuzzleOrbMat.color.setHex(colorHex);
     }
   }
 
@@ -1952,7 +2419,7 @@ export class CritterRig {
     return this.chargeGlowIntensity;
   }
 
-  /** Advance idle breathing, lively hop & squash-stretch, backflip spin, aiming barrel pitch, and active ring pulse. */
+  /** Advance idle breathing, lively hop & squash-stretch, charge coil, weapon recoil, overhead beacon, rim shader, and hardpoints. */
   public updateAnimation(
     dtSec: number,
     moving: boolean,
@@ -1963,16 +2430,19 @@ export class CritterRig {
     const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0;
     this.animTime += safeDt;
 
-    // Animated 0.42s KO tumble & shrink-out before hiding defeated critters
+    // Animated KO tumble & shrink-out before hiding defeated critters
     if (!this.aliveState) {
       this.aimIndicator.visible = false;
       this.aimMuzzleOrb.visible = false;
       this.aimMuzzleOrbMat.opacity = 0;
+      this.aimMuzzleFlash.visible = false;
+      this.activeTurnBeacon.visible = false;
       if (this.hpSprite) {
         this.hpSprite.visible = false;
       }
       if (this.koTimerSec > 0) {
-        this.animator?.update(safeDt, {
+        // Advance baked 0.60s ko_tumble clip slightly faster so it finishes smoothly within KO_ANIM_SEC
+        this.animator?.update(safeDt * 1.25, {
           moving: false,
           airborne: false,
           isActive: false,
@@ -1980,17 +2450,23 @@ export class CritterRig {
           aimPitch: 0,
         });
         this.koTimerSec = Math.max(0, this.koTimerSec - safeDt);
-        const p = 1 - this.koTimerSec / 0.42;
+        const p = 1 - this.koTimerSec / KO_ANIM_SEC;
         const hopY = Math.sin(p * Math.PI) * 0.42 - p * p * 0.28;
         const shrink = Math.max(0.02, 1 - p * p * 0.98);
+        const spinMult = this.animator ? 0.35 : 1.0;
         this.bodyGroup.position.set(0, hopY, 0);
-        this.bodyGroup.rotation.set(p * 1.15, p * 4.2, p * 1.45);
+        this.bodyGroup.rotation.set(
+          p * 1.15 * spinMult,
+          p * 4.2 * spinMult,
+          p * 1.45 * spinMult,
+        );
         this.bodyGroup.scale.setScalar(shrink);
         this.koShadowScale = shrink;
         this.dropShadow.scale.setScalar(this.baseRingScale * shrink);
         if (this.hitFlashMesh.visible) {
           this.hitFlashMat.opacity = Math.max(0, (1 - p) * 0.68);
         }
+        this.updateRimUniforms(false, Math.max(0, (1 - p) * 0.65));
         if (this.koTimerSec <= 0) {
           this.hitFlashMesh.visible = false;
           this.root.visible = false;
@@ -2008,6 +2484,9 @@ export class CritterRig {
     }
     this.wasAirborne = airborne;
 
+    const hpRatio =
+      this.currentMaxHp > 0 ? this.currentHp / this.currentMaxHp : 1;
+
     if (this.animator) {
       this.animator.update(safeDt, {
         moving,
@@ -2015,7 +2494,22 @@ export class CritterRig {
         isActive,
         alive: true,
         aimPitch,
+        chargeRatio: this.chargeRatio,
+        hpRatio,
       });
+    }
+
+    if (this.shieldBlockTimerSec > 0) {
+      this.shieldBlockTimerSec = Math.max(0, this.shieldBlockTimerSec - safeDt);
+    }
+    if (this.victoryTimerSec > 0) {
+      this.victoryTimerSec = Math.max(0, this.victoryTimerSec - safeDt);
+    }
+    if (this.evolutionPulseTimerSec > 0) {
+      this.evolutionPulseTimerSec = Math.max(
+        0,
+        this.evolutionPulseTimerSec - safeDt,
+      );
     }
 
     // Blend subtle comic squash-and-stretch alongside skeletal motion when rigged,
@@ -2025,24 +2519,43 @@ export class CritterRig {
     const bobSpeed = moving ? 12.5 : 3.2;
     const bobAmp = (moving ? 0.085 : 0.022) * proceduralBlend;
     const bobWave = Math.sin(this.animTime * bobSpeed);
-    const bobY = Math.max(0, bobWave) * bobAmp;
+    let bobY = Math.max(0, bobWave) * bobAmp;
 
-    const airborneStretch = Math.max(-0.08, Math.min(0.11, safeVy * 0.015)) * (this.animator ? 0.7 : 1.0);
+    // Celebratory hops during victory cheer
+    if (this.victoryTimerSec > 0) {
+      const env = Math.min(1, this.victoryTimerSec / 0.35);
+      bobY += Math.abs(Math.sin(this.animTime * 9.5)) * 0.24 * env;
+    }
+
+    const airborneStretch =
+      Math.max(-0.08, Math.min(0.11, safeVy * 0.015)) *
+      (this.animator ? 0.7 : 1.0);
     const hopSquash =
       (moving ? bobWave * 0.05 : Math.sin(this.animTime * 3.2) * 0.014) *
       proceduralBlend;
 
+    // Coiled squash & subtle back-lean while stretching a shot
+    const activeChargeCoil = isActive ? this.chargeRatio : 0;
+    const chargeSquash = -0.11 * activeChargeCoil;
+    const chargeLeanPitch = -0.14 * activeChargeCoil * (this.animator ? 0.5 : 1.0);
+
     let hitSquash = 0;
     let hitRecoilPitch = 0;
+    let hitShaderFlash = 0;
     if (this.hitFlashTimerSec > 0) {
       this.hitFlashTimerSec = Math.max(0, this.hitFlashTimerSec - safeDt);
       const frac = this.hitFlashTimerSec / 0.16;
       const eased = frac * frac;
       hitSquash = -0.14 * eased * this.hitFlashIntensity;
-      hitRecoilPitch = -0.24 * eased * this.hitFlashIntensity * (this.animator ? 0.55 : 1.0);
+      hitRecoilPitch =
+        -0.24 * eased * this.hitFlashIntensity * (this.animator ? 0.55 : 1.0);
+      hitShaderFlash = Math.min(0.82, eased * 0.78 * this.hitFlashIntensity);
       this.hitFlashMesh.visible = this.hitFlashTimerSec > 0.002;
-      this.hitFlashMat.opacity = Math.min(0.78, eased * 0.72 * this.hitFlashIntensity);
-      const shellScale = this.hitFlashBaseScale * (1.0 + (1 - frac) * 0.36);
+      this.hitFlashMat.opacity = Math.min(
+        0.58,
+        eased * 0.52 * this.hitFlashIntensity,
+      );
+      const shellScale = this.hitFlashBaseScale * (1.0 + (1 - frac) * 0.34);
       this.hitFlashMesh.scale.set(shellScale, shellScale * 0.92, shellScale);
     } else if (this.hitFlashMesh.visible) {
       this.hitFlashMesh.visible = false;
@@ -2052,18 +2565,37 @@ export class CritterRig {
     let fireRecoilZ = 0;
     let fireRecoilPitch = 0;
     let fireSquash = 0;
+    let barrelKickZ = 0;
     if (this.fireRecoilTimerSec > 0) {
       this.fireRecoilTimerSec = Math.max(0, this.fireRecoilTimerSec - safeDt);
       const frac = this.fireRecoilTimerSec / 0.2;
       const eased = frac * frac;
-      fireRecoilZ = -0.18 * eased * this.fireRecoilIntensity * (this.animator ? 0.65 : 1.0);
-      fireRecoilPitch = -0.22 * eased * this.fireRecoilIntensity * (this.animator ? 0.5 : 1.0);
+      fireRecoilZ =
+        -0.18 * eased * this.fireRecoilIntensity * (this.animator ? 0.65 : 1.0);
+      fireRecoilPitch =
+        -0.22 * eased * this.fireRecoilIntensity * (this.animator ? 0.5 : 1.0);
       fireSquash = -0.1 * eased * this.fireRecoilIntensity;
+      barrelKickZ = -0.18 * eased * this.fireRecoilIntensity;
+    }
+
+    if (this.muzzleFlashTimerSec > 0) {
+      this.muzzleFlashTimerSec = Math.max(0, this.muzzleFlashTimerSec - safeDt);
+      const mFrac = this.muzzleFlashTimerSec / 0.11;
+      this.aimMuzzleFlash.visible = this.muzzleFlashTimerSec > 0.002;
+      this.aimMuzzleFlashMat.opacity = Math.min(0.98, mFrac * 1.15);
+      const mScale = (0.75 + (1 - mFrac) * 0.9) * this.fireRecoilIntensity;
+      this.aimMuzzleFlash.scale.set(mScale, mScale, mScale * 1.15);
+    } else if (this.aimMuzzleFlash.visible) {
+      this.aimMuzzleFlash.visible = false;
+      this.aimMuzzleFlashMat.opacity = 0;
     }
 
     let landSquash = 0;
     if (this.landingSquashTimerSec > 0) {
-      this.landingSquashTimerSec = Math.max(0, this.landingSquashTimerSec - safeDt);
+      this.landingSquashTimerSec = Math.max(
+        0,
+        this.landingSquashTimerSec - safeDt,
+      );
       const frac = this.landingSquashTimerSec / 0.16;
       landSquash = -0.16 * frac * frac * this.landingSquashIntensity;
     }
@@ -2072,7 +2604,13 @@ export class CritterRig {
 
     const scaleY = Math.max(
       0.72,
-      1.0 + airborneStretch + hopSquash + hitSquash + fireSquash + landSquash,
+      1.0 +
+        airborneStretch +
+        hopSquash +
+        chargeSquash +
+        hitSquash +
+        fireSquash +
+        landSquash,
     );
     const scaleXZ = 1.0 / Math.sqrt(Math.max(0.72, scaleY));
     const lerpK = Math.min(1, safeDt * 18);
@@ -2093,20 +2631,65 @@ export class CritterRig {
       this.bodyGroup.rotation.z *= Math.exp(-10 * safeDt);
     } else {
       const targetPitch =
-        Math.max(-0.26, Math.min(0.26, -safeVy * 0.036)) * (this.animator ? 0.6 : 1.0) +
+        Math.max(-0.26, Math.min(0.26, -safeVy * 0.036)) *
+          (this.animator ? 0.6 : 1.0) +
+        chargeLeanPitch +
         hitRecoilPitch +
         fireRecoilPitch;
-      const moveRoll = moving ? Math.sin(this.animTime * 12.5) * 0.085 * proceduralBlend : 0;
-      this.bodyGroup.rotation.x += (targetPitch - this.bodyGroup.rotation.x) * Math.min(1, safeDt * 14);
+      const moveRoll = moving
+        ? Math.sin(this.animTime * 12.5) * 0.085 * proceduralBlend
+        : 0;
+      const victoryRoll =
+        this.victoryTimerSec > 0
+          ? Math.sin(this.animTime * 14.0) *
+            0.14 *
+            Math.min(1, this.victoryTimerSec / 0.35)
+          : 0;
+      this.bodyGroup.rotation.x +=
+        (targetPitch - this.bodyGroup.rotation.x) * Math.min(1, safeDt * 14);
       this.bodyGroup.rotation.y *= Math.max(0, 1 - safeDt * 12);
-      this.bodyGroup.rotation.z += (moveRoll - this.bodyGroup.rotation.z) * Math.min(1, safeDt * 12);
+      this.bodyGroup.rotation.z +=
+        (moveRoll + victoryRoll - this.bodyGroup.rotation.z) *
+        Math.min(1, safeDt * 12);
     }
 
+    // Animate Apex aura & equipped hardpoints (wings flutter, Aegis shield shimmer/block flare)
     if (this.apexGroup.children.length > 0) {
-      this.apexGroup.rotation.y += safeDt * 1.4;
+      this.apexGroup.rotation.y += safeDt * 1.65;
+      this.apexGroup.position.y =
+        this.baseApexY + Math.sin(this.animTime * 3.4) * 0.055;
+    }
+    this.animateHardpoints(airborne, moving);
+
+    // Update dynamic per-critter Fresnel rim shader + silhouette hit-flash
+    this.updateRimUniforms(isActive, hitShaderFlash);
+
+    // Elevated overhead active-turn diamond/chevron beacon
+    this.activeTurnBeacon.visible = isActive;
+    if (isActive) {
+      const bob = Math.sin(this.animTime * 5.2) * 0.075;
+      this.activeTurnBeacon.position.y = this.baseBeaconY + bob;
+      this.activeTurnBeacon.rotation.y += safeDt * 2.4;
+      const beaconScale =
+        1.0 +
+        Math.sin(this.animTime * 6.4) * 0.08 +
+        this.chargeRatio * 0.22;
+      this.activeTurnBeacon.scale.setScalar(beaconScale);
+      this.activeTurnChevronMat.opacity =
+        0.86 + Math.sin(this.animTime * 6.4) * 0.12;
+      if (this.chargeRatio > 0.05) {
+        this.activeTurnRingMat.color
+          .copy(VICTORY_RIM_COLOR)
+          .lerp(this.chargeTintColor, Math.min(1, this.chargeRatio * 1.1));
+        this.activeTurnRingMat.opacity = 0.78 + this.chargeRatio * 0.2;
+      } else {
+        this.activeTurnRingMat.color.copy(VICTORY_RIM_COLOR);
+        this.activeTurnRingMat.opacity = 0.68 + Math.sin(this.animTime * 5.2) * 0.14;
+      }
     }
 
     this.aimIndicator.visible = isActive;
+    this.aimBarrelPivot.position.z = barrelKickZ;
     if (isActive) {
       const clampedAimPitch = Number.isFinite(aimPitch)
         ? Math.max(-0.85, Math.min(1.15, aimPitch))
@@ -2146,6 +2729,9 @@ export class CritterRig {
     this.bodyGroup.remove(this.aimIndicator);
     disposeObjectTree(this.aimIndicator);
 
+    this.root.remove(this.activeTurnBeacon);
+    disposeObjectTree(this.activeTurnBeacon);
+
     if (this.proceduralBody) {
       this.bodyGroup.remove(this.proceduralBody);
       disposeObjectTree(this.proceduralBody);
@@ -2163,12 +2749,15 @@ export class CritterRig {
     if (this.customModel) {
       this.bodyGroup.remove(this.customModel);
       if (this.customModel.userData.isCachedGlbClone === true) {
+        this.clearOnBeforeRender(this.customModel);
         disposeSkeletons(this.customModel);
       } else {
         disposeObjectTree(this.customModel);
       }
       this.customModel = null;
     }
+    this.rimUniforms = [];
+    this.customRimState = null;
 
     this.bodyGroup.remove(this.hitFlashMesh);
     this.hitFlashMesh.geometry.dispose();
@@ -2188,6 +2777,134 @@ export class CritterRig {
       this.hpTexture = null;
     }
     this.hpCanvas = null;
+  }
+
+  private clearOnBeforeRender(root: THREE.Object3D): void {
+    const noop = (): void => undefined;
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.onBeforeRender = noop;
+      }
+    });
+  }
+
+  private collectRimUniformsFrom(root: THREE.Object3D): void {
+    const seen = new Set<CritterRimUniforms>(this.rimUniforms);
+    const registerMat = (mat: THREE.Material): void => {
+      const u = getCritterRimUniforms(mat);
+      if (u && !seen.has(u)) {
+        seen.add(u);
+        this.rimUniforms.push(u);
+      }
+    };
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        if (Array.isArray(obj.material)) {
+          for (const item of obj.material) {
+            registerMat(item);
+          }
+        } else if (obj.material) {
+          registerMat(obj.material);
+        }
+      }
+    });
+  }
+
+  private updateRimUniforms(isActive: boolean, hitFlashAmount: number): void {
+    if (this.rimUniforms.length === 0 && !this.customRimState) {
+      return;
+    }
+    let rimStrength = 0.24;
+    let rimPower = 3.1;
+    this.scratchRimColor.copy(SUNLIT_RIM_COLOR);
+
+    if (this.shieldBlockTimerSec > 0) {
+      const f = this.shieldBlockTimerSec / 0.44;
+      rimStrength = 0.35 + Math.sin(f * Math.PI) * 0.95;
+      rimPower = 1.9;
+      this.scratchRimColor.copy(SHIELD_RIM_COLOR);
+    } else if (this.evolutionPulseTimerSec > 0) {
+      const f = this.evolutionPulseTimerSec / 0.55;
+      rimStrength = 0.35 + Math.sin(f * Math.PI) * 0.9;
+      rimPower = 2.0;
+      this.scratchRimColor.copy(SHIELD_RIM_COLOR).lerp(VICTORY_RIM_COLOR, 0.5);
+    } else if (this.victoryTimerSec > 0) {
+      const pulse = 0.5 + 0.5 * Math.sin(this.animTime * 8.5);
+      rimStrength = 0.65 + pulse * 0.45;
+      rimPower = 2.1;
+      this.scratchRimColor.copy(VICTORY_RIM_COLOR);
+    } else if (isActive) {
+      const pulse = 0.5 + 0.5 * Math.sin(this.animTime * 4.8);
+      if (this.chargeRatio > 0.04) {
+        rimStrength = 0.62 + this.chargeRatio * 0.58 + pulse * 0.14;
+        rimPower = 2.0;
+        this.scratchRimColor
+          .copy(this.teamColorObj)
+          .lerp(this.chargeTintColor, Math.min(1, 0.35 + this.chargeRatio * 0.65));
+      } else {
+        rimStrength = 0.52 + pulse * 0.26;
+        rimPower = 2.25;
+        this.scratchRimColor
+          .copy(this.teamColorObj)
+          .lerp(VICTORY_RIM_COLOR, 0.38);
+      }
+    }
+
+    if (this.customRimState) {
+      this.customRimState.rimColor.copy(this.scratchRimColor);
+      this.customRimState.rimStrength = rimStrength;
+      this.customRimState.rimPower = rimPower;
+      this.customRimState.hitFlash = hitFlashAmount;
+      this.customRimState.hitFlashColor.copy(HIT_FLASH_COLOR);
+    }
+
+    for (let i = 0; i < this.rimUniforms.length; i++) {
+      const u = this.rimUniforms[i];
+      if (!u) continue;
+      u.uRimColor.value.copy(this.scratchRimColor);
+      u.uRimStrength.value = rimStrength;
+      u.uRimPower.value = rimPower;
+      u.uHitFlash.value = hitFlashAmount;
+      u.uHitFlashColor.value.copy(HIT_FLASH_COLOR);
+    }
+  }
+
+  private animateHardpoints(airborne: boolean, moving: boolean): void {
+    // Subtle wing flutter when glider_wings are equipped
+    if (this.currentEquipped.get("back") === "glider_wings") {
+      const wingRoot = this.anchors.back.children[0];
+      if (wingRoot) {
+        const flapSpeed = airborne ? 16.0 : moving ? 8.0 : 3.2;
+        const flapAmp = airborne ? 0.22 : moving ? 0.08 : 0.03;
+        wingRoot.rotation.x = Math.sin(this.animTime * flapSpeed) * flapAmp;
+      }
+    }
+
+    // Living hex-shield shimmer & block-flare pulse on aegis_crest
+    if (this.currentEquipped.get("crest") === "aegis_crest") {
+      const bubble = this.anchors.crest.getObjectByName("aegis_shield_bubble");
+      if (
+        bubble instanceof THREE.Mesh &&
+        bubble.material instanceof THREE.MeshStandardMaterial
+      ) {
+        const baseScale = this.customModel
+          ? GLB_ANCHOR_LAYOUTS[this.species].aegisShieldScale
+          : 1.0;
+        const shimmer = 0.5 + 0.5 * Math.sin(this.animTime * 4.2);
+        if (this.shieldBlockTimerSec > 0) {
+          const frac = this.shieldBlockTimerSec / 0.44;
+          const flare = Math.sin(frac * Math.PI);
+          bubble.scale.setScalar(baseScale * (1.0 + flare * 0.22));
+          bubble.material.opacity = 0.18 + flare * 0.48;
+          bubble.material.emissiveIntensity = 0.4 + flare * 1.6;
+        } else {
+          bubble.scale.setScalar(baseScale * (1.0 + shimmer * 0.03));
+          bubble.material.opacity = 0.13 + shimmer * 0.07;
+          bubble.material.emissiveIntensity = 0.32 + shimmer * 0.22;
+        }
+        bubble.rotation.y += 0.008;
+      }
+    }
   }
 
   private async tryLoadCustomModel(): Promise<void> {

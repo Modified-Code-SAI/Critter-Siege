@@ -12,18 +12,38 @@ const MAX_EXTRA_VIGNETTE = 0.72;
 const MAX_IMPACT_PULSE = 1.5;
 const IMPACT_DECAY_RATE = 5.6;
 const VIGNETTE_LERP_RATE = 10.0;
+const GRADE_LERP_RATE = 4.5;
 const CHROMATIC_SCALE = 0.0085;
 
-/** Custom stylized cinematic grading, cavity contrast, vignette, and radial impact aberration shader. */
+/** Dynamic biome / time-of-day / storm color grading profile fed into CINEMATIC_GRADE_SHADER. */
+export interface CinematicGradeProfile {
+  readonly warmth?: number;
+  readonly saturation?: number;
+  readonly cavityContrast?: number;
+  readonly shadowTint?: number | THREE.Color;
+  readonly highlightTint?: number | THREE.Color;
+  readonly dioramaFocus?: number;
+}
+
+/**
+ * Custom stylized cinematic grading, linear-space cavity contrast, split-tone tinting,
+ * triangular-PDF debanding dithering, subtle diorama focus feathering, vignette,
+ * and radial impact chromatic aberration shader.
+ */
 export const CINEMATIC_GRADE_SHADER = {
   name: "CritterSiegeCinematicGradeShader",
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
     uVignette: { value: BASE_VIGNETTE },
     uChromatic: { value: 0.0 },
-    uCavityContrast: { value: 0.08 },
-    uSaturation: { value: 1.07 },
-    uWarmth: { value: 0.025 },
+    uCavityContrast: { value: 0.09 },
+    uSaturation: { value: 1.08 },
+    uWarmth: { value: 0.028 },
+    uShadowTint: { value: new THREE.Color(0xedf4ff) },
+    uHighlightTint: { value: new THREE.Color(0xfff9ef) },
+    uDitherStrength: { value: 1.0 },
+    uDioramaBlur: { value: 0.0 },
+    uResolution: { value: new THREE.Vector2(1280, 720) },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -39,7 +59,25 @@ export const CINEMATIC_GRADE_SHADER = {
     uniform float uCavityContrast;
     uniform float uSaturation;
     uniform float uWarmth;
+    uniform vec3 uShadowTint;
+    uniform vec3 uHighlightTint;
+    uniform float uDitherStrength;
+    uniform float uDioramaBlur;
+    uniform vec2 uResolution;
     varying vec2 vUv;
+
+    vec3 srgbToLinearApprox( vec3 c ) {
+      return pow( max( c, vec3( 0.0 ) ), vec3( 2.2 ) );
+    }
+
+    vec3 linearToSrgbApprox( vec3 c ) {
+      return pow( max( c, vec3( 0.0 ) ), vec3( 1.0 / 2.2 ) );
+    }
+
+    float interleavedGradientNoise( vec2 pixelCoord ) {
+      vec3 magic = vec3( 0.06711056, 0.00583715, 52.9829189 );
+      return fract( magic.z * fract( dot( pixelCoord, magic.xy ) ) );
+    }
 
     void main() {
       vec2 centered = vUv - 0.5;
@@ -57,25 +95,57 @@ export const CINEMATIC_GRADE_SHADER = {
         col = texture2D( tDiffuse, vUv ).rgb;
       }
 
-      // Subtle S-curve cavity contrast that deepens crevices without clipping highlights
-      vec3 curved = col * col * ( 3.0 - 2.0 * col );
-      col = mix( col, curved, clamp( uCavityContrast, 0.0, 0.35 ) );
+      // Ultra-subtle tilt-shift diorama depth feathering strictly on top/bottom margins when enabled (Ultra/Lobby)
+      if ( uDioramaBlur > 0.002 ) {
+        float edgeBand = smoothstep( 0.24, 0.50, abs( centered.y ) );
+        float blurAmt = edgeBand * clamp( uDioramaBlur, 0.0, 0.35 );
+        if ( blurAmt > 0.002 ) {
+          vec2 texel = ( 1.0 / max( uResolution, vec2( 1.0 ) ) ) * ( 1.2 + blurAmt * 3.8 );
+          vec3 blurSum = col * 0.40;
+          blurSum += texture2D( tDiffuse, clamp( vUv + vec2( texel.x, texel.y ), 0.001, 0.999 ) ).rgb * 0.15;
+          blurSum += texture2D( tDiffuse, clamp( vUv + vec2( -texel.x, texel.y ), 0.001, 0.999 ) ).rgb * 0.15;
+          blurSum += texture2D( tDiffuse, clamp( vUv + vec2( texel.x, -texel.y ), 0.001, 0.999 ) ).rgb * 0.15;
+          blurSum += texture2D( tDiffuse, clamp( vUv + vec2( -texel.x, -texel.y ), 0.001, 0.999 ) ).rgb * 0.15;
+          col = mix( col, blurSum, clamp( blurAmt * 1.8, 0.0, 0.55 ) );
+        }
+      }
 
-      // Stylized storybook saturation lift around perceptual luminance
-      float luma = dot( col, vec3( 0.2126, 0.7152, 0.0722 ) );
-      col = mix( vec3( luma ), col, uSaturation );
+      // Perform luminance, S-curve cavity contrast, saturation, and split-tone grading in linear space
+      // (OutputPass ran ACES + linear->sRGB ahead of this pass)
+      vec3 lin = srgbToLinearApprox( clamp( col, 0.0, 1.0 ) );
 
-      // Gentle golden sunlit highlight warmth + crisp cool shadow balance
+      // Filmic S-curve cavity contrast deepening crevices without crushing shadows or clipping highlights
+      vec3 curved = lin * lin * ( 3.0 - 2.0 * lin );
+      lin = mix( lin, curved, clamp( uCavityContrast, 0.0, 0.32 ) );
+
+      // Perceptual linear luminance saturation lift
+      float luma = dot( lin, vec3( 0.2126, 0.7152, 0.0722 ) );
+      lin = mix( vec3( luma ), lin, uSaturation );
+
+      // Biome & time-of-day split-tone shadows vs sunlit highlights + warm sunlight bias
       vec3 warmTint = vec3( 1.0 + uWarmth, 1.0 + uWarmth * 0.35, 1.0 - uWarmth * 0.7 );
       vec3 coolTint = vec3( 1.0 - uWarmth * 0.35, 1.0, 1.0 + uWarmth * 0.45 );
-      col *= mix( coolTint, warmTint, smoothstep( 0.2, 0.85, luma ) );
+      float hiMask = smoothstep( 0.12, 0.78, luma );
+      vec3 splitTint = mix( coolTint * uShadowTint, warmTint * uHighlightTint, hiMask );
+      lin *= splitTint;
 
-      // Smooth cinematic edge vignette (boosted smoothly in Optic Visor & Chipcam)
-      float vigMask = smoothstep( 0.30, 0.92, radialDist * 1.42 );
+      // Smooth cinematic edge vignette (boosted smoothly in Shot/Chipcam/Flood)
+      float vigMask = smoothstep( 0.30, 0.94, radialDist * 1.42 );
       float vigDarken = clamp( vigMask * uVignette, 0.0, 0.78 );
-      col *= ( 1.0 - vigDarken );
+      lin *= ( 1.0 - vigDarken );
 
-      gl_FragColor = vec4( clamp( col, 0.0, 1.0 ), 1.0 );
+      vec3 outSrgb = linearToSrgbApprox( clamp( lin, 0.0, 1.0 ) );
+
+      // Triangular-PDF interleaved gradient dithering eliminates 8-bit sky & vignette banding
+      if ( uDitherStrength > 0.01 ) {
+        vec2 px = vUv * uResolution;
+        float n1 = interleavedGradientNoise( px );
+        float n2 = interleavedGradientNoise( px + vec2( 47.0, 17.0 ) );
+        float triNoise = ( n1 - n2 ) * ( 0.75 / 255.0 ) * uDitherStrength;
+        outSrgb += vec3( triNoise );
+      }
+
+      gl_FragColor = vec4( clamp( outSrgb, 0.0, 1.0 ), 1.0 );
     }
   `,
 };
@@ -103,7 +173,7 @@ function canCreateComposer(renderer: THREE.WebGLRenderer): boolean {
 
 /**
  * Defensive Three.js EffectComposer pipeline combining RenderPass, selective UnrealBloomPass,
- * ACES/sRGB OutputPass, and a custom Cinematic Grade & Impact ShaderPass.
+ * ACES/sRGB OutputPass, and a custom linear-space Cinematic Grade, Split-Tone, Dither & Impact ShaderPass.
  * Automatically degrades to direct `renderer.render(scene, camera)` on `"low"`, software GL,
  * or headless/mocked WebGL contexts without throwing.
  */
@@ -126,6 +196,18 @@ export class PostProcessingPipeline {
   private impactPulse = 0;
   private targetExtraVignette = 0;
   private currentExtraVignette = 0;
+  private targetWarmth = 0.028;
+  private currentWarmth = 0.028;
+  private targetSaturation = 1.08;
+  private currentSaturation = 1.08;
+  private targetCavityContrast = 0.09;
+  private currentCavityContrast = 0.09;
+  private targetDioramaFocus = 0;
+  private currentDioramaFocus = 0;
+  private readonly targetShadowTint = new THREE.Color(0xedf4ff);
+  private readonly currentShadowTint = new THREE.Color(0xedf4ff);
+  private readonly targetHighlightTint = new THREE.Color(0xfff9ef);
+  private readonly currentHighlightTint = new THREE.Color(0xfff9ef);
   private disposed = false;
 
   public constructor(
@@ -173,12 +255,46 @@ export class PostProcessingPipeline {
     return this.impactPulse;
   }
 
-  /** Set additional smooth cinematic vignette strength (e.g., Optic Visor or Final-KO Chipcam). */
+  /** Set additional smooth cinematic vignette strength (e.g., Shot Cam, Final-KO Chipcam, Flood). */
   public setCinematicVignette(amount: number): void {
     if (!Number.isFinite(amount)) {
       return;
     }
     this.targetExtraVignette = clamp(amount, 0, MAX_EXTRA_VIGNETTE);
+  }
+
+  /** Smoothly adapt color grading warmth, saturation, split-tone tints, and diorama blur to biome/round mood. */
+  public setAtmosphereGrade(profile: CinematicGradeProfile): void {
+    if (profile.warmth !== undefined && Number.isFinite(profile.warmth)) {
+      this.targetWarmth = clamp(profile.warmth, -0.14, 0.16);
+    }
+    if (profile.saturation !== undefined && Number.isFinite(profile.saturation)) {
+      this.targetSaturation = clamp(profile.saturation, 0.72, 1.32);
+    }
+    if (
+      profile.cavityContrast !== undefined &&
+      Number.isFinite(profile.cavityContrast)
+    ) {
+      this.targetCavityContrast = clamp(profile.cavityContrast, 0.0, 0.28);
+    }
+    if (profile.shadowTint !== undefined) {
+      if (profile.shadowTint instanceof THREE.Color) {
+        this.targetShadowTint.copy(profile.shadowTint);
+      } else if (Number.isFinite(profile.shadowTint)) {
+        this.targetShadowTint.setHex(profile.shadowTint);
+      }
+    }
+    if (profile.highlightTint !== undefined) {
+      if (profile.highlightTint instanceof THREE.Color) {
+        this.targetHighlightTint.copy(profile.highlightTint);
+      } else if (Number.isFinite(profile.highlightTint)) {
+        this.targetHighlightTint.setHex(profile.highlightTint);
+      }
+    }
+    if (profile.dioramaFocus !== undefined && Number.isFinite(profile.dioramaFocus)) {
+      this.targetDioramaFocus = clamp(profile.dioramaFocus, 0, 1);
+    }
+    this.syncGradeUniforms();
   }
 
   /** Current effective vignette uniform value including baseline framing + dynamic boost. */
@@ -228,7 +344,7 @@ export class PostProcessingPipeline {
     this.syncGradeUniforms();
   }
 
-  /** Advance decaying impact aberration pulse and smooth vignette interpolation. */
+  /** Advance decaying impact aberration pulse and smooth vignette & atmosphere grade interpolation. */
   public update(dtSec: number): void {
     const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0;
     if (safeDt <= 0) {
@@ -250,6 +366,17 @@ export class PostProcessingPipeline {
       this.currentExtraVignette = this.targetExtraVignette;
     }
 
+    const gradeAlpha = 1 - Math.exp(-GRADE_LERP_RATE * safeDt);
+    this.currentWarmth += (this.targetWarmth - this.currentWarmth) * gradeAlpha;
+    this.currentSaturation +=
+      (this.targetSaturation - this.currentSaturation) * gradeAlpha;
+    this.currentCavityContrast +=
+      (this.targetCavityContrast - this.currentCavityContrast) * gradeAlpha;
+    this.currentDioramaFocus +=
+      (this.targetDioramaFocus - this.currentDioramaFocus) * gradeAlpha;
+    this.currentShadowTint.lerp(this.targetShadowTint, gradeAlpha);
+    this.currentHighlightTint.lerp(this.targetHighlightTint, gradeAlpha);
+
     this.syncGradeUniforms();
   }
 
@@ -269,6 +396,7 @@ export class PostProcessingPipeline {
       if (this.bloomPass) {
         this.bloomPass.setSize(this.width, this.height);
       }
+      this.syncGradeUniforms();
     } catch {
       this.teardownComposer();
     }
@@ -299,6 +427,8 @@ export class PostProcessingPipeline {
     this.impactPulse = 0;
     this.targetExtraVignette = 0;
     this.currentExtraVignette = 0;
+    this.targetDioramaFocus = 0;
+    this.currentDioramaFocus = 0;
     this.teardownComposer();
   }
 
@@ -385,13 +515,47 @@ export class PostProcessingPipeline {
     if (!this.gradePass) {
       return;
     }
-    const uVignette = this.gradePass.uniforms.uVignette;
-    if (uVignette) {
-      uVignette.value = this.getEffectiveVignette();
+    const u = this.gradePass.uniforms;
+    if (u.uVignette) {
+      u.uVignette.value = this.getEffectiveVignette();
     }
-    const uChromatic = this.gradePass.uniforms.uChromatic;
-    if (uChromatic) {
-      uChromatic.value = this.impactPulse * CHROMATIC_SCALE;
+    if (u.uChromatic) {
+      u.uChromatic.value = this.impactPulse * CHROMATIC_SCALE;
+    }
+    if (u.uCavityContrast) {
+      u.uCavityContrast.value = clamp(
+        this.currentCavityContrast + this.impactPulse * 0.045,
+        0,
+        0.32,
+      );
+    }
+    if (u.uSaturation) {
+      u.uSaturation.value = this.currentSaturation;
+    }
+    if (u.uWarmth) {
+      u.uWarmth.value = this.currentWarmth;
+    }
+    if (u.uShadowTint && u.uShadowTint.value instanceof THREE.Color) {
+      u.uShadowTint.value.copy(this.currentShadowTint);
+    }
+    if (u.uHighlightTint && u.uHighlightTint.value instanceof THREE.Color) {
+      u.uHighlightTint.value.copy(this.currentHighlightTint);
+    }
+    if (u.uDitherStrength) {
+      u.uDitherStrength.value = this.preset.ditherEnabled ? 1.0 : 0.0;
+    }
+    if (u.uDioramaBlur) {
+      const blur = Math.max(
+        this.preset.dioramaBlurStrength * 0.35,
+        this.currentDioramaFocus * Math.max(0.18, this.preset.dioramaBlurStrength),
+      );
+      u.uDioramaBlur.value = this.preset.cinematicGradeEnabled ? blur : 0.0;
+    }
+    if (u.uResolution && u.uResolution.value instanceof THREE.Vector2) {
+      u.uResolution.value.set(
+        Math.max(1, this.width * this.pixelRatio),
+        Math.max(1, this.height * this.pixelRatio),
+      );
     }
   }
 }

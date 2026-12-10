@@ -479,18 +479,49 @@ uniform vec3 uMidSkyColor;
 uniform vec3 uHorizonColor;
 uniform vec3 uOceanBounceColor;
 uniform vec3 uSunDir;
+uniform vec2 uWindVec;
 uniform float uTime;
+uniform float uDuskFactor;
+uniform float uFloodFactor;
 varying vec3 vWorldDir;
+
+float skyHash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+
+float skyNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = skyHash(i);
+  float b = skyHash(i + vec2(1.0, 0.0));
+  float c = skyHash(i + vec2(0.0, 1.0));
+  float d = skyHash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float skyFbm(vec2 p) {
+  float v = 0.0;
+  float amp = 0.54;
+  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+  for (int i = 0; i < 4; i++) {
+    v += amp * skyNoise(p);
+    p = rot * p * 2.06 + vec2(17.3, 9.2);
+    amp *= 0.48;
+  }
+  return v;
+}
 
 void main() {
   vec3 dir = normalize(vWorldDir);
   vec3 sunDir = normalize(uSunDir);
   float h = dir.y;
 
+  // Rayleigh vertical sky dome gradient + soft atmospheric horizon belt
   vec3 col;
   if (h >= 0.0) {
     float lowMix = smoothstep(0.0, 0.24, h);
-    float highMix = smoothstep(0.2, 0.85, h);
+    float highMix = smoothstep(0.18, 0.86, h);
     col = mix(uHorizonColor, uMidSkyColor, lowMix);
     col = mix(col, uZenithColor, highMix);
   } else {
@@ -498,29 +529,86 @@ void main() {
     col = mix(uHorizonColor, uOceanBounceColor, belowMix);
   }
 
-  // Horizon Mie forward-scattering golden glow + soft sun corona (3D sun orb renders crisp disc centered on camera)
+  // Physically inspired Mie forward-scattering golden horizon glow + crisp solar aureole
   float sunDot = max(dot(dir, sunDir), 0.0);
-  float horizonBelt = pow(1.0 - clamp(abs(h), 0.0, 1.0), 4.2);
-  float mieScatter = pow(sunDot, 2.6) * horizonBelt * 0.34;
-  float warmGlow = pow(sunDot, 5.0) * 0.18;
-  float sunHalo = pow(sunDot, 18.0) * 0.38;
-  col += mix(uHorizonColor, vec3(1.0, 0.88, 0.66), 0.55) * (mieScatter + warmGlow);
+  float horizonBelt = pow(1.0 - clamp(abs(h), 0.0, 1.0), 4.0);
+  float mieScatter = pow(sunDot, 2.5) * horizonBelt * (0.36 + uDuskFactor * 0.24);
+  float warmGlow = pow(sunDot, 5.5) * (0.18 + uDuskFactor * 0.14);
+  float sunHalo = pow(sunDot, 22.0) * 0.36 * (1.0 - uFloodFactor * 0.45);
+  vec3 scatterTint = mix(uHorizonColor, vec3(1.0, 0.86, 0.60), 0.58);
+  col += scatterTint * (mieScatter + warmGlow) * (1.0 - uFloodFactor * 0.38);
   col += vec3(1.0, 0.96, 0.86) * sunHalo;
 
-  // Subtle high-altitude wispy sunlit cirrus streaks drifting across upper sky
-  if (h > 0.06) {
-    vec2 skyUv = dir.xz / (h + 0.24);
-    vec2 driftA = skyUv * vec2(1.45, 3.1) + vec2(uTime * 0.012, -uTime * 0.004);
-    vec2 driftB = skyUv * vec2(2.7, 5.4) + vec2(-uTime * 0.008, uTime * 0.006);
-    float waveA = sin(driftA.x * 2.1 + sin(driftA.y * 1.6)) * cos(driftA.y * 1.35 - driftA.x * 0.5);
-    float waveB = sin(driftB.x * 1.9 - cos(driftB.y * 1.8)) * 0.5 + 0.5;
-    float cirrus = smoothstep(0.32, 0.86, waveA * 0.5 + 0.5) * smoothstep(0.25, 0.9, waveB);
-    float altMask = smoothstep(0.06, 0.24, h) * smoothstep(0.94, 0.42, h);
-    vec3 cirrusCol = mix(vec3(0.95, 0.97, 1.0), vec3(1.0, 0.94, 0.82), pow(sunDot, 2.0));
-    col = mix(col, cirrusCol, cirrus * altMask * 0.24);
+  // Subtle twilight stars emerging in upper zenith during Round 5 sunset / storm breaks
+  if (uDuskFactor > 0.28 && h > 0.22) {
+    vec2 starGrid = floor(dir.xz / (h + 0.12) * 58.0);
+    float starSeed = skyHash(starGrid);
+    if (starSeed > 0.986) {
+      float twinkle = 0.6 + 0.4 * sin(uTime * 2.4 + starSeed * 90.0);
+      float starMask = smoothstep(0.28, 0.95, uDuskFactor) * smoothstep(0.22, 0.65, h) * (1.0 - uFloodFactor * 0.75);
+      col += vec3(0.95, 0.96, 1.0) * starMask * twinkle * 0.48;
+    }
+  }
+
+  // Organic multi-octave FBM backlit sky clouds & sunlit silver-lining wisps coupled to wind
+  if (h > 0.035) {
+    vec2 windDrift = (length(uWindVec) > 0.05 ? normalize(uWindVec) : vec2(0.86, 0.32)) * (0.014 + length(uWindVec) * 0.0028);
+    vec2 skyUv = dir.xz / (h + 0.22);
+    vec2 uvA = skyUv * 1.15 - windDrift * uTime;
+    vec2 uvB = skyUv * 2.35 - windDrift * uTime * 1.45 + vec2(4.2, -2.8);
+    float nA = skyFbm(uvA);
+    float nB = skyFbm(uvB);
+    float cloudDensity = smoothstep(0.46 - uFloodFactor * 0.14, 0.82 - uFloodFactor * 0.10, nA * 0.68 + nB * 0.32);
+    float altMask = smoothstep(0.035, 0.20, h) * smoothstep(0.96, 0.38, h);
+
+    // Sunlit silver-lining rim when clouds pass near the solar forward-scatter cone
+    float silverLining = pow(sunDot, 4.0) * smoothstep(0.15, 0.65, cloudDensity) * (1.0 - cloudDensity * 0.45);
+    vec3 cloudBaseCol = mix(vec3(0.95, 0.97, 1.0), mix(uHorizonColor, vec3(1.0, 0.92, 0.78), 0.5), 0.38 + uDuskFactor * 0.4);
+    cloudBaseCol = mix(cloudBaseCol, vec3(0.32, 0.38, 0.48), uFloodFactor * 0.62);
+    cloudBaseCol += vec3(1.0, 0.93, 0.78) * silverLining * 0.52 * (1.0 - uFloodFactor * 0.55);
+    col = mix(col, cloudBaseCol, cloudDensity * altMask * (0.34 + uFloodFactor * 0.24));
   }
 
   gl_FragColor = vec4(col, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
+const SUN_CORONA_VERTEX_SHADER = `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const SUN_CORONA_FRAGMENT_SHADER = `
+uniform vec3 uCoreColor;
+uniform vec3 uHaloColor;
+uniform float uTime;
+uniform float uOpacity;
+varying vec2 vUv;
+
+void main() {
+  vec2 p = vUv * 2.0 - 1.0;
+  float r = length(p);
+  if (r > 1.0) discard;
+
+  float angle = atan(p.y, p.x);
+  float rayA = 0.5 + 0.5 * sin(angle * 7.0 + uTime * 0.32);
+  float rayB = 0.5 + 0.5 * cos(angle * 11.0 - uTime * 0.24);
+  float rays = (0.72 + 0.28 * (rayA * 0.6 + rayB * 0.4)) * pow(clamp(1.0 - r, 0.0, 1.0), 2.1);
+
+  float disc = smoothstep(0.24, 0.14, r);
+  float innerGlow = exp(-r * r * 11.0);
+  float outerCorona = pow(clamp(1.0 - r, 0.0, 1.0), 3.0) * 0.65;
+
+  vec3 col = uHaloColor * (outerCorona + rays * 0.42) + uCoreColor * (innerGlow * 1.15 + disc * 1.35);
+  float alpha = clamp((disc + innerGlow * 0.9 + outerCorona * 0.6 + rays * 0.26) * uOpacity, 0.0, 1.0);
+  gl_FragColor = vec4(col, alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -555,11 +643,12 @@ void main() {
 }
 `;
 
-/** Custom GLSL vertex shader for Critter Siege's animated stylized ocean waves. */
+/** Custom GLSL vertex shader for wind-coupled multi-directional Gerstner ocean waves. */
 export const OCEAN_VERTEX_SHADER = `
 uniform float uTime;
 uniform float uWaveAmp;
 uniform float uWaveSpeed;
+uniform vec2 uWindVec;
 varying vec3 vWorldPos;
 varying vec3 vWaveNormal;
 varying float vWaveCrest;
@@ -568,38 +657,61 @@ void main() {
   vec4 worldPos = modelMatrix * vec4(position, 1.0);
   float wx = worldPos.x;
   float wz = worldPos.z;
-  float t = uTime * uWaveSpeed;
+  float windSpeed = length(uWindVec);
+  vec2 wDir1 = windSpeed > 0.05 ? (uWindVec / windSpeed) : vec2(0.84, 0.54);
+  vec2 wDir2 = normalize(vec2(-wDir1.y * 0.78 + wDir1.x * 0.62, wDir1.x * 0.78 + wDir1.y * 0.62));
+  vec2 wDir3 = normalize(vec2(wDir1.x * 0.68 + wDir1.y * 0.73, -wDir1.x * 0.73 + wDir1.y * 0.68));
+  vec2 wDir4 = normalize(vec2(-wDir1.x * 0.45 + wDir1.y * 0.89, -wDir1.x * 0.89 - wDir1.y * 0.45));
 
-  float w1 = sin(wx * 0.18 + t * 1.45) * 0.13 * uWaveAmp;
-  float w2 = cos(wz * 0.15 - t * 1.18) * 0.11 * uWaveAmp;
-  float w3 = sin((wx * 0.12 + wz * 0.11) + t * 0.92) * 0.08 * uWaveAmp;
-  float w4 = cos((wx * 0.27 - wz * 0.23) - t * 1.85) * 0.04 * uWaveAmp;
-  float disp = w1 + w2 + w3 + w4;
+  float windBoost = 1.0 + clamp(windSpeed * 0.065, 0.0, 0.65);
+  float amp = uWaveAmp * windBoost;
+  float t = uTime * uWaveSpeed * (1.0 + clamp(windSpeed * 0.04, 0.0, 0.45));
+
+  float k1 = 0.175;
+  float k2 = 0.145;
+  float k3 = 0.245;
+  float k4 = 0.34;
+
+  float p1 = dot(vec2(wx, wz), wDir1) * k1 - t * 1.48;
+  float p2 = dot(vec2(wx, wz), wDir2) * k2 - t * 1.18;
+  float p3 = dot(vec2(wx, wz), wDir3) * k3 - t * 1.82;
+  float p4 = dot(vec2(wx, wz), wDir4) * k4 - t * 2.25;
+
+  float a1 = 0.14 * amp;
+  float a2 = 0.105 * amp;
+  float a3 = 0.065 * amp;
+  float a4 = 0.036 * amp;
+
+  // Gerstner horizontal orbital pinch + vertical swell for sculpted stylized crests
+  vec2 horizDisp =
+    wDir1 * (cos(p1) * a1 * 0.42) +
+    wDir2 * (cos(p2) * a2 * 0.36) +
+    wDir3 * (cos(p3) * a3 * 0.30);
+  float disp = sin(p1) * a1 + sin(p2) * a2 + sin(p3) * a3 + sin(p4) * a4;
+
+  worldPos.x += horizDisp.x;
+  worldPos.z += horizDisp.y;
   worldPos.y += disp;
 
-  float dHx = (
-    cos(wx * 0.18 + t * 1.45) * 0.13 * 0.18 +
-    cos((wx * 0.12 + wz * 0.11) + t * 0.92) * 0.08 * 0.12 -
-    sin((wx * 0.27 - wz * 0.23) - t * 1.85) * 0.04 * 0.27
-  ) * uWaveAmp;
-  float dHz = (
-    -sin(wz * 0.15 - t * 1.18) * 0.11 * 0.15 +
-    cos((wx * 0.12 + wz * 0.11) + t * 0.92) * 0.08 * 0.11 +
-    sin((wx * 0.27 - wz * 0.23) - t * 1.85) * 0.04 * 0.23
-  ) * uWaveAmp;
+  vec2 dH =
+    wDir1 * (cos(p1) * a1 * k1) +
+    wDir2 * (cos(p2) * a2 * k2) +
+    wDir3 * (cos(p3) * a3 * k3) +
+    wDir4 * (cos(p4) * a4 * k4);
 
-  vWaveNormal = normalize(vec3(-dHx * 2.2, 1.0, -dHz * 2.2));
+  vWaveNormal = normalize(vec3(-dH.x * 2.35, 1.0, -dH.y * 2.35));
   vWorldPos = worldPos.xyz;
-  vWaveCrest = clamp(disp * 2.2 + 0.5 + max(0.0, uWaveAmp - 1.0) * 0.14, 0.0, 1.0);
+  vWaveCrest = clamp(disp * 2.35 + 0.5 + max(0.0, amp - 1.0) * 0.14, 0.0, 1.0);
 
   gl_Position = projectionMatrix * viewMatrix * worldPos;
 }
 `;
 
-/** Custom GLSL fragment shader for SDF-hugging turquoise lagoon shallows, micro-ripple sparkle, and coastal surf foam. */
+/** Custom GLSL fragment shader for SDF-hugging turquoise lagoon shallows, dynamic sky reflection, backlit SSS, caustics & coastal surf foam. */
 export const OCEAN_FRAGMENT_SHADER = `
 uniform float uTime;
 uniform vec3 uSunDir;
+uniform vec2 uWindVec;
 uniform vec2 uIslandCenter;
 uniform float uIslandScale;
 uniform vec3 uShallowColor;
@@ -607,6 +719,9 @@ uniform vec3 uMidColor;
 uniform vec3 uDeepColor;
 uniform vec3 uFoamColor;
 uniform vec3 uFogColor;
+uniform vec3 uSkyZenith;
+uniform vec3 uSkyHorizon;
+uniform vec3 uSunColor;
 uniform float uFogDensity;
 uniform sampler2D uShoreTex;
 uniform vec2 uWorldOrigin;
@@ -622,19 +737,25 @@ void main() {
   vec3 L = normalize(uSunDir);
   float camDist = length(cameraPosition - vWorldPos);
 
-  // Dual-octave animated micro-ripple normal perturbation for crisp sparkling sun glints
-  float rippleFade = 1.0 - smoothstep(38.0, 165.0, camDist);
-  float r1x = cos(vWorldPos.x * 1.55 + vWorldPos.z * 0.52 + uTime * 2.25) * 0.048;
-  float r1z = sin(vWorldPos.z * 1.62 - vWorldPos.x * 0.44 - uTime * 1.98) * 0.048;
-  float r2x = cos(vWorldPos.x * 3.15 - vWorldPos.z * 2.15 - uTime * 3.25) * 0.026;
-  float r2z = sin(vWorldPos.z * 2.95 + vWorldPos.x * 2.35 + uTime * 2.95) * 0.026;
+  float windSpeed = length(uWindVec);
+  vec2 windDir = windSpeed > 0.05 ? (uWindVec / windSpeed) : vec2(0.84, 0.54);
+  vec2 windDrift = windDir * (uTime * (0.48 + clamp(windSpeed * 0.08, 0.0, 0.75)));
+
+  // Dual-octave wind-advected micro-ripple normal perturbation for crisp sparkling sun glints
+  float rippleFade = 1.0 - smoothstep(42.0, 185.0, camDist);
+  vec2 rp1 = vWorldPos.xz - windDrift * 1.4;
+  vec2 rp2 = vWorldPos.xz + vec2(-windDrift.y, windDrift.x) * 1.9;
+  float r1x = cos(rp1.x * 1.55 + rp1.y * 0.58 + uTime * 2.1) * 0.050;
+  float r1z = sin(rp1.y * 1.62 - rp1.x * 0.46 - uTime * 1.9) * 0.050;
+  float r2x = cos(rp2.x * 3.15 - rp2.y * 2.15 - uTime * 3.1) * 0.028;
+  float r2z = sin(rp2.y * 2.95 + rp2.x * 2.35 + uTime * 2.8) * 0.028;
   vec3 N = normalize(vWaveNormal + vec3((r1x + r2x) * rippleFade, 0.0, (r1z + r2z) * rippleFade));
 
   // Sample SDF shoreline proximity texture (falling back cleanly to radial gradient when unavailable)
   float distFromCenter = length(vWorldPos.xz - uIslandCenter);
   float normDist = distFromCenter / max(0.5, uIslandScale);
   float radialShallowToMid = smoothstep(14.0, 42.0, normDist);
-  float midToDeep = smoothstep(38.0, 115.0, normDist);
+  float midToDeep = smoothstep(38.0, 118.0, normDist);
 
   float useSdf = step(0.5, uHasShoreTex);
   vec2 shoreUv = (vWorldPos.xz - uWorldOrigin) / max(vec2(1.0), uWorldSpan);
@@ -647,42 +768,54 @@ void main() {
   float shoreProx = mix(1.0, shoreTexel.r, uvFade);
   float seabedProx = mix(1.0, shoreTexel.g, uvFade);
 
-  float sdfShallowToMid = smoothstep(0.24, 0.88, min(shoreProx, seabedProx));
+  // Beer-Lambert-inspired shallow-to-deep absorption curve
+  float sdfShallowToMid = smoothstep(0.22, 0.86, min(shoreProx, seabedProx));
   float shallowToMid = mix(
     radialShallowToMid,
-    clamp(sdfShallowToMid * 0.86 + radialShallowToMid * 0.22, 0.0, 1.0),
+    clamp(sdfShallowToMid * 0.88 + radialShallowToMid * 0.20, 0.0, 1.0),
     useSdf
   );
 
   vec3 waterCol = mix(uShallowColor, uMidColor, shallowToMid);
   waterCol = mix(waterCol, uDeepColor, midToDeep);
 
-  // Stylized animated caustic shimmer strictly restricted to shallow lagoon waters near the island
-  float causticA = sin(vWorldPos.x * 0.55 + uTime * 1.6 + sin(vWorldPos.z * 0.42));
-  float causticB = cos(vWorldPos.z * 0.52 - uTime * 1.35 + cos(vWorldPos.x * 0.37));
-  float caustic = smoothstep(0.45, 0.98, (causticA * causticB) * 0.5 + 0.5);
-  float foamRipple = (causticA * 0.55 + causticB * 0.45) * 0.028;
+  // Dual-layer animated lagoon caustic shimmer strictly restricted to shallow coves near the island
+  vec2 caPos = vWorldPos.xz - windDrift * 0.35;
+  float causticA = sin(caPos.x * 0.58 + uTime * 1.65 + sin(caPos.y * 0.44));
+  float causticB = cos(caPos.y * 0.54 - uTime * 1.40 + cos(caPos.x * 0.39));
+  float causticNet = pow(clamp(1.0 - abs(causticA + causticB) * 0.52, 0.0, 1.0), 2.6);
+  float foamRipple = (causticA * 0.55 + causticB * 0.45) * 0.030;
   float shoreDist = shoreProx + foamRipple;
   float causticShallowMask = mix(
     1.0 - shallowToMid,
-    1.0 - smoothstep(0.15, 0.55, shoreDist),
+    1.0 - smoothstep(0.14, 0.56, shoreDist),
     useSdf
   );
-  waterCol += vec3(0.16, 0.32, 0.30) * caustic * causticShallowMask;
+  waterCol += mix(vec3(0.18, 0.36, 0.34), uShallowColor * 0.55, 0.45) * causticNet * causticShallowMask;
 
-  // Subtle wave-crest turquoise brightening
-  waterCol += vec3(0.04, 0.11, 0.12) * smoothstep(0.58, 1.0, vWaveCrest);
+  // Backlit subsurface scattering (SSS) turquoise-emerald glow through sunlit wave crests
+  vec3 sssLightDir = normalize(L + N * 0.45);
+  float backLight = pow(clamp(dot(V, -sssLightDir), 0.0, 1.0), 2.8);
+  float crestHeightMask = smoothstep(0.50, 1.0, vWaveCrest);
+  vec3 sssColor = mix(uShallowColor, vec3(0.22, 0.96, 0.86), 0.42);
+  waterCol += sssColor * (crestHeightMask * (0.14 + backLight * 0.42) + backLight * (1.0 - midToDeep) * 0.16);
 
-  // Sky reflection Fresnel + golden sunlit specular sparkle driven by micro-rippled normal
-  float fresnel = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 3.4);
-  waterCol = mix(waterCol, mix(uFogColor, vec3(0.72, 0.92, 1.0), 0.5), fresnel * 0.34);
+  // True dynamic sky-dome reflection Fresnel (reflects live morning/afternoon/sunset/storm sky)
+  vec3 R = reflect(-V, N);
+  float reflH = clamp(R.y, 0.0, 1.0);
+  vec3 skyRefl = mix(uSkyHorizon, uSkyZenith, smoothstep(0.0, 0.72, reflH));
+  float reflSunDot = max(dot(R, L), 0.0);
+  skyRefl += uSunColor * pow(reflSunDot, 16.0) * 0.42;
+  float fresnel = 0.04 + 0.96 * pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 3.6);
+  waterCol = mix(waterCol, skyRefl, fresnel * 0.52);
 
+  // Crisp sunlit specular glints & molten sun glitter path
   vec3 H = normalize(L + V);
-  float specBroad = pow(max(dot(N, H), 0.0), 52.0) * 0.42;
-  float specGlint = pow(max(dot(N, H), 0.0), 240.0) * 1.45;
-  waterCol += vec3(1.0, 0.95, 0.80) * (specBroad + specGlint);
+  float specBroad = pow(max(dot(N, H), 0.0), 56.0) * 0.46;
+  float specGlint = pow(max(dot(N, H), 0.0), 260.0) * 1.65;
+  waterCol += mix(vec3(1.0, 0.96, 0.86), uSunColor, 0.55) * (specBroad + specGlint);
 
-  // Coastal surf foam: exact SDF-hugging multi-wave surf when available, radial fallback otherwise
+  // Coastal surf foam: exact SDF-hugging cellular multi-wave surf + open-sea wind whitecaps
   float shoreWaveRadial = sin(distFromCenter * 0.75 - uTime * 2.2 + causticA * 1.4);
   float radialLagoonFoam = smoothstep(0.74, 0.96, shoreWaveRadial) *
     (1.0 - smoothstep(16.0, 36.0, normDist)) * 0.38;
@@ -691,30 +824,92 @@ void main() {
     smoothstep(0.25, 0.9, sin(distFromCenter * 1.1 - uTime * 2.6 + causticB * 1.8) * 0.5 + 0.5);
   float radialFoam = radialLagoonFoam + radialSurfBand * 0.52;
 
-  float contactFoam = (1.0 - smoothstep(0.19, 0.31, shoreDist)) * smoothstep(0.04, 0.16, shoreDist);
-  float surfWave1 = smoothstep(0.56, 0.94, sin(shoreProx * 29.0 + uTime * 2.7 + causticA * 1.35) * 0.5 + 0.5) *
-    smoothstep(0.12, 0.24, shoreProx) * (1.0 - smoothstep(0.32, 0.56, shoreProx));
-  float surfWave2 = smoothstep(0.64, 0.96, sin(shoreProx * 18.0 + uTime * 1.95 - causticB * 1.55) * 0.5 + 0.5) *
-    smoothstep(0.26, 0.40, shoreProx) * (1.0 - smoothstep(0.52, 0.76, shoreProx)) * 0.55;
-  float sdfFoam = contactFoam * 0.85 + surfWave1 * 0.62 + surfWave2 * 0.42;
+  float foamLace = 0.65 + 0.35 * sin(vWorldPos.x * 2.1 + vWorldPos.z * 1.9 - uTime * 2.2);
+  float contactFoam = (1.0 - smoothstep(0.18, 0.31, shoreDist)) * smoothstep(0.03, 0.15, shoreDist);
+  float surfWave1 = smoothstep(0.54, 0.92, sin(shoreProx * 30.0 + uTime * 2.8 + causticA * 1.4) * 0.5 + 0.5) *
+    smoothstep(0.11, 0.24, shoreProx) * (1.0 - smoothstep(0.32, 0.56, shoreProx));
+  float surfWave2 = smoothstep(0.62, 0.95, sin(shoreProx * 19.0 + uTime * 2.0 - causticB * 1.5) * 0.5 + 0.5) *
+    smoothstep(0.25, 0.40, shoreProx) * (1.0 - smoothstep(0.52, 0.78, shoreProx)) * 0.56;
+  float sdfFoam = (contactFoam * 0.88 + surfWave1 * 0.64 + surfWave2 * 0.44) * foamLace;
 
-  float crestFroth = smoothstep(0.86, 1.0, vWaveCrest) * 0.12;
-  float foamMask = clamp(mix(radialFoam, sdfFoam, useSdf) + crestFroth, 0.0, 0.92);
+  float whitecapBoost = 0.14 + clamp(windSpeed * 0.03, 0.0, 0.22);
+  float crestFroth = smoothstep(0.82, 1.0, vWaveCrest) * whitecapBoost * foamLace;
+  float foamMask = clamp(mix(radialFoam, sdfFoam, useSdf) + crestFroth, 0.0, 0.94);
   waterCol = mix(waterCol, uFoamColor, foamMask);
 
-  // Exponential atmospheric distance fog matching scene.fog
+  // Exponential atmospheric distance fog + seamless outer horizon sky blend (zero hard ocean edge)
   float fogDist = camDist * uFogDensity;
   float fogFactor = 1.0 - exp(-(fogDist * fogDist));
-  waterCol = mix(waterCol, uFogColor, clamp(fogFactor, 0.0, 1.0));
+  float horizonFade = smoothstep(145.0, 225.0, normDist);
+  vec3 farFogCol = mix(uFogColor, uSkyHorizon, horizonFade * 0.55);
+  waterCol = mix(waterCol, farFogCol, clamp(max(fogFactor, horizonFade * 0.85), 0.0, 1.0));
 
-  // Translucent turquoise shoreline fade letting sunlit sandy coves peek beneath the shallows
-  float shoreAlpha = mix(0.72, 0.97, smoothstep(0.16, 0.55, shoreProx));
-  float radialAlpha = mix(0.88, 0.98, shallowToMid);
+  // Translucent turquoise shoreline fade letting sunlit sandy coves + seabed caustics peek through
+  float shoreAlpha = mix(0.68, 0.97, smoothstep(0.15, 0.56, shoreProx));
+  float radialAlpha = mix(0.86, 0.98, shallowToMid);
   float baseAlpha = mix(radialAlpha, shoreAlpha, useSdf);
-  float alpha = clamp(mix(baseAlpha, 0.96, foamMask * 0.65), 0.70, 0.98);
+  float alpha = clamp(mix(baseAlpha, 0.97, foamMask * 0.68), 0.66, 0.98);
   gl_FragColor = vec4(waterCol, alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
+
+const WATERFALL_VERTEX_SHADER = `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const WATERFALL_FRAGMENT_SHADER = `
+uniform float uTime;
+uniform vec3 uWaterColor;
+uniform vec3 uFoamColor;
+varying vec2 vUv;
+
+void main() {
+  float scroll = vUv.y * 3.8 + uTime * 1.45;
+  float streakA = 0.5 + 0.5 * sin(vUv.x * 16.0 + sin(scroll * 2.1) * 0.9);
+  float streakB = 0.5 + 0.5 * cos(vUv.x * 26.0 - scroll * 3.4);
+  float froth = smoothstep(0.35, 0.88, streakA * 0.6 + streakB * 0.4);
+  float edgeMask = smoothstep(0.0, 0.22, vUv.x) * smoothstep(1.0, 0.78, vUv.x);
+  float vertMask = smoothstep(0.0, 0.28, vUv.y) * smoothstep(1.0, 0.86, vUv.y);
+  vec3 col = mix(uWaterColor, uFoamColor, froth * 0.72 + (1.0 - vUv.y) * 0.35);
+  float alpha = edgeMask * vertMask * (0.48 + froth * 0.36);
+  gl_FragColor = vec4(col, alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
+/**
+ * Build a plane geometry whose vertex density is radially concentrated near the central
+ * island coastline (~2.6x finer coastal wave resolution) while spanning the full ocean horizon.
+ */
+export function buildRadialConcentratedOceanGeometry(
+  span: number,
+  segments: number,
+): THREE.PlaneGeometry {
+  const safeSpan = Number.isFinite(span) && span > 0 ? span : BASE_OCEAN_SPAN;
+  const safeSegs = Math.max(8, Math.min(192, Math.floor(Number.isFinite(segments) ? segments : 96)));
+  const geo = new THREE.PlaneGeometry(safeSpan, safeSpan, safeSegs, safeSegs);
+  const pos = geo.getAttribute("position");
+  const half = safeSpan * 0.5;
+  if (pos instanceof THREE.BufferAttribute && half > 0) {
+    for (let i = 0; i < pos.count; i++) {
+      const nx = pos.getX(i) / half;
+      const ny = pos.getY(i) / half;
+      const warpX = Math.sign(nx) * (0.38 * Math.abs(nx) + 0.62 * Math.pow(Math.abs(nx), 2.15));
+      const warpY = Math.sign(ny) * (0.38 * Math.abs(ny) + 0.62 * Math.pow(Math.abs(ny), 2.15));
+      pos.setXY(i, warpX * half, warpY * half);
+    }
+    pos.needsUpdate = true;
+    geo.computeBoundingSphere();
+  }
+  return geo;
+}
 
 function createFallbackShorelineTexture(): THREE.DataTexture {
   const data = new Uint8Array([255, 255, 255, 255]);
@@ -743,6 +938,7 @@ export function createOceanShaderMaterial(
       uWaveAmp: { value: 1.0 },
       uWaveSpeed: { value: 1.0 },
       uSunDir: { value: sunDir.clone().normalize() },
+      uWindVec: { value: new THREE.Vector2(1.8, 0.8) },
       uIslandCenter: {
         value: new THREE.Vector2(DEFAULT_ISLAND_CENTER.x, DEFAULT_ISLAND_CENTER.z),
       },
@@ -752,6 +948,9 @@ export function createOceanShaderMaterial(
       uDeepColor: { value: new THREE.Color(0x0a3d80) },
       uFoamColor: { value: new THREE.Color(0xefffff) },
       uFogColor: { value: new THREE.Color(FOG_COLOR_HEX) },
+      uSkyZenith: { value: new THREE.Color(0x1a72d4) },
+      uSkyHorizon: { value: new THREE.Color(0xffe9c4) },
+      uSunColor: { value: new THREE.Color(0xffe6be) },
       uFogDensity: { value: DUEL_FOG_DENSITY },
       uShoreTex: { value: fallbackShoreTex },
       uWorldOrigin: { value: new THREE.Vector2(0, 0) },
@@ -903,12 +1102,17 @@ export class WorldScene {
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly fillLight: THREE.DirectionalLight;
+  private readonly lobbyHeroKeyLight: THREE.PointLight;
+  private readonly lobbyHeroRimLight: THREE.PointLight;
   private readonly skyDome: THREE.Mesh;
   private readonly skyMat: THREE.ShaderMaterial;
   private readonly sunOrbGroup: THREE.Group;
+  private readonly sunCoronaMesh: THREE.Mesh;
+  private readonly sunCoronaMat: THREE.ShaderMaterial;
   private readonly sunCoreMat: THREE.MeshBasicMaterial;
   private readonly sunHaloMat: THREE.MeshBasicMaterial;
   private readonly currentSunDir = new THREE.Vector3(1.25, 1.65, 0.95).normalize();
+  private readonly windVec = new THREE.Vector2(1.8, 0.8);
   private readonly cloudsRoot: THREE.Group;
   private readonly clouds: CloudCluster[] = [];
   private cloudInstancedMesh!: THREE.InstancedMesh;
@@ -920,6 +1124,8 @@ export class WorldScene {
   private isletRockInstanced!: THREE.InstancedMesh;
   private isletGrassInstanced!: THREE.InstancedMesh;
   private isletPineInstanced!: THREE.InstancedMesh;
+  private isletWaterfallInstanced!: THREE.InstancedMesh;
+  private readonly isletWaterfallMat: THREE.ShaderMaterial;
   private readonly isletParentDummy = new THREE.Object3D();
   private readonly isletPartDummy = new THREE.Object3D();
   private readonly isletPartMatScratch = new THREE.Matrix4();
@@ -929,6 +1135,7 @@ export class WorldScene {
   private readonly waterGroup: THREE.Group;
   private readonly oceanMesh: THREE.Mesh;
   private readonly oceanMat: THREE.ShaderMaterial;
+  private currentOceanSegments: number;
   private readonly appendedToContainer: boolean;
 
   private readonly islandCenter = DEFAULT_ISLAND_CENTER.clone();
@@ -943,6 +1150,8 @@ export class WorldScene {
   private readonly atmColorScratch = new THREE.Color();
   private readonly atmFogScratch = new THREE.Color();
   private readonly atmBlendScratch = new THREE.Color();
+  private readonly gradeShadowScratch = new THREE.Color();
+  private readonly gradeHighlightScratch = new THREE.Color();
 
   private readonly shoreScratch: ShorelineScratchBuffers = {
     rawR: new Float32Array(SHORELINE_TEX_RES * SHORELINE_TEX_RES),
@@ -958,6 +1167,7 @@ export class WorldScene {
   private viewportWidth = 1280;
   private viewportHeight = 720;
   private activeTheme: ThemeId = "emerald_spire";
+  private lastIblKey = "";
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private persistentShoreTex: THREE.DataTexture | null = null;
   private configuredWorldW = DEFAULT_WORLD_SPAN_X;
@@ -975,6 +1185,7 @@ export class WorldScene {
   private currentRound = 1;
   private currentMaxRounds = 5;
   private floodIntensity = 0;
+  private lobbyDioramaFocus = 0;
   private contextLost = false;
   private onContextRestoredCb: (() => void) | null = null;
   private readonly onContextLostBound: (e: Event) => void;
@@ -985,7 +1196,7 @@ export class WorldScene {
     this.onContextRestoredCb = options?.onContextRestored ?? null;
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(initialAtm.fogColor, DUEL_FOG_DENSITY);
-    this.scene.environmentIntensity = 0.34;
+    this.scene.environmentIntensity = 0.36;
 
     const isCanvas =
       typeof HTMLCanvasElement !== "undefined" &&
@@ -1058,10 +1269,7 @@ export class WorldScene {
     };
     this.onContextRestoredBound = () => {
       this.contextLost = false;
-      const atm = getThemeAtmosphere(this.activeTheme);
-      const sunDir = this.computeSunOffsetVector(atm).clone().normalize();
-      this.currentSunDir.copy(sunDir);
-      this.rebuildEnvironmentMap(atm, sunDir);
+      this.lastIblKey = "";
       this.applyAtmosphere();
       this.onContextRestoredCb?.();
     };
@@ -1117,10 +1325,17 @@ export class WorldScene {
     );
     this.scene.add(this.fillLight);
 
-    // Stylized sunlit sky-gradient dome with wispy cirrus clouds + glowing sun orb
+    // Subtle hero key + cool rim accent lights strictly active during Lobby Showcase framing
+    this.lobbyHeroKeyLight = new THREE.PointLight(0xffe6bd, 0, 12, 1.4);
+    this.lobbyHeroKeyLight.visible = false;
+    this.lobbyHeroRimLight = new THREE.PointLight(0x7dd3fc, 0, 11, 1.5);
+    this.lobbyHeroRimLight.visible = false;
+    this.scene.add(this.lobbyHeroKeyLight, this.lobbyHeroRimLight);
+
+    // Stylized sunlit sky-gradient dome with organic FBM sunlit clouds + twilight stars
     const sunDir = initialSunOffset.clone().normalize();
     this.currentSunDir.copy(sunDir);
-    const skyGeo = new THREE.SphereGeometry(BASE_SKY_RADIUS, 28, 20);
+    const skyGeo = new THREE.SphereGeometry(BASE_SKY_RADIUS, 32, 22);
     this.skyMat = new THREE.ShaderMaterial({
       vertexShader: SKY_VERTEX_SHADER,
       fragmentShader: SKY_FRAGMENT_SHADER,
@@ -1133,7 +1348,10 @@ export class WorldScene {
         uHorizonColor: { value: new THREE.Color(initialAtm.skyHorizon) },
         uOceanBounceColor: { value: new THREE.Color(initialAtm.oceanBounce) },
         uSunDir: { value: sunDir.clone() },
+        uWindVec: { value: this.windVec.clone() },
         uTime: { value: 0 },
+        uDuskFactor: { value: 0 },
+        uFloodFactor: { value: 0 },
       },
     });
     this.skyDome = new THREE.Mesh(skyGeo, this.skyMat);
@@ -1154,22 +1372,42 @@ export class WorldScene {
     this.sunHaloMat = new THREE.MeshBasicMaterial({
       color: initialAtm.sunHaloColor,
       transparent: true,
-      opacity: 0.28,
+      opacity: 0.24,
       depthWrite: false,
       fog: false,
     });
+    this.sunCoronaMat = new THREE.ShaderMaterial({
+      vertexShader: SUN_CORONA_VERTEX_SHADER,
+      fragmentShader: SUN_CORONA_FRAGMENT_SHADER,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      uniforms: {
+        uCoreColor: { value: new THREE.Color(initialAtm.sunCoreColor) },
+        uHaloColor: { value: new THREE.Color(initialAtm.sunHaloColor) },
+        uTime: { value: 0 },
+        uOpacity: { value: 0.92 },
+      },
+    });
     const sunCoreMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(8.5, 16, 12),
+      new THREE.SphereGeometry(6.8, 16, 12),
       this.sunCoreMat,
     );
     const sunHaloMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(15.5, 16, 12),
+      new THREE.SphereGeometry(12.2, 16, 12),
       this.sunHaloMat,
     );
-    this.sunOrbGroup.add(sunCoreMesh, sunHaloMesh);
+    this.sunCoronaMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(54, 54),
+      this.sunCoronaMat,
+    );
+    this.sunCoronaMesh.name = "sun_volumetric_corona";
+    this.sunCoronaMesh.visible = !this.isSoftwareGl && initialPreset.volumetricSunEnabled;
+    this.sunOrbGroup.add(sunCoreMesh, sunHaloMesh, this.sunCoronaMesh);
     this.scene.add(this.sunOrbGroup);
 
-    // Shared materials for richer multi-tiered distant silhouette floating islets
+    // Shared materials for biome-distinct multi-tiered distant silhouette floating islets + cascading waterfalls
     this.isletRockMat = new THREE.MeshStandardMaterial({
       color: initialAtm.isletRockColor,
       roughness: 0.94,
@@ -1187,6 +1425,18 @@ export class WorldScene {
       roughness: 0.9,
       metalness: 0.0,
       flatShading: true,
+    });
+    this.isletWaterfallMat = new THREE.ShaderMaterial({
+      vertexShader: WATERFALL_VERTEX_SHADER,
+      fragmentShader: WATERFALL_FRAGMENT_SHADER,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: { value: 0 },
+        uWaterColor: { value: new THREE.Color(initialAtm.oceanShallow) },
+        uFoamColor: { value: new THREE.Color(initialAtm.oceanFoam) },
+      },
     });
     this.distantIsletsRoot = new THREE.Group();
     this.distantIsletsRoot.name = "distant_floating_islets";
@@ -1208,7 +1458,7 @@ export class WorldScene {
     this.buildClouds();
     this.scene.add(this.cloudsRoot);
 
-    // Custom GLSL animated stylized ocean with SDF-hugging shoreline surf foam
+    // Custom GLSL wind-coupled Gerstner stylized ocean with radial coastal vertex concentration
     this.waterGroup = new THREE.Group();
     this.waterGroup.name = "ocean_group";
     this.waterGroup.position.set(
@@ -1217,12 +1467,12 @@ export class WorldScene {
       this.islandCenter.z,
     );
 
-    const oceanSegs = this.isSoftwareGl ? 32 : 96;
-    const oceanGeo = new THREE.PlaneGeometry(
+    this.currentOceanSegments = this.isSoftwareGl
+      ? 36
+      : initialPreset.oceanSegments;
+    const oceanGeo = buildRadialConcentratedOceanGeometry(
       BASE_OCEAN_SPAN,
-      BASE_OCEAN_SPAN,
-      oceanSegs,
-      oceanSegs,
+      this.currentOceanSegments,
     );
     this.oceanMat = createOceanShaderMaterial(sunDir);
     this.applyOceanPalette(initialAtm, sunDir);
@@ -1233,10 +1483,7 @@ export class WorldScene {
     this.waterGroup.add(this.oceanMesh);
     this.scene.add(this.waterGroup);
 
-    // Build procedural PMREM sky-ground IBL for realistic sunlit specular/ambient fill
-    this.rebuildEnvironmentMap(initialAtm, sunDir);
-
-    // Defensive post-processing pipeline (selective bloom + cinematic grade & impact punch)
+    // Defensive post-processing pipeline (selective bloom + linear cinematic grade & dither)
     this.postProcessing = new PostProcessingPipeline(
       this.renderer,
       this.scene,
@@ -1246,9 +1493,12 @@ export class WorldScene {
       initialPixelRatio,
       this.isSoftwareGl,
     );
+
+    // Build initial procedural PMREM sky-ground IBL + biome color grading
+    this.applyAtmosphere();
   }
 
-  /** Apply a GraphicsQuality preset to pixel ratio, directional shadows, and post-processing. */
+  /** Apply a GraphicsQuality preset to pixel ratio, directional shadows, ocean density, sun corona, and post-processing. */
   public setGraphicsQuality(quality: GraphicsQuality): void {
     this.graphicsQuality = quality;
     const preset = getGraphicsPreset(quality);
@@ -1278,6 +1528,19 @@ export class WorldScene {
     }
     this.renderer.shadowMap.needsUpdate = true;
 
+    this.sunCoronaMesh.visible = !this.isSoftwareGl && preset.volumetricSunEnabled;
+
+    const targetOceanSegs = this.isSoftwareGl ? 36 : preset.oceanSegments;
+    if (this.currentOceanSegments !== targetOceanSegs) {
+      this.currentOceanSegments = targetOceanSegs;
+      const nextGeo = buildRadialConcentratedOceanGeometry(
+        BASE_OCEAN_SPAN,
+        targetOceanSegs,
+      );
+      this.oceanMesh.geometry.dispose();
+      this.oceanMesh.geometry = nextGeo;
+    }
+
     this.postProcessing.applyPreset(
       preset,
       this.viewportWidth,
@@ -1291,12 +1554,113 @@ export class WorldScene {
     return this.graphicsQuality;
   }
 
+  /** Couple ocean Gerstner swells, sky FBM cloud drift, and 3D drifting cloud clusters to live match wind. */
+  public setWind(wind: Vec3 | number): void {
+    let wx = this.windVec.x;
+    let wz = this.windVec.y;
+    if (typeof wind === "number") {
+      if (!Number.isFinite(wind)) {
+        return;
+      }
+      wx = clamp(wind, -25, 25);
+      wz = clamp(wind * 0.28, -25, 25);
+    } else if (wind && typeof wind === "object") {
+      if (!Number.isFinite(wind.x) || !Number.isFinite(wind.z)) {
+        return;
+      }
+      wx = clamp(wind.x, -25, 25);
+      wz = clamp(wind.z, -25, 25);
+    } else {
+      return;
+    }
+    this.windVec.set(wx, wz);
+
+    const skyWind = this.skyMat.uniforms.uWindVec;
+    if (skyWind && skyWind.value instanceof THREE.Vector2) {
+      skyWind.value.copy(this.windVec);
+    }
+    const oceanWind = this.oceanMat.uniforms.uWindVec;
+    if (oceanWind && oceanWind.value instanceof THREE.Vector2) {
+      oceanWind.value.copy(this.windVec);
+    }
+  }
+
+  /** Return a defensive copy of the live normalized directional sunlight vector (tracks Round 1-5 sun arc). */
+  public getSunDirection(): THREE.Vector3 {
+    return this.currentSunDir.clone();
+  }
+
+  /** Position or disable subtle warm key + cool rim showcase lighting around the lobby hero critter. */
+  public setLobbyHeroSpotlight(
+    heroPos: Vec3 | null,
+    cameraPos?: Vec3,
+  ): void {
+    if (
+      !heroPos ||
+      !Number.isFinite(heroPos.x) ||
+      !Number.isFinite(heroPos.y) ||
+      !Number.isFinite(heroPos.z)
+    ) {
+      this.lobbyHeroKeyLight.visible = false;
+      this.lobbyHeroKeyLight.intensity = 0;
+      this.lobbyHeroRimLight.visible = false;
+      this.lobbyHeroRimLight.intensity = 0;
+      this.setLobbyDioramaFocus(0);
+      return;
+    }
+
+    let toCamX = 0.7;
+    let toCamZ = 0.7;
+    if (
+      cameraPos &&
+      Number.isFinite(cameraPos.x) &&
+      Number.isFinite(cameraPos.z)
+    ) {
+      const dx = cameraPos.x - heroPos.x;
+      const dz = cameraPos.z - heroPos.z;
+      const len = Math.hypot(dx, dz);
+      if (len > 0.05) {
+        toCamX = dx / len;
+        toCamZ = dz / len;
+      }
+    }
+    const rightX = -toCamZ;
+    const rightZ = toCamX;
+
+    this.lobbyHeroKeyLight.position.set(
+      heroPos.x + toCamX * 2.4 + rightX * 1.6,
+      heroPos.y + 2.6,
+      heroPos.z + toCamZ * 2.4 + rightZ * 1.6,
+    );
+    this.lobbyHeroKeyLight.intensity = 2.6;
+    this.lobbyHeroKeyLight.visible = true;
+
+    this.lobbyHeroRimLight.position.set(
+      heroPos.x - toCamX * 2.1 - rightX * 1.4,
+      heroPos.y + 2.3,
+      heroPos.z - toCamZ * 2.1 - rightZ * 1.4,
+    );
+    this.lobbyHeroRimLight.intensity = 2.2;
+    this.lobbyHeroRimLight.visible = true;
+  }
+
+  /** Enable subtle tilt-shift diorama depth feathering in Lobby Showcase (`0` during active matches). */
+  public setLobbyDioramaFocus(amount: number): void {
+    if (!Number.isFinite(amount)) {
+      return;
+    }
+    this.lobbyDioramaFocus = clamp(amount, 0, 1);
+    this.postProcessing.setAtmosphereGrade({
+      dioramaFocus: this.lobbyDioramaFocus,
+    });
+  }
+
   /** Trigger a decaying radial chromatic aberration punch on heavy impacts or Overdrives. */
   public triggerPostImpactPulse(intensity: number): void {
     this.postProcessing.triggerImpactPulse(intensity);
   }
 
-  /** Smoothly adjust extra cinematic vignette strength (e.g. Optic Visor or Final-KO Chipcam). */
+  /** Smoothly adjust extra cinematic vignette strength (e.g. Shot Cam or Final-KO Chipcam). */
   public setCinematicVignette(amount: number): void {
     this.postProcessing.setCinematicVignette(amount);
   }
@@ -1310,25 +1674,11 @@ export class WorldScene {
   public setTheme(theme: ThemeId): void {
     this.activeTheme = theme;
     const atm = getThemeAtmosphere(theme);
-    const sunDir = this.computeSunOffsetVector(atm).clone().normalize();
-    this.currentSunDir.copy(sunDir);
 
-    const skySunUniform = this.skyMat.uniforms.uSunDir;
-    if (skySunUniform && skySunUniform.value instanceof THREE.Vector3) {
-      skySunUniform.value.copy(sunDir);
-    }
-    const oceanSunUniform = this.oceanMat.uniforms.uSunDir;
-    if (oceanSunUniform && oceanSunUniform.value instanceof THREE.Vector3) {
-      oceanSunUniform.value.copy(sunDir);
-    }
     const foamUniform = this.oceanMat.uniforms.uFoamColor;
     if (foamUniform && foamUniform.value instanceof THREE.Color) {
       foamUniform.value.setHex(atm.oceanFoam);
     }
-
-    this.sunOrbGroup.position
-      .copy(this.islandCenter)
-      .addScaledVector(sunDir, BASE_SKY_RADIUS * this.skyScale * 0.84);
 
     bakeCloudPuffVertexColors(
       this.cloudPuffGeo,
@@ -1337,9 +1687,10 @@ export class WorldScene {
     );
 
     this.shadowDirty = true;
+    this.lastIblKey = "";
     this.applyAtmosphere();
     this.setShadowFocus(this.lastShadowFocus);
-    this.rebuildEnvironmentMap(atm, sunDir);
+    this.updateIsletInstances(this.lastElapsedSec);
   }
 
   /** Recompute and upload the SDF-hugging shoreline lookup texture in-place (zero per-call GPU/CPU churn). */
@@ -1612,13 +1963,16 @@ export class WorldScene {
     this.setWaterLevel(y, false);
   }
 
-  /** Shift daylight lighting and sky-dome palette smoothly across Rounds 1-5 (morning -> afternoon -> stormy sunset). */
+  /** Shift daylight lighting, sun elevation arc, IBL, and sky-dome palette smoothly across Rounds 1-5. */
   public setRoundAtmosphere(round: number, maxRounds: number): void {
+    this.setLobbyHeroSpotlight(null);
     this.currentRound = Number.isFinite(round) ? Math.max(1, Math.floor(round)) : 1;
     this.currentMaxRounds = Number.isFinite(maxRounds)
       ? Math.max(1, Math.floor(maxRounds))
       : 5;
+    this.shadowDirty = true;
     this.applyAtmosphere();
+    this.setShadowFocus(this.lastShadowFocus);
   }
 
   /** Scale churning ocean wave amplitude/speed and storm ocean/fog tint cleanly across 0..1 flood intensity. */
@@ -1637,7 +1991,7 @@ export class WorldScene {
     this.postProcessing.resize(safeW, safeH, this.renderer.getPixelRatio());
   }
 
-  /** Animate GLSL sky cirrus, ocean waves, smooth rising water level, distant islets, drifting clouds, and post-FX. */
+  /** Animate GLSL sky clouds, sun corona, ocean waves, waterfalls, smooth rising water level, distant islets, drifting clouds, and post-FX. */
   public update(dtSec: number, elapsedSec: number): void {
     const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0;
     const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
@@ -1655,35 +2009,51 @@ export class WorldScene {
       this.waterGroup.position.y = this.waterLevel;
     }
 
-    // Advance GPU sky cirrus drift & ocean wave shader clocks
+    // Advance GPU sky FBM cloud drift, sun corona shimmer, waterfall cascade & ocean wave shader clocks
     const skyTimeUniform = this.skyMat.uniforms.uTime;
     if (skyTimeUniform) {
       skyTimeUniform.value = t;
+    }
+    const coronaTimeUniform = this.sunCoronaMat.uniforms.uTime;
+    if (coronaTimeUniform) {
+      coronaTimeUniform.value = t;
     }
     const oceanTimeUniform = this.oceanMat.uniforms.uTime;
     if (oceanTimeUniform) {
       oceanTimeUniform.value = t;
     }
+    const wfTimeUniform = this.isletWaterfallMat.uniforms.uTime;
+    if (wfTimeUniform) {
+      wfTimeUniform.value = t;
+    }
 
     this.lastElapsedSec = t;
 
-    // Gentle vertical hover on batched distant silhouette floating islets (3 InstancedMeshes)
+    // Gentle vertical hover on batched distant silhouette floating islets
     this.updateIsletInstances(t);
 
-    // Drifting clouds spanning the archipelago sky (1 batched InstancedMesh)
+    // Wind-coupled drifting clouds spanning the archipelago sky (1 batched InstancedMesh)
     const wrapHalf = DEFAULT_WORLD_HALF * 3.4 * this.cloudRadiusScale;
     const wrapMin = -wrapHalf;
     const wrapMax = wrapHalf;
+    const windLen = this.windVec.length();
+    const windDirX = windLen > 0.08 ? this.windVec.x / windLen : 0.92;
+    const windDirZ = windLen > 0.08 ? this.windVec.y / windLen : 0.38;
+    const windSpeedMult = clamp(0.85 + windLen * 0.16, 0.7, 2.4);
+    const scaleMult = Math.max(1.0, this.cloudRadiusScale * 0.7) * windSpeedMult;
+
     for (const cloud of this.clouds) {
-      cloud.x += cloud.speed * safeDt * Math.max(1.0, this.cloudRadiusScale * 0.7);
-      if (cloud.x > wrapMax) {
-        cloud.x = wrapMin;
-      }
+      cloud.x += cloud.speed * safeDt * scaleMult * windDirX;
+      cloud.z += cloud.speed * safeDt * scaleMult * windDirZ * 0.65;
+      if (cloud.x > wrapMax) cloud.x = wrapMin;
+      else if (cloud.x < wrapMin) cloud.x = wrapMax;
+      if (cloud.z > wrapMax) cloud.z = wrapMin;
+      else if (cloud.z < wrapMin) cloud.z = wrapMax;
     }
     this.updateCloudInstances(t);
   }
 
-  /** Render the scene with the active Three.js camera (sky dome & sun orb centered on camera). */
+  /** Render the scene with the active Three.js camera (sky dome & sun corona centered on camera). */
   public render(camera: THREE.Camera): void {
     if (this.contextLost) {
       return;
@@ -1692,6 +2062,9 @@ export class WorldScene {
     this.sunOrbGroup.position
       .copy(camera.position)
       .addScaledVector(this.currentSunDir, BASE_SKY_RADIUS * this.skyScale * 0.84);
+    if (this.sunCoronaMesh.visible) {
+      this.sunCoronaMesh.lookAt(camera.position);
+    }
     if (!this.postProcessing.render(camera)) {
       this.renderer.render(this.scene, camera);
     }
@@ -1743,6 +2116,8 @@ export class WorldScene {
     this.scene.remove(this.sunLight.target);
     this.scene.remove(this.hemiLight);
     this.scene.remove(this.fillLight);
+    this.scene.remove(this.lobbyHeroKeyLight);
+    this.scene.remove(this.lobbyHeroRimLight);
 
     this.renderer.dispose();
     if (this.appendedToContainer && this.renderer.domElement.parentElement) {
@@ -1752,12 +2127,29 @@ export class WorldScene {
     }
   }
 
+  private getRoundProgress(): number {
+    const safeMax = Number.isFinite(this.currentMaxRounds)
+      ? Math.max(1, Math.floor(this.currentMaxRounds))
+      : 5;
+    const safeRound = Number.isFinite(this.currentRound)
+      ? clamp(Math.floor(this.currentRound), 1, safeMax)
+      : 1;
+    return safeMax <= 1 ? 0 : (safeRound - 1) / (safeMax - 1);
+  }
+
   private computeSunOffsetVector(atm: ThemeAtmosphere): THREE.Vector3 {
-    return this.sunOffsetScratch.set(
-      this.worldHalf * atm.sunOffset.x,
-      Math.max(36, this.worldHalf * atm.sunOffset.y),
-      this.worldHalf * atm.sunOffset.z,
-    );
+    const rp = this.getRoundProgress();
+    // Arc the sun gracefully lower & across azimuth from morning (R1) -> golden hour -> sunset (R5)
+    const yawShift = rp * 0.48;
+    const cosY = Math.cos(yawShift);
+    const sinY = Math.sin(yawShift);
+    const baseX = this.worldHalf * atm.sunOffset.x;
+    const baseZ = this.worldHalf * atm.sunOffset.z;
+    const rotX = baseX * cosY - baseZ * sinY;
+    const rotZ = baseX * sinY + baseZ * cosY;
+    const baseY = Math.max(36, this.worldHalf * atm.sunOffset.y);
+    const arcY = Math.max(18, baseY * (1.0 - rp * 0.46));
+    return this.sunOffsetScratch.set(rotX, arcY, rotZ);
   }
 
   private applyOceanPalette(atm: ThemeAtmosphere, sunDir: THREE.Vector3): void {
@@ -1785,10 +2177,27 @@ export class WorldScene {
     if (fogUniform && fogUniform.value instanceof THREE.Color) {
       fogUniform.value.setHex(atm.fogColor);
     }
+    const skyZenUniform = this.oceanMat.uniforms.uSkyZenith;
+    if (skyZenUniform && skyZenUniform.value instanceof THREE.Color) {
+      skyZenUniform.value.setHex(atm.skyZenith);
+    }
+    const skyHorUniform = this.oceanMat.uniforms.uSkyHorizon;
+    if (skyHorUniform && skyHorUniform.value instanceof THREE.Color) {
+      skyHorUniform.value.setHex(atm.skyHorizon);
+    }
+    const sunColUniform = this.oceanMat.uniforms.uSunColor;
+    if (sunColUniform && sunColUniform.value instanceof THREE.Color) {
+      sunColUniform.value.setHex(atm.sunColor);
+    }
   }
 
   private rebuildEnvironmentMap(
-    atm: ThemeAtmosphere,
+    zenithCol: THREE.Color,
+    midSkyCol: THREE.Color,
+    horizonCol: THREE.Color,
+    oceanBounceCol: THREE.Color,
+    groundBounceCol: THREE.Color,
+    sunCoreCol: THREE.Color,
     sunDir: THREE.Vector3,
   ): void {
     let pmremGenerator: THREE.PMREMGenerator | null = null;
@@ -1808,11 +2217,11 @@ export class WorldScene {
         side: THREE.BackSide,
         depthWrite: false,
         uniforms: {
-          uZenithColor: { value: new THREE.Color(atm.skyZenith) },
-          uMidSkyColor: { value: new THREE.Color(atm.skyMid) },
-          uHorizonColor: { value: new THREE.Color(atm.skyHorizon) },
-          uOceanBounceColor: { value: new THREE.Color(atm.oceanBounce) },
-          uGroundBounceColor: { value: new THREE.Color(atm.hemiGroundColor) },
+          uZenithColor: { value: zenithCol.clone() },
+          uMidSkyColor: { value: midSkyCol.clone() },
+          uHorizonColor: { value: horizonCol.clone() },
+          uOceanBounceColor: { value: oceanBounceCol.clone() },
+          uGroundBounceColor: { value: groundBounceCol.clone() },
           uSunDir: { value: sunDir.clone().normalize() },
         },
       });
@@ -1820,7 +2229,7 @@ export class WorldScene {
 
       sunDiscGeo = new THREE.SphereGeometry(2.1, 12, 10);
       sunDiscMat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(atm.sunCoreColor).multiplyScalar(2.2),
+        color: sunCoreCol.clone().multiplyScalar(2.2),
       });
       const sunDisc = new THREE.Mesh(sunDiscGeo, sunDiscMat);
       sunDisc.position.copy(sunDir).normalize().multiplyScalar(16);
@@ -1844,13 +2253,7 @@ export class WorldScene {
 
   private applyAtmosphere(): void {
     const atm = THEME_ATMOSPHERES[this.activeTheme];
-    const safeMax = Number.isFinite(this.currentMaxRounds)
-      ? Math.max(1, Math.floor(this.currentMaxRounds))
-      : 5;
-    const safeRound = Number.isFinite(this.currentRound)
-      ? clamp(Math.floor(this.currentRound), 1, safeMax)
-      : 1;
-    const rp = safeMax <= 1 ? 0 : (safeRound - 1) / (safeMax - 1);
+    const rp = this.getRoundProgress();
     const flood = clamp(
       Number.isFinite(this.floodIntensity) ? this.floodIntensity : 0,
       0,
@@ -1870,8 +2273,30 @@ export class WorldScene {
     const waveAmp = 1.0 + flood * 2.2;
     const waveSpeed = 1.0 + flood * 1.1;
 
+    // Update live sun arc direction across Round 1-5
+    const sunDir = this.sunDirScratch
+      .copy(this.computeSunOffsetVector(atm))
+      .normalize();
+    this.currentSunDir.copy(sunDir);
+
+    const skySunUniform = this.skyMat.uniforms.uSunDir;
+    if (skySunUniform && skySunUniform.value instanceof THREE.Vector3) {
+      skySunUniform.value.copy(sunDir);
+    }
+    const oceanSunUniform = this.oceanMat.uniforms.uSunDir;
+    if (oceanSunUniform && oceanSunUniform.value instanceof THREE.Vector3) {
+      oceanSunUniform.value.copy(sunDir);
+    }
+    const duskUniform = this.skyMat.uniforms.uDuskFactor;
+    if (duskUniform) {
+      duskUniform.value = rp;
+    }
+    const skyFloodUniform = this.skyMat.uniforms.uFloodFactor;
+    if (skyFloodUniform) {
+      skyFloodUniform.value = flood;
+    }
+
     // Layer progressive Round 1-5 atmosphere smoothly while retaining >= 38% biome theme identity
-    // even at Round 5 sunset (zero THREE.Color allocations)
     const blendThemeColor = (
       out: THREE.Color,
       themeHex: number,
@@ -1944,7 +2369,7 @@ export class WorldScene {
       ATMOSPHERE_AFTERNOON.sunColor,
       ATMOSPHERE_SUNSET_STORM.sunColor,
     );
-    this.sunLight.intensity = atm.sunIntensity * sunScale;
+    this.sunLight.intensity = atm.sunIntensity * sunScale * (1 - flood * 0.16);
     blendThemeColor(
       this.hemiLight.color,
       atm.hemiSkyColor,
@@ -2006,8 +2431,39 @@ export class WorldScene {
     if (oceanFogUniform && oceanFogUniform.value instanceof THREE.Color) {
       oceanFogUniform.value.copy(this.atmFogScratch);
     }
+    // Sync live sky zenith/horizon/sun colors into Ocean Fresnel reflection uniforms
+    const oceanSkyZen = this.oceanMat.uniforms.uSkyZenith;
+    if (
+      oceanSkyZen &&
+      oceanSkyZen.value instanceof THREE.Color &&
+      zenithUniform &&
+      zenithUniform.value instanceof THREE.Color
+    ) {
+      oceanSkyZen.value.copy(zenithUniform.value);
+    }
+    const oceanSkyHor = this.oceanMat.uniforms.uSkyHorizon;
+    if (
+      oceanSkyHor &&
+      oceanSkyHor.value instanceof THREE.Color &&
+      horizonUniform &&
+      horizonUniform.value instanceof THREE.Color
+    ) {
+      oceanSkyHor.value.copy(horizonUniform.value);
+    }
+    const oceanSunCol = this.oceanMat.uniforms.uSunColor;
+    if (oceanSunCol && oceanSunCol.value instanceof THREE.Color) {
+      oceanSunCol.value.copy(this.sunLight.color);
+    }
+    const wfWater = this.isletWaterfallMat.uniforms.uWaterColor;
+    if (wfWater && wfWater.value instanceof THREE.Color) {
+      wfWater.value.setHex(atm.oceanShallow).lerp(OCEAN_SHALLOW_STORM, flood * 0.5);
+    }
+    const wfFoam = this.isletWaterfallMat.uniforms.uFoamColor;
+    if (wfFoam && wfFoam.value instanceof THREE.Color) {
+      wfFoam.value.setHex(atm.oceanFoam);
+    }
 
-    // Cohesive Round 1-5 & Final Flood storm tinting on clouds (including sky-bounce emissive), sun orb, and distant islets
+    // Cohesive Round 1-5 & Final Flood storm tinting on clouds, sun orb + volumetric corona, and distant islets
     applyCloudAtmosphereToMaterial(
       this.cloudMat,
       atm.cloudShadow,
@@ -2024,7 +2480,20 @@ export class WorldScene {
       .setHex(atm.sunHaloColor)
       .lerp(SUN_HALO_SUNSET, rp * 0.55)
       .lerp(STORM_FOG_TINT, flood * 0.52);
-    this.sunHaloMat.opacity = Math.max(0.1, 0.28 * (1 - flood * 0.55));
+    this.sunHaloMat.opacity = Math.max(0.1, 0.24 * (1 - flood * 0.55));
+
+    const coronaCore = this.sunCoronaMat.uniforms.uCoreColor;
+    if (coronaCore && coronaCore.value instanceof THREE.Color) {
+      coronaCore.value.copy(this.sunCoreMat.color);
+    }
+    const coronaHalo = this.sunCoronaMat.uniforms.uHaloColor;
+    if (coronaHalo && coronaHalo.value instanceof THREE.Color) {
+      coronaHalo.value.copy(this.sunHaloMat.color);
+    }
+    const coronaOp = this.sunCoronaMat.uniforms.uOpacity;
+    if (coronaOp) {
+      coronaOp.value = Math.max(0.25, 0.92 * (1 - flood * 0.62));
+    }
 
     const isletStormWeight = flood * 0.45 + rp * 0.16;
     this.isletRockMat.color
@@ -2036,6 +2505,78 @@ export class WorldScene {
     this.isletPineMat.color
       .setHex(atm.isletPineColor)
       .lerp(this.atmFogScratch, isletStormWeight);
+
+    // Sync PMREM IBL when theme, round, or quantized storm flood bucket changes (zero per-frame overhead)
+    const floodBucket = Math.round(flood * 4);
+    const iblKey = `${this.activeTheme}:${this.currentRound}/${this.currentMaxRounds}:${floodBucket}`;
+    if (
+      iblKey !== this.lastIblKey &&
+      zenithUniform?.value instanceof THREE.Color &&
+      midSkyUniform?.value instanceof THREE.Color &&
+      horizonUniform?.value instanceof THREE.Color &&
+      oceanBounceUniform?.value instanceof THREE.Color
+    ) {
+      this.lastIblKey = iblKey;
+      this.rebuildEnvironmentMap(
+        zenithUniform.value,
+        midSkyUniform.value,
+        horizonUniform.value,
+        oceanBounceUniform.value,
+        this.hemiLight.groundColor,
+        this.sunCoreMat.color,
+        sunDir,
+      );
+    }
+
+    // Drive biome + Round 1-5 + Flood adaptive color grading profile into PostProcessingPipeline
+    const baseWarmth =
+      this.activeTheme === "canyon_arch"
+        ? 0.044
+        : this.activeTheme === "mountain_spine"
+          ? 0.008
+          : this.activeTheme === "twin_pillars"
+            ? 0.018
+            : 0.028;
+    const baseSat =
+      this.activeTheme === "twin_pillars"
+        ? 1.11
+        : this.activeTheme === "emerald_spire"
+          ? 1.09
+          : this.activeTheme === "canyon_arch"
+            ? 1.07
+            : 1.04;
+    const baseShadowHex =
+      this.activeTheme === "canyon_arch"
+        ? 0xf0eaf9
+        : this.activeTheme === "mountain_spine"
+          ? 0xe2eeff
+          : this.activeTheme === "twin_pillars"
+            ? 0xe6f7ff
+            : 0xebf5ff;
+    const baseHighlightHex =
+      this.activeTheme === "canyon_arch"
+        ? 0xfff3de
+        : this.activeTheme === "mountain_spine"
+          ? 0xf5faff
+          : 0xfffaf0;
+
+    this.gradeShadowScratch
+      .setHex(baseShadowHex)
+      .lerp(this.atmBlendScratch.setHex(0xd6d2ee), rp * 0.45)
+      .lerp(this.atmColorScratch.setHex(0xc8d8ea), flood * 0.5);
+    this.gradeHighlightScratch
+      .setHex(baseHighlightHex)
+      .lerp(this.atmBlendScratch.setHex(0xffe0bd), rp * 0.48)
+      .lerp(this.atmColorScratch.setHex(0xdce6f2), flood * 0.45);
+
+    this.postProcessing.setAtmosphereGrade({
+      warmth: baseWarmth + rp * 0.036 - flood * 0.042,
+      saturation: baseSat + rp * 0.03 - flood * 0.14,
+      cavityContrast: 0.09 + rp * 0.03 + flood * 0.04,
+      shadowTint: this.gradeShadowScratch,
+      highlightTint: this.gradeHighlightScratch,
+      dioramaFocus: this.lobbyDioramaFocus,
+    });
   }
 
   private buildDistantIslets(): void {
@@ -2056,10 +2597,11 @@ export class WorldScene {
       { angle: 5.75, distT: 0.78, y: 16, scale: 1.55, phase: 1.1 },
     ];
 
-    // Batch all 63 distant islet meshes into 3 InstancedMeshes (1 per shared material)
+    // Batch all distant islet meshes + cascading waterfalls into 4 InstancedMeshes
     const rockUnitGeo = new THREE.ConeGeometry(1.0, 1.0, 7);
     const grassUnitGeo = new THREE.IcosahedronGeometry(1.0, 1);
     const pineUnitGeo = new THREE.ConeGeometry(1.0, 1.0, 7);
+    const waterfallUnitGeo = new THREE.PlaneGeometry(1.0, 1.0, 1, 1);
 
     this.isletRockInstanced = new THREE.InstancedMesh(
       rockUnitGeo,
@@ -2085,10 +2627,19 @@ export class WorldScene {
     this.isletPineInstanced.name = "distant_islets_pine_instanced";
     this.isletPineInstanced.frustumCulled = false;
 
+    this.isletWaterfallInstanced = new THREE.InstancedMesh(
+      waterfallUnitGeo,
+      this.isletWaterfallMat,
+      specs.length,
+    );
+    this.isletWaterfallInstanced.name = "distant_islets_waterfalls_instanced";
+    this.isletWaterfallInstanced.frustumCulled = false;
+
     this.distantIsletsRoot.add(
       this.isletRockInstanced,
       this.isletGrassInstanced,
       this.isletPineInstanced,
+      this.isletWaterfallInstanced,
     );
 
     for (const sp of specs) {
@@ -2114,6 +2665,19 @@ export class WorldScene {
     let rockIdx = 0;
     let grassIdx = 0;
     let pineIdx = 0;
+    let wfIdx = 0;
+
+    // Biome-distinct architectural silhouettes for distant parallax islands
+    const isMesa = this.activeTheme === "canyon_arch";
+    const isAlpine = this.activeTheme === "mountain_spine";
+    const isSeaStacks = this.activeTheme === "twin_pillars";
+    const showWaterfalls =
+      this.activeTheme === "emerald_spire" || this.activeTheme === "twin_pillars";
+
+    const rockWidthMult = isMesa ? 1.38 : isSeaStacks ? 0.68 : isAlpine ? 0.92 : 1.0;
+    const rockHeightMult = isMesa ? 0.85 : isSeaStacks ? 1.52 : isAlpine ? 1.42 : 1.0;
+    const grassFlatMult = isMesa ? 0.48 : isAlpine ? 1.65 : isSeaStacks ? 0.78 : 1.0;
+    const pineHeightMult = isMesa ? 0.42 : isAlpine ? 1.32 : isSeaStacks ? 0.85 : 1.0;
 
     const writePart = (
       target: THREE.InstancedMesh,
@@ -2139,7 +2703,9 @@ export class WorldScene {
       target.setMatrixAt(index, this.isletPartMatScratch);
     };
 
-    for (const islet of this.distantIslets) {
+    for (let i = 0; i < this.distantIslets.length; i++) {
+      const islet = this.distantIslets[i];
+      if (!islet) continue;
       const y = islet.baseY + Math.sin(elapsedSec * 0.35 + islet.bobPhase) * 0.45;
       this.isletParentDummy.position.set(
         Math.cos(islet.angle) * islet.dist,
@@ -2150,24 +2716,48 @@ export class WorldScene {
       this.isletParentDummy.scale.setScalar(islet.visualScale);
       this.isletParentDummy.updateMatrix();
 
-      // 3 rock tiers: underRock, sideCrag, keelSpire
-      writePart(this.isletRockInstanced, rockIdx++, 0, -4.9, 0, Math.PI, 0, 0, 5.6, 11.2, 5.6);
+      // 3 rock tiers shaped per biome (wide mesas, towering sea stacks, jagged alpine spires, or sanctuary crags)
       writePart(
         this.isletRockInstanced,
         rockIdx++,
-        -2.5,
-        -2.9,
+        0,
+        -4.9 * rockHeightMult,
+        0,
+        Math.PI,
+        0,
+        0,
+        5.6 * rockWidthMult,
+        11.2 * rockHeightMult,
+        5.6 * rockWidthMult,
+      );
+      writePart(
+        this.isletRockInstanced,
+        rockIdx++,
+        -2.5 * rockWidthMult,
+        isAlpine ? 2.4 : -2.9 * rockHeightMult,
         1.3,
-        Math.PI - 0.14,
+        isAlpine ? 0.08 : Math.PI - 0.14,
         islet.bobPhase,
         0.18,
-        3.2,
-        7.6,
-        3.2,
+        3.2 * rockWidthMult,
+        7.6 * rockHeightMult,
+        3.2 * rockWidthMult,
       );
-      writePart(this.isletRockInstanced, rockIdx++, 1.1, -9.2, -0.8, Math.PI, 0, 0, 2.1, 5.6, 2.1);
+      writePart(
+        this.isletRockInstanced,
+        rockIdx++,
+        1.1 * rockWidthMult,
+        isSeaStacks ? 1.8 : -9.2 * rockHeightMult,
+        -0.8,
+        isSeaStacks ? 0.05 : Math.PI,
+        0,
+        0,
+        2.1 * rockWidthMult,
+        (isSeaStacks ? 9.4 : 5.6) * rockHeightMult,
+        2.1 * rockWidthMult,
+      );
 
-      // 2 grass tiers: meadow crown + elevated grassy knoll
+      // 2 crown tiers: mesa plateau / snow ridge / mossy knoll
       writePart(
         this.isletGrassInstanced,
         grassIdx++,
@@ -2177,58 +2767,103 @@ export class WorldScene {
         0,
         0,
         0,
-        5.8 * 1.08,
-        5.8 * 0.36,
-        5.8,
+        5.8 * 1.08 * rockWidthMult,
+        5.8 * 0.36 * grassFlatMult,
+        5.8 * rockWidthMult,
       );
       writePart(
         this.isletGrassInstanced,
         grassIdx++,
-        -1.3,
-        1.85,
+        -1.3 * rockWidthMult,
+        isMesa ? 1.45 : 1.85,
         0.8,
         0,
         0,
         0,
-        3.1 * 1.05,
-        3.1 * 0.45,
-        3.1 * 0.95,
+        3.1 * 1.05 * rockWidthMult,
+        3.1 * 0.45 * grassFlatMult,
+        3.1 * 0.95 * rockWidthMult,
       );
 
-      // 4 pine cones: tall base/top + short base/top
-      writePart(this.isletPineInstanced, pineIdx++, 1.35, 3.35, -0.55, 0, 0, 0, 1.55, 3.2, 1.55);
-      writePart(this.isletPineInstanced, pineIdx++, 1.35, 5.15, -0.55, 0, 0, 0, 1.05, 2.5, 1.05);
+      // 4 canopy/spire silhouettes
       writePart(
         this.isletPineInstanced,
         pineIdx++,
-        -1.75,
-        3.35,
+        1.35 * rockWidthMult,
+        2.5 + 0.85 * pineHeightMult,
+        -0.55,
+        0,
+        0,
+        0,
+        1.55,
+        3.2 * pineHeightMult,
+        1.55,
+      );
+      writePart(
+        this.isletPineInstanced,
+        pineIdx++,
+        1.35 * rockWidthMult,
+        2.9 + 2.25 * pineHeightMult,
+        -0.55,
+        0,
+        0,
+        0,
+        1.05,
+        2.5 * pineHeightMult,
+        1.05,
+      );
+      writePart(
+        this.isletPineInstanced,
+        pineIdx++,
+        -1.75 * rockWidthMult,
+        2.4 + 0.95 * pineHeightMult,
         0.95,
         0,
         0,
         0,
         1.55 * 0.76,
-        3.2 * 0.76,
+        3.2 * 0.76 * pineHeightMult,
         1.55 * 0.76,
       );
       writePart(
         this.isletPineInstanced,
         pineIdx++,
-        -1.75,
-        4.7,
+        -1.75 * rockWidthMult,
+        2.8 + 1.9 * pineHeightMult,
         0.95,
         0,
         0,
         0,
         1.05 * 0.74,
-        2.5 * 0.74,
+        2.5 * 0.74 * pineHeightMult,
         1.05 * 0.74,
       );
+
+      // Cascading translucent waterfall ribbons pouring off sanctuary & coastal cliffs
+      if (showWaterfalls && i % 2 === 0) {
+        const faceCenterYaw = Math.atan2(-Math.cos(islet.angle), -Math.sin(islet.angle)) - islet.rotY;
+        writePart(
+          this.isletWaterfallInstanced,
+          wfIdx++,
+          Math.sin(faceCenterYaw) * 3.4,
+          -6.2,
+          Math.cos(faceCenterYaw) * 3.4,
+          0,
+          faceCenterYaw,
+          0,
+          1.65,
+          14.0,
+          1.0,
+        );
+      } else {
+        writePart(this.isletWaterfallInstanced, wfIdx++, 0, -999, 0, 0, 0, 0, 0, 0, 0);
+      }
     }
 
     this.isletRockInstanced.instanceMatrix.needsUpdate = true;
     this.isletGrassInstanced.instanceMatrix.needsUpdate = true;
     this.isletPineInstanced.instanceMatrix.needsUpdate = true;
+    this.isletWaterfallInstanced.instanceMatrix.needsUpdate = true;
   }
 
   private buildClouds(): void {

@@ -58,6 +58,7 @@ export class TouchControls {
   private aimLastY = 0;
 
   private firePointerId: number | null = null;
+  private fireDragCancelled = false;
   private disposed = false;
 
   private readonly onWindowTouchStartBound: EventListener;
@@ -84,7 +85,7 @@ export class TouchControls {
         </div>
         <div class="cs-touch-actions-row">
           <button type="button" class="cs-touch-btn cs-touch-btn-jump" data-ref="touch-jump" aria-label="Jump">JUMP</button>
-          <button type="button" class="cs-touch-btn cs-touch-btn-fire" data-ref="touch-fire" aria-label="Hold to Charge and Release to Fire">FIRE</button>
+          <button type="button" class="cs-touch-btn cs-touch-btn-fire" data-ref="touch-fire" aria-label="Hold to Stretch and Release to Fire">FIRE</button>
         </div>
       </div>
     `;
@@ -151,7 +152,9 @@ export class TouchControls {
     }
     if (!canFire && this.firePointerId !== null) {
       this.firePointerId = null;
-      this.fireBtn.classList.remove("cs-touch-pressed");
+      this.fireDragCancelled = false;
+      this.fireBtn.classList.remove("cs-touch-pressed", "cs-touch-cancelling");
+      this.fireBtn.textContent = "FIRE";
       this.callbacks.onFireChargeCancel();
     }
   }
@@ -242,7 +245,9 @@ export class TouchControls {
     this.jumpHeld = false;
     if (this.firePointerId !== null) {
       this.firePointerId = null;
-      this.fireBtn.classList.remove("cs-touch-pressed");
+      this.fireDragCancelled = false;
+      this.fireBtn.classList.remove("cs-touch-pressed", "cs-touch-cancelling");
+      this.fireBtn.textContent = "FIRE";
       this.callbacks.onFireChargeCancel();
     }
   }
@@ -355,6 +360,33 @@ export class TouchControls {
       this.callbacks.onToggleOverviewZoom();
     });
 
+    const isOutsideFireCancel = (e: PointerEvent): boolean => {
+      if (
+        typeof this.fireBtn.getBoundingClientRect !== "function" ||
+        typeof e.clientX !== "number" ||
+        typeof e.clientY !== "number"
+      ) {
+        return false;
+      }
+      const rect = this.fireBtn.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return false;
+      }
+      const dx =
+        e.clientX < rect.left
+          ? rect.left - e.clientX
+          : e.clientX > rect.right
+            ? e.clientX - rect.right
+            : 0;
+      const dy =
+        e.clientY < rect.top
+          ? rect.top - e.clientY
+          : e.clientY > rect.bottom
+            ? e.clientY - rect.bottom
+            : 0;
+      return Math.hypot(dx, dy) > 64;
+    };
+
     this.listen(this.fireBtn, "pointerdown", (ev: Event) => {
       const e = ev as PointerEvent;
       if (this.fireBtn.disabled || this.firePointerId !== null) {
@@ -362,7 +394,10 @@ export class TouchControls {
       }
       e.preventDefault();
       this.firePointerId = e.pointerId;
+      this.fireDragCancelled = false;
       this.fireBtn.classList.add("cs-touch-pressed");
+      this.fireBtn.classList.remove("cs-touch-cancelling");
+      this.fireBtn.textContent = "FIRE";
       try {
         this.fireBtn.setPointerCapture?.(e.pointerId);
       } catch {
@@ -371,19 +406,39 @@ export class TouchControls {
       this.callbacks.onFireChargeStart();
     });
 
+    this.listen(this.fireBtn, "pointermove", (ev: Event) => {
+      const e = ev as PointerEvent;
+      if (e.pointerId !== this.firePointerId) return;
+      const outside = isOutsideFireCancel(e);
+      if (outside !== this.fireDragCancelled) {
+        this.fireDragCancelled = outside;
+        this.fireBtn.classList.toggle("cs-touch-cancelling", outside);
+        this.fireBtn.textContent = outside ? "CANCEL" : "FIRE";
+      }
+    });
+
     this.listen(this.fireBtn, "pointerup", (ev: Event) => {
       const e = ev as PointerEvent;
       if (e.pointerId !== this.firePointerId) return;
+      const cancelled = this.fireDragCancelled || isOutsideFireCancel(e);
       this.firePointerId = null;
-      this.fireBtn.classList.remove("cs-touch-pressed");
-      this.callbacks.onFireChargeRelease();
+      this.fireDragCancelled = false;
+      this.fireBtn.classList.remove("cs-touch-pressed", "cs-touch-cancelling");
+      this.fireBtn.textContent = "FIRE";
+      if (cancelled) {
+        this.callbacks.onFireChargeCancel();
+      } else {
+        this.callbacks.onFireChargeRelease();
+      }
     });
 
     this.listen(this.fireBtn, "pointercancel", (ev: Event) => {
       const e = ev as PointerEvent;
       if (e.pointerId !== this.firePointerId) return;
       this.firePointerId = null;
-      this.fireBtn.classList.remove("cs-touch-pressed");
+      this.fireDragCancelled = false;
+      this.fireBtn.classList.remove("cs-touch-pressed", "cs-touch-cancelling");
+      this.fireBtn.textContent = "FIRE";
       this.callbacks.onFireChargeCancel();
     });
   }

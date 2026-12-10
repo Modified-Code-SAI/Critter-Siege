@@ -4,9 +4,15 @@ import { clamp01, type Vec3 } from "@critter/shared";
 const FORWARD_Z = new THREE.Vector3(0, 0, 1);
 const UP_Y = new THREE.Vector3(0, 1, 0);
 
+export type DynamicParticlePoolKind =
+  | "shockwave"
+  | "flashDome"
+  | "energyBeam"
+  | "grappleBeam";
+
 export interface DynamicParticle {
   mesh: THREE.Mesh;
-  material: THREE.Material;
+  material: THREE.MeshBasicMaterial;
   velocity: THREE.Vector3;
   spin: THREE.Vector3;
   gravity: number;
@@ -17,6 +23,8 @@ export interface DynamicParticle {
   baseScaleVec: THREE.Vector3;
   baseOpacity: number;
   kind: "shockwave" | "beam";
+  easeOut: boolean;
+  poolKind: DynamicParticlePoolKind;
 }
 
 export interface PooledInstanceSlot {
@@ -26,11 +34,17 @@ export interface PooledInstanceSlot {
   rotation: THREE.Euler;
   spin: THREE.Vector3;
   gravity: number;
+  drag: number;
   age: number;
   maxAge: number;
   startScale: number;
   endScale: number;
   baseScaleVec: THREE.Vector3;
+  alignToVelocity: boolean;
+  easeOut: boolean;
+  hasColorLerp: boolean;
+  startColor: THREE.Color;
+  endColor: THREE.Color;
 }
 
 export interface InstancedParticlePool {
@@ -44,12 +58,17 @@ export interface PooledSpriteSlot {
   sprite: THREE.Sprite;
   velocity: THREE.Vector3;
   gravity: number;
+  drag: number;
   age: number;
   maxAge: number;
   startScale: number;
   endScale: number;
   baseOpacity: number;
   rotationSpeed: number;
+  easeOut: boolean;
+  hasColorLerp: boolean;
+  startColor: THREE.Color;
+  endColor: THREE.Color;
 }
 
 export interface SpriteParticlePool {
@@ -225,22 +244,99 @@ export function wrapCoord(v: number, min: number, max: number): number {
   return v;
 }
 
-/** Shared warm sunlit rim-light shader hook unified across procedural & GLB critter materials. */
+/** Per-material dynamic Fresnel rim & silhouette hit-flash uniforms for critter meshes. */
+export interface CritterRimUniforms {
+  uRimColor: { value: THREE.Color };
+  uRimStrength: { value: number };
+  uRimPower: { value: number };
+  uHitFlash: { value: number };
+  uHitFlashColor: { value: THREE.Color };
+}
+
+/** Retrieve the dynamic rim/hit-flash uniform bundle attached by {@link applyCritterRimShader}. */
+export function getCritterRimUniforms(
+  mat: THREE.Material,
+): CritterRimUniforms | null {
+  const raw: unknown = mat.userData?.critterRimUniforms;
+  if (raw && typeof raw === "object" && "uRimStrength" in raw) {
+    return raw as CritterRimUniforms;
+  }
+  return null;
+}
+
+/** Shared warm sunlit rim-light & silhouette hit-flash shader hook unified across procedural & GLB critter materials. */
 export function applyCritterRimShader(
   mat: THREE.MeshStandardMaterial,
   envMapIntensity = 1.0,
-): void {
+): CritterRimUniforms {
+  const uniforms: CritterRimUniforms = {
+    uRimColor: { value: new THREE.Color(1.0, 0.95, 0.84) },
+    uRimStrength: { value: 0.24 },
+    uRimPower: { value: 3.1 },
+    uHitFlash: { value: 0.0 },
+    uHitFlashColor: { value: new THREE.Color(1.0, 0.96, 0.84) },
+  };
+  mat.userData.critterRimUniforms = uniforms;
   mat.envMapIntensity = envMapIntensity;
   mat.customProgramCacheKey = (): string => "critter_rim_v1";
   mat.onBeforeCompile = (shader): void => {
-    shader.fragmentShader = shader.fragmentShader.replace(
-      "#include <opaque_fragment>",
-      `float rimDot = clamp( 1.0 - max( dot( normalize( normal ), normalize( vViewPosition ) ), 0.0 ), 0.0, 1.0 );
-float rim = pow( rimDot, 3.1 ) * 0.24;
-outgoingLight += vec3( 1.0, 0.95, 0.84 ) * rim;
+    shader.uniforms.uRimColor = uniforms.uRimColor;
+    shader.uniforms.uRimStrength = uniforms.uRimStrength;
+    shader.uniforms.uRimPower = uniforms.uRimPower;
+    shader.uniforms.uHitFlash = uniforms.uHitFlash;
+    shader.uniforms.uHitFlashColor = uniforms.uHitFlashColor;
+    shader.fragmentShader =
+      `uniform vec3 uRimColor;\nuniform float uRimStrength;\nuniform float uRimPower;\nuniform float uHitFlash;\nuniform vec3 uHitFlashColor;\n` +
+      shader.fragmentShader.replace(
+        "#include <opaque_fragment>",
+        `float rimDot = clamp( 1.0 - max( dot( normalize( normal ), normalize( vViewPosition ) ), 0.0 ), 0.0, 1.0 );
+float rim = pow( rimDot, uRimPower ) * uRimStrength;
+outgoingLight += uRimColor * rim;
+outgoingLight = mix( outgoingLight, uHitFlashColor * 1.45, clamp( uHitFlash, 0.0, 0.88 ) );
 #include <opaque_fragment>`,
-    );
+      );
   };
+  return uniforms;
+}
+
+/**
+ * Shallow-clone a MeshStandardMaterial on a cached GLB critter instance so each critter
+ * owns independent rim/hit-flash uniforms while still sharing all GPU textures & geometries.
+ */
+export function cloneCritterMaterialWithRim(
+  mat: THREE.MeshStandardMaterial,
+): { material: THREE.MeshStandardMaterial; uniforms: CritterRimUniforms } {
+  const cloned = mat.clone();
+  cloned.userData = { ...mat.userData, isPerInstanceCritterMat: true };
+  const uniforms = applyCritterRimShader(
+    cloned,
+    Number.isFinite(mat.envMapIntensity) ? mat.envMapIntensity : 1.05,
+  );
+  return { material: cloned, uniforms };
+}
+
+/** Dispose only per-instance cloned critter materials without touching shared GLB textures or geometry. */
+export function disposePerInstanceCritterMaterials(root: THREE.Object3D): void {
+  const mats = new Set<THREE.Material>();
+  const collect = (m: THREE.Material): void => {
+    if (m.userData?.isPerInstanceCritterMat === true) {
+      mats.add(m);
+    }
+  };
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      if (Array.isArray(obj.material)) {
+        for (const item of obj.material) {
+          collect(item);
+        }
+      } else {
+        collect(obj.material);
+      }
+    }
+  });
+  for (const m of mats) {
+    m.dispose();
+  }
 }
 
 let sharedGlowTexture: THREE.Texture | null = null;
@@ -404,6 +500,132 @@ export function createBokehTexture(): THREE.Texture {
     }
   }
   const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Procedural radial charred crater scorch decal texture with irregular ash fringes
+ * and subtle ember-warm inner rim, with headless Node DataTexture fallback.
+ */
+export function createScorchDecalTexture(): THREE.Texture {
+  if (typeof document !== "undefined") {
+    const size = 128;
+    const half = size * 0.5;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.clearRect(0, 0, size, size);
+      // Primary radial soot disc
+      const grad = ctx.createRadialGradient(half, half, 2, half, half, half - 4);
+      grad.addColorStop(0.0, "rgba(18, 12, 10, 0.84)");
+      grad.addColorStop(0.32, "rgba(28, 19, 15, 0.72)");
+      grad.addColorStop(0.58, "rgba(42, 30, 24, 0.44)");
+      grad.addColorStop(0.8, "rgba(52, 38, 30, 0.16)");
+      grad.addColorStop(1.0, "rgba(40, 30, 24, 0.0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+
+      // Irregular blast rays & ash splatters for organic crater aftermath
+      for (let i = 0; i < 16; i++) {
+        const angle = (i / 16) * Math.PI * 2 + (i % 3) * 0.14;
+        const dist = half * (0.36 + ((i * 37) % 10) * 0.032);
+        const rx = half + Math.cos(angle) * dist;
+        const ry = half + Math.sin(angle) * dist;
+        const rad = 8 + ((i * 19) % 11);
+        const lobe = ctx.createRadialGradient(rx, ry, 1, rx, ry, rad);
+        lobe.addColorStop(0.0, "rgba(24, 16, 13, 0.36)");
+        lobe.addColorStop(1.0, "rgba(24, 16, 13, 0.0)");
+        ctx.fillStyle = lobe;
+        ctx.fillRect(rx - rad, ry - rad, rad * 2, rad * 2);
+      }
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.needsUpdate = true;
+      return tex;
+    }
+  }
+
+  const size = 16;
+  const data = new Uint8Array(size * size * 4);
+  const center = (size - 1) * 0.5;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dist = Math.hypot((x - center) / center, (y - center) / center);
+      const alpha = clamp01(Math.pow(Math.max(0, 1.0 - dist), 1.7)) * 0.82;
+      const idx = (y * size + x) * 4;
+      data[idx] = 24;
+      data[idx + 1] = 17;
+      data[idx + 2] = 14;
+      data[idx + 3] = Math.round(alpha * 255);
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Smooth vertical alpha-fade texture for elevated drone/tabletop player beacons so
+ * beacons glow softly near the critter and dissolve cleanly into transparency well
+ * before the top of the screen (never reading as a harsh opaque laser pillar).
+ */
+export function createSoftBeamFadeTexture(): THREE.Texture {
+  if (typeof document !== "undefined") {
+    const width = 16;
+    const height = 128;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      // Canvas y=height maps to cylinder bottom (v=0), y=0 maps to cylinder top (v=1)
+      const grad = ctx.createLinearGradient(0, height, 0, 0);
+      grad.addColorStop(0.0, "rgba(0, 0, 0, 1)");
+      grad.addColorStop(0.05, "rgba(185, 185, 185, 1)");
+      grad.addColorStop(0.14, "rgba(145, 145, 145, 1)");
+      grad.addColorStop(0.28, "rgba(55, 55, 55, 1)");
+      grad.addColorStop(0.44, "rgba(8, 8, 8, 1)");
+      grad.addColorStop(0.56, "rgba(0, 0, 0, 1)");
+      grad.addColorStop(1.0, "rgba(0, 0, 0, 1)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, width, height);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.needsUpdate = true;
+      return tex;
+    }
+  }
+
+  const width = 4;
+  const height = 32;
+  const data = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    // DataTexture flipY=false -> row y=0 is v=0 (bottom), y=height-1 is v=1 (top)
+    const v = y / (height - 1);
+    let intensity = 0;
+    if (v < 0.05) {
+      intensity = (v / 0.05) * 0.72;
+    } else if (v < 0.5) {
+      const t = (v - 0.05) / 0.45;
+      intensity = 0.72 * Math.pow(1 - t, 2.4);
+    }
+    const byte = Math.round(clamp01(intensity) * 255);
+    for (let x = 0; x < width; x++) {
+      const idx = (y * width + x) * 4;
+      data[idx] = byte;
+      data[idx + 1] = byte;
+      data[idx + 2] = byte;
+      data[idx + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat);
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearFilter;
   tex.needsUpdate = true;

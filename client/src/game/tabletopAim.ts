@@ -231,59 +231,64 @@ export function resolveTabletopCursorTarget(
       ? "2v2"
       : "ffa");
 
-  // 1. Living enemy critter ray snap (2.2m radius, excludes local & 2v2 allies)
-  let bestEnemy: { id: string; name: string; pos: Vec3 } | null = null;
-  let bestEnemyPerp = Number.POSITIVE_INFINITY;
-  let bestEnemyT = Number.POSITIVE_INFINITY;
+  // 1. Living enemy critter ray snap (2.2m radius, excludes local & 2v2 allies).
+  // Skipped for vine_grapple (which latches only Evo Pods or solid terrain) so a rival
+  // behind a cliff never steals grapple aim away from the ledge/pod under the cursor.
+  if (params.selectedGadget !== "vine_grapple") {
+    let bestEnemy: { id: string; name: string; pos: Vec3 } | null = null;
+    let bestEnemyPerp = Number.POSITIVE_INFINITY;
+    let bestEnemyT = Number.POSITIVE_INFINITY;
 
-  for (let i = 0; i < params.critters.length; i++) {
-    const c = params.critters[i];
-    if (!c || !c.alive || c.id === params.localPlayerId) {
-      continue;
-    }
-    if (localCritter && !isEnemyCritter(localCritter, c, effectiveMode)) {
-      continue;
-    }
-    const pos = params.livePositions?.get(c.id) ?? c.position;
-    if (!isFiniteCoord(pos)) {
-      continue;
-    }
+    for (let i = 0; i < params.critters.length; i++) {
+      const c = params.critters[i];
+      if (!c || !c.alive || c.id === params.localPlayerId) {
+        continue;
+      }
+      if (localCritter && !isEnemyCritter(localCritter, c, effectiveMode)) {
+        continue;
+      }
+      const pos = params.livePositions?.get(c.id) ?? c.position;
+      if (!isFiniteCoord(pos)) {
+        continue;
+      }
 
-    const vx = pos.x - ox;
-    const vy = pos.y + CRITTER_CENTER_OFFSET_Y - oy;
-    const vz = pos.z - oz;
-    const t = vx * nx + vy * ny + vz * nz;
-    if (t <= 0) {
-      continue;
-    }
-    const px = vx - nx * t;
-    const py = vy - ny * t;
-    const pz = vz - nz * t;
-    const perpDist = Math.hypot(px, py, pz);
-    if (perpDist <= ENEMY_RAY_SNAP_RADIUS_M) {
-      const betterPerp = perpDist < bestEnemyPerp - RAY_TIE_EPSILON;
-      const tiedCloser =
-        Math.abs(perpDist - bestEnemyPerp) <= RAY_TIE_EPSILON && t < bestEnemyT;
-      if (betterPerp || tiedCloser) {
-        bestEnemyPerp = perpDist;
-        bestEnemyT = t;
-        bestEnemy = { id: c.id, name: c.name, pos };
+      const vx = pos.x - ox;
+      const vy = pos.y + CRITTER_CENTER_OFFSET_Y - oy;
+      const vz = pos.z - oz;
+      const t = vx * nx + vy * ny + vz * nz;
+      if (t <= 0) {
+        continue;
+      }
+      const px = vx - nx * t;
+      const py = vy - ny * t;
+      const pz = vz - nz * t;
+      const perpDist = Math.hypot(px, py, pz);
+      if (perpDist <= ENEMY_RAY_SNAP_RADIUS_M) {
+        const betterPerp = perpDist < bestEnemyPerp - RAY_TIE_EPSILON;
+        const tiedCloser =
+          Math.abs(perpDist - bestEnemyPerp) <= RAY_TIE_EPSILON &&
+          t < bestEnemyT;
+        if (betterPerp || tiedCloser) {
+          bestEnemyPerp = perpDist;
+          bestEnemyT = t;
+          bestEnemy = { id: c.id, name: c.name, pos };
+        }
       }
     }
-  }
 
-  if (bestEnemy) {
-    return {
-      point: {
-        x: bestEnemy.pos.x,
-        y: bestEnemy.pos.y + CRITTER_LOCK_OFFSET_Y,
-        z: bestEnemy.pos.z,
-      },
-      hoveredEnemyId: bestEnemy.id,
-      hoveredEnemyName: bestEnemy.name,
-      hoveredPod: false,
-      hitTerrain: false,
-    };
+    if (bestEnemy) {
+      return {
+        point: {
+          x: bestEnemy.pos.x,
+          y: bestEnemy.pos.y + CRITTER_LOCK_OFFSET_Y,
+          z: bestEnemy.pos.z,
+        },
+        hoveredEnemyId: bestEnemy.id,
+        hoveredEnemyName: bestEnemy.name,
+        hoveredPod: false,
+        hitTerrain: false,
+      };
+    }
   }
 
   // 2. Uncollected Evo Pod snap (1.8m radius within grapple reach) for Vine Grapple

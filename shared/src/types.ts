@@ -172,6 +172,16 @@ export interface CritterHitResult {
   knockedOut: boolean;
 }
 
+/** Highlight callout tags emitted for skillful shots, combos, and environmental kills. */
+export type TrickshotTag =
+  | "long_shot"
+  | "multi_hit"
+  | "ring_out"
+  | "bank_shot"
+  | "perfect_direct"
+  | "air_shot"
+  | "barrel_chain";
+
 /** Complete deterministic simulation output for a fired artillery/melee shot. */
 export interface ShotSimulationResult {
   path: Vec3[];
@@ -180,6 +190,8 @@ export interface ShotSimulationResult {
   carveOps: CarveOp[];
   hits: CritterHitResult[];
   shatteredPrismWallIds?: string[];
+  trickshotTags?: TrickshotTag[];
+  shotDistanceM?: number;
 }
 
 /** Static species definition and passive baseline attributes. */
@@ -424,6 +436,7 @@ export interface LobbyState {
   mapScale?: MapScaleChoice;
   roundClock?: RoundClockChoice;
   started: boolean;
+  spectatorCount?: number;
   players: LobbyPlayer[];
 }
 

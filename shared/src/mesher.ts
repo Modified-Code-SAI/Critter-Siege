@@ -287,8 +287,32 @@ function pickTerrainColorInto(
     Math.cos(worldZ * 0.19 - worldX * 0.07);
   const micro = Math.sin(worldX * 0.43 - worldZ * 0.39 + worldY * 0.31);
 
-  // Deep cool slate rock strictly on true overhangs, arch undersides, and cave roofs
-  if (normalY < -0.10) {
+  // Fast-path: flat sunlit meadow grass above shoreline (skips cliff strata & overhang math)
+  if (normalY >= 0.72 && worldY >= 3.6 && (theme !== "mountain_spine" || worldY <= worldHeight * 0.52)) {
+    const altGlow = Math.min(0.06, Math.max(0, (worldY - 6.0) * 0.005));
+    const warmCool = patch * 0.055 + micro * 0.022;
+    if (theme === "mountain_spine") {
+      outRgb[0] = clamp01(0.24 + warmCool * 0.9 + altGlow * 0.5);
+      outRgb[1] = clamp01(0.66 + warmCool * 0.45 + altGlow);
+      outRgb[2] = clamp01(0.3 - warmCool * 0.4 + altGlow * 0.4);
+    } else if (theme === "canyon_arch") {
+      outRgb[0] = clamp01(0.56 + warmCool * 1.0 + altGlow * 0.6);
+      outRgb[1] = clamp01(0.64 + warmCool * 0.55 + altGlow * 0.8);
+      outRgb[2] = clamp01(0.26 - warmCool * 0.45 + altGlow * 0.25);
+    } else if (theme === "twin_pillars") {
+      outRgb[0] = clamp01(0.24 + warmCool * 0.85 + altGlow * 0.5);
+      outRgb[1] = clamp01(0.68 + warmCool * 0.5 + altGlow);
+      outRgb[2] = clamp01(0.4 - warmCool * 0.35 + altGlow * 0.55);
+    } else {
+      outRgb[0] = clamp01(0.28 + warmCool * 1.1 + altGlow * 0.6);
+      outRgb[1] = clamp01(0.72 + warmCool * 0.45 + altGlow);
+      outRgb[2] = clamp01(0.22 - warmCool * 0.55 + altGlow * 0.3);
+    }
+    return;
+  }
+
+  // Fast-path: deep true overhang/cave roof
+  if (normalY <= -0.22) {
     const shade = patch * 0.035 + micro * 0.02;
     outRgb[0] = clamp01(0.35 + shade);
     outRgb[1] = clamp01(0.39 + shade);
@@ -296,109 +320,143 @@ function pickTerrainColorInto(
     return;
   }
 
-  // Sunlit alpine snow-dusted summit caps on Mountain Spine high peaks
-  if (theme === "mountain_spine" && worldY > worldHeight * 0.56 && normalY > 0.52) {
-    const glint = patch * 0.025 + micro * 0.015;
-    outRgb[0] = clamp01(0.89 + glint);
-    outRgb[1] = clamp01(0.93 + glint);
-    outRgb[2] = clamp01(0.97 + glint);
-    return;
-  }
-
-  // Warm golden sandy cove shoreline near the waterline
-  if (worldY <= 3.0 && normalY > 0.45) {
-    const ripple = patch * 0.035 + micro * 0.02;
-    outRgb[0] = clamp01(0.89 + ripple);
-    outRgb[1] = clamp01(0.79 + ripple * 0.9);
-    outRgb[2] = clamp01(0.54 + ripple * 0.65);
-    return;
-  }
-
-  // Sunlit biome meadow grass on flat tops with subtle warm/cool patches
-  if (normalY > 0.66 && worldY > 3.0) {
-    const altGlow = Math.min(0.06, Math.max(0, (worldY - 6.0) * 0.005));
-    const warmCool = patch * 0.055 + micro * 0.022;
-    if (theme === "mountain_spine") {
-      // Crisp pine-alpine emerald meadow on Mountain Spine terraces
-      outRgb[0] = clamp01(0.24 + warmCool * 0.9 + altGlow * 0.5);
-      outRgb[1] = clamp01(0.66 + warmCool * 0.45 + altGlow);
-      outRgb[2] = clamp01(0.3 - warmCool * 0.4 + altGlow * 0.4);
-      return;
-    }
-    if (theme === "canyon_arch") {
-      // Warm sunlit golden-olive savanna turf harmonized with Canyon Arch
-      outRgb[0] = clamp01(0.56 + warmCool * 1.0 + altGlow * 0.6);
-      outRgb[1] = clamp01(0.64 + warmCool * 0.55 + altGlow * 0.8);
-      outRgb[2] = clamp01(0.26 - warmCool * 0.45 + altGlow * 0.25);
-      return;
-    }
-    if (theme === "twin_pillars") {
-      // Lush sea-breeze coastal meadow harmonized with Twin Pillars
-      outRgb[0] = clamp01(0.24 + warmCool * 0.85 + altGlow * 0.5);
-      outRgb[1] = clamp01(0.68 + warmCool * 0.5 + altGlow);
-      outRgb[2] = clamp01(0.4 - warmCool * 0.35 + altGlow * 0.55);
-      return;
-    }
-    // Vibrant warm emerald meadow on Emerald Spire
-    outRgb[0] = clamp01(0.28 + warmCool * 1.1 + altGlow * 0.6);
-    outRgb[1] = clamp01(0.72 + warmCool * 0.45 + altGlow);
-    outRgb[2] = clamp01(0.22 - warmCool * 0.55 + altGlow * 0.3);
-    return;
-  }
-
-  // Biome-harmonized mossy transition rim between meadow tops and steep cliffs
-  if (normalY > 0.48 && normalY <= 0.66) {
-    const mossMix = patch * 0.04 + micro * 0.02;
-    if (theme === "canyon_arch") {
-      outRgb[0] = clamp01(0.62 + mossMix);
-      outRgb[1] = clamp01(0.54 + mossMix * 0.55);
-      outRgb[2] = clamp01(0.25 - mossMix * 0.25);
-      return;
-    }
-    if (theme === "twin_pillars") {
-      outRgb[0] = clamp01(0.35 + mossMix * 0.8);
-      outRgb[1] = clamp01(0.62 + mossMix * 0.55);
-      outRgb[2] = clamp01(0.46 - mossMix * 0.2);
-      return;
-    }
-    if (theme === "mountain_spine") {
-      outRgb[0] = clamp01(0.36 + mossMix * 0.8);
-      outRgb[1] = clamp01(0.58 + mossMix * 0.5);
-      outRgb[2] = clamp01(0.4 - mossMix * 0.2);
-      return;
-    }
-    outRgb[0] = clamp01(0.42 + mossMix);
-    outRgb[1] = clamp01(0.62 + mossMix * 0.5);
-    outRgb[2] = clamp01(0.26 - mossMix * 0.3);
-    return;
-  }
-
-  // Stratified biome cliff bands harmonized with TerrainRenderer biome palettes
+  // 1. Stratified biome cliff base color
   const strata =
     Math.sin(worldY * 1.4 + patch * 0.35) * 0.065 +
     Math.sin(worldY * 3.1 + micro * 0.25) * 0.025;
   const cliffTone = patch * 0.035;
+  let cr: number;
+  let cg: number;
+  let cb: number;
   if (theme === "mountain_spine") {
-    outRgb[0] = clamp01(0.52 + strata * 0.8 + cliffTone);
-    outRgb[1] = clamp01(0.56 + strata * 0.78 + cliffTone);
-    outRgb[2] = clamp01(0.62 + strata * 0.72 + cliffTone);
+    cr = clamp01(0.52 + strata * 0.8 + cliffTone);
+    cg = clamp01(0.56 + strata * 0.78 + cliffTone);
+    cb = clamp01(0.62 + strata * 0.72 + cliffTone);
+  } else if (theme === "twin_pillars") {
+    cr = clamp01(0.52 + strata * 0.8 + cliffTone);
+    cg = clamp01(0.57 + strata * 0.78 + cliffTone);
+    cb = clamp01(0.63 + strata * 0.72 + cliffTone);
+  } else if (theme === "canyon_arch") {
+    cr = clamp01(0.76 + strata * 1.05 + cliffTone);
+    cg = clamp01(0.36 + strata * 0.68 + cliffTone * 0.55);
+    cb = clamp01(0.22 + strata * 0.45 + cliffTone * 0.3);
+  } else {
+    cr = clamp01(0.77 + strata + cliffTone);
+    cg = clamp01(0.48 + strata * 0.78 + cliffTone * 0.6);
+    cb = clamp01(0.29 + strata * 0.52 + cliffTone * 0.35);
+  }
+
+  // Fast-path: pure vertical cliff face outside transition bands
+  if (normalY >= 0.02 && normalY <= 0.38) {
+    outRgb[0] = cr;
+    outRgb[1] = cg;
+    outRgb[2] = cb;
     return;
   }
-  if (theme === "twin_pillars") {
-    outRgb[0] = clamp01(0.52 + strata * 0.8 + cliffTone);
-    outRgb[1] = clamp01(0.57 + strata * 0.78 + cliffTone);
-    outRgb[2] = clamp01(0.63 + strata * 0.72 + cliffTone);
-    return;
+
+  // 2. Smoothly blend cool slate rock on overhangs, arch undersides, and cave roofs
+  const overhangT = 1.0 - smoothstep(-0.22, 0.02, normalY);
+  if (overhangT > 0.001) {
+    const shade = patch * 0.035 + micro * 0.02;
+    const or = clamp01(0.35 + shade);
+    const og = clamp01(0.39 + shade);
+    const ob = clamp01(0.45 + shade * 1.15);
+    cr += (or - cr) * overhangT;
+    cg += (og - cg) * overhangT;
+    cb += (ob - cb) * overhangT;
   }
-  if (theme === "canyon_arch") {
-    outRgb[0] = clamp01(0.76 + strata * 1.05 + cliffTone);
-    outRgb[1] = clamp01(0.36 + strata * 0.68 + cliffTone * 0.55);
-    outRgb[2] = clamp01(0.22 + strata * 0.45 + cliffTone * 0.3);
-    return;
+
+  // 3. Smoothly blend mossy transition rim (normalY ~0.44..0.64) and meadow grass (normalY ~0.60..0.74)
+  const mossBandT = smoothstep(0.42, 0.56, normalY);
+  if (mossBandT > 0.001) {
+    const mossMix = patch * 0.04 + micro * 0.02;
+    let mr: number;
+    let mg: number;
+    let mb: number;
+    if (theme === "canyon_arch") {
+      mr = clamp01(0.62 + mossMix);
+      mg = clamp01(0.54 + mossMix * 0.55);
+      mb = clamp01(0.25 - mossMix * 0.25);
+    } else if (theme === "twin_pillars") {
+      mr = clamp01(0.35 + mossMix * 0.8);
+      mg = clamp01(0.62 + mossMix * 0.55);
+      mb = clamp01(0.46 - mossMix * 0.2);
+    } else if (theme === "mountain_spine") {
+      mr = clamp01(0.36 + mossMix * 0.8);
+      mg = clamp01(0.58 + mossMix * 0.5);
+      mb = clamp01(0.4 - mossMix * 0.2);
+    } else {
+      mr = clamp01(0.42 + mossMix);
+      mg = clamp01(0.62 + mossMix * 0.5);
+      mb = clamp01(0.26 - mossMix * 0.3);
+    }
+    cr += (mr - cr) * mossBandT;
+    cg += (mg - cg) * mossBandT;
+    cb += (mb - cb) * mossBandT;
   }
-  outRgb[0] = clamp01(0.77 + strata + cliffTone);
-  outRgb[1] = clamp01(0.48 + strata * 0.78 + cliffTone * 0.6);
-  outRgb[2] = clamp01(0.29 + strata * 0.52 + cliffTone * 0.35);
+
+  const grassT =
+    smoothstep(0.58, 0.72, normalY) * smoothstep(2.6, 3.6, worldY);
+  if (grassT > 0.001) {
+    const altGlow = Math.min(0.06, Math.max(0, (worldY - 6.0) * 0.005));
+    const warmCool = patch * 0.055 + micro * 0.022;
+    let gr: number;
+    let gg: number;
+    let gb: number;
+    if (theme === "mountain_spine") {
+      gr = clamp01(0.24 + warmCool * 0.9 + altGlow * 0.5);
+      gg = clamp01(0.66 + warmCool * 0.45 + altGlow);
+      gb = clamp01(0.3 - warmCool * 0.4 + altGlow * 0.4);
+    } else if (theme === "canyon_arch") {
+      gr = clamp01(0.56 + warmCool * 1.0 + altGlow * 0.6);
+      gg = clamp01(0.64 + warmCool * 0.55 + altGlow * 0.8);
+      gb = clamp01(0.26 - warmCool * 0.45 + altGlow * 0.25);
+    } else if (theme === "twin_pillars") {
+      gr = clamp01(0.24 + warmCool * 0.85 + altGlow * 0.5);
+      gg = clamp01(0.68 + warmCool * 0.5 + altGlow);
+      gb = clamp01(0.4 - warmCool * 0.35 + altGlow * 0.55);
+    } else {
+      gr = clamp01(0.28 + warmCool * 1.1 + altGlow * 0.6);
+      gg = clamp01(0.72 + warmCool * 0.45 + altGlow);
+      gb = clamp01(0.22 - warmCool * 0.55 + altGlow * 0.3);
+    }
+    cr += (gr - cr) * grassT;
+    cg += (gg - cg) * grassT;
+    cb += (gb - cb) * grassT;
+  }
+
+  // 4. Warm golden sandy cove shoreline blended smoothly near the waterline
+  const sandT =
+    (1.0 - smoothstep(2.4, 3.55, worldY)) * smoothstep(0.38, 0.54, normalY);
+  if (sandT > 0.001) {
+    const ripple = patch * 0.035 + micro * 0.02;
+    const sr = clamp01(0.89 + ripple);
+    const sg = clamp01(0.79 + ripple * 0.9);
+    const sb = clamp01(0.54 + ripple * 0.65);
+    cr += (sr - cr) * sandT;
+    cg += (sg - cg) * sandT;
+    cb += (sb - cb) * sandT;
+  }
+
+  // 5. Sunlit alpine snow-dusted summit caps on Mountain Spine high peaks
+  if (theme === "mountain_spine") {
+    const snowT =
+      smoothstep(worldHeight * 0.52, worldHeight * 0.62, worldY) *
+      smoothstep(0.46, 0.62, normalY);
+    if (snowT > 0.001) {
+      const glint = patch * 0.025 + micro * 0.015;
+      const nr = clamp01(0.89 + glint);
+      const ng = clamp01(0.93 + glint);
+      const nb = clamp01(0.97 + glint);
+      cr += (nr - cr) * snowT;
+      cg += (ng - cg) * snowT;
+      cb += (nb - cb) * snowT;
+    }
+  }
+
+  outRgb[0] = clamp01(cr);
+  outRgb[1] = clamp01(cg);
+  outRgb[2] = clamp01(cb);
 }
 
 function emitQuad(
@@ -656,6 +714,71 @@ function applyCarveScorchInto(
   outRgb[2] = b;
 }
 
+function sampleSlabTrilinear(
+  slab: Float32Array,
+  slabW: number,
+  slabWH: number,
+  gx: number,
+  gy: number,
+  gz: number,
+): number {
+  const x0 = Math.floor(gx);
+  const y0 = Math.floor(gy);
+  const z0 = Math.floor(gz);
+  const fx = gx - x0;
+  const fy = gy - y0;
+  const fz = gz - z0;
+  const base = x0 + y0 * slabW + z0 * slabWH;
+  const baseY1 = base + slabW;
+  const baseZ1 = base + slabWH;
+  const baseY1Z1 = baseZ1 + slabW;
+  const c000 = slab[base] ?? 2.0;
+  const c100 = slab[base + 1] ?? 2.0;
+  const c010 = slab[baseY1] ?? 2.0;
+  const c110 = slab[baseY1 + 1] ?? 2.0;
+  const c001 = slab[baseZ1] ?? 2.0;
+  const c101 = slab[baseZ1 + 1] ?? 2.0;
+  const c011 = slab[baseY1Z1] ?? 2.0;
+  const c111 = slab[baseY1Z1 + 1] ?? 2.0;
+  const x00 = c000 + (c100 - c000) * fx;
+  const x10 = c010 + (c110 - c010) * fx;
+  const x01 = c001 + (c101 - c001) * fx;
+  const x11 = c011 + (c111 - c011) * fx;
+  const y0v = x00 + (x10 - x00) * fy;
+  const y1v = x01 + (x11 - x01) * fy;
+  return y0v + (y1v - y0v) * fz;
+}
+
+function sampleSlabNormalInto(
+  slab: Float32Array,
+  slabW: number,
+  slabWH: number,
+  gx: number,
+  gy: number,
+  gz: number,
+  out: Vec3,
+): void {
+  const dx =
+    sampleSlabTrilinear(slab, slabW, slabWH, gx + 0.5, gy, gz) -
+    sampleSlabTrilinear(slab, slabW, slabWH, gx - 0.5, gy, gz);
+  const dy =
+    sampleSlabTrilinear(slab, slabW, slabWH, gx, gy + 0.5, gz) -
+    sampleSlabTrilinear(slab, slabW, slabWH, gx, gy - 0.5, gz);
+  const dz =
+    sampleSlabTrilinear(slab, slabW, slabWH, gx, gy, gz + 0.5) -
+    sampleSlabTrilinear(slab, slabW, slabWH, gx, gy, gz - 0.5);
+  const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  if (!Number.isFinite(len) || len < 1e-5) {
+    out.x = 0;
+    out.y = 1;
+    out.z = 0;
+    return;
+  }
+  out.x = dx / len;
+  out.y = dy / len;
+  out.z = dz / len;
+}
+
 function extractSurfaceVertices(
   world: SdfWorld,
   slab: Float32Array,
@@ -681,17 +804,21 @@ function extractSurfaceVertices(
   const hasNearbyCarves = nearbyCarves.length > 0;
   const theme = world.theme;
   const worldHeight = world.worldHeight;
+  const slabH = sizeY + 1;
+  const slabD = sizeZ + 1;
   let vertCount = 0;
 
   for (let lz = 0; lz < sizeZ; lz++) {
     const z = startZ + lz;
     const slabZ0 = lz * slabWH;
     const slabZ1 = slabZ0 + slabWH;
+    const interiorZ = lz >= 1 && lz <= slabD - 3;
     for (let ly = 0; ly < sizeY; ly++) {
       const y = startY + ly;
       const rowOffset = sizeX * (ly + sizeY * lz);
       const rowY0 = ly * slabW;
       const rowY1 = rowY0 + slabW;
+      const interiorYZ = interiorZ && ly >= 1 && ly <= slabH - 3;
 
       for (let lx = 0; lx < sizeX; lx++) {
         const c0 = slab[slabZ0 + rowY0 + lx] ?? 2.0;
@@ -760,6 +887,9 @@ function extractSurfaceVertices(
 
         const x = startX + lx;
         const invCount = 1 / edgeCount;
+        const localGx = lx + sumX * invCount;
+        const localGy = ly + sumY * invCount;
+        const localGz = lz + sumZ * invCount;
         const wx = (x + sumX * invCount) * vs;
         const wy = (y + sumY * invCount) * vs;
         const wz = (z + sumZ * invCount) * vs;
@@ -768,7 +898,19 @@ function extractSurfaceVertices(
           continue;
         }
 
-        world.sampleNormalInto(wx, wy, wz, REUSABLE_NORMAL);
+        if (interiorYZ && lx >= 1 && lx <= slabW - 3) {
+          sampleSlabNormalInto(
+            slab,
+            slabW,
+            slabWH,
+            localGx,
+            localGy,
+            localGz,
+            REUSABLE_NORMAL,
+          );
+        } else {
+          world.sampleNormalInto(wx, wy, wz, REUSABLE_NORMAL);
+        }
         const normal = REUSABLE_NORMAL;
         pickTerrainColorInto(
           wx,

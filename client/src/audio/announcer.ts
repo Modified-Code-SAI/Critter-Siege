@@ -1047,6 +1047,11 @@ export class SarcasticAnnouncer {
   private lastEmitMs = Number.NEGATIVE_INFINITY;
   private activeSpeechUntilMs = Number.NEGATIVE_INFINITY;
   private activeSpeechPriority: AnnouncerPriority | null = null;
+  private pendingHighTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingHighEvent: {
+    kind: AnnouncerEventKind;
+    context?: AnnouncerContext;
+  } | null = null;
 
   public constructor(options?: SarcasticAnnouncerOptions) {
     this.onCaptionHandler = options?.onCaption ?? null;
@@ -1156,6 +1161,7 @@ export class SarcasticAnnouncer {
 
   /** Stop any currently playing announcer clip or Web Speech utterance immediately. */
   public cancelSpeech(): void {
+    this.clearPendingHigh();
     this.activeSpeechUntilMs = Number.NEGATIVE_INFINITY;
     this.activeSpeechPriority = null;
     if (this.audioPlayer) {
@@ -1178,7 +1184,10 @@ export class SarcasticAnnouncer {
    * Trigger a broadcast commentary callout for a gameplay event.
    * Respects the 2200ms anti-spam cooldown for non-high events; high-priority events
    * bypass cooldown and interrupt any lower-priority in-progress clip or utterance cleanly.
-   * Returns the emitted caption payload, or `null` if disposed or throttled by cooldown.
+   * When a non-terminal high-priority event arrives mid-sentence during another active
+   * high-priority clip (e.g. super_weapon_fired -> ko), it queues cleanly into a 1-slot
+   * beat so Chip Barkley finishes his thought instead of clipping mid-word.
+   * Returns the emitted caption payload, or `null` if disposed, throttled, or deferred.
    */
   public announce(
     kind: AnnouncerEventKind,
@@ -1196,17 +1205,36 @@ export class SarcasticAnnouncer {
       return null;
     }
 
-    // Prevent caption/audio desync: when audio is unmuted and a previous clip is still playing,
-    // skip emitting a silent mismatched non-high caption while the booth is still mid-sentence.
-    if (
-      priority !== "high" &&
+    const playerPlaying =
       !this.muted &&
       !this.masterMuted &&
-      this.audioPlayer &&
+      this.audioPlayer !== null &&
       typeof this.audioPlayer.isPlaying === "function" &&
-      this.audioPlayer.isPlaying()
-    ) {
+      this.audioPlayer.isPlaying();
+
+    // Prevent caption/audio desync: when audio is unmuted and a previous clip is still playing,
+    // skip emitting a silent mismatched non-high caption while the booth is still mid-sentence.
+    if (priority !== "high" && playerPlaying) {
       return null;
+    }
+
+    // 1-slot high-priority pacing queue: avoid chopping an in-flight high clip mid-word
+    // (match_end and final_flood always interrupt immediately).
+    if (
+      priority === "high" &&
+      kind !== "match_end" &&
+      kind !== "final_flood" &&
+      this.activeSpeechPriority === "high" &&
+      playerPlaying &&
+      nowMs < this.activeSpeechUntilMs - 150
+    ) {
+      this.schedulePendingHigh(kind, context, this.activeSpeechUntilMs - nowMs);
+      return null;
+    }
+
+    // Any immediate high-priority emit supersedes an older queued high event
+    if (priority === "high") {
+      this.clearPendingHigh();
     }
 
     const { poolKey, pool } = this.resolveLinePool(kind, context?.gadgetId);
@@ -1251,6 +1279,35 @@ export class SarcasticAnnouncer {
       }
     }
     this.recentHistory.clear();
+  }
+
+  private clearPendingHigh(): void {
+    if (this.pendingHighTimer !== null) {
+      clearTimeout(this.pendingHighTimer);
+      this.pendingHighTimer = null;
+    }
+    this.pendingHighEvent = null;
+  }
+
+  private schedulePendingHigh(
+    kind: AnnouncerEventKind,
+    context: AnnouncerContext | undefined,
+    remainingMs: number,
+  ): void {
+    this.clearPendingHigh();
+    this.pendingHighEvent = context ? { kind, context: { ...context } } : { kind };
+    const delayMs = Math.max(120, Math.min(1150, Math.round(remainingMs)));
+    this.pendingHighTimer = setTimeout(() => {
+      const queued = this.pendingHighEvent;
+      this.pendingHighTimer = null;
+      this.pendingHighEvent = null;
+      if (!queued || this.disposed) {
+        return;
+      }
+      // Allow the deferred high-priority event to fire immediately on wake
+      this.activeSpeechPriority = null;
+      this.announce(queued.kind, queued.context);
+    }, delayMs);
   }
 
   private resolveLinePool(

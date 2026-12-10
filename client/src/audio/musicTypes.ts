@@ -31,6 +31,7 @@ export interface MusicGameplayContext {
   waterLevel: number;
   floodIntensity: number;
   isShowdown: boolean;
+  overdriveActive?: boolean;
 }
 
 export interface StemMixTargets {

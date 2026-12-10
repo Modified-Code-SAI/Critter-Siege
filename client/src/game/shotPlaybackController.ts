@@ -59,7 +59,48 @@ export interface BoreCapsuleState {
   radius: number;
   startSec: number;
   slicedCount: number;
-  lastGrindMs: number;
+  lastGrindSec: number;
+}
+
+export type PopupTier = "normal" | "big" | "crit" | "ko";
+export type CombatCalloutTone = "crit" | "ko" | "combo" | "trickshot";
+
+interface ExtendedAudioHooks {
+  startProjectileFlight?: (gadgetId: string, origin?: Vec3) => void;
+  updateProjectileFlight?: (pos: Vec3, vel: Vec3) => void;
+  stopProjectileFlight?: () => void;
+}
+
+interface ExtendedVfxHooks {
+  spawnMuzzleFlash?: (
+    origin: Vec3,
+    dir: Vec3,
+    color?: number,
+    isOverdrive?: boolean,
+  ) => void;
+  spawnHitImpactBurst?: (
+    pos: Vec3,
+    intensity?: number,
+    directHit?: boolean,
+  ) => void;
+  spawnShieldBlockBurst?: (pos: Vec3) => void;
+  spawnKoBurst?: (pos: Vec3, color?: number) => void;
+}
+
+interface ExtendedRigHandle {
+  triggerShieldBlock?: () => void;
+}
+
+interface ExtendedSimulationTelemetry {
+  trickshotTags?: readonly string[];
+  shotDistanceM?: number;
+}
+
+function parseColorHex(hex?: string): number | undefined {
+  if (!hex || typeof hex !== "string") return undefined;
+  const cleaned = hex.trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) return undefined;
+  return Number.parseInt(cleaned, 16);
 }
 
 export interface ShotPlayback {
@@ -79,6 +120,10 @@ export interface ShotPlayback {
   barrelTriggered?: boolean;
   superPopupShown?: boolean;
   hitStopSec?: number;
+  flightAudioActive?: boolean;
+  lastFlightPos?: Vec3;
+  trickshotTags?: readonly string[];
+  shotDistanceM?: number;
   isPrismIntercept?: boolean;
   seekerTargetPos?: Vec3 | null;
   boreCapsule?: BoreCapsuleState | null;
@@ -122,6 +167,7 @@ export interface ShotPlaybackServices {
     worldPos: Vec3,
     text: string,
     tone: "damage" | "heal" | "shield" | "event",
+    tier?: PopupTier,
   ) => void;
   flushPendingCarves: (state: MatchState, skipBoreCapsule?: BoreCapsuleState | null) => void;
   applyBoreSlices: (
@@ -133,11 +179,18 @@ export interface ShotPlaybackServices {
   dispatchDeferredEvent: (ev: DeferredImpactEvent) => void;
   triggerPostImpactPulse?: (intensity: number) => void;
   onVisualSoundCue?: (label: string, worldPos?: Vec3) => void;
+  onCombatCallout?: (
+    title: string,
+    subtitle: string,
+    tone: CombatCalloutTone,
+  ) => void;
+  onImpactRumble?: (strong: number, weak: number, durationMs: number) => void;
 }
 
 /**
  * Self-contained projectile flight, multi-impact release, Burrow Bore progressive slicing,
- * Scatter Bomb fan-out, deferred hazard/water-rescue synchronization, and Final-KO Chipcam controller.
+ * Scatter Bomb fan-out, global hitstop, multi-tier slow-mo, deferred hazard/water-rescue
+ * synchronization, and Final-KO Chipcam controller.
  * Promotes all impact handlers to class methods so zero closures are allocated per 60 Hz frame.
  */
 export class ShotPlaybackController {
@@ -151,7 +204,20 @@ export class ShotPlaybackController {
     this.svc = services;
   }
 
+  /** Return true while a crisp impact freeze-frame (hitstop) is holding combat simulation. */
+  public isHitStopActive(): boolean {
+    return (this.playback?.hitStopSec ?? 0) > 0;
+  }
+
+  /** Return 0 during active hitstop freeze-frames and 1.0 otherwise (for gating VFX/rig simulation). */
+  public getHitStopScale(): number {
+    return this.isHitStopActive() ? 0 : 1.0;
+  }
+
   public clear(): void {
+    if (this.playback?.flightAudioActive) {
+      this.stopFlightAudio(this.playback);
+    }
     this.playback = null;
     this.pendingLocalShotMeta = null;
     this.lastLocalShotRecord = null;
@@ -159,6 +225,26 @@ export class ShotPlaybackController {
 
   public clearPendingMeta(): void {
     this.pendingLocalShotMeta = null;
+  }
+
+  private stopFlightAudio(pb: ShotPlayback): void {
+    if (!pb.flightAudioActive) {
+      return;
+    }
+    pb.flightAudioActive = false;
+    (this.svc.audio as unknown as ExtendedAudioHooks).stopProjectileFlight?.();
+  }
+
+  private addDirectionalShake(
+    intensity: number,
+    dir?: Vec3,
+    fallbackDurationSec = 0.22,
+  ): void {
+    if (typeof this.svc.cameraRig.addShake === "function") {
+      this.svc.cameraRig.addShake(intensity, dir);
+    } else {
+      this.svc.cameraRig.triggerShake(intensity, fallbackDurationSec);
+    }
   }
 
   public queueDeferredEvent(ev: DeferredImpactEvent): boolean {
@@ -295,7 +381,7 @@ export class ShotPlaybackController {
           radius: cap.radius,
           startSec: Math.max(0.05, durationSec - tunnelDuration),
           slicedCount: 0,
-          lastGrindMs: 0,
+          lastGrindSec: -1,
         };
       }
     }
@@ -316,6 +402,7 @@ export class ShotPlaybackController {
     const supersededPrior = this.playback !== null;
     if (this.playback && matchState) {
       const prevPb = this.playback;
+      this.stopFlightAudio(prevPb);
       this.releaseImpactFreeze(prevPb, matchState);
       this.emitHitPopups(prevPb, matchState);
       this.announceShotOutcome(prevPb, matchState);
@@ -329,6 +416,8 @@ export class ShotPlaybackController {
       matchState?.critters ?? [],
       supersededPrior ? undefined : this.svc.rigSync.collectLivePositions(),
     );
+
+    const simTelemetry = sim as unknown as ExtendedSimulationTelemetry;
 
     this.svc.vfx.clearScatterBomblets();
     this.playback = {
@@ -365,6 +454,14 @@ export class ShotPlaybackController {
       barrelTriggered: false,
       superPopupShown: false,
       hitStopSec: 0,
+      flightAudioActive: false,
+      lastFlightPos: { ...origin },
+      ...(simTelemetry.trickshotTags
+        ? { trickshotTags: simTelemetry.trickshotTags }
+        : {}),
+      ...(typeof simTelemetry.shotDistanceM === "number"
+        ? { shotDistanceM: simTelemetry.shotDistanceM }
+        : {}),
       isPrismIntercept: (sim.shatteredPrismWallIds?.length ?? 0) > 0,
       seekerTargetPos,
       boreCapsule,
@@ -375,20 +472,46 @@ export class ShotPlaybackController {
       deferredEventsFlushed: false,
     };
 
+    const isOverdrive = Boolean(GADGET_CATALOG[gadgetId].isOverdrive);
+    const gadgetColor = this.svc.getGadgetColor(gadgetId);
+    const extVfx = this.svc.vfx as unknown as ExtendedVfxHooks;
+    extVfx.spawnMuzzleFlash?.(origin, aimDir, gadgetColor, isOverdrive);
+
     if (gadgetId === "quake_club") {
       this.svc.vfx.spawnWindShotgunBlast(origin, aimDir, GALE_SCATTER_REACH);
-      this.svc.cameraRig.triggerShake(0.32, 0.22);
+      this.addDirectionalShake(0.34, {
+        x: -aimDir.x,
+        y: -aimDir.y * 0.4,
+        z: -aimDir.z,
+      });
       this.svc.cameraRig.triggerFovKick(4.2, 0.22);
+      if (shooterId === localId) {
+        this.svc.onImpactRumble?.(0.55, 0.35, 130);
+      }
       if (shooterId !== localId) {
         this.svc.cameraRig.setShotCamActive(true, aimDir);
       }
     } else {
       this.svc.vfx.spawnExplosion(origin, 0.48, false);
-      if (shooterId === localId || GADGET_CATALOG[gadgetId].isOverdrive) {
-        this.svc.cameraRig.triggerFovKick(
-          GADGET_CATALOG[gadgetId].isOverdrive ? 7.0 : 3.2,
-          0.24,
-        );
+      const extAudio = this.svc.audio as unknown as ExtendedAudioHooks;
+      if (extAudio.startProjectileFlight) {
+        extAudio.startProjectileFlight(gadgetId, origin);
+        this.playback.flightAudioActive = true;
+      }
+      if (shooterId === localId || isOverdrive) {
+        this.addDirectionalShake(isOverdrive ? 0.36 : 0.16, {
+          x: -aimDir.x,
+          y: -0.2,
+          z: -aimDir.z,
+        });
+        this.svc.cameraRig.triggerFovKick(isOverdrive ? 7.0 : 3.2, 0.24);
+        if (shooterId === localId) {
+          this.svc.onImpactRumble?.(
+            isOverdrive ? 0.65 : 0.28,
+            isOverdrive ? 0.5 : 0.22,
+            isOverdrive ? 180 : 95,
+          );
+        }
       }
       this.svc.cameraRig.setShotCamActive(true, aimDir);
     }
@@ -444,6 +567,25 @@ export class ShotPlaybackController {
 
     const inFlight = pb.elapsedSec < pb.durationSec;
 
+    // Stream live 3D velocity to projectile flight audio synthesizer (Doppler whistle / hum / howl)
+    if (pb.flightAudioActive) {
+      if (inFlight && dtSec > 1e-4) {
+        const prevPos = pb.lastFlightPos ?? currentPos;
+        const vel: Vec3 = {
+          x: (currentPos.x - prevPos.x) / dtSec,
+          y: (currentPos.y - prevPos.y) / dtSec,
+          z: (currentPos.z - prevPos.z) / dtSec,
+        };
+        (this.svc.audio as unknown as ExtendedAudioHooks).updateProjectileFlight?.(
+          currentPos,
+          vel,
+        );
+        pb.lastFlightPos = currentPos;
+      } else if (!inFlight) {
+        this.stopFlightAudio(pb);
+      }
+    }
+
     // Progressive 6-slice Burrow Bore capsule carving strictly inside the authoritative envelope
     let boring = false;
     if (
@@ -495,10 +637,17 @@ export class ShotPlaybackController {
         cap.slicedCount = targetSlice;
         this.svc.applyBoreSlices(sliceOps, state.waterLevel);
         this.svc.vfx.spawnBoreDebris(lastSliceEnd, boreDir);
-        this.svc.cameraRig.triggerShake(0.18, 0.14);
-        const nowMs = performance.now();
-        if (nowMs - cap.lastGrindMs >= 70) {
-          cap.lastGrindMs = nowMs;
+        // Final tunnel breach gets an extra emergence punch
+        if (targetSlice === 6) {
+          this.addDirectionalShake(0.36, boreDir);
+          this.svc.cameraRig.triggerFovKick(3.4, 0.2);
+          this.svc.onImpactRumble?.(0.45, 0.35, 110);
+        } else {
+          this.svc.cameraRig.triggerShake(0.18, 0.14);
+        }
+        // Deterministic playback-clock grind cadence (stays synced during slow-mo)
+        if (cap.lastGrindSec < 0 || pb.elapsedSec - cap.lastGrindSec >= 0.07) {
+          cap.lastGrindSec = pb.elapsedSec;
           this.svc.audio.playDrillGrindTick(lastSliceEnd);
         }
       }
@@ -524,6 +673,7 @@ export class ShotPlaybackController {
           scatter.bounceTriggered = true;
           this.svc.vfx.spawnScatterBounceSpark(scatter.bouncePos);
           this.svc.audio.playScatterBounce(scatter.bouncePos);
+          this.addDirectionalShake(0.14, { x: 0, y: 1, z: 0 });
         }
         this.svc.vfx.setProjectileVisual(
           currentPos,
@@ -539,10 +689,13 @@ export class ShotPlaybackController {
       } else {
         if (!scatter.splitTriggered) {
           scatter.splitTriggered = true;
+          this.stopFlightAudio(pb);
           this.svc.vfx.setProjectileVisual(null);
           this.svc.vfx.spawnScatterSplit(scatter.splitOrigin);
           this.svc.audio.playScatterSplit(scatter.splitOrigin);
-          this.svc.cameraRig.triggerShake(0.24, 0.16);
+          this.addDirectionalShake(0.28, { x: 0, y: 1, z: 0 });
+          this.svc.cameraRig.triggerFovKick(2.8, 0.18);
+          this.svc.onImpactRumble?.(0.32, 0.4, 90);
         }
         const bombletPoses = computeScatterBombletPoses(
           scatter,
@@ -580,6 +733,7 @@ export class ShotPlaybackController {
 
     if (!inFlight && !pb.splashesDone) {
       pb.splashesDone = true;
+      this.stopFlightAudio(pb);
       for (const imp of pb.impacts) {
         if (!imp.triggered) {
           this.triggerImpact(pb, imp, state);
@@ -611,6 +765,7 @@ export class ShotPlaybackController {
     }
 
     if (shouldCompleteShotPlayback(pb, state.phase)) {
+      this.stopFlightAudio(pb);
       this.releaseImpactFreeze(pb, state);
       this.emitHitPopups(pb, state);
       this.announceShotOutcome(pb, state);
@@ -757,56 +912,132 @@ export class ShotPlaybackController {
       return;
     }
     pb.hitsPopupsDone = true;
-    if (pb.hits.some((h) => h.knockedOut)) {
+
+    const anyKo = pb.hits.some((h) => h.knockedOut);
+    const anyDirectHit = pb.hits.some(
+      (h) =>
+        h.critterId !== pb.shooterId &&
+        h.directHit === true &&
+        h.damage > 0 &&
+        !h.shieldAbsorbed,
+    );
+    let maxDmg = 0;
+    for (const h of pb.hits) {
+      if (h.damage > maxDmg) maxDmg = h.damage;
+    }
+
+    // Crisp combat hitstop on all impactful events (direct hits, big blasts, KOs)
+    if (anyKo) {
+      pb.hitStopSec = Math.max(pb.hitStopSec ?? 0, pb.isFinalKo ? 0.085 : 0.075);
       this.svc.audio.playStinger("ko");
+      this.svc.onImpactRumble?.(0.9, 0.75, 240);
       if (pb.isFinalKo && !pb.chipcamTriggered) {
         pb.chipcamTriggered = true;
-        pb.holdAfterSec = Math.max(pb.holdAfterSec, 1.25);
+        pb.holdAfterSec = Math.max(pb.holdAfterSec, 1.35);
         this.svc.chipcam.triggerSlowMo(1.55, 0.32);
         this.svc.hud.setChipcamActive(true);
+      } else if (!pb.isFinalKo) {
+        pb.holdAfterSec = Math.max(pb.holdAfterSec, 0.85);
+        this.svc.chipcam.triggerMicroSlowMo?.(0.45, 0.45);
       }
+    } else if (maxDmg >= 45) {
+      pb.hitStopSec = Math.max(pb.hitStopSec ?? 0, 0.06);
+      this.svc.onImpactRumble?.(0.62, 0.45, 160);
+    } else if (anyDirectHit) {
+      pb.hitStopSec = Math.max(pb.hitStopSec ?? 0, 0.045);
+      this.svc.onImpactRumble?.(0.45, 0.38, 120);
     }
+
     const localPlayerId = this.svc.getLocalPlayerId();
     const shooterName =
       state.critters.find((c) => c.id === pb.shooterId)?.name ?? "Contender";
     const weaponName = GADGET_CATALOG[pb.gadgetId].name;
+    const extVfx = this.svc.vfx as unknown as ExtendedVfxHooks;
 
-    if (localPlayerId && pb.shooterId === localPlayerId) {
-      const enemyHits = pb.hits.filter((h) => h.critterId !== pb.shooterId);
-      if (enemyHits.length > 0) {
-        const anyEnemyKo = enemyHits.some((h) => h.knockedOut);
-        let maxEnemyDmg = 0;
-        let anyShield = false;
-        for (const h of enemyHits) {
-          if (h.damage > maxEnemyDmg) maxEnemyDmg = h.damage;
-          if (h.shieldAbsorbed) anyShield = true;
-        }
-        if (anyEnemyKo) {
-          this.svc.hud.triggerHitmarker("ko", "KO!");
-          this.svc.audio.playHitConfirm("ko");
-        } else if (maxEnemyDmg >= 50) {
-          this.svc.hud.triggerHitmarker("big", `-${Math.round(maxEnemyDmg)}`);
-          this.svc.audio.playHitConfirm("big");
-        } else if (maxEnemyDmg > 0) {
-          this.svc.hud.triggerHitmarker("hit");
-          this.svc.audio.playHitConfirm("hit");
-        } else if (anyShield) {
-          this.svc.hud.triggerHitmarker("shield", "SHIELD");
-          this.svc.audio.playHitConfirm("shield");
-        }
+    const enemyHits = pb.hits.filter((h) => h.critterId !== pb.shooterId);
+    const distinctEnemyHitIds = new Set(
+      enemyHits.filter((h) => h.damage > 0 || h.knockedOut).map((h) => h.critterId),
+    );
+    const directEnemyHit = enemyHits.find(
+      (h) => h.directHit === true && h.damage > 0 && !h.shieldAbsorbed,
+    );
+    const enemyKoHits = enemyHits.filter((h) => h.knockedOut);
 
-        const directEnemyHit = enemyHits.find(
-          (h) => h.directHit === true && h.damage > 0 && !h.shieldAbsorbed,
+    if (localPlayerId && pb.shooterId === localPlayerId && enemyHits.length > 0) {
+      const anyEnemyKo = enemyKoHits.length > 0;
+      let maxEnemyDmg = 0;
+      let anyShield = false;
+      for (const h of enemyHits) {
+        if (h.damage > maxEnemyDmg) maxEnemyDmg = h.damage;
+        if (h.shieldAbsorbed) anyShield = true;
+      }
+      if (anyEnemyKo) {
+        this.svc.hud.triggerHitmarker("ko", "KO!");
+        this.svc.audio.playHitConfirm("ko");
+      } else if (maxEnemyDmg >= 50) {
+        this.svc.hud.triggerHitmarker("big", `-${Math.round(maxEnemyDmg)}`);
+        this.svc.audio.playHitConfirm("big");
+      } else if (maxEnemyDmg > 0) {
+        this.svc.hud.triggerHitmarker("hit");
+        this.svc.audio.playHitConfirm("hit");
+      } else if (anyShield) {
+        this.svc.hud.triggerHitmarker("shield", "SHIELD");
+        this.svc.audio.playHitConfirm("shield");
+      }
+
+      if (directEnemyHit) {
+        this.svc.audio.playDirectHit();
+        this.svc.hud.showToast(
+          directEnemyHit.perfectLaunch
+            ? "★ PERFECT DIRECT HIT!"
+            : "DIRECT HIT!",
+          "success",
         );
-        if (directEnemyHit) {
-          this.svc.audio.playDirectHit();
-          this.svc.hud.showToast(
-            directEnemyHit.perfectLaunch
-              ? "★ PERFECT DIRECT HIT!"
-              : "DIRECT HIT!",
-            "success",
-          );
-        }
+      }
+    }
+
+    // Fire rich AAA combat callouts for UI/HUD (multi-KOs, trickshots, multi-hits, direct hits)
+    if (this.svc.onCombatCallout && enemyHits.length > 0) {
+      const tags = pb.trickshotTags ?? [];
+      const distLabel =
+        typeof pb.shotDistanceM === "number" && pb.shotDistanceM >= 25
+          ? `${Math.round(pb.shotDistanceM)}m · ${weaponName}`
+          : weaponName;
+      if (enemyKoHits.length >= 2) {
+        this.svc.onCombatCallout(
+          enemyKoHits.length === 2 ? "DOUBLE KO!" : "MULTI-KO!",
+          `${shooterName} · ${distLabel}`,
+          "ko",
+        );
+      } else if (enemyKoHits.length === 1) {
+        const koTarget =
+          state.critters.find((c) => c.id === enemyKoHits[0]?.critterId)?.name ??
+          "Rival";
+        const isRingOut = tags.includes("ring_out");
+        this.svc.onCombatCallout(
+          isRingOut ? "RING OUT KO!" : "KNOCKOUT!",
+          `${shooterName} eliminated ${koTarget}`,
+          "ko",
+        );
+      } else if (distinctEnemyHitIds.size >= 2) {
+        this.svc.onCombatCallout(
+          distinctEnemyHitIds.size === 2 ? "DOUBLE HIT!" : `${distinctEnemyHitIds.size}× MULTI-HIT!`,
+          `${shooterName} · ${distLabel}`,
+          "combo",
+        );
+      } else if (tags.includes("long_shot") || tags.includes("bank_shot") || tags.includes("air_shot")) {
+        const tagTitle = tags.includes("air_shot")
+          ? "AIRSHOT!"
+          : tags.includes("bank_shot")
+            ? "BANK SHOT!"
+            : "LONG SHOT!";
+        this.svc.onCombatCallout(tagTitle, `${shooterName} · ${distLabel}`, "trickshot");
+      } else if (directEnemyHit) {
+        this.svc.onCombatCallout(
+          directEnemyHit.perfectLaunch ? "PERFECT DIRECT!" : "DIRECT HIT!",
+          `${shooterName} · -${Math.round(directEnemyHit.damage)} HP`,
+          "crit",
+        );
       }
     }
 
@@ -862,7 +1093,9 @@ export class ShotPlaybackController {
       const targetName = targetCritter?.name ?? "Rival";
       const anchor = resolveHitAnchor(hit);
       if (hit.shieldAbsorbed) {
-        this.svc.spawnWorldPopup(anchor, "SHIELD!", "shield");
+        (rig as unknown as ExtendedRigHandle | undefined)?.triggerShieldBlock?.();
+        extVfx.spawnShieldBlockBurst?.(anchor);
+        this.svc.spawnWorldPopup(anchor, "SHIELD!", "shield", "normal");
         this.svc.hud.pushCombatFeed(
           `${targetName} Aegis blocked ${shooterName}`,
           "info",
@@ -870,19 +1103,29 @@ export class ShotPlaybackController {
       } else if (hit.damage > 0) {
         const hitIntensity = Math.min(1.5, 0.65 + hit.damage / 65);
         rig?.triggerHitFlash(hitIntensity);
+        extVfx.spawnHitImpactBurst?.(anchor, hitIntensity, hit.directHit);
         if (localPlayerId && hit.critterId === localPlayerId) {
           this.svc.hud.triggerDamageVignette(
             Math.min(1, 0.55 + hit.damage / 90),
           );
         }
+        const popupTier: PopupTier = hit.knockedOut
+          ? "ko"
+          : hit.directHit
+            ? "crit"
+            : hit.damage >= 45
+              ? "big"
+              : "normal";
         this.svc.spawnWorldPopup(
           anchor,
           hit.openingGuarded
             ? `-${Math.round(hit.damage)} GUARD`
             : `-${Math.round(hit.damage)}`,
           hit.openingGuarded ? "shield" : "damage",
+          popupTier,
         );
         if (hit.knockedOut) {
+          extVfx.spawnKoBurst?.(anchor, parseColorHex(targetCritter?.color));
           if (hit.critterId === pb.shooterId) {
             this.svc.hud.pushCombatFeed(
               `${shooterName} self-KO'd (${weaponName})`,
@@ -901,6 +1144,8 @@ export class ShotPlaybackController {
           );
         }
       } else if (hit.knockedOut) {
+        extVfx.spawnKoBurst?.(anchor, parseColorHex(targetCritter?.color));
+        this.svc.spawnWorldPopup(anchor, "KO!", "damage", "ko");
         this.svc.hud.pushCombatFeed(
           hit.critterId === pb.shooterId
             ? `${shooterName} self-KO'd!`
@@ -919,16 +1164,20 @@ export class ShotPlaybackController {
   ): void {
     imp.triggered = true;
     const isFinalScheduledImpact = pb.impacts.every((item) => item.triggered);
+    if (isFinalScheduledImpact) {
+      this.stopFlightAudio(pb);
+    }
 
     if (pb.isPrismIntercept && imp.carveOp === null && imp.baseDamage === 0) {
       this.releaseImpactFreeze(pb, state);
       this.svc.vfx.spawnPrismShatter(imp.position);
       this.svc.audio.playMutationChime();
-      this.svc.cameraRig.triggerShake(0.35, 0.22);
+      this.addDirectionalShake(0.35, pb.aimDir);
       this.svc.spawnWorldPopup(
         { x: imp.position.x, y: imp.position.y + 1.2, z: imp.position.z },
         "SHIELD BLOCKED!",
         "shield",
+        "big",
       );
       this.svc.hud.showToast("Prism Wall intercepted & shattered!", "info");
       return;
@@ -942,7 +1191,13 @@ export class ShotPlaybackController {
     }
 
     if (pb.gadgetId === "quake_club") {
-      this.svc.cameraRig.triggerShake(0.18, 0.16);
+      const hitEnemy = (pb.hits ?? []).some(
+        (h) => h.critterId !== pb.shooterId && (h.damage > 0 || h.knockedOut),
+      );
+      this.addDirectionalShake(hitEnemy ? 0.32 : 0.18, pb.aimDir);
+      if (hitEnemy) {
+        pb.hitStopSec = Math.max(pb.hitStopSec ?? 0, 0.05);
+      }
       this.emitHitPopups(pb, state);
       return;
     }
@@ -996,6 +1251,11 @@ export class ShotPlaybackController {
         imp.position,
       );
       this.svc.cameraRig.triggerShake(shakeAmp, shakeDur);
+      this.addDirectionalShake(shakeAmp * 0.38, {
+        x: pb.aimDir.x,
+        y: -0.6,
+        z: pb.aimDir.z,
+      });
       this.svc.cameraRig.triggerFovKick(
         imp.impactKind === "nuke" ? 10.5 : 6.4,
         imp.impactKind === "nuke" ? 0.5 : 0.32,
@@ -1007,17 +1267,34 @@ export class ShotPlaybackController {
             ? 0.95
             : 0.78,
       );
+      this.svc.onImpactRumble?.(
+        imp.impactKind === "nuke" ? 1.0 : 0.75,
+        imp.impactKind === "nuke" ? 0.85 : 0.55,
+        imp.impactKind === "nuke" ? 360 : 210,
+      );
+      if (
+        !pb.isFinalKo &&
+        (imp.impactKind === "nuke" ||
+          (imp.impactKind === "singularity" && !imp.isPull))
+      ) {
+        this.svc.chipcam.triggerMicroSlowMo?.(0.55, 0.42);
+      }
       if (!pb.superPopupShown && superLabel) {
         pb.superPopupShown = true;
         this.svc.spawnWorldPopup(
           { x: imp.position.x, y: imp.position.y + 2.1, z: imp.position.z },
           superLabel,
           "event",
+          "big",
         );
       }
       pb.hitStopSec = Math.max(
         pb.hitStopSec ?? 0,
-        imp.impactKind === "nuke" ? 0.09 : 0.06,
+        imp.impactKind === "nuke"
+          ? 0.105
+          : imp.impactKind === "singularity"
+            ? 0.08
+            : 0.065,
       );
       if (isFinalScheduledImpact) {
         this.emitHitPopups(pb, state);
@@ -1028,14 +1305,22 @@ export class ShotPlaybackController {
     this.svc.vfx.spawnExplosion(imp.position, blastRadius, Boolean(imp.isPull));
     this.svc.audio.playExplosion(blastRadius, imp.position);
     this.svc.onVisualSoundCue?.("Explosion", imp.position);
-    this.svc.cameraRig.triggerShake(
-      Math.min(1.15, 0.25 + blastRadius * 0.22),
-      0.34,
-    );
+    const shakeAmp = Math.min(1.15, 0.25 + blastRadius * 0.22);
+    this.svc.cameraRig.triggerShake(shakeAmp, 0.34);
+    this.addDirectionalShake(shakeAmp * 0.32, {
+      x: pb.aimDir.x,
+      y: -0.5,
+      z: pb.aimDir.z,
+    });
     if (blastRadius >= 1.4) {
       this.svc.cameraRig.triggerFovKick(
         Math.min(6.2, blastRadius * 1.85),
         0.25,
+      );
+      this.svc.onImpactRumble?.(
+        Math.min(0.85, 0.28 + blastRadius * 0.16),
+        Math.min(0.65, 0.2 + blastRadius * 0.12),
+        140,
       );
     }
     if (blastRadius >= 1.6) {

@@ -1009,3 +1009,270 @@ export function emitDrillTrail(
     ctx.scratchColor,
   );
 }
+
+const RIBBON_UP = new THREE.Vector3(0, 1, 0);
+const RIBBON_ALT = new THREE.Vector3(0, 0, 1);
+
+/**
+ * Zero-allocation crossed-strip tapered 3D projectile ribbon trail.
+ * Renders two orthogonal continuous strips along the flight path so the trail reads
+ * cleanly from tabletop altitude, oblique chase, and side shot-cam angles alike,
+ * with additive vertex-color fade and smooth post-impact dissipation.
+ */
+export class ProjectileRibbonTrail {
+  public readonly mesh: THREE.Mesh;
+  private readonly geometry: THREE.BufferGeometry;
+  private readonly material: THREE.MeshBasicMaterial;
+  private readonly maxPoints: number;
+  private readonly points: THREE.Vector3[];
+  private readonly positions: Float32Array;
+  private readonly colors: Float32Array;
+  private readonly headColor = new THREE.Color(0xffb347);
+  private readonly tailColor = new THREE.Color(0xff5a1f);
+  private readonly scratchTan = new THREE.Vector3();
+  private readonly scratchSide = new THREE.Vector3();
+  private readonly scratchUp = new THREE.Vector3();
+  private readonly scratchCol = new THREE.Color();
+
+  private count = 0;
+  private baseWidth = 0.22;
+  private active = false;
+  private fadeAlpha = 0;
+
+  public constructor(maxPoints = 28) {
+    this.maxPoints = Math.max(8, maxPoints);
+    this.points = Array.from({ length: this.maxPoints }, () => new THREE.Vector3());
+
+    // Two orthogonal strips (horizontal + vertical) => 4 vertices per spine sample
+    const vertCount = this.maxPoints * 4;
+    this.positions = new Float32Array(vertCount * 3);
+    this.colors = new Float32Array(vertCount * 3);
+
+    // Each segment between i and i+1 has 2 quads (4 triangles = 12 indices)
+    const segCount = this.maxPoints - 1;
+    const indices = new Uint16Array(segCount * 12);
+    let idx = 0;
+    for (let i = 0; i < segCount; i++) {
+      const b0 = i * 4;
+      const b1 = (i + 1) * 4;
+      // Strip A (verts 0,1)
+      indices[idx++] = b0 + 0;
+      indices[idx++] = b0 + 1;
+      indices[idx++] = b1 + 0;
+      indices[idx++] = b0 + 1;
+      indices[idx++] = b1 + 1;
+      indices[idx++] = b1 + 0;
+      // Strip B (verts 2,3)
+      indices[idx++] = b0 + 2;
+      indices[idx++] = b0 + 3;
+      indices[idx++] = b1 + 2;
+      indices[idx++] = b0 + 3;
+      indices[idx++] = b1 + 3;
+      indices[idx++] = b1 + 2;
+    }
+
+    this.geometry = new THREE.BufferGeometry();
+    const posAttr = new THREE.BufferAttribute(this.positions, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    const colAttr = new THREE.BufferAttribute(this.colors, 3);
+    colAttr.setUsage(THREE.DynamicDrawUsage);
+    this.geometry.setAttribute("position", posAttr);
+    this.geometry.setAttribute("color", colAttr);
+    this.geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+    this.geometry.setDrawRange(0, 0);
+
+    this.material = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    this.mesh = new THREE.Mesh(this.geometry, this.material);
+    this.mesh.name = "vfx_projectile_ribbon";
+    this.mesh.frustumCulled = false;
+    this.mesh.visible = false;
+  }
+
+  /** Push a new world position onto the active ribbon head. */
+  public pushSample(
+    x: number,
+    y: number,
+    z: number,
+    headHex: number,
+    tailHex: number,
+    width = 0.22,
+  ): void {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      return;
+    }
+    this.headColor.setHex(headHex);
+    this.tailColor.setHex(tailHex);
+    this.baseWidth = Math.max(0.06, Math.min(0.85, width));
+    this.active = true;
+    this.fadeAlpha = 1.0;
+
+    if (this.count === 0) {
+      const p0 = this.points[0];
+      if (p0) p0.set(x, y, z);
+      this.count = 1;
+      return;
+    }
+
+    const head = this.points[0];
+    if (!head) return;
+    const dx = x - head.x;
+    const dy = y - head.y;
+    const dz = z - head.z;
+    const distSq = dx * dx + dy * dy + dz * dz;
+
+    // Teleport reset if a brand-new shot starts far from the previous impact
+    if (distSq > 64) {
+      this.count = 1;
+      head.set(x, y, z);
+      this.geometry.setDrawRange(0, 0);
+      this.mesh.visible = false;
+      return;
+    }
+
+    // Shift spine down when moved at least 0.14m so segments stay smooth & dense
+    if (distSq >= 0.02) {
+      const limit = Math.min(this.count, this.maxPoints - 1);
+      for (let i = limit; i > 0; i--) {
+        const dst = this.points[i];
+        const src = this.points[i - 1];
+        if (dst && src) {
+          dst.copy(src);
+        }
+      }
+      head.set(x, y, z);
+      if (this.count < this.maxPoints) {
+        this.count += 1;
+      }
+      this.rebuildGeometry();
+    } else {
+      // Keep the leading tip glued to the live projectile every frame
+      head.set(x, y, z);
+      if (this.count >= 2) {
+        this.rebuildGeometry();
+      }
+    }
+  }
+
+  /** Begin gentle dissipation once the projectile impacts or hides. */
+  public release(): void {
+    this.active = false;
+  }
+
+  /** Advance smooth dissipation after impact so the ribbon never pops off abruptly. */
+  public update(dtSec: number): void {
+    if (this.active || !this.mesh.visible) {
+      return;
+    }
+    const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0;
+    this.fadeAlpha = Math.max(0, this.fadeAlpha - safeDt * 4.5);
+    if (this.fadeAlpha <= 0.01) {
+      this.clear();
+    } else {
+      this.material.opacity = 0.78 * this.fadeAlpha * this.fadeAlpha;
+    }
+  }
+
+  /** Immediately clear all spine samples and hide the ribbon mesh. */
+  public clear(): void {
+    this.active = false;
+    this.count = 0;
+    this.fadeAlpha = 0;
+    this.mesh.visible = false;
+    this.material.opacity = 0.78;
+    this.geometry.setDrawRange(0, 0);
+  }
+
+  public getSampleCount(): number {
+    return this.count;
+  }
+
+  public dispose(): void {
+    this.clear();
+    this.geometry.dispose();
+    this.material.dispose();
+  }
+
+  private rebuildGeometry(): void {
+    if (this.count < 2) {
+      this.mesh.visible = false;
+      this.geometry.setDrawRange(0, 0);
+      return;
+    }
+
+    this.mesh.visible = true;
+    this.material.opacity = 0.78 * this.fadeAlpha;
+    const invSpan = 1 / Math.max(1, this.count - 1);
+
+    for (let i = 0; i < this.count; i++) {
+      const p = this.points[i];
+      if (!p) continue;
+      const prev = this.points[Math.max(0, i - 1)] ?? p;
+      const next = this.points[Math.min(this.count - 1, i + 1)] ?? p;
+      this.scratchTan.subVectors(prev, next);
+      if (this.scratchTan.lengthSq() < 1e-6) {
+        this.scratchTan.set(0, 1, 0);
+      } else {
+        this.scratchTan.normalize();
+      }
+      const ref = Math.abs(this.scratchTan.y) > 0.9 ? RIBBON_ALT : RIBBON_UP;
+      this.scratchSide.crossVectors(this.scratchTan, ref).normalize();
+      this.scratchUp.crossVectors(this.scratchSide, this.scratchTan).normalize();
+
+      const t = i * invSpan; // 0 at head -> 1 at tail
+      const taper = Math.pow(1 - t, 1.35);
+      const halfW = this.baseWidth * (0.14 + 0.86 * taper);
+
+      // Additive fade: darken vertex RGB smoothly toward 0 at the tail
+      this.scratchCol.copy(this.headColor).lerp(this.tailColor, t);
+      const lum = Math.pow(1 - t, 1.55);
+      const cr = this.scratchCol.r * lum;
+      const cg = this.scratchCol.g * lum;
+      const cb = this.scratchCol.b * lum;
+
+      const base = i * 12; // 4 verts * 3 floats
+      // Strip A (-side, +side)
+      this.positions[base + 0] = p.x - this.scratchSide.x * halfW;
+      this.positions[base + 1] = p.y - this.scratchSide.y * halfW;
+      this.positions[base + 2] = p.z - this.scratchSide.z * halfW;
+
+      this.positions[base + 3] = p.x + this.scratchSide.x * halfW;
+      this.positions[base + 4] = p.y + this.scratchSide.y * halfW;
+      this.positions[base + 5] = p.z + this.scratchSide.z * halfW;
+
+      // Strip B (-up, +up)
+      this.positions[base + 6] = p.x - this.scratchUp.x * halfW;
+      this.positions[base + 7] = p.y - this.scratchUp.y * halfW;
+      this.positions[base + 8] = p.z - this.scratchUp.z * halfW;
+
+      this.positions[base + 9] = p.x + this.scratchUp.x * halfW;
+      this.positions[base + 10] = p.y + this.scratchUp.y * halfW;
+      this.positions[base + 11] = p.z + this.scratchUp.z * halfW;
+
+      for (let v = 0; v < 4; v++) {
+        const cbOff = base + v * 3;
+        this.colors[cbOff + 0] = cr;
+        this.colors[cbOff + 1] = cg;
+        this.colors[cbOff + 2] = cb;
+      }
+    }
+
+    const posAttr = this.geometry.getAttribute("position");
+    const colAttr = this.geometry.getAttribute("color");
+    if (posAttr instanceof THREE.BufferAttribute) {
+      posAttr.needsUpdate = true;
+    }
+    if (colAttr instanceof THREE.BufferAttribute) {
+      colAttr.needsUpdate = true;
+    }
+    this.geometry.setDrawRange(0, (this.count - 1) * 12);
+  }
+}

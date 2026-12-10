@@ -18,6 +18,7 @@ const BACKFLIP_BACKWARD_SPEED = 3.8;
 const BACKFLIP_GRACE_SEC = 0.32;
 const COYOTE_TIME_SEC = 0.11;
 const JUMP_BUFFER_SEC = 0.12;
+const FOOTSTEP_STRIDE_M = 1.55;
 const WORLD_CENTER_X = SDF_DIMS.nx * SDF_DIMS.voxelSize * 0.5;
 const WORLD_CENTER_Z = SDF_DIMS.nz * SDF_DIMS.voxelSize * 0.5;
 
@@ -97,12 +98,17 @@ export interface LocalMovementHooks {
   onTriggerBackflipAnim: (critterId: string) => void;
   onTriggerLandingSquash: (critterId: string, intensity: number) => void;
   onShowToast: (msg: string, tone: "info" | "success" | "error") => void;
+  /** Optional stride-paced footstep callback (audio + dust puff) emitted every ~1.55m of grounded walking. */
+  onFootstep?: (pos: Vec3) => void;
+  /** Optional touchdown callback with vertical impact speed for landing audio & dust puffs. */
+  onLanding?: (pos: Vec3, impactSpeed: number) => void;
 }
 
 /**
- * Authoritative client-side kinematic movement controller (WASD + Auto-Hop + Double-Tap Space
- * Backflip + Glide + 15 Hz move sync) with online mid-air anti-rubberband tolerance,
- * single-report drowning gate, and airborne momentum preservation when stamina hits 0.
+ * Authoritative client-side kinematic movement controller (WASD + Auto-Hop + Tangent Wall-Sliding
+ * + Double-Tap Space Backflip + Variable Jump + Glide + 15 Hz move sync) with online mid-air
+ * anti-rubberband tolerance, single-report drowning gate, and airborne momentum preservation
+ * when stamina hits 0.
  */
 export class LocalMovementController {
   public readonly pos = new THREE.Vector3(WORLD_CENTER_X, 10, WORLD_CENTER_Z);
@@ -114,6 +120,9 @@ export class LocalMovementController {
   public turnKey = "";
   public moveStamina = 100;
   public staminaSpentToastShown = false;
+  /** Transient smoothed vertical step-up offset (damps smoothly to 0 after climbing crater lips). */
+  public visualStepOffsetY = 0;
+  private footstepDistAccum = 0;
   private drownReportedThisFall = false;
   private lastMoveSyncMs = 0;
   public readonly lastSyncedPos = new THREE.Vector3(
@@ -123,12 +132,19 @@ export class LocalMovementController {
   );
   private lastSyncedYaw = 0;
 
+  /** Return smoothed visual Y coordinate (prevents abrupt single-frame pops on steep crater step-ups). */
+  public getVisualY(): number {
+    return this.pos.y + this.visualStepOffsetY;
+  }
+
   public snapTo(pos: Vec3, grounded = true, moveStamina?: number): void {
     this.pos.set(pos.x, pos.y, pos.z);
     this.vel.set(0, 0, 0);
     this.grounded = grounded;
     this.timeSinceGroundedSec = 0;
     this.backflipUsedThisJump = false;
+    this.visualStepOffsetY = 0;
+    this.footstepDistAccum = 0;
     this.drownReportedThisFall = false;
     this.lastSyncedPos.copy(this.pos);
     if (moveStamina !== undefined) {
@@ -139,12 +155,15 @@ export class LocalMovementController {
   public launchGeyser(isGrand: boolean): void {
     this.grounded = false;
     this.vel.y = isGrand ? 13.5 : 10.5;
+    this.visualStepOffsetY = 0;
     this.drownReportedThisFall = false;
   }
 
   public resetForRound(): void {
     this.turnKey = "";
     this.jumpBufferSec = 0;
+    this.visualStepOffsetY = 0;
+    this.footstepDistAccum = 0;
     this.drownReportedThisFall = false;
   }
 
@@ -313,51 +332,166 @@ export class LocalMovementController {
     const totalVx = this.grounded ? steerVx : steerVx + this.vel.x;
     const totalVz = this.grounded ? steerVz : steerVz + this.vel.z;
 
+    const clampWorldX = (x: number): number =>
+      Math.max(1.8, Math.min(world.worldWidth - 1.8, x));
+    const clampWorldZ = (z: number): number =>
+      Math.max(1.8, Math.min(world.worldDepth - 1.8, z));
+
+    const tryGroundedStep = (
+      candX: number,
+      candZ: number,
+    ): { ok: boolean; groundY: number | null; normal: Vec3 | null } => {
+      const gx = clampWorldX(candX);
+      const gz = clampWorldZ(candZ);
+      const gY = findLocalGroundY(world, gx, gz, this.pos.y);
+      if (gY === null) {
+        return { ok: true, groundY: null, normal: null };
+      }
+      const stepUp = gY - this.pos.y;
+      const normal = world.sampleNormal(gx, gY, gz);
+      const minWalkNormal =
+        stepUp > 0.22
+          ? stats.slopeCling
+            ? 0.28
+            : 0.42
+          : stats.slopeCling
+            ? 0.34
+            : 0.54;
+      const hasHeadroom = world.sample(gx, gY + 0.65, gz) > -0.05;
+      if (
+        stepUp <= AUTO_HOP_MAX_STEP_M &&
+        normal.y >= minWalkNormal &&
+        hasHeadroom
+      ) {
+        return { ok: true, groundY: gY, normal };
+      }
+      return { ok: false, groundY: gY, normal };
+    };
+
+    // Decay transient visual step-up smoothing smoothly toward 0
+    if (Math.abs(this.visualStepOffsetY) > 1e-4) {
+      this.visualStepOffsetY *= Math.exp(-18 * dtSec);
+      if (Math.abs(this.visualStepOffsetY) <= 1e-4) {
+        this.visualStepOffsetY = 0;
+      }
+    }
+
     if (Math.abs(totalDx) > 1e-6 || Math.abs(totalDz) > 1e-6) {
-      const nextX = Math.max(
-        1.8,
-        Math.min(world.worldWidth - 1.8, this.pos.x + totalDx),
-      );
-      const nextZ = Math.max(
-        1.8,
-        Math.min(world.worldDepth - 1.8, this.pos.z + totalDz),
-      );
+      const nextX = clampWorldX(this.pos.x + totalDx);
+      const nextZ = clampWorldZ(this.pos.z + totalDz);
 
       if (this.grounded) {
-        const groundY = findLocalGroundY(world, nextX, nextZ, this.pos.y);
-        if (groundY !== null) {
-          const stepUp = groundY - this.pos.y;
-          const normal = world.sampleNormal(nextX, groundY, nextZ);
-          const minWalkNormal =
-            stepUp > 0.22
-              ? stats.slopeCling
-                ? 0.28
-                : 0.42
-              : stats.slopeCling
-                ? 0.34
-                : 0.54;
-          const hasHeadroom = world.sample(nextX, groundY + 0.65, nextZ) > -0.05;
-
-          if (
-            stepUp <= AUTO_HOP_MAX_STEP_M &&
-            normal.y >= minWalkNormal &&
-            hasHeadroom
-          ) {
-            this.pos.set(nextX, groundY, nextZ);
+        const primary = tryGroundedStep(nextX, nextZ);
+        if (primary.ok) {
+          if (primary.groundY !== null) {
+            const stepUp = primary.groundY - this.pos.y;
+            if (stepUp > 0.16) {
+              this.visualStepOffsetY = Math.max(
+                -0.85,
+                this.visualStepOffsetY - stepUp,
+              );
+            }
+            this.pos.set(nextX, primary.groundY, nextZ);
+          } else {
+            this.pos.x = nextX;
+            this.pos.z = nextZ;
+            this.grounded = false;
           }
         } else {
-          this.pos.x = nextX;
-          this.pos.z = nextZ;
-          this.grounded = false;
+          // Wall-sliding along cliff/crater walls: first project onto horizontal wall tangent,
+          // then fall back to single-axis X or Z slides so critters never glue dead against walls.
+          let slid = false;
+          if (primary.normal) {
+            const hNormLen = Math.hypot(primary.normal.x, primary.normal.z);
+            if (hNormLen > 1e-4) {
+              const tx = -primary.normal.z / hNormLen;
+              const tz = primary.normal.x / hNormLen;
+              const tangentDot = totalDx * tx + totalDz * tz;
+              if (Math.abs(tangentDot) > 1e-4) {
+                const slideX = clampWorldX(this.pos.x + tx * tangentDot);
+                const slideZ = clampWorldZ(this.pos.z + tz * tangentDot);
+                const tangentTry = tryGroundedStep(slideX, slideZ);
+                if (tangentTry.ok && tangentTry.groundY !== null) {
+                  const stepUp = tangentTry.groundY - this.pos.y;
+                  if (stepUp > 0.16) {
+                    this.visualStepOffsetY = Math.max(
+                      -0.85,
+                      this.visualStepOffsetY - stepUp,
+                    );
+                  }
+                  this.pos.set(slideX, tangentTry.groundY, slideZ);
+                  slid = true;
+                }
+              }
+            }
+          }
+          if (!slid) {
+            const tryXFirst = Math.abs(totalDx) >= Math.abs(totalDz);
+            const axisCandidates: ReadonlyArray<readonly [number, number]> =
+              tryXFirst
+                ? [
+                    [nextX, this.pos.z],
+                    [this.pos.x, nextZ],
+                  ]
+                : [
+                    [this.pos.x, nextZ],
+                    [nextX, this.pos.z],
+                  ];
+            for (const [ax, az] of axisCandidates) {
+              if (
+                Math.abs(ax - this.pos.x) < 1e-6 &&
+                Math.abs(az - this.pos.z) < 1e-6
+              ) {
+                continue;
+              }
+              const axisTry = tryGroundedStep(ax, az);
+              if (axisTry.ok && axisTry.groundY !== null) {
+                const stepUp = axisTry.groundY - this.pos.y;
+                if (stepUp > 0.16) {
+                  this.visualStepOffsetY = Math.max(
+                    -0.85,
+                    this.visualStepOffsetY - stepUp,
+                  );
+                }
+                this.pos.set(ax, axisTry.groundY, az);
+                break;
+              }
+            }
+          }
         }
       } else {
         if (!world.isSolid(nextX, this.pos.y + 0.55, nextZ)) {
           this.pos.x = nextX;
           this.pos.z = nextZ;
+        } else {
+          // Independent airborne X/Z wall-slide so jumping diagonally near cliffs keeps momentum
+          let movedX = false;
+          let movedZ = false;
+          if (!world.isSolid(nextX, this.pos.y + 0.55, this.pos.z)) {
+            this.pos.x = nextX;
+            movedX = true;
+          }
+          if (!world.isSolid(this.pos.x, this.pos.y + 0.55, nextZ)) {
+            this.pos.z = nextZ;
+            movedZ = true;
+          }
+          if (!movedX) this.vel.x = 0;
+          if (!movedZ) this.vel.z = 0;
         }
       }
 
       const movedDxz = Math.hypot(this.pos.x - prevX, this.pos.z - prevZ);
+      if (this.grounded && movedDxz > 1e-4) {
+        this.footstepDistAccum += movedDxz;
+        if (this.footstepDistAccum >= FOOTSTEP_STRIDE_M) {
+          this.footstepDistAccum %= FOOTSTEP_STRIDE_M;
+          hooks.onFootstep?.({
+            x: this.pos.x,
+            y: this.pos.y,
+            z: this.pos.z,
+          });
+        }
+      }
       if (movedDxz > 1e-4 && this.moveStamina > 0) {
         const spent = (movedDxz / budgetDist) * staminaScale;
         this.moveStamina = Math.max(0, this.moveStamina - spent);
@@ -388,6 +522,7 @@ export class LocalMovementController {
       this.jumpBufferSec = 0;
       this.backflipUsedThisJump = true;
       this.grounded = false;
+      this.visualStepOffsetY = 0;
       this.vel.y = stats.jumpImpulse * BACKFLIP_JUMP_MULT;
       if (this.moveStamina > 0) {
         this.vel.x = -Math.sin(yaw) * BACKFLIP_BACKWARD_SPEED;
@@ -405,6 +540,7 @@ export class LocalMovementController {
       this.jumpBufferSec = 0;
       this.vel.y = stats.jumpImpulse;
       this.grounded = false;
+      this.visualStepOffsetY = 0;
       hooks.onPlayJump();
     }
 
@@ -412,7 +548,12 @@ export class LocalMovementController {
       const airDrag = Math.exp(-2.2 * dtSec);
       this.vel.x *= airDrag;
       this.vel.z *= airDrag;
-      this.vel.y -= GRAVITY * dtSec;
+      // Variable jump height: releasing jump early during ascent applies extra gravity for crisp short-hops
+      const shortHopMult =
+        !glideHeld && !this.backflipUsedThisJump && this.vel.y > 2.6
+          ? 1.55
+          : 1.0;
+      this.vel.y -= GRAVITY * shortHopMult * dtSec;
       const canGlide = stats.enablesGlide || stats.airControl >= 0.7;
       if (glideHeld && canGlide && this.vel.y < -2.6) {
         this.vel.y = -2.6;
@@ -439,6 +580,13 @@ export class LocalMovementController {
             this.grounded = true;
             this.timeSinceGroundedSec = 0;
             this.backflipUsedThisJump = false;
+            this.visualStepOffsetY = 0;
+            if (impactVy > 1.8) {
+              hooks.onLanding?.(
+                { x: this.pos.x, y: this.pos.y, z: this.pos.z },
+                impactVy,
+              );
+            }
             if (impactVy > 2.2) {
               hooks.onTriggerLandingSquash(
                 critter.id,

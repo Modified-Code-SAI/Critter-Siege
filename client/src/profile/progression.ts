@@ -59,6 +59,211 @@ export const COSMETIC_ACCENT_CATALOG: readonly CosmeticAccentDefinition[] = [
 const COSMETIC_ACCENT_MAP: ReadonlyMap<string, CosmeticAccentDefinition> =
   new Map(COSMETIC_ACCENT_CATALOG.map((def) => [def.id, def]));
 
+/** Persistent career combat & milestone statistics stored on PlayerProfile. */
+export interface CareerStats {
+  totalKos: number;
+  totalDamage: number;
+  totalPods: number;
+  currentWinStreak: number;
+  bestWinStreak: number;
+  perfectLaunches: number;
+  barrelChains: number;
+  ringOuts: number;
+  longShots: number;
+  apexCount: number;
+  dailyWins: number;
+}
+
+/** Supported career achievement identifiers. */
+export type AchievementId =
+  | "hat_trick"
+  | "veteran_sieger"
+  | "ko_collector"
+  | "pod_scavenger"
+  | "win_streak_3"
+  | "first_perfect"
+  | "apex_predator"
+  | "chain_reaction"
+  | "ring_out_artist"
+  | "artillery_ace"
+  | "daily_champion"
+  | "heavy_hitter";
+
+/** Static definition of an unlockable career achievement & its Siege Essence/XP rewards. */
+export interface AchievementDefinition {
+  id: AchievementId;
+  name: string;
+  description: string;
+  rewardEssence: number;
+  xpReward: number;
+  icon: string;
+}
+
+/** Catalog of 12 milestone & combat-skill achievements awarding Siege Essence and career XP. */
+export const ACHIEVEMENT_CATALOG: readonly AchievementDefinition[] = [
+  {
+    id: "hat_trick",
+    name: "Island Champion",
+    description: "Claim 3 career match victories.",
+    rewardEssence: 30,
+    xpReward: 120,
+    icon: "🏆",
+  },
+  {
+    id: "veteran_sieger",
+    name: "Seasoned Sieger",
+    description: "Complete 5 career matches.",
+    rewardEssence: 25,
+    xpReward: 100,
+    icon: "⚔️",
+  },
+  {
+    id: "ko_collector",
+    name: "Knockout Artist",
+    description: "Score 10 lifetime enemy KOs.",
+    rewardEssence: 35,
+    xpReward: 140,
+    icon: "💥",
+  },
+  {
+    id: "pod_scavenger",
+    name: "Evo Forager",
+    description: "Collect 10 Evo Pods across matches.",
+    rewardEssence: 30,
+    xpReward: 110,
+    icon: "🧬",
+  },
+  {
+    id: "win_streak_3",
+    name: "Unstoppable Streak",
+    description: "Win 3 matches in a row.",
+    rewardEssence: 40,
+    xpReward: 160,
+    icon: "🔥",
+  },
+  {
+    id: "first_perfect",
+    name: "Sweet-Spot Sniper",
+    description: "Land a Perfect Launch shot.",
+    rewardEssence: 20,
+    xpReward: 80,
+    icon: "🎯",
+  },
+  {
+    id: "apex_predator",
+    name: "Apex Evolved",
+    description: "Trigger an Apex Evolution synergy in battle.",
+    rewardEssence: 30,
+    xpReward: 120,
+    icon: "👑",
+  },
+  {
+    id: "chain_reaction",
+    name: "Chain Reaction",
+    description: "Detonate a Blast Barrel or Spark Mine chain.",
+    rewardEssence: 25,
+    xpReward: 95,
+    icon: "🧨",
+  },
+  {
+    id: "ring_out_artist",
+    name: "Splash Down",
+    description: "Launch an enemy into the ocean for a Ring-Out.",
+    rewardEssence: 25,
+    xpReward: 100,
+    icon: "🌊",
+  },
+  {
+    id: "artillery_ace",
+    name: "Long-Range Ace",
+    description: "Connect with a Long Shot across the island.",
+    rewardEssence: 25,
+    xpReward: 100,
+    icon: "☄️",
+  },
+  {
+    id: "daily_champion",
+    name: "Daily Siege Victor",
+    description: "Conquer a Daily Siege challenge.",
+    rewardEssence: 35,
+    xpReward: 150,
+    icon: "☀️",
+  },
+  {
+    id: "heavy_hitter",
+    name: "Siege Breaker",
+    description: "Deal 500+ total lifetime combat damage.",
+    rewardEssence: 30,
+    xpReward: 125,
+    icon: "💣",
+  },
+];
+
+const ACHIEVEMENT_MAP: ReadonlyMap<string, AchievementDefinition> = new Map(
+  ACHIEVEMENT_CATALOG.map((a) => [a.id, a]),
+);
+
+/** Career rank progression tier derived deterministically from player XP. */
+export interface PlayerRankInfo {
+  level: number;
+  title: string;
+  xp: number;
+  currentLevelXp: number;
+  nextLevelXp: number;
+  progress: number;
+}
+
+const RANK_TIERS: ReadonlyArray<{ minXp: number; title: string }> = [
+  { minXp: 0, title: "Recruit" },
+  { minXp: 150, title: "Burrow Scout" },
+  { minXp: 350, title: "Mortar Sapper" },
+  { minXp: 650, title: "Ridge Bombardier" },
+  { minXp: 1050, title: "Crater Tactician" },
+  { minXp: 1550, title: "Siege Captain" },
+  { minXp: 2150, title: "Apex Vanguard" },
+  { minXp: 2900, title: "Island Warlord" },
+  { minXp: 3800, title: "Grand Artillery" },
+  { minXp: 5000, title: "Apex Legend" },
+];
+
+/** Compute career rank level, title, and progress bar fraction from cumulative XP. */
+export function getPlayerRank(xp: number): PlayerRankInfo {
+  const safeXp = Number.isFinite(xp) ? Math.max(0, Math.floor(xp)) : 0;
+  let idx = 0;
+  for (let i = RANK_TIERS.length - 1; i >= 0; i--) {
+    const tier = RANK_TIERS[i];
+    if (tier && safeXp >= tier.minXp) {
+      idx = i;
+      break;
+    }
+  }
+  const current = RANK_TIERS[idx] ?? { minXp: 0, title: "Recruit" };
+  const next = RANK_TIERS[idx + 1];
+  if (!next) {
+    return {
+      level: idx + 1,
+      title: current.title,
+      xp: safeXp,
+      currentLevelXp: current.minXp,
+      nextLevelXp: current.minXp,
+      progress: 1,
+    };
+  }
+  const span = Math.max(1, next.minXp - current.minXp);
+  const progress = Math.max(
+    0,
+    Math.min(1, Number(((safeXp - current.minXp) / span).toFixed(4))),
+  );
+  return {
+    level: idx + 1,
+    title: current.title,
+    xp: safeXp,
+    currentLevelXp: current.minXp,
+    nextLevelXp: next.minXp,
+    progress,
+  };
+}
+
 /** Persistent browser-local player profile and Siege Essence unlocks. */
 export interface PlayerProfile {
   displayName: string;
@@ -70,14 +275,24 @@ export interface PlayerProfile {
   selectedColor: string;
   matchesPlayed: number;
   wins: number;
+  xp?: number;
+  achievements?: string[];
+  careerStats?: CareerStats;
 }
 
-/** Match performance stats used to compute Siege Essence rewards. */
+/** Match performance stats used to compute Siege Essence rewards, career XP, and achievements. */
 export interface MatchRewardInput {
   finished: boolean;
   kos: number;
   evoPodsCollected: number;
   won: boolean;
+  damageDealt?: number;
+  perfectLaunches?: number;
+  apexAchieved?: boolean;
+  barrelChains?: number;
+  ringOuts?: number;
+  longShots?: number;
+  isDailySiege?: boolean;
 }
 
 /** Minimal synchronous key-value storage contract (compatible with localStorage). */
@@ -92,6 +307,22 @@ const DEFAULT_SELECTED_COLOR = "#f97316";
 const STARTER_SPECIES: readonly SpeciesId[] = SPECIES_IDS.filter(
   (id) => SPECIES_CATALOG[id].starter,
 );
+
+function createDefaultCareerStats(): CareerStats {
+  return {
+    totalKos: 0,
+    totalDamage: 0,
+    totalPods: 0,
+    currentWinStreak: 0,
+    bestWinStreak: 0,
+    perfectLaunches: 0,
+    barrelChains: 0,
+    ringOuts: 0,
+    longShots: 0,
+    apexCount: 0,
+    dailyWins: 0,
+  };
+}
 
 function createMemoryFallbackStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -132,6 +363,9 @@ function createDefaultProfile(): PlayerProfile {
     selectedColor: DEFAULT_SELECTED_COLOR,
     matchesPlayed: 0,
     wins: 0,
+    xp: 0,
+    achievements: [],
+    careerStats: createDefaultCareerStats(),
   };
 }
 
@@ -146,6 +380,11 @@ function cloneProfile(profile: PlayerProfile): PlayerProfile {
     selectedColor: profile.selectedColor,
     matchesPlayed: profile.matchesPlayed,
     wins: profile.wins,
+    xp: profile.xp ?? 0,
+    achievements: [...(profile.achievements ?? [])],
+    careerStats: profile.careerStats
+      ? { ...profile.careerStats }
+      : createDefaultCareerStats(),
   };
 }
 
@@ -255,6 +494,42 @@ export function sanitizeProfileRecord(
     ? rawColor
     : defaults.selectedColor;
 
+  const xp = sanitizeNonNegativeInt(parsed.xp, 0);
+  const achievementSet = new Set<string>();
+  if (Array.isArray(parsed.achievements)) {
+    for (const item of parsed.achievements) {
+      if (typeof item === "string" && ACHIEVEMENT_MAP.has(item)) {
+        achievementSet.add(item);
+      }
+    }
+  }
+  const achievements = Array.from(achievementSet);
+
+  const rawCareer =
+    typeof parsed.careerStats === "object" &&
+    parsed.careerStats !== null &&
+    !Array.isArray(parsed.careerStats)
+      ? (parsed.careerStats as Record<string, unknown>)
+      : {};
+  const currentWinStreak = sanitizeNonNegativeInt(rawCareer.currentWinStreak, 0);
+  const bestWinStreak = Math.max(
+    currentWinStreak,
+    sanitizeNonNegativeInt(rawCareer.bestWinStreak, 0),
+  );
+  const careerStats: CareerStats = {
+    totalKos: sanitizeNonNegativeInt(rawCareer.totalKos, 0),
+    totalDamage: sanitizeNonNegativeInt(rawCareer.totalDamage, 0),
+    totalPods: sanitizeNonNegativeInt(rawCareer.totalPods, 0),
+    currentWinStreak,
+    bestWinStreak,
+    perfectLaunches: sanitizeNonNegativeInt(rawCareer.perfectLaunches, 0),
+    barrelChains: sanitizeNonNegativeInt(rawCareer.barrelChains, 0),
+    ringOuts: sanitizeNonNegativeInt(rawCareer.ringOuts, 0),
+    longShots: sanitizeNonNegativeInt(rawCareer.longShots, 0),
+    apexCount: sanitizeNonNegativeInt(rawCareer.apexCount, 0),
+    dailyWins: sanitizeNonNegativeInt(rawCareer.dailyWins, 0),
+  };
+
   return {
     displayName,
     essence,
@@ -265,6 +540,9 @@ export function sanitizeProfileRecord(
     selectedColor,
     matchesPlayed,
     wins,
+    xp,
+    achievements,
+    careerStats,
   };
 }
 
@@ -411,14 +689,28 @@ export class ProgressionStore {
     return cloneProfile(this.profile);
   }
 
-  /** Credit Siege Essence and match stats after a match. */
+  /** Credit Siege Essence, career stats, XP, rank progression, and newly unlocked achievements after a match. */
   public awardMatchEssence(input: MatchRewardInput): {
     earned: number;
+    bonusEssence: number;
+    xpEarned: number;
+    newlyUnlockedAchievements: AchievementDefinition[];
+    rankBefore: PlayerRankInfo;
+    rankAfter: PlayerRankInfo;
     profile: PlayerProfile;
   } {
     this.reloadFromStorage();
     const earned = calculateEssenceReward(input);
-    this.profile.essence += earned;
+    const rankBefore = getPlayerRank(this.profile.xp ?? 0);
+
+    const kos = sanitizeNonNegativeInt(input.kos, 0);
+    const pods = sanitizeNonNegativeInt(input.evoPodsCollected, 0);
+    const damageDealt = sanitizeNonNegativeInt(input.damageDealt, 0);
+    const perfectLaunches = sanitizeNonNegativeInt(input.perfectLaunches, 0);
+    const barrelChains = sanitizeNonNegativeInt(input.barrelChains, 0);
+    const ringOuts = sanitizeNonNegativeInt(input.ringOuts, 0);
+    const longShots = sanitizeNonNegativeInt(input.longShots, 0);
+
     if (input.finished) {
       this.profile.matchesPlayed += 1;
     }
@@ -431,9 +723,89 @@ export class ProgressionStore {
         this.profile.wins + 1,
       );
     }
+
+    const cs: CareerStats = this.profile.careerStats
+      ? { ...this.profile.careerStats }
+      : createDefaultCareerStats();
+    cs.totalKos += kos;
+    cs.totalDamage += damageDealt;
+    cs.totalPods += pods;
+    cs.perfectLaunches += perfectLaunches;
+    cs.barrelChains += barrelChains;
+    cs.ringOuts += ringOuts;
+    cs.longShots += longShots;
+    if (input.apexAchieved) {
+      cs.apexCount += 1;
+    }
+    if (input.won) {
+      cs.currentWinStreak += 1;
+      if (cs.currentWinStreak > cs.bestWinStreak) {
+        cs.bestWinStreak = cs.currentWinStreak;
+      }
+      if (input.isDailySiege) {
+        cs.dailyWins += 1;
+      }
+    } else if (input.finished) {
+      cs.currentWinStreak = 0;
+    }
+    this.profile.careerStats = cs;
+
+    // Evaluate unlockable achievements
+    const unlockedSet = new Set<string>(this.profile.achievements ?? []);
+    const newlyUnlockedAchievements: AchievementDefinition[] = [];
+    const checkUnlock = (id: AchievementId, condition: boolean): void => {
+      if (!condition || unlockedSet.has(id)) return;
+      const def = ACHIEVEMENT_MAP.get(id);
+      if (!def) return;
+      unlockedSet.add(id);
+      newlyUnlockedAchievements.push(def);
+    };
+
+    checkUnlock("hat_trick", this.profile.wins >= 3);
+    checkUnlock("veteran_sieger", this.profile.matchesPlayed >= 5);
+    checkUnlock("ko_collector", cs.totalKos >= 10);
+    checkUnlock("pod_scavenger", cs.totalPods >= 10);
+    checkUnlock("win_streak_3", cs.bestWinStreak >= 3);
+    checkUnlock("first_perfect", cs.perfectLaunches >= 1);
+    checkUnlock("apex_predator", cs.apexCount >= 1);
+    checkUnlock("chain_reaction", cs.barrelChains >= 1);
+    checkUnlock("ring_out_artist", cs.ringOuts >= 1);
+    checkUnlock("artillery_ace", cs.longShots >= 1);
+    checkUnlock("daily_champion", cs.dailyWins >= 1);
+    checkUnlock("heavy_hitter", cs.totalDamage >= 500);
+
+    this.profile.achievements = Array.from(unlockedSet);
+
+    let bonusEssence = 0;
+    let achievementXp = 0;
+    for (const ach of newlyUnlockedAchievements) {
+      bonusEssence += ach.rewardEssence;
+      achievementXp += ach.xpReward;
+    }
+
+    const baseXp =
+      (input.finished ? 45 : 15) +
+      kos * 25 +
+      pods * 12 +
+      (input.won ? 60 : 0) +
+      Math.min(60, Math.floor(damageDealt / 12)) +
+      perfectLaunches * 15 +
+      barrelChains * 15 +
+      ringOuts * 20 +
+      longShots * 15;
+    const xpEarned = baseXp + achievementXp;
+    this.profile.xp = (this.profile.xp ?? 0) + xpEarned;
+    this.profile.essence += earned + bonusEssence;
+
+    const rankAfter = getPlayerRank(this.profile.xp);
     this.saveProfile();
     return {
       earned,
+      bonusEssence,
+      xpEarned,
+      newlyUnlockedAchievements,
+      rankBefore,
+      rankAfter,
       profile: cloneProfile(this.profile),
     };
   }

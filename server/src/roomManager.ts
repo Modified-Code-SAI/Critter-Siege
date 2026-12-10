@@ -6,6 +6,8 @@ import {
   chooseBotShopPurchase,
   chooseBotStartingLoadout,
   parseClientMessage,
+  planBotDroneNudge,
+  planBotRetreat,
   planBotTurn,
   resolveMapScale,
   type BotDifficulty,
@@ -93,12 +95,12 @@ const BOT_SPECIES_CYCLE: readonly SpeciesId[] = [
 ];
 
 const BOT_NAMES: readonly string[] = [
-  "Bot Mole",
-  "Bot Rat",
-  "Bot Badger",
-  "Bot Squirrel",
-  "Bot Hedgehog",
-  "Bot Armadillo",
+  "Digby (Bot)",
+  "Pip (Bot)",
+  "Bramble (Bot)",
+  "Zephyr (Bot)",
+  "Thistle (Bot)",
+  "Tumble (Bot)",
 ];
 
 interface HumanSeat {
@@ -470,6 +472,15 @@ export class RoomManager {
       case "TEAM_PING":
         this.handleTeamPing(socket, msg);
         return;
+      case "PING":
+        this.handlePing(socket, msg);
+        return;
+      case "REMATCH_LOBBY":
+        this.handleRematchLobby(socket);
+        return;
+      case "END_RETREAT":
+        this.handleEndRetreat(socket);
+        return;
     }
   }
 
@@ -495,6 +506,9 @@ export class RoomManager {
       );
       if (specIdx !== -1) {
         room.spectators.splice(specIdx, 1);
+        if (!room.started) {
+          this.broadcastLobby(room);
+        }
       }
       return;
     }
@@ -899,6 +913,8 @@ export class RoomManager {
         type: "STATE_SNAPSHOT",
         state: snapshot,
       });
+    } else {
+      this.broadcastLobby(room, socket, lobby);
     }
   }
 
@@ -1222,6 +1238,9 @@ export class RoomManager {
       );
       if (specIdx !== -1) {
         room.spectators.splice(specIdx, 1);
+        if (!room.started) {
+          this.broadcastLobby(room);
+        }
       }
       return;
     }
@@ -1688,6 +1707,82 @@ export class RoomManager {
     this.publishEngineUpdate(room, events);
   }
 
+  private handlePing(
+    socket: ClientSocketLike,
+    msg: Extract<ClientMessage, { type: "PING" }>,
+  ): void {
+    const binding = this.socketBindings.get(socket);
+    if (binding) {
+      const room = this.rooms.get(binding.roomCode);
+      if (room) {
+        room.lastActivityMs = Date.now();
+      }
+    }
+    this.sendMessage(socket, {
+      type: "PONG",
+      serverTimeMs: Date.now(),
+      ...(msg.clientTimeMs !== undefined ? { clientTimeMs: msg.clientTimeMs } : {}),
+    });
+  }
+
+  private handleRematchLobby(socket: ClientSocketLike): void {
+    const context = this.requireRoomSeat(socket);
+    if (!context) return;
+    const { room, seat } = context;
+    if (seat.id !== room.hostId) {
+      this.sendError(
+        socket,
+        "NOT_HOST",
+        "Only the room host can start a rematch.",
+      );
+      return;
+    }
+    if (!room.started || !room.engine || room.engine.getPhase() !== "MATCH_OVER") {
+      this.sendError(
+        socket,
+        "MATCH_NOT_OVER",
+        "Rematch is only available after the current match finishes.",
+      );
+      return;
+    }
+
+    const nowMs = Date.now();
+    this.clearRoomTimers(room);
+    room.engine = null;
+    room.started = false;
+    room.finishedAtMs = null;
+    room.lastActivityMs = nowMs;
+    room.lastHumanActivityMs = nowMs;
+    for (const human of room.humans) {
+      human.ready = false;
+      human.chargeStartedAtMs = null;
+      human.gracePauseTurnKey = null;
+      human.gracePauseUsedMs = 0;
+    }
+    this.pruneDisconnectedLobbySeats(room, nowMs);
+    this.ensureConnectedHost(room, seat.id);
+    this.broadcastLobby(room);
+  }
+
+  private handleEndRetreat(socket: ClientSocketLike): void {
+    const context = this.requireActiveEngineSeat(socket);
+    if (!context) return;
+    const { room, seat, engine } = context;
+    if (engine.getActivePlayerId() !== seat.id || engine.getPhase() !== "RETREAT") {
+      this.sendError(
+        socket,
+        "NOT_RETREAT_PHASE",
+        "End retreat is only available to the active critter during RETREAT.",
+      );
+      return;
+    }
+    const events = engine.applyEndRetreat(seat.id);
+    if (events.length === 0) {
+      return;
+    }
+    this.publishEngineUpdate(room, events);
+  }
+
   private handleDroneNudge(
     socket: ClientSocketLike,
     msg: Extract<ClientMessage, { type: "DRONE_NUDGE" }>,
@@ -1904,6 +1999,22 @@ export class RoomManager {
       room.activeTurnAutomation.playerId === activeId;
 
     if (snap.phase === "ACTIVE" && snap.activePlayerId) {
+      // Allow KO'd 2v2 bot teammates to perform their once-per-turn Drone Wind Nudge against an enemy shooter
+      if (snap.mode === "2v2") {
+        const nudgeEvents: EngineEvent[] = [];
+        for (const c of snap.critters) {
+          if (!c.isBot || c.alive || c.droneNudgeUsedThisTurn) continue;
+          const nudge = planBotDroneNudge(snap, c.id);
+          if (nudge) {
+            nudgeEvents.push(...room.engine.applyDroneNudge(c.id, nudge));
+          }
+        }
+        if (nudgeEvents.length > 0) {
+          this.publishEngineUpdate(room, nudgeEvents);
+          return;
+        }
+      }
+
       const activeId = snap.activePlayerId;
       const critter = snap.critters.find((c) => c.id === activeId);
       const seat = room.humans.find((h) => h.id === activeId);
@@ -2323,40 +2434,59 @@ export class RoomManager {
       return;
     }
 
-    if (
-      bot.equipped.offense === "burrow_claws" &&
-      !bot.retreatBurrowUsedThisTurn
-    ) {
-      const burrowEvents = room.engine.applyRetreatBurrow(playerId, {
-        x: Math.sin(bot.yaw),
-        y: -0.25,
-        z: Math.cos(bot.yaw),
-      });
-      if (burrowEvents.length > 0) {
-        this.publishEngineUpdate(room, burrowEvents);
-      }
-      return;
+    const retreatPlan = planBotRetreat(
+      snap,
+      room.engine.world,
+      playerId,
+      room.botDifficulty,
+    );
+    const events: EngineEvent[] = [];
+    if (retreatPlan.kind === "burrow") {
+      events.push(
+        ...room.engine.applyRetreatBurrow(playerId, retreatPlan.direction),
+      );
+    } else if (retreatPlan.kind === "move") {
+      events.push(
+        ...room.engine.applyMove(
+          playerId,
+          retreatPlan.target,
+          retreatPlan.yaw,
+          0,
+        ),
+      );
     }
 
-    const centerX = room.engine.world.centerX;
-    const centerZ = room.engine.world.centerZ;
-    const dx = centerX - bot.position.x;
-    const dz = centerZ - bot.position.z;
-    const dist = Math.hypot(dx, dz);
-    if (dist > 0.5) {
-      const step = Math.min(2.2, dist);
-      const nx = bot.position.x + (dx / dist) * step;
-      const nz = bot.position.z + (dz / dist) * step;
-      const sy = room.engine.world.getSurfaceY(nx, nz);
-      if (sy !== null && sy > snap.waterLevel + 0.6) {
-        const events = room.engine.applyMove(
-          playerId,
-          { x: nx, y: sy, z: nz },
-          Math.atan2(dx, dz),
-          0,
-        );
-        this.publishEngineUpdate(room, events);
-      }
+    if (events.length > 0) {
+      this.publishEngineUpdate(room, events);
+    }
+
+    // Smoothly conclude bot RETREAT after a brief visual beat instead of idling for the full 6s timer
+    if (
+      room.engine.getPhase() === "RETREAT" &&
+      room.engine.getActivePlayerId() === playerId
+    ) {
+      const finishDelayMs =
+        this.botThinkDelayMs >= 100
+          ? Math.min(650, Math.round(this.botThinkDelayMs * 0.9))
+          : 25;
+      const finishEpoch = room.automationEpoch;
+      room.activeTurnTimer = setTimeout(() => {
+        if (
+          this.disposed ||
+          !room.engine ||
+          room.automationEpoch !== finishEpoch ||
+          room.engine.getPhase() !== "RETREAT" ||
+          room.engine.getActivePlayerId() !== playerId
+        ) {
+          return;
+        }
+        room.activeTurnTimer = null;
+        const endEvents = room.engine.applyEndRetreat(playerId);
+        if (endEvents.length > 0) {
+          this.publishEngineUpdate(room, endEvents);
+        }
+      }, finishDelayMs);
+      room.activeTurnTimer.unref?.();
     }
   }
 
@@ -2489,6 +2619,7 @@ export class RoomManager {
       mapScale: room.mapScale ?? "auto",
       roundClock: room.roundClock ?? "blitz",
       started: room.started,
+      spectatorCount: room.spectators.length,
       players,
     };
   }

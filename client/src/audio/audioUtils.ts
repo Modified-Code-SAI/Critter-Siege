@@ -252,3 +252,42 @@ export function createWhiteNoiseBuffer(
     return null;
   }
 }
+
+/**
+ * Build a smooth tanh soft-clip transfer curve for `WaveShaperNode` warmth.
+ * Normalized near unity around 0 so low-level UI/foley stays transparent while
+ * hot multi-layered explosions saturate gently instead of hard-clipping.
+ */
+export function createSoftClipCurve(drive = 1.55, samples = 257): Float32Array {
+  const safeSamples = Math.max(33, Math.floor(samples));
+  const safeDrive = safeClamp(drive, 0.5, 6.0, 1.55);
+  const curve = new Float32Array(safeSamples);
+  const norm = Math.tanh(safeDrive);
+  for (let i = 0; i < safeSamples; i++) {
+    const x = (i / (safeSamples - 1)) * 2 - 1;
+    curve[i] = norm > 1e-4 ? Math.tanh(x * safeDrive) / norm : x;
+  }
+  return curve;
+}
+
+/**
+ * Fast deterministic micro-variation in `[-amplitude, +amplitude]` without `Math.random()`,
+ * used to prevent identical mechanical repetition across consecutive blasts, barks, and clicks.
+ */
+export function deterministicJitter(
+  seed: number,
+  counter: number,
+  amplitude: number,
+): number {
+  const safeAmp = safeClamp(Math.abs(amplitude), 0, 1, 0);
+  if (safeAmp <= 0) {
+    return 0;
+  }
+  let h = ((seed >>> 0) ^ Math.imul((counter + 1) >>> 0, 0x9e3779b1)) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  const unit = (h / 0xffffffff) * 2 - 1;
+  return unit * safeAmp;
+}
+

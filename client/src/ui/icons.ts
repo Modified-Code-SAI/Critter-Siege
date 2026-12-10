@@ -610,3 +610,19 @@ export function getUiIcon(name: UiIconName, size = 16): string {
       );
   }
 }
+
+/**
+ * Distinct stylized multi-tone speech-bubble + sparkle emblem for Quick Emotes & Team Pings
+ * (visually distinct from the Announcer microphone toggle).
+ */
+export function getEmoteUiIcon(size = 16): string {
+  const s = sanitizeSize(size, 16);
+  return wrapSvg(
+    `<path d="M4.2 5.4h15.6a2.2 2.2 0 0 1 2.2 2.2v7.6a2.2 2.2 0 0 1-2.2 2.2h-7.8l-4.2 3.4v-3.4H4.2A2.2 2.2 0 0 1 2 15.2V7.6a2.2 2.2 0 0 1 2.2-2.2z" fill="#0e7490" fill-opacity="0.48" stroke="#38f5ff" stroke-width="1.6" stroke-linejoin="round"/>
+     <circle cx="8.4" cy="11.4" r="1.25" fill="#fde68a"/>
+     <circle cx="12" cy="11.4" r="1.25" fill="#fbbf24"/>
+     <circle cx="15.6" cy="11.4" r="1.25" fill="#fb7185"/>`,
+    s,
+  );
+}
+

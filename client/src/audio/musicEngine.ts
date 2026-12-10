@@ -243,13 +243,26 @@ export class MusicEngine {
         partial.isShowdown !== undefined
           ? Boolean(partial.isShowdown)
           : prev.isShowdown,
+      ...(partial.overdriveActive !== undefined
+        ? partial.overdriveActive
+          ? { overdriveActive: true }
+          : {}
+        : prev.overdriveActive
+          ? { overdriveActive: true }
+          : {}),
     };
 
     const moodChanged = nextContext.mood !== prev.mood;
     const themeChanged = nextContext.theme !== prev.theme;
     this.context = nextContext;
 
-    this.targetBpm = MOOD_TARGET_BPM[nextContext.mood];
+    const baseTargetBpm = MOOD_TARGET_BPM[nextContext.mood];
+    const overdriveBpmBoost =
+      nextContext.overdriveActive &&
+      (nextContext.mood === "battle" || nextContext.mood === "intense")
+        ? 4
+        : 0;
+    this.targetBpm = baseTargetBpm + overdriveBpmBoost;
     if (this.timerId === null) {
       // Deterministic tempo snapshot when scheduler is not running (e.g., pre-start / headless)
       this.currentBpm = this.targetBpm;
@@ -268,6 +281,15 @@ export class MusicEngine {
       this.stepInBar = 0;
       this.prevFluteMidi = null;
       this.forcePadOnNextStep = true;
+      if (nextContext.mood === "flood" && this.bus && !this.isEffectivelyMuted()) {
+        const chord = getChordForBar(this.activeTheme, this.activeMood, 0);
+        this.voices.playTransitionFill(
+          this.bus,
+          chord,
+          getSafeCurrentTime(this.bus.ctx) + 0.01,
+          0.9,
+        );
+      }
     } else if (themeChanged && nextContext.mood === "lobby") {
       // Lobby biome browsing previews new island harmony immediately
       this.voices.fadeOutActivePads(0.25);
@@ -362,11 +384,11 @@ export class MusicEngine {
   }
 
   /** Smoothly duck music gain (e.g., on explosions or stingers) and recover naturally. */
-  public duck(depth = 0.32, durationSec = 0.55): void {
+  public duck(depth = 0.32, durationSec = 0.55, source = "default"): void {
     if (this.disposed || !this.bus) {
       return;
     }
-    this.bus.duck(depth, durationSec);
+    this.bus.duck(depth, durationSec, source);
   }
 
   /** Trigger a biome-key-aware orchestral stinger for major match moments. */
@@ -380,11 +402,11 @@ export class MusicEngine {
     }
 
     if (kind === "ko") {
-      this.duck(0.38, 0.65);
+      this.duck(0.38, 0.65, "stinger");
     } else if (kind === "round_end") {
-      this.duck(0.32, 0.72);
+      this.duck(0.32, 0.72, "stinger");
     } else if (kind === "flood_alarm") {
-      this.duck(0.42, 0.85);
+      this.duck(0.42, 0.85, "stinger");
     }
 
     const currentChord = getChordForBar(
@@ -551,11 +573,29 @@ export class MusicEngine {
       (this.activeMood !== this.context.mood ||
         this.activeTheme !== this.context.theme)
     ) {
+      const prevMood = this.activeMood;
       this.activeMood = this.context.mood;
       this.activeTheme = this.context.theme;
       this.prevFluteMidi = null;
       this.voices.fadeOutActivePads(0.25);
       this.forcePadOnNextStep = true;
+      if (
+        !this.isEffectivelyMuted() &&
+        prevMood !== this.activeMood &&
+        (this.activeMood === "intense" || this.activeMood === "flood")
+      ) {
+        const nextChord = getChordForBar(
+          this.activeTheme,
+          this.activeMood,
+          this.currentBar,
+        );
+        this.voices.playTransitionFill(
+          bus,
+          nextChord,
+          time,
+          this.activeMood === "flood" ? 0.85 : 0.65,
+        );
+      }
     }
 
     if (this.isEffectivelyMuted()) {

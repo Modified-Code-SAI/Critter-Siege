@@ -171,6 +171,7 @@ export class CritterRigSync {
       chargePower,
       charging,
       distanceAdjustDir,
+      selectedGadget,
       gadgetColor,
       outLivePositions,
       outDroneBeacons,
@@ -212,16 +213,27 @@ export class CritterRigSync {
         moving = localMoveStamina > 0 && (moveForward !== 0 || moveRight !== 0);
         vy = localVelY;
       } else {
-        const lerpAlpha = 1 - Math.exp(-14 * dtSec);
+        const safeDt = Math.max(0.001, Math.min(dtSec, 0.1));
+        const lerpAlpha = 1 - Math.exp(-14 * safeDt);
         const dx = c.position.x - rig.root.position.x;
         const dy = c.position.y - rig.root.position.y;
         const dz = c.position.z - rig.root.position.z;
+        const stepX = dx * lerpAlpha;
+        const stepY = dy * lerpAlpha;
+        const stepZ = dz * lerpAlpha;
         moving = Math.hypot(dx, dz) > 0.04;
-        vy = dy / Math.max(0.016, dtSec);
-        rig.root.position.x += dx * lerpAlpha;
-        rig.root.position.y += dy * lerpAlpha;
-        rig.root.position.z += dz * lerpAlpha;
-        rig.root.rotation.y = c.yaw;
+        // Use actual applied vertical displacement rather than un-lerped full dy gap
+        // so minor snapshot corrections never falsely trigger airborne jump clips
+        vy = Math.abs(dy) > 0.03 ? stepY / Math.max(0.016, safeDt) : 0;
+        rig.root.position.x += stepX;
+        rig.root.position.y += stepY;
+        rig.root.position.z += stepZ;
+        // Smooth shortest-angle yaw damping for bots & remote players
+        const yawAlpha = 1 - Math.exp(-16 * safeDt);
+        let yawDelta = (c.yaw - rig.root.rotation.y) % (Math.PI * 2);
+        if (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
+        if (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
+        rig.root.rotation.y += yawDelta * yawAlpha;
       }
 
       if (visual.alive) {
@@ -302,6 +314,10 @@ export class CritterRigSync {
         c.id === state.activePlayerId && state.phase === "ACTIVE";
       if (isRigActive && visual.alive) {
         if (isLocalControlled) {
+          rig.setEquippedGadget(selectedGadget);
+          const isStretching = charging || distanceAdjustDir !== 0;
+          const activePower =
+            distanceAdjustDir !== 0 ? aimPower : charging ? chargePower : 0;
           const glowLevel =
             distanceAdjustDir !== 0
               ? 0.5 + aimPower * 0.5
@@ -309,11 +325,14 @@ export class CritterRigSync {
                 ? 0.45 + chargePower * 0.55
                 : 0.24;
           rig.setChargeGlow(glowLevel, gadgetColor);
+          rig.setChargeState(isStretching, activePower, gadgetColor);
         } else {
           rig.setChargeGlow(0.46, 0xff9d38);
+          rig.setChargeState(false, 0, 0xff9d38);
         }
       } else {
         rig.setChargeGlow(0);
+        rig.setChargeState(false, 0);
       }
       rig.updateAnimation(
         dtSec,

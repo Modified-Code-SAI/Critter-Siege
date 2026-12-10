@@ -186,7 +186,7 @@ const WEAPON_ONE_LINERS: Readonly<Record<GadgetId, StaticCompactWeaponCue>> = {
   quake_club: {
     shortName: "SCATTER",
     bestLine:
-      "Walk close (≤ 5m, ignores wind) → Point at a rival & click to blast them toward the sea!",
+      "Walk close (≤ 6m, ignores wind) → Point at a rival & click to blast them toward the sea!",
     quickButtons: [
       { command: "fire_now", label: "FIRE BLAST", primary: true },
     ],
@@ -343,6 +343,7 @@ export class TutorialStore {
   private walkthroughCompleted = false;
   private currentStepIndex = 0;
   private completed = new Set<TutorialStepId>();
+  private rivalHoverDwellSec = 0;
   private cachedSnapshot: TutorialState | null = null;
 
   public constructor(storage?: TutorialStorageLike | null) {
@@ -419,8 +420,27 @@ export class TutorialStore {
     this.enabled = true;
     this.walkthroughCompleted = false;
     this.completed.clear();
+    this.rivalHoverDwellSec = 0;
     this.currentStepIndex = 0;
     this.save();
+  }
+
+  /**
+   * Accumulate deliberate mouse hover dwell over a rival (~0.25s) before completing Step 1 (`aim_rival`)
+   * so an accidental 1-frame cursor sweep never skips Step 1 before the player can read it.
+   */
+  public recordHoverAimRival(dtSec: number, hoveringRival: boolean): boolean {
+    if (this.walkthroughCompleted || !hoveringRival) {
+      this.rivalHoverDwellSec = 0;
+      return false;
+    }
+    const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.25)) : 0;
+    this.rivalHoverDwellSec += safeDt;
+    if (this.rivalHoverDwellSec >= 0.25) {
+      this.rivalHoverDwellSec = 0;
+      return this.recordAction("aim_rival");
+    }
+    return false;
   }
 
   /**

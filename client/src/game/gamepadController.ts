@@ -6,6 +6,19 @@ export interface GamepadButtonLike {
   readonly value?: number;
 }
 
+/** Structural subset of the standard GamepadHapticActuator API for dual-rumble haptics. */
+export interface GamepadHapticActuatorLike {
+  playEffect?: (
+    type: "dual-rumble",
+    params?: {
+      startDelay?: number;
+      duration?: number;
+      strongMagnitude?: number;
+      weakMagnitude?: number;
+    },
+  ) => unknown;
+}
+
 /** Structural subset of the standard Gamepad API for headless testing. */
 export interface GamepadLike {
   readonly connected: boolean;
@@ -13,6 +26,7 @@ export interface GamepadLike {
   readonly buttons: readonly (GamepadButtonLike | undefined)[];
   readonly id?: string;
   readonly index?: number;
+  readonly vibrationActuator?: GamepadHapticActuatorLike | null;
 }
 
 /** Function returning active connected Gamepads (defaults to navigator.getGamepads). */
@@ -39,6 +53,10 @@ export interface GamepadFrameState {
   retreatBurrowPressed: boolean;
   cancelChargePressed: boolean;
   pausePressed: boolean;
+  /** Rising edge of Face-X (button 2): focus/cycle next rival target. */
+  cycleRivalPressed: boolean;
+  /** Rising edge of View/Select (button 8) or R3 (button 11): toggle Overview Zoom. */
+  toggleOverviewZoomPressed: boolean;
 }
 
 const DEFAULT_DEADZONE = 0.16;
@@ -53,12 +71,15 @@ const DPAD_PITCH_RATE = 1.15;
 // Standard W3C Gamepad mapping indices
 const BTN_A = 0;
 const BTN_B = 1;
+const BTN_X = 2;
 const BTN_Y = 3;
 const BTN_LB = 4;
 const BTN_RB = 5;
 const BTN_LT = 6;
 const BTN_RT = 7;
+const BTN_SELECT = 8;
 const BTN_START = 9;
+const BTN_R3 = 11;
 const BTN_DPAD_UP = 12;
 const BTN_DPAD_DOWN = 13;
 
@@ -97,7 +118,11 @@ export function applyRadialDeadzone(
 ): { x: number; y: number } {
   const x = Number.isFinite(rawX) ? clamp(rawX, -1, 1) : 0;
   const y = Number.isFinite(rawY) ? clamp(rawY, -1, 1) : 0;
-  const dz = clamp(Number.isFinite(deadzone) ? deadzone : DEFAULT_DEADZONE, MIN_DEADZONE, MAX_DEADZONE);
+  const dz = clamp(
+    Number.isFinite(deadzone) ? deadzone : DEFAULT_DEADZONE,
+    MIN_DEADZONE,
+    MAX_DEADZONE,
+  );
   const mag = Math.hypot(x, y);
   if (mag <= dz || mag <= 1e-6) {
     return { x: 0, y: 0 };
@@ -107,6 +132,23 @@ export function applyRadialDeadzone(
     x: (x / mag) * scaledMag,
     y: (y / mag) * scaledMag,
   };
+}
+
+/**
+ * Apply a smooth precision aim response curve (`0.35*m + 0.65*m^3`) so gentle stick tilts
+ * give surgical long-range aiming control while full deflection preserves snappy turn speed.
+ */
+export function applyAimResponseCurve(
+  x: number,
+  y: number,
+): { x: number; y: number } {
+  const mag = Math.hypot(x, y);
+  if (mag <= 1e-6) {
+    return { x: 0, y: 0 };
+  }
+  const curved = clamp(mag * (0.35 + 0.65 * mag * mag), 0, 1);
+  const scale = curved / mag;
+  return { x: x * scale, y: y * scale };
 }
 
 function createEmptyGamepadFrame(connected = false): GamepadFrameState {
@@ -130,14 +172,16 @@ function createEmptyGamepadFrame(connected = false): GamepadFrameState {
     retreatBurrowPressed: false,
     cancelChargePressed: false,
     pausePressed: false,
+    cycleRivalPressed: false,
+    toggleOverviewZoomPressed: false,
   };
 }
 
 /**
  * Pure, testable Gamepad API poller for Critter Siege with configurable radial deadzone,
- * smooth right-stick aiming (or LT + right-stick Tabletop camera orbit), RT hold-to-stretch
+ * precision-curved right-stick aiming (or LT + right-stick Tabletop camera orbit), RT hold-to-stretch
  * & release fire, LB/RB gadget cycle, double-tap A backflip, Y Flat/Lob arc toggle,
- * B Retreat Burrow / cancel, and Start Pause.
+ * X rival cycle, Select/R3 overview zoom, B Retreat Burrow / cancel, Start Pause, and dual-rumble haptics.
  */
 export class GamepadController {
   private readonly getGamepads: GamepadProvider;
@@ -147,11 +191,13 @@ export class GamepadController {
 
   private prevA = false;
   private prevB = false;
+  private prevX = false;
   private prevY = false;
   private prevLB = false;
   private prevRB = false;
   private prevRT = false;
   private prevStart = false;
+  private prevOverview = false;
   private aDoubleTapWindowSec = 0;
 
   public constructor(getGamepads?: GamepadProvider) {
@@ -182,16 +228,68 @@ export class GamepadController {
     this.invertY = Boolean(invert);
   }
 
+  /** Trigger safe dual-rumble haptic feedback on the active connected gamepad (headless no-op if unsupported). */
+  public triggerRumble(
+    strong: number,
+    weak: number,
+    durationMs: number,
+  ): void {
+    const safeStrong = clamp(Number.isFinite(strong) ? strong : 0, 0, 1);
+    const safeWeak = clamp(Number.isFinite(weak) ? weak : 0, 0, 1);
+    const safeDuration = clamp(
+      Number.isFinite(durationMs) ? Math.round(durationMs) : 0,
+      0,
+      1500,
+    );
+    if (safeDuration <= 0 || (safeStrong <= 0 && safeWeak <= 0)) {
+      return;
+    }
+    const pad = this.findConnectedPad();
+    const actuator = pad?.vibrationActuator;
+    if (!actuator || typeof actuator.playEffect !== "function") {
+      return;
+    }
+    try {
+      const maybePromise = actuator.playEffect("dual-rumble", {
+        startDelay: 0,
+        duration: safeDuration,
+        strongMagnitude: safeStrong,
+        weakMagnitude: safeWeak,
+      });
+      if (
+        maybePromise &&
+        typeof (maybePromise as Promise<unknown>).catch === "function"
+      ) {
+        void (maybePromise as Promise<unknown>).catch(() => undefined);
+      }
+    } catch {
+      // Ignore unsupported actuator implementations gracefully
+    }
+  }
+
   /** Reset tracked edge states (e.g., on match restart or pause transition). */
   public reset(): void {
     this.prevA = false;
     this.prevB = false;
+    this.prevX = false;
     this.prevY = false;
     this.prevLB = false;
     this.prevRB = false;
     this.prevRT = false;
     this.prevStart = false;
+    this.prevOverview = false;
     this.aDoubleTapWindowSec = 0;
+  }
+
+  private findConnectedPad(): GamepadLike | null {
+    const pads = this.getGamepads();
+    for (let i = 0; i < pads.length; i++) {
+      const candidate = pads[i];
+      if (candidate && candidate.connected) {
+        return candidate;
+      }
+    }
+    return null;
   }
 
   /** Poll the first connected standard gamepad and compute frame movement, aim, and rising/falling edges. */
@@ -201,25 +299,19 @@ export class GamepadController {
       this.aDoubleTapWindowSec = Math.max(0, this.aDoubleTapWindowSec - safeDt);
     }
 
-    const pads = this.getGamepads();
-    let pad: GamepadLike | null = null;
-    for (let i = 0; i < pads.length; i++) {
-      const candidate = pads[i];
-      if (candidate && candidate.connected) {
-        pad = candidate;
-        break;
-      }
-    }
+    const pad = this.findConnectedPad();
 
     if (!pad) {
       if (
         this.prevA ||
         this.prevB ||
+        this.prevX ||
         this.prevY ||
         this.prevLB ||
         this.prevRB ||
         this.prevRT ||
-        this.prevStart
+        this.prevStart ||
+        this.prevOverview
       ) {
         this.reset();
       }
@@ -231,31 +323,41 @@ export class GamepadController {
       pad.axes[1] ?? 0,
       this.deadzone,
     );
-    const right = applyRadialDeadzone(
+    const rightRaw = applyRadialDeadzone(
       pad.axes[2] ?? 0,
       pad.axes[3] ?? 0,
       this.deadzone,
     );
+    const right = applyAimResponseCurve(rightRaw.x, rightRaw.y);
 
     const moveRight = left.x;
     const moveForward = left.y === 0 ? 0 : -left.y; // stick up is negative Y in Gamepad API
 
     const aimDeltaYaw =
-      right.x === 0 ? 0 : -right.x * STICK_AIM_YAW_RATE * this.sensitivity * safeDt;
+      right.x === 0
+        ? 0
+        : -right.x * STICK_AIM_YAW_RATE * this.sensitivity * safeDt;
     const rawPitchSign = this.invertY ? 1 : -1;
     const stickPitch =
       right.y === 0
         ? 0
-        : rawPitchSign * right.y * STICK_AIM_PITCH_RATE * this.sensitivity * safeDt;
+        : rawPitchSign *
+          right.y *
+          STICK_AIM_PITCH_RATE *
+          this.sensitivity *
+          safeDt;
 
     const aDown = isButtonDown(pad, BTN_A);
     const bDown = isButtonDown(pad, BTN_B);
+    const xDown = isButtonDown(pad, BTN_X);
     const yDown = isButtonDown(pad, BTN_Y);
     const lbDown = isButtonDown(pad, BTN_LB);
     const rbDown = isButtonDown(pad, BTN_RB);
     const ltDown = isButtonDown(pad, BTN_LT, TRIGGER_THRESHOLD);
     const rtDown = isButtonDown(pad, BTN_RT, TRIGGER_THRESHOLD);
     const startDown = isButtonDown(pad, BTN_START);
+    const overviewDown =
+      isButtonDown(pad, BTN_SELECT) || isButtonDown(pad, BTN_R3);
     const dpadUp = isButtonDown(pad, BTN_DPAD_UP);
     const dpadDown = isButtonDown(pad, BTN_DPAD_DOWN);
 
@@ -280,7 +382,9 @@ export class GamepadController {
     const cancelChargePressed = bRising && (isCharging || this.prevRT);
     const retreatBurrowPressed = bRising && !cancelChargePressed;
 
+    const cycleRivalPressed = xDown && !this.prevX;
     const toggleArcPressed = yDown && !this.prevY;
+    const toggleOverviewZoomPressed = overviewDown && !this.prevOverview;
     const lbRising = lbDown && !this.prevLB;
     const rbRising = rbDown && !this.prevRB;
     const gadgetCycleDelta: -1 | 0 | 1 =
@@ -292,11 +396,13 @@ export class GamepadController {
 
     this.prevA = aDown;
     this.prevB = bDown;
+    this.prevX = xDown;
     this.prevY = yDown;
     this.prevLB = lbDown;
     this.prevRB = rbDown;
     this.prevRT = rtDown;
     this.prevStart = startDown;
+    this.prevOverview = overviewDown;
 
     const active =
       moveForward !== 0 ||
@@ -314,7 +420,9 @@ export class GamepadController {
       toggleArcPressed ||
       retreatBurrowPressed ||
       cancelChargePressed ||
-      pausePressed;
+      pausePressed ||
+      cycleRivalPressed ||
+      toggleOverviewZoomPressed;
 
     return {
       connected: true,
@@ -336,6 +444,8 @@ export class GamepadController {
       retreatBurrowPressed,
       cancelChargePressed,
       pausePressed,
+      cycleRivalPressed,
+      toggleOverviewZoomPressed,
     };
   }
 }

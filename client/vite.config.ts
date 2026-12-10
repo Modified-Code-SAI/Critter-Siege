@@ -46,6 +46,12 @@ export default defineConfig({
           if (id.includes("/client/src/scene/vfx")) {
             return "critter-vfx";
           }
+          if (id.includes("/client/src/scene/")) {
+            return "critter-scene";
+          }
+          if (id.includes("/client/src/ui/")) {
+            return "critter-ui";
+          }
           return undefined;
         },
       },
