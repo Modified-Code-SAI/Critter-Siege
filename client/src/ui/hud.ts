@@ -36,6 +36,7 @@ import {
   type StandardGadgetId,
   type TeamId,
   type ThemeId,
+  type TurnPhase,
   type WindDriftReadout,
   type WindDriftZone,
 } from "@critter/shared";
@@ -725,7 +726,7 @@ export class HudController {
   private exportedCodePreview = "";
   private publicRooms: PublicRoomSummary[] = [];
   private warmupStatus: {
-    state: "idle" | "waking" | "ready" | "offline";
+    state: "idle" | "waking" | "ready" | "offline" | "mismatch";
     detail: string;
   } = { state: "idle", detail: "" };
   private cachedDailyPuzzleKey = "";
@@ -738,6 +739,8 @@ export class HudController {
   private emoteBarOpen = false;
   private standingsOpen = true;
   private armoryOpen = false;
+  private lastArmoryPhase: TurnPhase | null = null;
+  private lastArmoryRound = 0;
   private pauseOpen = false;
   private lastReplayBarSig = "";
   private pendingSwapTarget: GadgetId | null = null;
@@ -1911,7 +1914,7 @@ export class HudController {
 
   /** Update the live online server cold-start warmup indicator displayed in the Multiplayer drawer. */
   public setWarmupStatus(
-    state: "idle" | "waking" | "ready" | "offline",
+    state: "idle" | "waking" | "ready" | "offline" | "mismatch",
     detail = "",
   ): void {
     if (this.warmupStatus.state === state && this.warmupStatus.detail === detail) {
@@ -1934,7 +1937,9 @@ export class HudController {
             ? "Online server ready"
             : state === "waking"
               ? "Waking online server..."
-              : "Online server unreachable");
+              : state === "mismatch"
+                ? "Server outdated — redeploy required"
+                : "Online server unreachable");
       }
       return;
     }
@@ -2584,6 +2589,8 @@ export class HudController {
     this.tutorialBannerEl.classList.add("cs-hidden");
     this.clearTutorialSpotlights();
     this.setPauseOpen(false);
+    this.lastArmoryPhase = null;
+    this.lastArmoryRound = 0;
     if (this.armoryOpen) {
       this.setArmoryOpen(false);
     } else {
@@ -2655,6 +2662,10 @@ export class HudController {
     }
 
     const { matchState, localPlayerId, cameraMode, selectedGadget } = frame;
+    const prevArmoryPhase = this.lastArmoryPhase;
+    const prevArmoryRound = this.lastArmoryRound;
+    this.lastArmoryPhase = matchState.phase;
+    this.lastArmoryRound = matchState.round;
     this.lastMatchState = matchState;
     this.lastLocalPlayerId = localPlayerId;
     const activeCritter = matchState.critters.find(
@@ -2665,17 +2676,21 @@ export class HudController {
       matchState.critters[0] ??
       null;
 
-    if (
+    const armoryLockedOut =
+      matchState.phase === "FINAL_FLOOD" || matchState.phase === "MATCH_OVER";
+    const startedNewRound =
+      (prevArmoryRound > 0 && matchState.round !== prevArmoryRound) ||
+      (prevArmoryPhase === "ROUND_DRAFT" && matchState.phase === "ACTIVE");
+
+    if (armoryLockedOut || startedNewRound) {
+      if (this.armoryOpen || !this.armoryModal.classList.contains("cs-hidden")) {
+        this.setArmoryOpen(false);
+      }
+    } else if (
       frame.armoryOpen !== undefined &&
       frame.armoryOpen !== this.armoryOpen
     ) {
       this.setArmoryOpen(frame.armoryOpen);
-    }
-
-    const armoryLockedOut =
-      matchState.phase === "FINAL_FLOOD" || matchState.phase === "MATCH_OVER";
-    if (armoryLockedOut && this.armoryOpen) {
-      this.setArmoryOpen(false);
     }
 
     // Top telemetry pill: Round badge + Turn Cycle / Escalation + Phase badge + Turn timer + Camera-aligned Wind (dirty-gated)
@@ -3202,8 +3217,20 @@ export class HudController {
     // Mutation Draft Modal, Anytime Armory Modal & Match Over Summary Modal
     // Hold round-end / match-over overlays until active shot & Final-KO Chipcam finish!
     if (frame.shotPlaybackActive || isReplayMode) {
-      this.draftModal.classList.add("cs-hidden");
-      this.matchOverModal.classList.add("cs-hidden");
+      let hidAnyModal = false;
+      if (!this.draftModal.classList.contains("cs-hidden")) {
+        this.draftModal.classList.add("cs-hidden");
+        hidAnyModal = true;
+      }
+      if (!this.matchOverModal.classList.contains("cs-hidden")) {
+        this.matchOverModal.classList.add("cs-hidden");
+        hidAnyModal = true;
+      }
+      this.lastDraftSig = "";
+      this.lastMatchOverSig = "";
+      if (hidAnyModal) {
+        this.syncModalFocusAndInert();
+      }
     } else {
       this.syncDraftModal(matchState, localPlayerId);
       this.syncMatchOverModal(
@@ -4224,6 +4251,38 @@ export class HudController {
       ? onlineLobby.players.find((p) => p.id === onlineLobby.playerId)
       : undefined;
     const localReady = Boolean(localLobbyPlayer?.ready);
+    const connectedHumans = isOnlineRoom
+      ? onlineLobby.players.filter((p) => !p.isBot && p.connected)
+      : [];
+    const unreadyHumans = connectedHumans.filter((p) => !p.ready);
+    const readyHumanCount = connectedHumans.length - unreadyHumans.length;
+    const allHumansReady =
+      connectedHumans.length > 0 && unreadyHumans.length === 0;
+    const canLaunchOnline =
+      isOnlineRoom &&
+      onlineLobby.connected &&
+      onlineLobby.players.length >= 2 &&
+      allHumansReady;
+    const waitingOnLabels = unreadyHumans.map((p) =>
+      p.id === onlineLobby?.playerId ? "You" : p.name,
+    );
+    const warmupDefaultText =
+      this.warmupStatus.state === "ready"
+        ? "Online server ready"
+        : this.warmupStatus.state === "waking"
+          ? "Waking online server..."
+          : this.warmupStatus.state === "mismatch"
+            ? "Server outdated — redeploy required"
+            : "Online server unreachable";
+    const warmupPillHtml =
+      this.warmupStatus.state !== "idle"
+        ? `<div class="cs-warmup-pill" data-ref="warmup-pill" data-state="${this.warmupStatus.state}"><span class="cs-warmup-dot" aria-hidden="true"></span><span data-ref="warmup-text">${escapeHtml(this.warmupStatus.detail || warmupDefaultText)}</span></div>`
+        : "";
+    const roomAlertPillHtml =
+      this.warmupStatus.state === "mismatch" ||
+      this.warmupStatus.state === "offline"
+        ? warmupPillHtml
+        : "";
 
     const publicRoomsListHtml =
       this.publicRooms.length > 0
@@ -4257,6 +4316,7 @@ export class HudController {
     const multiplayerDrawerHtml = isOnlineRoom
       ? `
         <div class="cs-mp-drawer">
+          ${roomAlertPillHtml}
           <div class="cs-room-top">
             <span class="cs-room-code">${escapeHtml(onlineLobby.roomCode ?? "")}</span>
             <div class="cs-room-actions">
@@ -4299,14 +4359,28 @@ export class HudController {
           <div class="cs-room-bottom-actions">
             ${
               !isSpectator
-                ? `<button type="button" class="cs-btn cs-btn-secondary ${localReady ? "cs-btn-open" : ""}" data-action="toggle-ready">${localReady ? "✓ Ready" : "Ready Up"}</button>`
+                ? `<button type="button" class="cs-btn cs-btn-secondary ${localReady ? "cs-btn-open" : ""}" data-action="toggle-ready" ${onlineLobby.connected ? "" : "disabled"}>${localReady ? "✓ Ready" : "Ready Up"}</button>`
                 : ""
             }
             ${
               isHost
-                ? `<button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-action="start-online" ${onlineLobby.players.length < 2 ? "disabled" : ""}>Launch Match (${onlineLobby.players.length})</button>`
+                ? `<button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-action="start-online" ${canLaunchOnline ? "" : "disabled"}>${
+                    onlineLobby.players.length < 2
+                      ? `Need 2+ Players (${onlineLobby.players.length})`
+                      : !allHumansReady
+                        ? `Waiting on Ready (${readyHumanCount}/${connectedHumans.length})`
+                        : `Launch Match (${onlineLobby.players.length})`
+                  }</button>${
+                    waitingOnLabels.length > 0
+                      ? `<div class="cs-wait-note" data-ref="ready-wait-note">Waiting on: ${escapeHtml(waitingOnLabels.join(", "))}</div>`
+                      : ""
+                  }`
                 : !isSpectator
-                  ? `<div class="cs-wait-note">Waiting for host...</div>`
+                  ? `<div class="cs-wait-note" data-ref="ready-wait-note">${
+                      waitingOnLabels.length > 0
+                        ? `Waiting on: ${escapeHtml(waitingOnLabels.join(", "))}`
+                        : "All ready — waiting for host to launch..."
+                    }</div>`
                   : ""
             }
           </div>
@@ -4315,11 +4389,7 @@ export class HudController {
       : this.multiplayerOpen
         ? `
         <div class="cs-mp-drawer">
-          ${
-            this.warmupStatus.state !== "idle"
-              ? `<div class="cs-warmup-pill" data-ref="warmup-pill" data-state="${this.warmupStatus.state}"><span class="cs-warmup-dot" aria-hidden="true"></span><span data-ref="warmup-text">${escapeHtml(this.warmupStatus.detail || (this.warmupStatus.state === "ready" ? "Online server ready" : this.warmupStatus.state === "waking" ? "Waking online server..." : "Online server unreachable"))}</span></div>`
-              : ""
-          }
+          ${warmupPillHtml}
           <button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-action="quick-play">Quick Play Matchmaking</button>
           <div class="cs-mp-create-row">
             <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-action="create-room">Create Room</button>
@@ -5392,12 +5462,15 @@ export class HudController {
     this.armoryModal.classList.remove("cs-hidden");
 
     const swapTarget = this.pendingSwapTarget;
+    const swapTargetDef = swapTarget !== null ? GADGET_CATALOG[swapTarget] : undefined;
     const swapBarHtml =
-      swapTarget !== null
+      swapTarget !== null && swapTargetDef
         ? (() => {
-            const targetDef = GADGET_CATALOG[swapTarget];
+            const targetDef = swapTargetDef;
             const swappable = localCritter.loadout.filter(
-              (id) => id !== "gale_mortar",
+              (id) =>
+                id !== "gale_mortar" &&
+                Object.prototype.hasOwnProperty.call(GADGET_CATALOG, id),
             );
             const buttonsHtml = swappable
               .map((oldId) => {
@@ -5602,6 +5675,8 @@ export class HudController {
           }
         });
       });
+
+    this.syncModalFocusAndInert();
   }
 
   private syncDraftModal(
@@ -5664,21 +5739,41 @@ export class HudController {
 
     const cardsHtml = myDraft.cards
       .map((card, idx) => {
-        const def = MUTATION_CATALOG[card.mutationId];
-        const chips = MUTATION_STAT_CHIPS[card.mutationId];
-        const replacesDef = card.replacesMutationId
-          ? MUTATION_CATALOG[card.replacesMutationId]
-          : null;
+        const def = Object.prototype.hasOwnProperty.call(
+          MUTATION_CATALOG,
+          card.mutationId,
+        )
+          ? MUTATION_CATALOG[card.mutationId]
+          : undefined;
+        const chips = Object.prototype.hasOwnProperty.call(
+          MUTATION_STAT_CHIPS,
+          card.mutationId,
+        )
+          ? MUTATION_STAT_CHIPS[card.mutationId]
+          : (["Evolution", "Mutation"] as const);
+        const replacesDef =
+          card.replacesMutationId &&
+          Object.prototype.hasOwnProperty.call(
+            MUTATION_CATALOG,
+            card.replacesMutationId,
+          )
+            ? MUTATION_CATALOG[card.replacesMutationId]
+            : null;
+        const cardName = def?.name ?? String(card.mutationId).replace(/_/g, " ");
+        const slotLabel = SLOT_LABELS[card.slot] ?? String(card.slot).toUpperCase();
+        const iconHtml = def
+          ? getMutationSvgIcon(card.mutationId, 26)
+          : getUiIcon("essence", 24);
         return `
-          <button type="button" class="cs-draft-card" data-pick-mut="${card.mutationId}" data-pick-slot="${card.slot}">
+          <button type="button" class="cs-draft-card" data-pick-mut="${escapeHtml(String(card.mutationId))}" data-pick-slot="${escapeHtml(String(card.slot))}">
             <div class="cs-draft-top">
-              <span class="cs-draft-icon">${getMutationSvgIcon(card.mutationId, 26)}</span>
+              <span class="cs-draft-icon">${iconHtml}</span>
               <span class="cs-draft-top-right">
-                <span class="cs-draft-slot">${SLOT_LABELS[card.slot]}</span>
+                <span class="cs-draft-slot">${escapeHtml(slotLabel)}</span>
                 <span class="cs-draft-key" aria-hidden="true">${idx + 1}</span>
               </span>
             </div>
-            <h3>${escapeHtml(def.name)}</h3>
+            <h3>${escapeHtml(cardName)}</h3>
             <div class="cs-stat-chips">
               <span class="cs-stat-chip">${escapeHtml(chips[0])}</span>
               <span class="cs-stat-chip cs-stat-chip-alt">${escapeHtml(chips[1])}</span>
@@ -5686,7 +5781,7 @@ export class HudController {
             ${
               replacesDef
                 ? `<div class="cs-swap-warning">⇄ Replaces ${escapeHtml(replacesDef.name)}</div>`
-                : `<div class="cs-new-slot">+ Equip to ${SLOT_LABELS[card.slot]}</div>`
+                : `<div class="cs-new-slot">+ Equip to ${escapeHtml(slotLabel)}</div>`
             }
           </button>
         `;

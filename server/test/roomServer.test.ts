@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import type { ClientMessage, MatchState, ServerMessage } from "@critter/shared";
+import {
+  PROTOCOL_VERSION,
+  type ClientMessage,
+  type MatchState,
+  type ServerMessage,
+} from "@critter/shared";
 import { startServer, type RunningServer } from "../src/index.js";
 
 class TestWsClient {
@@ -112,6 +117,27 @@ describe("authoritative WebSocket room server", () => {
     return client;
   }
 
+  async function readyAllAndStart(
+    host: TestWsClient,
+    ...others: TestWsClient[]
+  ): Promise<void> {
+    const readyIdx = host.messages.length;
+    host.send({ type: "SET_READY", ready: true });
+    for (const c of others) {
+      c.send({ type: "SET_READY", ready: true });
+    }
+    await host.waitFor(
+      (m): m is Extract<ServerMessage, { type: "LOBBY_UPDATED" }> =>
+        m.type === "LOBBY_UPDATED" &&
+        m.lobby.players
+          .filter((p) => !p.isBot && p.connected)
+          .every((p) => p.ready === true),
+      15000,
+      readyIdx,
+    );
+    host.send({ type: "START_MATCH" });
+  }
+
   afterEach(async () => {
     while (openClients.length > 0) {
       const c = openClients.pop();
@@ -134,8 +160,19 @@ describe("authoritative WebSocket room server", () => {
 
     const healthRes = await fetch(`http://127.0.0.1:${server.port}/health`);
     expect(healthRes.status).toBe(200);
-    const healthBody = (await healthRes.json()) as { ok: boolean; title: string };
-    expect(healthBody).toEqual({ ok: true, title: "Critter Siege" });
+    expect(healthRes.headers.get("x-protocol-version")).toBe(
+      String(PROTOCOL_VERSION),
+    );
+    const healthBody = (await healthRes.json()) as {
+      ok: boolean;
+      title: string;
+      protocolVersion: number;
+    };
+    expect(healthBody).toEqual({
+      ok: true,
+      title: "Critter Siege",
+      protocolVersion: PROTOCOL_VERSION,
+    });
 
     const host = await trackClient(server.port);
     host.send({
@@ -185,7 +222,7 @@ describe("authoritative WebSocket room server", () => {
     );
     expect(updatedLobby.lobby.players.length).toBe(3);
 
-    host.send({ type: "START_MATCH" });
+    await readyAllAndStart(host, guest);
 
     const [hostSnap, guestSnap] = await Promise.all([
       host.waitFor(
@@ -259,7 +296,7 @@ describe("authoritative WebSocket room server", () => {
     );
     expect(lobbyUpdated.lobby.mapScale).toBe("grand");
 
-    host.send({ type: "START_MATCH" });
+    await readyAllAndStart(host, guest);
     const snap = await host.waitFor(
       (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
         m.type === "STATE_SNAPSHOT",
@@ -299,7 +336,7 @@ describe("authoritative WebSocket room server", () => {
         m.type === "ROOM_JOINED",
     );
 
-    host.send({ type: "START_MATCH" });
+    await readyAllAndStart(host, guest);
     const startSnap = await host.waitFor(
       (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
         m.type === "STATE_SNAPSHOT",
@@ -422,7 +459,7 @@ describe("authoritative WebSocket room server", () => {
           m.type === "ROOM_JOINED",
       );
 
-      host.send({ type: "START_MATCH" });
+      await readyAllAndStart(host, guest);
       const initialSnap = await host.waitFor(
         (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
           m.type === "STATE_SNAPSHOT",
@@ -585,7 +622,7 @@ describe("authoritative WebSocket room server", () => {
         ?.startingLoadout,
     ).toEqual(["gale_mortar", "quake_club", "vine_grapple"]);
 
-    host.send({ type: "START_MATCH" });
+    await readyAllAndStart(host, guest);
     const startSnap = await host.waitFor(
       (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
         m.type === "STATE_SNAPSHOT",
@@ -699,7 +736,7 @@ describe("authoritative WebSocket room server", () => {
           m.type === "ROOM_JOINED",
       );
 
-      host.send({ type: "START_MATCH" });
+      await readyAllAndStart(host, guest);
       const r1Snap = await host.waitFor(
         (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
           m.type === "STATE_SNAPSHOT" && m.state.round === 1,
@@ -868,7 +905,7 @@ describe("authoritative WebSocket room server", () => {
           m.type === "ROOM_JOINED",
       );
 
-      host.send({ type: "START_MATCH" });
+      await readyAllAndStart(host, guest);
       const initSnap = await host.waitFor(
         (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
           m.type === "STATE_SNAPSHOT" && m.state.phase === "ACTIVE",
@@ -1013,7 +1050,7 @@ describe("authoritative WebSocket room server", () => {
           m.type === "ROOM_JOINED",
       );
 
-      host.send({ type: "START_MATCH" });
+      await readyAllAndStart(host, guest);
       const startSnap = await host.waitFor(
         (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
           m.type === "STATE_SNAPSHOT",
@@ -1198,7 +1235,7 @@ describe("authoritative WebSocket room server", () => {
       );
       expect(server.manager.getRoomCount()).toBe(1);
 
-      host.send({ type: "START_MATCH" });
+      await readyAllAndStart(host, guest);
       const activeSnap = await host.waitFor(
         (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
           m.type === "STATE_SNAPSHOT" && m.state.phase === "ACTIVE",
@@ -1250,8 +1287,13 @@ describe("authoritative WebSocket room server", () => {
     const healthJson = (await healthRes.json()) as {
       ok: boolean;
       title: string;
+      protocolVersion: number;
     };
-    expect(healthJson).toEqual({ ok: true, title: "Critter Siege" });
+    expect(healthJson).toEqual({
+      ok: true,
+      title: "Critter Siege",
+      protocolVersion: PROTOCOL_VERSION,
+    });
 
     // (b) Verify connected ws client receives keepalive ping within 1000ms and stays open after auto-pong
     const client = await trackClient(server.port);
@@ -1324,7 +1366,7 @@ describe("authoritative WebSocket room server", () => {
     );
     expect(updatedLobby.lobby.maxRounds).toBe(7);
 
-    host.send({ type: "START_MATCH" });
+    await readyAllAndStart(host, guest);
     const snap = await host.waitFor(
       (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
         m.type === "STATE_SNAPSHOT",

@@ -324,6 +324,10 @@ class MockElement {
     return this.attributes.get(name) ?? null;
   }
 
+  public removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
   public addEventListener(type: string, listener: EventListener): void {
     let set = this.listeners.get(type);
     if (!set) {
@@ -1248,5 +1252,308 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
     expect((cssBundle.match(/^\s*\.cs-draft-footer\s*\{/gm) ?? []).length).toBe(1);
     expect((cssBundle.match(/^\s*\.cs-scoreboard th\s*\{/gm) ?? []).length).toBe(1);
     expect((cssBundle.match(/^\s*\.cs-loadout-toggle\s*\{/gm) ?? []).length).toBe(1);
+  });
+
+  it("gates online Launch Match on all connected humans being Ready, shows server mismatch alerts, auto-closes Armory on round start, and guards legacy mutations", () => {
+    const dom = installMockDocument();
+    const prevWin = (globalThis as Record<string, unknown>).window;
+    const appEl = new MockElement("div");
+    (globalThis.document as unknown as { getElementById?: (id: string) => unknown }).getElementById =
+      (id: string) => (id === "app" ? appEl : null);
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      innerWidth: 1280,
+      innerHeight: 720,
+    };
+
+    try {
+      const armoryChanges: boolean[] = [];
+      const hud = new HudController(dom.root as unknown as HTMLElement, {
+        onNameChange: () => undefined,
+        onColorChange: () => undefined,
+        onSelectSpecies: () => undefined,
+        onUnlockSpecies: () => undefined,
+        onThemeChange: () => undefined,
+        onGameModeChange: () => undefined,
+        onBotCountChange: () => undefined,
+        onPlaySandbox: () => undefined,
+        onCreateRoom: () => undefined,
+        onJoinRoom: () => undefined,
+        onStartOnlineMatch: () => undefined,
+        onLeaveRoom: () => undefined,
+        onCopyInviteLink: () => undefined,
+        onCameraModeChange: () => undefined,
+        onSelectGadget: () => undefined,
+        onPickMutation: () => undefined,
+        onRerollDraft: () => undefined,
+        onToggleMute: () => undefined,
+        onPlayAgain: () => undefined,
+        onBackToLobby: () => undefined,
+        onArmoryOpenChange: (open) => armoryChanges.push(open),
+      });
+
+      const baseProfile = {
+        displayName: "Host",
+        essence: 0,
+        unlockedSpecies: ["mole", "badger"] as ("mole" | "badger")[],
+        unlockedBonusGadgets: [],
+        unlockedCosmetics: [],
+        selectedSpecies: "mole" as const,
+        selectedColor: "#f97316",
+        matchesPlayed: 0,
+        wins: 0,
+        totalKos: 0,
+        totalPodsCollected: 0,
+        totalDamageDealt: 0,
+        perfectLaunches: 0,
+        ringOutKos: 0,
+        longShotHits: 0,
+        barrelChainHits: 0,
+        xp: 0,
+        unlockedAchievements: [],
+        dailyChallenge: {
+          dateKey: "2026-12-12",
+          challengeId: "kos_3" as const,
+          progress: 0,
+          claimed: false,
+        },
+      };
+      const baseSelection = {
+        theme: "emerald_spire" as const,
+        gameMode: "ffa" as const,
+        mapScale: "auto" as const,
+        maxRounds: 5 as const,
+        botCount: 0,
+        botDifficulty: "tactical" as const,
+        isPublic: false,
+        bonusGadget: null,
+        startingLoadout: ["gale_mortar", "quake_club"] as ("gale_mortar" | "quake_club")[],
+        joinCodeInput: "",
+      };
+
+      // 1. Mismatch banner renders inside active online room & Launch Match stays disabled until all humans (including host) are Ready
+      hud.setWarmupStatus(
+        "mismatch",
+        "Server outdated (legacy) — redeploy multiplayer server",
+      );
+      hud.showLobby(baseProfile, baseSelection, {
+        mode: "online",
+        roomCode: "WXYZ",
+        playerId: "p1",
+        hostId: "p1",
+        gameMode: "ffa",
+        theme: "emerald_spire",
+        mapScale: "auto",
+        maxRounds: 5,
+        botCount: 0,
+        botDifficulty: "tactical",
+        isPublic: false,
+        connected: true,
+        error: null,
+        bonusGadget: null,
+        players: [
+          {
+            id: "p1",
+            name: "Host",
+            species: "mole",
+            team: 0,
+            color: "#f97316",
+            isBot: false,
+            connected: true,
+            ready: false,
+          },
+          {
+            id: "p2",
+            name: "Guest",
+            species: "badger",
+            team: 1,
+            color: "#38bdf8",
+            isBot: false,
+            connected: true,
+            ready: true,
+          },
+        ],
+      });
+
+      const lobbyLayer = dom.root.children[0];
+      expect(lobbyLayer).toBeDefined();
+      if (!lobbyLayer) return;
+      expect(lobbyLayer.innerHTML).toContain('data-state="mismatch"');
+      expect(lobbyLayer.innerHTML).toContain("Waiting on Ready (1/2)");
+      expect(lobbyLayer.innerHTML).toContain("Waiting on: You");
+      expect(lobbyLayer.innerHTML).toMatch(
+        /data-action="start-online"[^>]*disabled/,
+      );
+
+      // Once host is also Ready, Launch Match unlocks!
+      hud.showLobby(baseProfile, baseSelection, {
+        mode: "online",
+        roomCode: "WXYZ",
+        playerId: "p1",
+        hostId: "p1",
+        gameMode: "ffa",
+        theme: "emerald_spire",
+        mapScale: "auto",
+        maxRounds: 5,
+        botCount: 0,
+        botDifficulty: "tactical",
+        isPublic: false,
+        connected: true,
+        error: null,
+        bonusGadget: null,
+        players: [
+          {
+            id: "p1",
+            name: "Host",
+            species: "mole",
+            team: 0,
+            color: "#f97316",
+            isBot: false,
+            connected: true,
+            ready: true,
+          },
+          {
+            id: "p2",
+            name: "Guest",
+            species: "badger",
+            team: 1,
+            color: "#38bdf8",
+            isBot: false,
+            connected: true,
+            ready: true,
+          },
+        ],
+      });
+      expect(lobbyLayer.innerHTML).toContain("Launch Match (2)");
+      expect(lobbyLayer.innerHTML).not.toMatch(
+        /data-action="start-online"[^>]*disabled/,
+      );
+
+      // 2. ROUND_DRAFT with an unknown legacy mutation ID must NOT throw, and opening Armory clears armoryModal.inert
+      const c1 = makeCritter({ id: "p1", name: "Host", coins: 80 });
+      const c2 = makeCritter({ id: "p2", name: "Guest", coins: 80 });
+      const draftState: MatchState = {
+        matchId: "m-ready-armory-test",
+        roomCode: "WXYZ",
+        seed: 777,
+        theme: "emerald_spire",
+        mode: "ffa",
+        mapScale: "duel",
+        phase: "ROUND_DRAFT",
+        round: 1,
+        maxRounds: 5,
+        turnNumber: 4,
+        activeCritterId: null,
+        activePlayerId: null,
+        phaseTimerMs: 18000,
+        phaseTimeRemainingSec: 18,
+        waterLevel: 1.5,
+        floodTargetWaterLevel: null,
+        matchEndReason: null,
+        wind: { x: 1.0, y: 0, z: 0 },
+        critters: [c1, c2],
+        evoPods: [],
+        hazards: [],
+        pendingDrafts: [
+          {
+            playerId: "p1",
+            options: ["bramble_shell" as unknown as "rocket_pack"],
+            cards: [
+              {
+                mutationId: "bramble_shell" as unknown as "rocket_pack",
+                slot: "back",
+              },
+            ],
+            requiresSlotSwap: false,
+            rerollsRemaining: 0,
+          },
+        ],
+        carveLog: [],
+        scores: { p1: 2, p2: 0 },
+        teamScores: { A: 0, B: 0 },
+        winnerId: null,
+        winnerTeam: null,
+        roundWinners: ["p1"],
+      };
+
+      const baseFrame = {
+        matchState: draftState,
+        localPlayerId: "p1",
+        cameraMode: "tabletop" as const,
+        selectedGadget: "gale_mortar" as const,
+        charging: false,
+        chargePower: 0,
+        inSweetSpot: false,
+        muted: false,
+        armoryOpen: false,
+        dronePingActive: false,
+        essenceBreakdown: null,
+        showQuickStartHint: false,
+        compass: { rival: null, evoPod: null },
+      };
+
+      expect(() => hud.updateGameHud(baseFrame)).not.toThrow();
+
+      // Open Armory over Draft modal -> armoryModal must be visible and NOT inert
+      hud.setArmoryOpen(true);
+      const hudAny = hud as unknown as {
+        draftModal: MockElement;
+        armoryModal: MockElement;
+        gameLayer: MockElement;
+      };
+      expect(hud.isArmoryOpen()).toBe(true);
+      expect(hudAny.armoryModal.classList.contains("cs-hidden")).toBe(false);
+      expect(hudAny.armoryModal.getAttribute("inert")).toBeNull();
+      expect(hudAny.draftModal.getAttribute("inert")).toBe("");
+
+      // 3. Transition ROUND_DRAFT -> Round 2 ACTIVE auto-closes Armory (even if stale frame.armoryOpen is true!) and clears inert on #app & gameLayer
+      const round2State: MatchState = {
+        ...draftState,
+        phase: "ACTIVE",
+        round: 2,
+        activePlayerId: "p1",
+        activeCritterId: "p1",
+        pendingDrafts: [],
+      };
+      hud.updateGameHud({
+        ...baseFrame,
+        matchState: round2State,
+        armoryOpen: true,
+      });
+      expect(hud.isArmoryOpen()).toBe(false);
+      expect(hudAny.armoryModal.classList.contains("cs-hidden")).toBe(true);
+      expect(hudAny.draftModal.classList.contains("cs-hidden")).toBe(true);
+      expect(appEl.getAttribute("inert")).toBeNull();
+      expect(hudAny.gameLayer.getAttribute("inert")).toBeNull();
+      expect(armoryChanges[armoryChanges.length - 1]).toBe(false);
+
+      // 4. Hiding draftModal during shotPlaybackActive clears inert & re-displays draftModal cleanly once playback ends
+      hud.updateGameHud({ ...baseFrame, matchState: draftState, armoryOpen: false });
+      expect(hudAny.draftModal.classList.contains("cs-hidden")).toBe(false);
+      expect(hudAny.gameLayer.getAttribute("inert")).toBe("");
+
+      hud.updateGameHud({
+        ...baseFrame,
+        matchState: draftState,
+        armoryOpen: false,
+        shotPlaybackActive: true,
+      });
+      expect(hudAny.draftModal.classList.contains("cs-hidden")).toBe(true);
+      expect(hudAny.gameLayer.getAttribute("inert")).toBeNull();
+
+      hud.updateGameHud({
+        ...baseFrame,
+        matchState: draftState,
+        armoryOpen: false,
+        shotPlaybackActive: false,
+      });
+      expect(hudAny.draftModal.classList.contains("cs-hidden")).toBe(false);
+
+      hud.dispose();
+    } finally {
+      (globalThis as Record<string, unknown>).window = prevWin;
+      dom.restore();
+    }
   });
 });

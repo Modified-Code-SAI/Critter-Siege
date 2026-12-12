@@ -233,6 +233,7 @@ describe("Milestone 2 audit fixes: server security, lifecycle, BotWorkerPool & H
         botCount: 1,
       }),
     );
+    manager.handleMessage(host.socket, JSON.stringify({ type: "SET_READY", ready: true }));
     manager.handleMessage(host.socket, JSON.stringify({ type: "START_MATCH" }));
     expect(manager.getRoomCount()).toBe(1);
 
@@ -343,6 +344,8 @@ describe("Milestone 2 audit fixes: server security, lifecycle, BotWorkerPool & H
         species: "badger",
       }),
     );
+    manager.handleMessage(host.socket, JSON.stringify({ type: "SET_READY", ready: true }));
+    manager.handleMessage(guest.socket, JSON.stringify({ type: "SET_READY", ready: true }));
     manager.handleMessage(host.socket, JSON.stringify({ type: "START_MATCH" }));
 
     const getTurnTimeLeft = (): number => {
@@ -405,6 +408,8 @@ describe("Milestone 2 audit fixes: server security, lifecycle, BotWorkerPool & H
         species: "badger",
       }),
     );
+    manager.handleMessage(host.socket, JSON.stringify({ type: "SET_READY", ready: true }));
+    manager.handleMessage(guest.socket, JSON.stringify({ type: "SET_READY", ready: true }));
     manager.handleMessage(host.socket, JSON.stringify({ type: "START_MATCH" }));
 
     const roomsMap = (

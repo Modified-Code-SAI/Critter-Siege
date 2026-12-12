@@ -574,6 +574,9 @@ class CritterSiegeApp {
         if (!this.inMatch) {
           this.lobbyShowcase.spawnShowcaseCritters(this.progression.getProfile());
         }
+        if (this.onlineLobby?.mode === "online") {
+          this.gameClient.sendLobbyConfig({ color });
+        }
         this.refreshLobbyHud();
       },
       onSelectSpecies: (species) => {
@@ -1254,6 +1257,19 @@ class CritterSiegeApp {
           snap.rttMs !== null && snap.rttMs > 0
             ? `Online server ready (${Math.round(snap.rttMs)} ms)`
             : "Online server ready",
+        );
+      } else if (snap.status === "version_mismatch") {
+        const remoteVer =
+          snap.serverProtocolVersion !== null
+            ? `v${snap.serverProtocolVersion}`
+            : "legacy";
+        this.hud.setWarmupStatus(
+          "mismatch",
+          `Server outdated (${remoteVer}) — redeploy multiplayer server`,
+        );
+        this.hud.showToast(
+          `Multiplayer server is out of sync (${remoteVer}) — redeploy the server to fix protocol errors.`,
+          "error",
         );
       } else {
         this.hud.setWarmupStatus("offline", "Online server unreachable");
@@ -2058,10 +2074,23 @@ class CritterSiegeApp {
   }
 
   private handleStateSnapshot(state: MatchState): void {
+    const prevPhase = this.matchState?.phase ?? null;
+    const prevRound = this.matchState?.round ?? 0;
     this.matchState = state;
     this.inMatch = true;
     if (this.gameClient.getMode() === "online") {
       this.isDailyPuzzleMatch = false;
+    }
+    const startedNewRound =
+      (prevRound > 0 && state.round !== prevRound) ||
+      (prevPhase === "ROUND_DRAFT" && state.phase === "ACTIVE");
+    if (
+      (startedNewRound ||
+        state.phase === "FINAL_FLOOD" ||
+        state.phase === "MATCH_OVER") &&
+      this.hud.isArmoryOpen()
+    ) {
+      this.hud.setArmoryOpen(false);
     }
     this.syncInputGameplayActive();
 

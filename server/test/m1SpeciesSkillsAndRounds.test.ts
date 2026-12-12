@@ -85,6 +85,8 @@ describe("M1 Server Integration — SPECIES_SKILL, maxRounds (3|5|7|10), and str
     manager.handleMessage(host, JSON.stringify({ type: "LOBBY_CONFIG", maxRounds: 3 }));
     expect(host.lastOf("LOBBY_UPDATED")?.lobby.maxRounds).toBe(3);
 
+    manager.handleMessage(host, JSON.stringify({ type: "SET_READY", ready: true }));
+    manager.handleMessage(guest, JSON.stringify({ type: "SET_READY", ready: true }));
     manager.handleMessage(host, JSON.stringify({ type: "START_MATCH" }));
     const snap = host.lastOf("STATE_SNAPSHOT")?.state;
     expect(snap?.maxRounds).toBe(3);
@@ -118,6 +120,8 @@ describe("M1 Server Integration — SPECIES_SKILL, maxRounds (3|5|7|10), and str
         species: "mole",
       }),
     );
+    manager.handleMessage(p1, JSON.stringify({ type: "SET_READY", ready: true }));
+    manager.handleMessage(p2, JSON.stringify({ type: "SET_READY", ready: true }));
     manager.handleMessage(p1, JSON.stringify({ type: "START_MATCH" }));
 
     const initSnap = p1.lastOf("STATE_SNAPSHOT")?.state;
@@ -244,6 +248,8 @@ describe("M1 Server Integration — SPECIES_SKILL, maxRounds (3|5|7|10), and str
         species: "badger",
       }),
     );
+    manager.handleMessage(p1, JSON.stringify({ type: "SET_READY", ready: true }));
+    manager.handleMessage(p2, JSON.stringify({ type: "SET_READY", ready: true }));
     manager.handleMessage(p1, JSON.stringify({ type: "START_MATCH" }));
 
     // Give p1 extra coins via authoritative engine to test 3rd purchase rejection strictly on cap (not funds)
@@ -325,6 +331,8 @@ describe("M1 Server Integration — SPECIES_SKILL, maxRounds (3|5|7|10), and str
         species: "badger",
       }),
     );
+    manager7.handleMessage(host, JSON.stringify({ type: "SET_READY", ready: true }));
+    manager7.handleMessage(guest, JSON.stringify({ type: "SET_READY", ready: true }));
     manager7.handleMessage(host, JSON.stringify({ type: "START_MATCH" }));
     expect(host.lastOf("STATE_SNAPSHOT")?.state.maxRounds).toBe(7);
 
@@ -361,6 +369,8 @@ describe("M1 Server Integration — SPECIES_SKILL, maxRounds (3|5|7|10), and str
         species: "badger",
       }),
     );
+    manager1.handleMessage(h1, JSON.stringify({ type: "SET_READY", ready: true }));
+    manager1.handleMessage(g1, JSON.stringify({ type: "SET_READY", ready: true }));
     manager1.handleMessage(h1, JSON.stringify({ type: "START_MATCH" }));
     expect(h1.lastOf("STATE_SNAPSHOT")?.state.maxRounds).toBe(1);
   });

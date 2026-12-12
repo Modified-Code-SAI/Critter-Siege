@@ -29,6 +29,12 @@ import type {
   Vec3,
 } from "./types.js";
 
+/**
+ * Monotonic wire protocol version verified between the client (/health warmup)
+ * and authoritative room server so client/server deployment drift is detected immediately.
+ */
+export const PROTOCOL_VERSION = 2;
+
 /** Messages sent from browser clients to the authoritative room server. */
 export type ClientMessage =
   | {
@@ -988,6 +994,53 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
     default:
       return null;
   }
+}
+
+const KNOWN_CLIENT_MESSAGE_TYPES = new Set<string>([
+  "CREATE_ROOM",
+  "JOIN_ROOM",
+  "RECONNECT_ROOM",
+  "LOBBY_CONFIG",
+  "START_MATCH",
+  "MOVE_STATE",
+  "UTILITY_ACTION",
+  "FIRE_ACTION",
+  "SPECIES_SKILL",
+  "BUY_ABILITY",
+  "RETREAT_BURROW",
+  "DRONE_NUDGE",
+  "PICK_MUTATION",
+  "REROLL_DRAFT",
+  "LEAVE_ROOM",
+  "CHARGE_START",
+  "LIST_PUBLIC_ROOMS",
+  "QUICK_PLAY",
+  "JOIN_SPECTATOR",
+  "SET_READY",
+  "KICK_PLAYER",
+  "TRANSFER_HOST",
+  "SEND_EMOTE",
+  "TEAM_PING",
+  "PING",
+  "REMATCH_LOBBY",
+  "END_RETREAT",
+]);
+
+/**
+ * Produce a safe, concise diagnostic reason when `parseClientMessage` rejects a raw payload.
+ */
+export function describeClientMessageFailure(raw: unknown): string {
+  if (!isRecord(raw)) {
+    return "payload must be a JSON object";
+  }
+  if (typeof raw.type !== "string" || raw.type.trim().length === 0) {
+    return "missing message type";
+  }
+  const safeType = raw.type.slice(0, 40).replace(/[^\w-]/g, "") || "unknown";
+  if (!KNOWN_CLIENT_MESSAGE_TYPES.has(raw.type)) {
+    return `unsupported message type "${safeType}"`;
+  }
+  return `invalid "${safeType}" payload`;
 }
 
 function isValidPublicRoomSummary(value: unknown): value is PublicRoomSummary {
