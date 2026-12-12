@@ -486,16 +486,38 @@ class CritterSiegeApp {
       onError: (msg) => {
         this.shotController.clearPendingMeta();
         this.hud.showToast(msg, "error");
+        if (!this.inMatch) {
+          const targetUrl = this.gameClient.getOnlineWsUrl();
+          const detail =
+            targetUrl && !msg.includes(targetUrl)
+              ? `${msg} (${targetUrl})`
+              : msg;
+          this.hud.setMultiplayerError(detail);
+          this.refreshLobbyHud();
+        }
       },
       onConnectionStatus: (status) => {
         if (status.state === "reconnecting" && status.message) {
           this.hud.showToast(status.message, "info");
-        } else if (status.state === "connected" && status.message) {
-          this.hud.showToast(status.message, "success");
+        } else if (status.state === "connected") {
+          this.hud.setMultiplayerError(null);
+          if (status.message) {
+            this.hud.showToast(status.message, "success");
+          }
+          if (!this.inMatch) {
+            this.refreshLobbyHud();
+          }
         }
       },
       onPublicRooms: (rooms) => {
+        this.hud.setPublicRoomsError(null);
         this.hud.setPublicRooms(rooms);
+        if (!this.inMatch) {
+          this.refreshLobbyHud();
+        }
+      },
+      onPublicRoomsError: (msg) => {
+        this.hud.setPublicRoomsError(msg);
         if (!this.inMatch) {
           this.refreshLobbyHud();
         }
@@ -755,6 +777,7 @@ class CritterSiegeApp {
       },
       onCreateRoom: () => {
         this.audio.playUiClick();
+        this.hud.setMultiplayerError(null);
         const wsUrl = this.resolveAndValidateWsUrl();
         if (!wsUrl) return;
         this.ensureRemoteWarmup(wsUrl);
@@ -787,6 +810,7 @@ class CritterSiegeApp {
       },
       onQuickPlay: () => {
         this.audio.playUiClick();
+        this.hud.setMultiplayerError(null);
         const wsUrl = this.resolveAndValidateWsUrl();
         if (!wsUrl) return;
         this.ensureRemoteWarmup(wsUrl);
@@ -809,6 +833,7 @@ class CritterSiegeApp {
       },
       onJoinRoom: (roomCode) => {
         this.audio.playUiClick();
+        this.hud.setMultiplayerError(null);
         const wsUrl = this.resolveAndValidateWsUrl();
         if (!wsUrl) return;
         this.ensureRemoteWarmup(wsUrl);
@@ -829,6 +854,7 @@ class CritterSiegeApp {
       },
       onSpectateRoom: (roomCode) => {
         this.audio.playUiClick();
+        this.hud.setMultiplayerError(null);
         const wsUrl = this.resolveAndValidateWsUrl();
         if (!wsUrl) return;
         this.ensureRemoteWarmup(wsUrl);
@@ -838,7 +864,14 @@ class CritterSiegeApp {
       },
       onRefreshPublicRooms: () => {
         const wsUrl = resolveWsUrl();
-        if (!wsUrl) return;
+        if (!wsUrl) {
+          this.hud.setPublicRoomsError("No multiplayer room server configured.");
+          if (!this.inMatch) {
+            this.refreshLobbyHud();
+          }
+          return;
+        }
+        this.hud.setPublicRoomsError(null);
         void this.gameClient.fetchPublicRooms(wsUrl);
       },
       onSetReady: (ready) => {
@@ -1313,15 +1346,17 @@ class CritterSiegeApp {
   private resolveAndValidateWsUrl(): string | null {
     const invalidServer = getInvalidServerParam();
     if (invalidServer) {
-      this.hud.showToast(
-        `Invalid custom server URL "${invalidServer}". Use wss:// or ws://localhost.`,
-        "error",
-      );
+      const msg = `Invalid custom server URL "${invalidServer}". Use wss:// or ws://localhost.`;
+      this.hud.showToast(msg, "error");
+      this.hud.setMultiplayerError(msg);
+      this.refreshLobbyHud();
       return null;
     }
     const wsUrl = resolveWsUrl();
     if (!wsUrl) {
       this.hud.showToast(NO_WS_SERVER_TOAST, "info");
+      this.hud.setMultiplayerError(NO_WS_SERVER_TOAST);
+      this.refreshLobbyHud();
       return null;
     }
     return wsUrl;
@@ -1904,6 +1939,7 @@ class CritterSiegeApp {
     this.teamPingBeacon = null;
     this.setMatchPaused(false);
     this.hud.setArmoryOpen(false);
+    this.hud.setMultiplayerError(null);
     this.gameClient.setSandboxTurnClockFrozen(false);
     this.gameClient.disconnect();
     this.inMatch = false;
@@ -2022,6 +2058,9 @@ class CritterSiegeApp {
 
   private handleLobbyUpdate(lobby: LobbyViewState): void {
     this.onlineLobby = lobby;
+    if (lobby.mode === "online" && lobby.connected && !lobby.error) {
+      this.hud.setMultiplayerError(null);
+    }
     // Host clicked "Rematch in Lobby" from online MATCH_OVER: smoothly return room to lobby UI without disconnecting
     if (
       this.inMatch &&

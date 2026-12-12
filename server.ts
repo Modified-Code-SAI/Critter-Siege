@@ -49,6 +49,7 @@ async function main(): Promise<void> {
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
         allowedHosts: true,
       },
       appType: "spa",

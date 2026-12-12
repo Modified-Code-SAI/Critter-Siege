@@ -725,6 +725,8 @@ export class HudController {
   private backupOpen = false;
   private exportedCodePreview = "";
   private publicRooms: PublicRoomSummary[] = [];
+  private publicRoomsError: string | null = null;
+  private multiplayerError: string | null = null;
   private warmupStatus: {
     state: "idle" | "waking" | "ready" | "offline" | "mismatch";
     detail: string;
@@ -1752,6 +1754,26 @@ export class HudController {
     this.lastLobbySig = "";
   }
 
+  /** Set or clear an inline error message for the Open Lobbies browser list. */
+  public setPublicRoomsError(message: string | null): void {
+    const next = message ? message.trim() || null : null;
+    if (this.publicRoomsError === next) {
+      return;
+    }
+    this.publicRoomsError = next;
+    this.lastLobbySig = "";
+  }
+
+  /** Set or clear a persistent inline multiplayer connection/lobby error banner. */
+  public setMultiplayerError(message: string | null): void {
+    const next = message ? message.trim() || null : null;
+    if (this.multiplayerError === next) {
+      return;
+    }
+    this.multiplayerError = next;
+    this.lastLobbySig = "";
+  }
+
   /** Immediately reflect tutorial ON/OFF state on toggle button, banner, pause modal, and spotlights without waiting for next frame. */
   public syncTutorialEnabledUi(enabled: boolean): void {
     this.lastTutorialEnabled = enabled;
@@ -2628,6 +2650,8 @@ export class HudController {
       selection,
       onlineLobby,
       publicRooms: this.publicRooms,
+      publicRoomsError: this.publicRoomsError,
+      multiplayerError: this.multiplayerError,
       multiplayerOpen: this.multiplayerOpen,
       shopOpen: this.shopOpen,
       backupOpen: this.backupOpen,
@@ -4283,6 +4307,9 @@ export class HudController {
       this.warmupStatus.state === "offline"
         ? warmupPillHtml
         : "";
+    const multiplayerErrorHtml = this.multiplayerError
+      ? `<div class="cs-mp-error" data-ref="mp-error" role="alert">${escapeHtml(this.multiplayerError)}</div>`
+      : "";
 
     const publicRoomsListHtml =
       this.publicRooms.length > 0
@@ -4305,7 +4332,9 @@ export class HudController {
               `;
             })
             .join("")
-        : `<div class="cs-rb-empty">No open public lobbies yet. Use Quick Play or create a Public room!</div>`;
+        : this.publicRoomsError
+          ? `<div class="cs-rb-empty cs-rb-error" data-ref="rb-error" role="alert">${escapeHtml(this.publicRoomsError)}</div>`
+          : `<div class="cs-rb-empty">No open public lobbies yet. Use Quick Play or create a Public room!</div>`;
 
     const onlineSpectatorCount = onlineLobby?.spectatorCount ?? 0;
     const spectatorChipHtml =
@@ -4317,6 +4346,7 @@ export class HudController {
       ? `
         <div class="cs-mp-drawer">
           ${roomAlertPillHtml}
+          ${multiplayerErrorHtml}
           <div class="cs-room-top">
             <span class="cs-room-code">${escapeHtml(onlineLobby.roomCode ?? "")}</span>
             <div class="cs-room-actions">
@@ -4390,6 +4420,7 @@ export class HudController {
         ? `
         <div class="cs-mp-drawer">
           ${warmupPillHtml}
+          ${multiplayerErrorHtml}
           <button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-action="quick-play">Quick Play Matchmaking</button>
           <div class="cs-mp-create-row">
             <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-action="create-room">Create Room</button>
@@ -5005,6 +5036,8 @@ export class HudController {
       this.multiplayerOpen = !this.multiplayerOpen;
       if (this.multiplayerOpen) {
         this.callbacks.onRefreshPublicRooms?.();
+      } else {
+        this.multiplayerError = null;
       }
       this.lastLobbySig = "";
       this.showLobby(profile, selection, onlineLobby);

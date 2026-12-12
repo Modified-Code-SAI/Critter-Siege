@@ -742,4 +742,64 @@ describe("Milestone 2 client networking & profile security audit fixes", () => {
     expect(parsedCreate.playerName).toBe("BadName");
     client.disconnect();
   });
+
+  it("reports HTTP, invalid payload, and network errors from fetchPublicRooms and clears on success", async () => {
+    installFakeBrowserSocket();
+    const roomErrors: Array<string | null> = [];
+    const roomSnapshots: number[] = [];
+    const client = new GameClient({
+      onLobbyUpdate: () => {},
+      onStateSnapshot: () => {},
+      onEngineEvents: () => {},
+      onError: () => {},
+      onPublicRooms: (rooms) => roomSnapshots.push(rooms.length),
+      onPublicRoomsError: (msg) => roomErrors.push(msg),
+    });
+
+    // 1. Missing/invalid WS URL -> reports configuration error
+    await client.fetchPublicRooms("");
+    expect(roomErrors.at(-1)).toContain("No multiplayer room server");
+
+    // 2. Non-OK HTTP status (e.g. 403 Forbidden from proxy)
+    globalThis.fetch = vi.fn(async () => ({
+      ok: false,
+      status: 403,
+      json: async () => ({}),
+    })) as unknown as typeof fetch;
+    await client.fetchPublicRooms("ws://localhost:3000/ws");
+    expect(roomErrors.at(-1)).toContain("HTTP 403");
+
+    // 3. Invalid JSON shape (e.g. SPA fallback HTML or malformed response)
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, rooms: "not-an-array" }),
+    })) as unknown as typeof fetch;
+    await client.fetchPublicRooms("ws://localhost:3000/ws");
+    expect(roomErrors.at(-1)).toContain("invalid");
+
+    // 4. Network error
+    globalThis.fetch = vi.fn(async () => {
+      throw new Error("network down");
+    }) as unknown as typeof fetch;
+    await client.fetchPublicRooms("ws://localhost:3000/ws");
+    expect(roomErrors.at(-1)).toContain("Unable to reach room server");
+
+    // 5. Recovery on valid 200 JSON clears error and emits rooms
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, rooms: [] }),
+    })) as unknown as typeof fetch;
+    const rooms = await client.fetchPublicRooms("ws://localhost:3000/ws");
+    expect(rooms).toEqual([]);
+    expect(roomErrors.at(-1)).toBeNull();
+    expect(roomSnapshots).toEqual([0]);
+
+    // 6. getOnlineWsUrl exposes the targeted WS endpoint for diagnostics
+    client.connectAndCreateRoom("ws://localhost:3000/ws", "Mole", "mole");
+    expect(client.getOnlineWsUrl()).toBe("ws://localhost:3000/ws");
+    client.disconnect();
+    expect(client.getOnlineWsUrl()).toBeNull();
+  });
 });
