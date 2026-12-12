@@ -4,7 +4,11 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import { GAME_TITLE, type PublicRoomSummary } from "@critter/shared";
+import {
+  GAME_TITLE,
+  PROTOCOL_VERSION,
+  type PublicRoomSummary,
+} from "@critter/shared";
 import {
   RoomManager,
   type RoomManagerOptions,
@@ -513,20 +517,27 @@ function createHttpHandler(
     ) {
       res.writeHead(204, {
         ...baseHeaders,
-        "Access-Control-Expose-Headers": "X-Uptime-Sec, X-Active-Connections",
+        "Access-Control-Expose-Headers":
+          "X-Uptime-Sec, X-Active-Connections, X-Protocol-Version",
       });
       res.end();
       return;
     }
 
     if ((method === "GET" || method === "HEAD") && urlPath === "/health") {
-      const body = JSON.stringify({ ok: true, title: GAME_TITLE });
+      const body = JSON.stringify({
+        ok: true,
+        title: GAME_TITLE,
+        protocolVersion: PROTOCOL_VERSION,
+      });
       res.writeHead(200, {
         ...baseHeaders,
-        "Access-Control-Expose-Headers": "X-Uptime-Sec, X-Active-Connections",
+        "Access-Control-Expose-Headers":
+          "X-Uptime-Sec, X-Active-Connections, X-Protocol-Version",
         "Content-Length": String(Buffer.byteLength(body)),
         "X-Uptime-Sec": String(Math.floor((Date.now() - startedAtMs) / 1000)),
         "X-Active-Connections": String(getActiveConnections()),
+        "X-Protocol-Version": String(PROTOCOL_VERSION),
       });
       if (method === "HEAD") {
         res.end();

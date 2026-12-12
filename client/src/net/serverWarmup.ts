@@ -1,12 +1,19 @@
+import { PROTOCOL_VERSION } from "@critter/shared";
 import { isLoopbackHost } from "./serverUrl.js";
 
-export type RemoteServerReadiness = "idle" | "waking" | "ready" | "unreachable";
+export type RemoteServerReadiness =
+  | "idle"
+  | "waking"
+  | "ready"
+  | "unreachable"
+  | "version_mismatch";
 
 export interface ServerWarmupSnapshot {
   status: RemoteServerReadiness;
   healthUrl: string | null;
   rttMs: number | null;
   attempts: number;
+  serverProtocolVersion: number | null;
 }
 
 /** Default warmup retry attempts covering ~55s cloud container cold starts (e.g. Render free tier). */
@@ -41,13 +48,23 @@ function isLoopbackHealthUrl(healthUrl: string): boolean {
   }
 }
 
-function isHealthyJsonPayload(data: unknown): boolean {
-  return (
-    typeof data === "object" &&
-    data !== null &&
-    !Array.isArray(data) &&
-    (data as { ok?: unknown }).ok === true
-  );
+function parseHealthPayload(
+  data: unknown,
+): { ok: true; protocolVersion: number | null } | { ok: false } {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    return { ok: false };
+  }
+  const rec = data as { ok?: unknown; protocolVersion?: unknown };
+  if (rec.ok !== true) {
+    return { ok: false };
+  }
+  const proto =
+    typeof rec.protocolVersion === "number" &&
+    Number.isInteger(rec.protocolVersion) &&
+    rec.protocolVersion >= 1
+      ? rec.protocolVersion
+      : null;
+  return { ok: true, protocolVersion: proto };
 }
 
 /**
@@ -61,6 +78,7 @@ export class ServerWarmupController {
     healthUrl: null,
     rttMs: null,
     attempts: 0,
+    serverProtocolVersion: null,
   };
   private abortController: AbortController | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -98,6 +116,7 @@ export class ServerWarmupController {
         healthUrl,
         rttMs: 0,
         attempts: 0,
+        serverProtocolVersion: PROTOCOL_VERSION,
       });
       return;
     }
@@ -107,6 +126,7 @@ export class ServerWarmupController {
       healthUrl,
       rttMs: null,
       attempts: 0,
+      serverProtocolVersion: null,
     });
     void this.probeOnce(healthUrl, 1, Math.max(1, maxAttempts), runId);
   }
@@ -125,13 +145,15 @@ export class ServerWarmupController {
       this.snapshot.status !== "idle" ||
       this.snapshot.healthUrl !== null ||
       this.snapshot.rttMs !== null ||
-      this.snapshot.attempts !== 0
+      this.snapshot.attempts !== 0 ||
+      this.snapshot.serverProtocolVersion !== null
     ) {
       this.update({
         status: "idle",
         healthUrl: null,
         rttMs: null,
         attempts: 0,
+        serverProtocolVersion: null,
       });
     }
   }
@@ -168,13 +190,15 @@ export class ServerWarmupController {
         return;
       }
       if (res.ok) {
-        let healthy = false;
+        let parsedHealth:
+          | { ok: true; protocolVersion: number | null }
+          | { ok: false } = { ok: false };
         try {
           const payload: unknown = await res.json();
-          healthy = isHealthyJsonPayload(payload);
+          parsedHealth = parseHealthPayload(payload);
         } catch {
           void res.body?.cancel?.().catch(() => undefined);
-          healthy = false;
+          parsedHealth = { ok: false };
         }
         clearTimeout(timeout);
         if (this.abortController === controller) {
@@ -183,13 +207,15 @@ export class ServerWarmupController {
         if (this.runId !== runId) {
           return;
         }
-        if (healthy) {
+        if (parsedHealth.ok) {
           const rttMs = Math.max(1, Math.round(performance.now() - t0));
+          const mismatch = parsedHealth.protocolVersion !== PROTOCOL_VERSION;
           this.update({
-            status: "ready",
+            status: mismatch ? "version_mismatch" : "ready",
             healthUrl,
             rttMs,
             attempts: attempt,
+            serverProtocolVersion: parsedHealth.protocolVersion,
           });
           return;
         }
@@ -220,6 +246,7 @@ export class ServerWarmupController {
         healthUrl,
         rttMs: null,
         attempts: attempt,
+        serverProtocolVersion: null,
       });
       return;
     }
@@ -229,6 +256,7 @@ export class ServerWarmupController {
       healthUrl,
       rttMs: null,
       attempts: attempt,
+      serverProtocolVersion: null,
     });
     const delayMs = Math.min(10_000, 1_500 * Math.pow(1.6, attempt - 1));
     this.retryTimer = setTimeout(() => {

@@ -4,9 +4,11 @@ import {
   EMOTE_CATALOG,
   EMOTE_IDS,
   MatchEngine,
+  PROTOCOL_VERSION,
   chooseBotMutationPick,
   chooseBotShopPurchase,
   computeBotAimDispersion,
+  describeClientMessageFailure,
   parseClientMessage,
   parseServerMessage,
   planBotTurn,
@@ -362,5 +364,20 @@ describe("Milestone 3: Protocol Validation for Online Ecosystem & Social Message
         timestampMs: 1700000000123,
       }),
     ).toBeNull();
+  });
+
+  it("exports PROTOCOL_VERSION and describes protocol validation failures concisely", () => {
+    expect(Number.isInteger(PROTOCOL_VERSION)).toBe(true);
+    expect(PROTOCOL_VERSION).toBeGreaterThanOrEqual(2);
+
+    expect(describeClientMessageFailure(null)).toBe("payload must be a JSON object");
+    expect(describeClientMessageFailure([])).toBe("payload must be a JSON object");
+    expect(describeClientMessageFailure({})).toBe("missing message type");
+    expect(describeClientMessageFailure({ type: "OLD_OR_FUTURE_CMD" })).toBe(
+      'unsupported message type "OLD_OR_FUTURE_CMD"',
+    );
+    expect(describeClientMessageFailure({ type: "SET_READY", ready: "yes" })).toBe(
+      'invalid "SET_READY" payload',
+    );
   });
 });

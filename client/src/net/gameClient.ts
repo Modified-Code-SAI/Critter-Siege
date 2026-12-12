@@ -665,6 +665,17 @@ export class GameClient {
     this.syncSandboxBots();
   }
 
+  private sanitizePlayerName(raw: string, fallback = "Critter"): string {
+    let cleaned = "";
+    for (let i = 0; i < raw.length; i++) {
+      const code = raw.charCodeAt(i);
+      if (code > 0x1f && code !== 0x7f) {
+        cleaned += raw[i];
+      }
+    }
+    return cleaned.trim().slice(0, 20) || fallback;
+  }
+
   /** Open a WebSocket connection and create a new 4-letter multiplayer room. */
   public connectAndCreateRoom(
     wsUrl: string,
@@ -683,7 +694,7 @@ export class GameClient {
       startingLoadout?: GadgetId[];
     },
   ): void {
-    const safeName = playerName.trim().slice(0, 20) || "Critter";
+    const safeName = this.sanitizePlayerName(playerName, "Critter");
     const createMsg: Extract<ClientMessage, { type: "CREATE_ROOM" }> = {
       type: "CREATE_ROOM",
       playerName: safeName,
@@ -727,7 +738,7 @@ export class GameClient {
       this.callbacks.onError("Enter a valid 4-letter room code.");
       return;
     }
-    const safeName = playerName.trim().slice(0, 20) || "Critter";
+    const safeName = this.sanitizePlayerName(playerName, "Critter");
     const joinMsg: Extract<ClientMessage, { type: "JOIN_ROOM" }> = {
       type: "JOIN_ROOM",
       roomCode: cleanedCode,
@@ -754,7 +765,7 @@ export class GameClient {
       startingLoadout?: GadgetId[];
     },
   ): void {
-    const safeName = playerName.trim().slice(0, 20) || "Critter";
+    const safeName = this.sanitizePlayerName(playerName, "Critter");
     const quickMsg: Extract<ClientMessage, { type: "QUICK_PLAY" }> = {
       type: "QUICK_PLAY",
       playerName: safeName,
@@ -782,7 +793,7 @@ export class GameClient {
       this.callbacks.onError("Enter a valid 4-letter room code.");
       return;
     }
-    const safeName = playerName.trim().slice(0, 20) || "Spectator";
+    const safeName = this.sanitizePlayerName(playerName, "Spectator");
     const spectateMsg: Extract<ClientMessage, { type: "JOIN_SPECTATOR" }> = {
       type: "JOIN_SPECTATOR",
       roomCode: cleanedCode,

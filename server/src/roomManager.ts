@@ -7,6 +7,7 @@ import {
   chooseBotMutationPick,
   chooseBotShopPurchase,
   chooseBotStartingLoadout,
+  describeClientMessageFailure,
   parseClientMessage,
   planBotDroneNudge,
   planBotRetreat,
@@ -393,10 +394,11 @@ export class RoomManager {
 
     const msg = parseClientMessage(decoded);
     if (!msg) {
+      const reason = describeClientMessageFailure(decoded);
       this.sendError(
         socket,
         "INVALID_MESSAGE",
-        "Message failed protocol validation.",
+        `Message failed protocol validation (${reason}).`,
       );
       return;
     }
@@ -537,6 +539,7 @@ export class RoomManager {
       this.broadcastSnapshot(room, undefined, snapshot);
       this.syncAutomation(room, snapshot);
     } else {
+      seat.ready = false;
       if (room.hostId === seat.id) {
         const nextHost = room.humans.find((h) => h.connected && h.id !== seat.id);
         if (nextHost) {
@@ -1347,28 +1350,49 @@ export class RoomManager {
       return;
     }
 
-    if (msg.theme !== undefined) {
+    let hostSettingsChanged = false;
+    if (msg.theme !== undefined && msg.theme !== room.theme) {
       room.theme = msg.theme;
+      hostSettingsChanged = true;
     }
-    if (msg.mode !== undefined) {
+    if (msg.mode !== undefined && msg.mode !== room.mode) {
       room.mode = msg.mode;
+      hostSettingsChanged = true;
     }
     if (msg.botCount !== undefined) {
       const maxBots = Math.max(0, MAX_ROOM_PLAYERS - room.humans.length);
-      room.botCount = Math.max(0, Math.min(maxBots, msg.botCount));
+      const nextBotCount = Math.max(0, Math.min(maxBots, msg.botCount));
+      if (nextBotCount !== room.botCount) {
+        room.botCount = nextBotCount;
+        hostSettingsChanged = true;
+      }
     }
-    if (msg.botDifficulty !== undefined) {
+    if (
+      msg.botDifficulty !== undefined &&
+      msg.botDifficulty !== room.botDifficulty
+    ) {
       room.botDifficulty = msg.botDifficulty;
+      hostSettingsChanged = true;
     }
-    if (msg.isPublic !== undefined) {
+    if (msg.isPublic !== undefined && msg.isPublic !== room.isPublic) {
       room.isPublic = msg.isPublic;
+      hostSettingsChanged = true;
     }
-    if (msg.mapScale !== undefined) {
+    if (msg.mapScale !== undefined && msg.mapScale !== room.mapScale) {
       room.mapScale = msg.mapScale;
+      hostSettingsChanged = true;
     }
     if (msg.maxRounds !== undefined) {
+      if (msg.maxRounds !== room.maxRounds) {
+        hostSettingsChanged = true;
+      }
       room.maxRounds = msg.maxRounds;
       room.hasExplicitMaxRounds = true;
+    }
+    if (hostSettingsChanged) {
+      for (const human of room.humans) {
+        human.ready = false;
+      }
     }
     if (msg.species !== undefined) {
       seat.species = msg.species;
@@ -1412,6 +1436,17 @@ export class RoomManager {
         socket,
         "NOT_ENOUGH_PLAYERS",
         "At least 2 critters (humans + bots) are required to start a match.",
+      );
+      return;
+    }
+
+    const unreadyHumans = room.humans.filter((h) => h.connected && !h.ready);
+    if (unreadyHumans.length > 0) {
+      const waitingNames = unreadyHumans.map((h) => h.name).join(", ");
+      this.sendError(
+        socket,
+        "PLAYERS_NOT_READY",
+        `All players must Ready Up before launching (waiting on: ${waitingNames}).`,
       );
       return;
     }

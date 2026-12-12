@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MatchState } from "@critter/shared";
+import { PROTOCOL_VERSION, type MatchState } from "@critter/shared";
 import {
   GameClient,
   MAX_AUTO_RECONNECT_ATTEMPTS,
@@ -659,5 +659,87 @@ describe("Milestone 2 client networking & profile security audit fixes", () => {
     expect(importForged.ok).toBe(false);
     expect(importForged.profile.essence).toBe(100);
     expect(sharedStorage.getItem(PROFILE_STORAGE_KEY)).toContain('"v":1');
+  });
+
+  it("detects protocol version mismatch in ServerWarmupController and strips control characters in GameClient handshake frames", async () => {
+    (globalThis as Record<string, unknown>).window = {
+      location: { protocol: "https:" },
+    };
+
+    // 1. Legacy /health payload missing protocolVersion -> version_mismatch
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ ok: true, title: "Critter Siege" }),
+      body: { cancel: vi.fn(async () => undefined) },
+    })) as unknown as typeof fetch;
+
+    const warmup = new ServerWarmupController();
+    warmup.startWarmup("wss://legacy.example.com/ws", 1);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(warmup.getSnapshot().status).toBe("version_mismatch");
+    expect(warmup.getSnapshot().serverProtocolVersion).toBeNull();
+
+    // 2. Mismatched integer protocolVersion -> version_mismatch with remote version captured
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        title: "Critter Siege",
+        protocolVersion: PROTOCOL_VERSION + 99,
+      }),
+      body: { cancel: vi.fn(async () => undefined) },
+    })) as unknown as typeof fetch;
+
+    warmup.startWarmup("wss://newer.example.com/ws", 1);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(warmup.getSnapshot().status).toBe("version_mismatch");
+    expect(warmup.getSnapshot().serverProtocolVersion).toBe(
+      PROTOCOL_VERSION + 99,
+    );
+
+    // 3. Matching PROTOCOL_VERSION -> ready
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        title: "Critter Siege",
+        protocolVersion: PROTOCOL_VERSION,
+      }),
+      body: { cancel: vi.fn(async () => undefined) },
+    })) as unknown as typeof fetch;
+
+    warmup.startWarmup("wss://synced.example.com/ws", 1);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(warmup.getSnapshot().status).toBe("ready");
+    expect(warmup.getSnapshot().serverProtocolVersion).toBe(PROTOCOL_VERSION);
+    warmup.stop();
+
+    // 4. GameClient strips ASCII control characters from playerName before sending CREATE_ROOM
+    installFakeBrowserSocket();
+    const client = new GameClient({
+      onLobbyUpdate: () => {},
+      onStateSnapshot: () => {},
+      onEngineEvents: () => {},
+      onError: () => {},
+    });
+    client.connectAndCreateRoom(
+      "wss://synced.example.com/ws",
+      "Bad\u0000\nName\u007f",
+      "mole",
+    );
+    const ws = FakeWebSocket.instances[0];
+    expect(ws).toBeDefined();
+    ws?.emitOpen();
+    expect(ws?.sent.length).toBe(1);
+    const firstSent = ws?.sent[0];
+    expect(firstSent).toBeDefined();
+    if (!firstSent) return;
+    const parsedCreate = JSON.parse(firstSent) as {
+      type: string;
+      playerName: string;
+    };
+    expect(parsedCreate.type).toBe("CREATE_ROOM");
+    expect(parsedCreate.playerName).toBe("BadName");
+    client.disconnect();
   });
 });

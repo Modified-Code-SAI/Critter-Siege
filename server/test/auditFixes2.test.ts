@@ -405,6 +405,8 @@ describe("Milestone 2 server audit fixes: security, HTTP Range, BotWorkerPool & 
       guest2.socket,
       JSON.stringify({ type: "LOBBY_CONFIG", team: "A" }),
     );
+    manager.handleMessage(host2.socket, JSON.stringify({ type: "SET_READY", ready: true }));
+    manager.handleMessage(guest2.socket, JSON.stringify({ type: "SET_READY", ready: true }));
     manager.handleMessage(host2.socket, JSON.stringify({ type: "START_MATCH" }));
     expect(host2.sent[host2.sent.length - 1]).toMatchObject({
       type: "ERROR",
@@ -425,6 +427,7 @@ describe("Milestone 2 server audit fixes: security, HTTP Range, BotWorkerPool & 
       guest2.socket,
       JSON.stringify({ type: "LOBBY_CONFIG", team: "B" }),
     );
+    manager.handleMessage(guest2.socket, JSON.stringify({ type: "SET_READY", ready: true }));
     manager.handleMessage(guest2.socket, JSON.stringify({ type: "START_MATCH" }));
     expect(
       guest2.sent.some((m) => m.type === "STATE_SNAPSHOT"),
@@ -488,6 +491,9 @@ describe("Milestone 2 server audit fixes: security, HTTP Range, BotWorkerPool & 
     );
 
     // Start match: throwingGuest.send throws, yet healthyGuest still receives STATE_SNAPSHOT
+    manager.handleMessage(host.socket, JSON.stringify({ type: "SET_READY", ready: true }));
+    manager.handleMessage(throwingGuest, JSON.stringify({ type: "SET_READY", ready: true }));
+    manager.handleMessage(healthyGuest.socket, JSON.stringify({ type: "SET_READY", ready: true }));
     expect(() =>
       manager.handleMessage(host.socket, JSON.stringify({ type: "START_MATCH" })),
     ).not.toThrow();
@@ -618,6 +624,8 @@ describe("Milestone 2 server audit fixes: security, HTTP Range, BotWorkerPool & 
         species: "badger",
       }),
     );
+    manager.handleMessage(host.socket, JSON.stringify({ type: "SET_READY", ready: true }));
+    manager.handleMessage(guest.socket, JSON.stringify({ type: "SET_READY", ready: true }));
     manager.handleMessage(host.socket, JSON.stringify({ type: "START_MATCH" }));
 
     // Disconnect active host (p1) -> wait for grace + botThink so planTurnAsync is in-flight

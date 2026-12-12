@@ -11,7 +11,7 @@ import {
   type RunningServer,
 } from "../src/index.js";
 import { BotWorkerPool } from "../src/botWorkerPool.js";
-import { MatchEngine } from "@critter/shared";
+import { MatchEngine, PROTOCOL_VERSION } from "@critter/shared";
 
 describe("server hardening, connectionEpoch reconnect safety & BotWorkerPool", () => {
   let running: RunningServer | null = null;
@@ -34,8 +34,19 @@ describe("server hardening, connectionEpoch reconnect safety & BotWorkerPool", (
     expect(healthRes.headers.get("cache-control")).toBe("no-store");
     expect(healthRes.headers.get("x-content-type-options")).toBe("nosniff");
     expect(healthRes.headers.get("x-active-connections")).toBe("0");
-    const body = (await healthRes.json()) as { ok: boolean; title: string };
-    expect(body).toEqual({ ok: true, title: "Critter Siege" });
+    expect(healthRes.headers.get("x-protocol-version")).toBe(
+      String(PROTOCOL_VERSION),
+    );
+    const body = (await healthRes.json()) as {
+      ok: boolean;
+      title: string;
+      protocolVersion: number;
+    };
+    expect(body).toEqual({
+      ok: true,
+      title: "Critter Siege",
+      protocolVersion: PROTOCOL_VERSION,
+    });
 
     const optRes = await fetch(`http://127.0.0.1:${running.port}/health`, {
       method: "OPTIONS",

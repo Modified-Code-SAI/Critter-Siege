@@ -350,6 +350,7 @@ describe("Milestone 3: Public Room Browser, Quick-Play, Ready-Check, Host Contro
         m.type === "ROOM_JOINED",
     );
 
+    host.send({ type: "SET_READY", ready: true });
     host.send({ type: "START_MATCH" });
     const startSnap = await host.waitFor(
       (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
@@ -567,5 +568,134 @@ describe("Milestone 3: Public Room Browser, Quick-Play, Ready-Check, Host Contro
       .slice(enemyMsgCountBefore)
       .some((m) => m.type === "TEAM_PING_EVENT");
     expect(enemyReceivedPing).toBe(false);
+  });
+
+  it("gates START_MATCH on all connected humans (including host), resets ready on host match-setting changes, and reports INVALID_MESSAGE diagnostics", async () => {
+    server = await startServer(0, {
+      tickIntervalMs: 40,
+      botThinkDelayMs: 60,
+    });
+
+    const host = await trackClient(server.port);
+    host.send({
+      type: "CREATE_ROOM",
+      playerName: "ReadyHost",
+      species: "mole",
+      mode: "ffa",
+      maxRounds: 5,
+    });
+    const hostJoined = await host.waitFor(
+      (m): m is Extract<ServerMessage, { type: "ROOM_JOINED" }> =>
+        m.type === "ROOM_JOINED",
+    );
+
+    const guest = await trackClient(server.port);
+    guest.send({
+      type: "JOIN_ROOM",
+      roomCode: hostJoined.roomCode,
+      playerName: "ReadyGuest",
+      species: "badger",
+    });
+    await guest.waitFor(
+      (m): m is Extract<ServerMessage, { type: "ROOM_JOINED" }> =>
+        m.type === "ROOM_JOINED",
+    );
+
+    // 1. Neither player is ready -> START_MATCH rejected with PLAYERS_NOT_READY listing both
+    const errIdx1 = host.messages.length;
+    host.send({ type: "START_MATCH" });
+    const notReadyBoth = await host.waitFor(
+      (m): m is Extract<ServerMessage, { type: "ERROR" }> => m.type === "ERROR",
+      5000,
+      errIdx1,
+    );
+    expect(notReadyBoth.code).toBe("PLAYERS_NOT_READY");
+    expect(notReadyBoth.message).toContain("ReadyHost");
+    expect(notReadyBoth.message).toContain("ReadyGuest");
+
+    // 2. Guest readies up, host is still unready -> START_MATCH still rejected naming host
+    const readyGuestIdx = host.messages.length;
+    guest.send({ type: "SET_READY", ready: true });
+    await host.waitFor(
+      (m): m is Extract<ServerMessage, { type: "LOBBY_UPDATED" }> =>
+        m.type === "LOBBY_UPDATED" &&
+        m.lobby.players.find((p) => p.name === "ReadyGuest")?.ready === true,
+      5000,
+      readyGuestIdx,
+    );
+
+    const errIdx2 = host.messages.length;
+    host.send({ type: "START_MATCH" });
+    const notReadyHost = await host.waitFor(
+      (m): m is Extract<ServerMessage, { type: "ERROR" }> => m.type === "ERROR",
+      5000,
+      errIdx2,
+    );
+    expect(notReadyHost.code).toBe("PLAYERS_NOT_READY");
+    expect(notReadyHost.message).toContain("ReadyHost");
+    expect(notReadyHost.message).not.toContain("ReadyGuest");
+
+    // 3. Host readies up too, then guest changes personal species -> everyone stays ready
+    const readyHostIdx = host.messages.length;
+    host.send({ type: "SET_READY", ready: true });
+    await host.waitFor(
+      (m): m is Extract<ServerMessage, { type: "LOBBY_UPDATED" }> =>
+        m.type === "LOBBY_UPDATED" &&
+        m.lobby.players.every((p) => p.ready === true),
+      5000,
+      readyHostIdx,
+    );
+
+    const speciesIdx = host.messages.length;
+    guest.send({ type: "LOBBY_CONFIG", species: "hedgehog" });
+    const afterSpecies = await host.waitFor(
+      (m): m is Extract<ServerMessage, { type: "LOBBY_UPDATED" }> =>
+        m.type === "LOBBY_UPDATED" &&
+        m.lobby.players.find((p) => p.name === "ReadyGuest")?.species === "hedgehog",
+      5000,
+      speciesIdx,
+    );
+    expect(afterSpecies.lobby.players.every((p) => p.ready === true)).toBe(true);
+
+    // 4. Host changes a match setting (maxRounds: 3) -> resets ALL human ready flags back to false
+    const cfgIdx = host.messages.length;
+    host.send({ type: "LOBBY_CONFIG", maxRounds: 3 });
+    const afterHostCfg = await host.waitFor(
+      (m): m is Extract<ServerMessage, { type: "LOBBY_UPDATED" }> =>
+        m.type === "LOBBY_UPDATED" && m.lobby.maxRounds === 3,
+      5000,
+      cfgIdx,
+    );
+    expect(afterHostCfg.lobby.players.every((p) => p.ready === false)).toBe(true);
+
+    // 5. Protocol validation error includes the rejected message type diagnostic
+    const badMsgIdx = guest.messages.length;
+    guest.ws.send(JSON.stringify({ type: "UNKNOWN_FUTURE_CMD" }));
+    const invalidErr = await guest.waitFor(
+      (m): m is Extract<ServerMessage, { type: "ERROR" }> => m.type === "ERROR",
+      5000,
+      badMsgIdx,
+    );
+    expect(invalidErr.code).toBe("INVALID_MESSAGE");
+    expect(invalidErr.message).toContain('unsupported message type "UNKNOWN_FUTURE_CMD"');
+
+    // 6. Both re-ready -> START_MATCH now succeeds!
+    const reReadyIdx = host.messages.length;
+    host.send({ type: "SET_READY", ready: true });
+    guest.send({ type: "SET_READY", ready: true });
+    await host.waitFor(
+      (m): m is Extract<ServerMessage, { type: "LOBBY_UPDATED" }> =>
+        m.type === "LOBBY_UPDATED" &&
+        m.lobby.players.every((p) => p.ready === true),
+      5000,
+      reReadyIdx,
+    );
+    host.send({ type: "START_MATCH" });
+    const snap = await host.waitFor(
+      (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
+        m.type === "STATE_SNAPSHOT",
+    );
+    expect(snap.state.phase).toBe("ACTIVE");
+    expect(snap.state.maxRounds).toBe(3);
   });
 });

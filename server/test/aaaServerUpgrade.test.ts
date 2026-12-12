@@ -130,6 +130,8 @@ describe("AAA Server RoomManager upgrades (PING/PONG, REMATCH_LOBBY, END_RETREAT
         species: "badger",
       }),
     );
+    manager.handleMessage(p1, JSON.stringify({ type: "SET_READY", ready: true }));
+    manager.handleMessage(p2, JSON.stringify({ type: "SET_READY", ready: true }));
     manager.handleMessage(p1, JSON.stringify({ type: "START_MATCH" }));
 
     manager.handleMessage(p1, JSON.stringify({ type: "REMATCH_LOBBY" }));
@@ -199,6 +201,7 @@ describe("AAA Server RoomManager upgrades (PING/PONG, REMATCH_LOBBY, END_RETREAT
         species: "badger",
       }),
     );
+    fastMgr.handleMessage(h1, JSON.stringify({ type: "SET_READY", ready: true }));
     fastMgr.handleMessage(h2, JSON.stringify({ type: "SET_READY", ready: true }));
     fastMgr.handleMessage(h1, JSON.stringify({ type: "START_MATCH" }));
 
@@ -250,6 +253,8 @@ describe("AAA Server RoomManager upgrades (PING/PONG, REMATCH_LOBBY, END_RETREAT
     expect(rematchLobby?.players.every((p) => p.ready === false)).toBe(true);
     expect(h2.lastOf("LOBBY_UPDATED")?.lobby.started).toBe(false);
 
+    fastMgr.handleMessage(h1, JSON.stringify({ type: "SET_READY", ready: true }));
+    fastMgr.handleMessage(h2, JSON.stringify({ type: "SET_READY", ready: true }));
     fastMgr.handleMessage(h1, JSON.stringify({ type: "START_MATCH" }));
     expect(h1.lastOf("STATE_SNAPSHOT")?.state.phase).toBe("ACTIVE");
   });
