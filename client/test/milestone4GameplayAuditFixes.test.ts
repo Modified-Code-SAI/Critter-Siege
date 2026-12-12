@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
 import {
-  KO_WIN_TARGET,
   MatchEngine,
   SdfWorld,
   computeCritterStats,
@@ -178,9 +177,7 @@ function makeTestMatch(mode: "ffa" | "2v2" = "ffa"): {
     theme: "emerald_spire",
     mode,
     mapScale: "duel",
-    roundClock: "blitz",
     maxRounds: 1,
-    roundDurationSec: 120,
     players:
       mode === "2v2"
         ? [
@@ -481,23 +478,37 @@ function must<T>(value: T | null | undefined, label = "value"): T {
   });
 
   describe("Replay system & Scatter playback & Daily Siege", () => {
-    it("isFinalKoShot triggers on the KO_WIN_TARGET-th kill even when other rivals remain alive", () => {
+    it("isFinalKoShot triggers when the KO leaves only one survivor and does not trigger early while other rivals remain alive", () => {
       const { state } = makeTestMatch("ffa");
       const hero = must(state.critters[0], "hero");
       const rival1 = must(state.critters[1], "rival1");
       const rival2 = must(state.critters[2], "rival2");
-      hero.kills = KO_WIN_TARGET - 1;
+      hero.kills = 2;
       rival1.alive = true;
       rival2.alive = true;
 
-      const isFinal = isFinalKoShot({
-        shooterId: hero.id,
-        hits: [{ critterId: rival1.id, knockedOut: true }],
-        critters: state.critters,
-        mode: "ffa",
-        hasBatchRoundOrMatchEnd: false,
-      });
-      expect(isFinal).toBe(true);
+      // With two rivals alive, knocking out only rival1 does NOT end the round (KO_WIN_TARGET removed)
+      expect(
+        isFinalKoShot({
+          shooterId: hero.id,
+          hits: [{ critterId: rival1.id, knockedOut: true }],
+          critters: state.critters,
+          mode: "ffa",
+          hasBatchRoundOrMatchEnd: false,
+        }),
+      ).toBe(false);
+
+      // Once rival2 is already out, knocking out rival1 IS the final KO of the round
+      rival2.alive = false;
+      expect(
+        isFinalKoShot({
+          shooterId: hero.id,
+          hits: [{ critterId: rival1.id, knockedOut: true }],
+          critters: state.critters,
+          mode: "ffa",
+          hasBatchRoundOrMatchEnd: false,
+        }),
+      ).toBe(true);
     });
 
     it("decodeReplayFromUrlHash rejects malformed payloads missing players or valid steps", () => {

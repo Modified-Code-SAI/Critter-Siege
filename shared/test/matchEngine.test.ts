@@ -1,26 +1,25 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_ROUND_DURATION_SEC,
   DIRECT_HIT_RADIUS_M,
   GADGET_CATALOG,
   GALE_SCATTER_CONE_MIN_DOT,
   GALE_SCATTER_REACH,
   GRAVITY,
   MatchEngine,
-  OPENING_GUARD_DAMAGE_MULT,
-  OPENING_GUARD_KNOCKBACK_MULT,
+  OVERDRIVE_TRIGGER_CYCLE,
   PERFECT_LAUNCH_DAMAGE_MULT,
   SCATTER_BOMB_SPLIT_BASE_SEC,
   SCATTER_BOMB_SPLIT_STAGGER_SEC,
   SDF_DIMS,
   SdfWorld,
+  SUDDEN_DEATH_CYCLE,
+  UNIFORM_CRITTER_MAX_HP,
   computeBotAimDispersion,
   computeFallDamage,
   planBotTurn,
   sampleAimArc,
   sampleGrappleTarget,
   simulateShot,
-  solveBallisticAim,
   type CritterState,
   type EvoPodState,
   type MatchConfig,
@@ -45,7 +44,6 @@ function makeGadgetCharges(
     burrow_bore: 2,
     seeker_firefly: 1,
     gravity_mine: 0,
-    prism_wall: 0,
     shock_magnet: 0,
     mend_brew: 0,
     napalm_bomb: 0,
@@ -64,7 +62,6 @@ function makeBaseConfig(overrides?: Partial<MatchConfig>): MatchConfig {
     theme: "emerald_spire",
     seed: 1234,
     maxRounds: 3,
-    roundDurationSec: 300,
     players: [
       {
         id: "p1",
@@ -100,8 +97,8 @@ function makeDummyCritter(overrides: Partial<CritterState> & { id: string }): Cr
     velocity: { x: 0, y: 0, z: 0 },
     yaw: 0,
     pitch: 0,
-    hp: 240,
-    maxHp: 240,
+    hp: UNIFORM_CRITTER_MAX_HP,
+    maxHp: UNIFORM_CRITTER_MAX_HP,
     moveStamina: 100,
     maxMoveDistance: 14,
     alive: true,
@@ -112,7 +109,10 @@ function makeDummyCritter(overrides: Partial<CritterState> & { id: string }): Cr
     coins: 45,
     loadout: ["gale_mortar", "quake_club", "vine_grapple"],
     gadgetCharges: defaultCharges,
-    roundShieldRemaining: 0,
+    overdriveGadget: null,
+    speciesSkillId: "seismic_tunnel",
+    speciesSkillCharges: 1,
+    mendBrewPurchasedThisRound: 0,
     kills: 0,
     damageDealt: 0,
     podsCollected: 0,
@@ -669,7 +669,7 @@ describe("Ballistics & gadget simulation (physics.ts)", () => {
     expect(scatterDirect.durationSec).toBe(directBomblets[4]?.time);
   });
 
-  it("simulates quake_club massive knockback and bramble_shell melee thorns back to attacker", () => {
+  it("simulates quake_club massive knockback with zero melee thorns reflection", () => {
     const world = new SdfWorld(55, "emerald_spire");
     const sp = world.findSpawnPoints(1)[0];
     expect(sp).toBeDefined();
@@ -679,15 +679,14 @@ describe("Ballistics & gadget simulation (physics.ts)", () => {
       id: "attacker",
       species: "norway_rat",
       position: { x: sp.x, y: sp.y, z: sp.z },
-      hp: 100,
+      hp: 150,
     });
     const defender = makeDummyCritter({
       id: "defender",
       species: "hedgehog",
       position: { x: sp.x + 1.6, y: sp.y, z: sp.z },
-      hp: 105,
-      maxHp: 105,
-      equipped: { back: "bramble_shell" },
+      hp: 150,
+      maxHp: 150,
     });
 
     const result = simulateShot(
@@ -711,8 +710,8 @@ describe("Ballistics & gadget simulation (physics.ts)", () => {
     const attackerThorns = result.hits.find((h) => h.critterId === "attacker");
 
     expect(defenderHit).toBeDefined();
-    expect(attackerThorns).toBeDefined();
-    if (defenderHit && attackerThorns) {
+    expect(attackerThorns).toBeUndefined();
+    if (defenderHit) {
       expect(defenderHit.damage).toBeGreaterThan(0);
       const kbMag = Math.hypot(
         defenderHit.knockbackVelocity.x,
@@ -720,9 +719,6 @@ describe("Ballistics & gadget simulation (physics.ts)", () => {
         defenderHit.knockbackVelocity.z,
       );
       expect(kbMag).toBeGreaterThan(10);
-      // Hedgehog (18) + Bramble Shell (15) = 33 melee thorns reflected!
-      expect(attackerThorns.damage).toBe(33);
-      expect(attackerThorns.newHp).toBe(67);
     }
     expect(result.carveOps[0]?.radius).toBeCloseTo(
       GADGET_CATALOG.quake_club.carveRadius,
@@ -730,20 +726,18 @@ describe("Ballistics & gadget simulation (physics.ts)", () => {
     );
   });
 
-  it("supports aegis_crest 1-hit shield absorption and gravity_mine inward pull", () => {
+  it("supports gravity_mine inward pull and full unmitigated damage", () => {
     const world = new SdfWorld(88, "emerald_spire");
     const sp = world.findSpawnPoints(1)[0];
     expect(sp).toBeDefined();
     if (!sp) return;
 
     const target = makeDummyCritter({
-      id: "shielded",
+      id: "pulled",
       species: "badger",
       position: { x: sp.x, y: sp.y, z: sp.z },
-      hp: 140,
-      maxHp: 140,
-      equipped: { crest: "aegis_crest" },
-      roundShieldRemaining: 1,
+      hp: 150,
+      maxHp: 150,
     });
 
     const inwardSign = sp.x < WORLD_CENTER_X ? 1 : -1;
@@ -765,12 +759,11 @@ describe("Ballistics & gadget simulation (physics.ts)", () => {
     );
 
     expect(res.impacts[0]?.isPull).toBe(true);
-    const hit = res.hits.find((h) => h.critterId === "shielded");
+    const hit = res.hits.find((h) => h.critterId === "pulled");
     expect(hit).toBeDefined();
     if (hit) {
-      expect(hit.shieldAbsorbed).toBe(true);
-      expect(hit.damage).toBe(0);
-      expect(hit.newHp).toBe(140);
+      expect(hit.damage).toBeGreaterThan(20);
+      expect(hit.newHp).toBeLessThan(150);
       // Pulled inward toward mine origin along inwardSign
       expect(hit.knockbackVelocity.x * inwardSign).toBeGreaterThan(0);
     }
@@ -853,8 +846,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
   it("Review Focus #2 (Self-KO): firing straight down to KO self skips RETREAT and awards 0 KO points", () => {
     const engine = new MatchEngine(
       makeBaseConfig({
-        roundDurationSec: 3600,
-        players: [
+          players: [
           { id: "p1", name: "Milo", species: "mole", team: 0, isBot: false, color: "#e67e22" },
           { id: "p2", name: "Remy", species: "norway_rat", team: 1, isBot: false, color: "#3498db" },
           { id: "p3", name: "Bram", species: "badger", team: 0, isBot: false, color: "#2ecc71" },
@@ -926,7 +918,6 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       theme: "emerald_spire",
       seed: 303,
       maxRounds: 3,
-      roundDurationSec: 3600,
       players: [
         { id: "A1", name: "A1", species: "mole", team: 0, isBot: false, color: "#e74c3c" },
         { id: "A2", name: "A2", species: "norway_rat", team: 0, isBot: false, color: "#c0392b" },
@@ -950,11 +941,11 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       if (active === "A2") {
         // Chip A2 down cleanly via vertical drops so A1's Quake Club finishes A2 on arrival
         const a2Curr = snap.critters.find((c) => c.id === "A2");
-        if (a2Curr && a2Curr.hp > 20) {
+        if (a2Curr && a2Curr.hp > 25) {
           const base = { ...a2Curr.position };
           for (let d = 0; d < 9; d++) {
             const cur = engine.getSnapshot().critters.find((c) => c.id === "A2");
-            if (!cur || !cur.alive || cur.hp <= 15) break;
+            if (!cur || !cur.alive || cur.hp <= 25) break;
             engine.applyMove("A2", { x: base.x, y: base.y + 15.0, z: base.z }, 0, 0);
             engine.applyMove("A2", base, 0, 0);
           }
@@ -989,7 +980,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
               a1AfterMove.position.x - a2Curr.position.x,
               a1AfterMove.position.z - a2Curr.position.z,
             ) <= 2.4 &&
-            a2Curr.hp <= 24
+            a2Curr.hp <= 25
           ) {
             engine.applyFire("A1", {
               gadgetId: "quake_club",
@@ -1040,8 +1031,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
   it("Review Focus #4 (Deferred Evo Pod Draft & Full 4 Hardpoints): uninterrupted ACTIVE timer, DRAFT_IF_READY after RETREAT, swap cards when full + Apex recalc", () => {
     const engine = new MatchEngine(
       makeBaseConfig({
-        roundDurationSec: 3600,
-        players: [
+          players: [
           {
             id: "p1",
             name: "Milo",
@@ -1156,8 +1146,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     const fullEngine = new MatchEngine(
       makeBaseConfig({
         seed: 555,
-        roundDurationSec: 3600,
-        players: [
+          players: [
           { id: "p1", name: "Milo", species: "mole", team: 0, isBot: false, color: "#e67e22" },
           { id: "p2", name: "Remy", species: "badger", team: 1, isBot: false, color: "#3498db" },
         ],
@@ -1232,8 +1221,8 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
         const p1 = snap.critters.find((c) => c.id === "p1");
         const uncollected = snap.evoPods.filter((p) => !p.collected);
         if (p1 && p1.alive && uncollected.length > 0) {
-          // Prefer Evo-charging pods (evo_dna / super_gadget) over med_berry so p1 fills all 4 hardpoints
-          const evoPods = uncollected.filter((p) => (p.kind ?? "evo_dna") !== "med_berry");
+          // Prefer Evo-charging pods (evo_dna / super_gadget) over coin_cache so p1 fills all 4 hardpoints
+          const evoPods = uncollected.filter((p) => (p.kind ?? "evo_dna") !== "coin_cache");
           const targetPool = evoPods.length > 0 ? evoPods : uncollected;
           targetPool.sort(
             (a, b) =>
@@ -1269,8 +1258,19 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
         (snap.critters.find((c) => c.id === "p1")?.evoCharge ?? 0) === 0 &&
         snap.round < 3
       ) {
-        // Expire round clock cleanly to enter ROUND_DRAFT without ending the match by elimination
-        fullEngine.tick(3600);
+        // End the round by KO (no round time limit) to enter ROUND_DRAFT and progress through rounds
+        const rawP2 = (
+          fullEngine as unknown as { critters: CritterState[] }
+        ).critters.find((c) => c.id === "p2");
+        if (rawP2 && rawP2.alive) {
+          rawP2.hp = 1;
+          fullEngine.applyFire("p2", {
+            gadgetId: "gale_mortar",
+            direction: { x: 0, y: -1, z: 0 },
+            power: 0.15,
+          });
+          fullEngine.completeResolving();
+        }
         continue;
       }
       fullEngine.tick(36);
@@ -1284,8 +1284,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       makeBaseConfig({
         seed: 556,
         mapScale: "duel",
-        roundDurationSec: 3600,
-        players: [
+          players: [
           { id: "p1", name: "Milo", species: "mole", color: "#e67e22" },
           { id: "p2", name: "Remy", species: "badger", color: "#3498db" },
           { id: "p3", name: "Pip", species: "norway_rat", color: "#2ecc71" },
@@ -1302,7 +1301,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       const p3Base = { ...p3Target.position };
       for (let d = 0; d < 12; d++) {
         const cur = rerollEngine.getSnapshot().critters.find((c) => c.id === "p3");
-        if (!cur || !cur.alive || cur.hp <= 15) break;
+        if (!cur || !cur.alive || cur.hp <= 25) break;
         rerollEngine.applyMove("p3", { x: p3Base.x, y: p3Base.y + 15.0, z: p3Base.z }, 0, 0);
         rerollEngine.applyMove("p3", p3Base, 0, 0);
       }
@@ -1349,13 +1348,14 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     const p2CoinsBefore = rerollEngine.getSnapshot().critters.find((c) => c.id === "p2")?.coins ?? 0;
     const p3CoinsBefore = rerollEngine.getSnapshot().critters.find((c) => c.id === "p3")?.coins ?? 0;
 
-    rerollEngine.tick(3600);
+    // Eliminate p2 by KO so Round 1 ends -> ROUND_DRAFT (p1 leader +35, p2 trailing +50, p3 trailing Norway Rat +60)
+    eliminateCritterByVerticalDrops(rerollEngine, "p2");
     const rerollDraftSnap = rerollEngine.getSnapshot();
     expect(rerollDraftSnap.phase).toBe("ROUND_DRAFT");
     expect(rerollDraftSnap.pendingDrafts.map((d) => d.playerId)).toEqual(["p1", "p2", "p3"]);
     expect(rerollDraftSnap.critters.find((c) => c.id === "p1")?.coins).toBe(p1CoinsBefore + 35);
     expect(rerollDraftSnap.critters.find((c) => c.id === "p2")?.coins).toBe(p2CoinsBefore + 50);
-    expect(rerollDraftSnap.critters.find((c) => c.id === "p3")?.coins).toBe(p3CoinsBefore + 50);
+    expect(rerollDraftSnap.critters.find((c) => c.id === "p3")?.coins).toBe(p3CoinsBefore + 60);
 
     const p2Draft = rerollDraftSnap.pendingDrafts.find((d) => d.playerId === "p2");
     const p3Draft = rerollDraftSnap.pendingDrafts.find((d) => d.playerId === "p3");
@@ -1372,7 +1372,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
 
   it("guarantees 8 turns per player (Water Rescue Parachute -35 HP in Cycles 1-8), raises water +0.65m/turn from Cycle 9+ Sudden Death, drowns lethally in Cycle 9+, enforces 1-per-turn drone wind nudge, and plans valid bot aim", () => {
     // 2p Duel: Cycles 1-8 = Turns 1..16 (water stays calm + water contact rescues for -35 HP!); Cycle 9 = Turn 17
-    const duelEngine = new MatchEngine(makeBaseConfig({ roundDurationSec: 3600 }));
+    const duelEngine = new MatchEngine(makeBaseConfig());
     const duelStartWater = duelEngine.getSnapshot().waterLevel;
     const duelP1Init = duelEngine.getSnapshot().critters.find((c) => c.id === "p1");
     expect(duelP1Init).toBeDefined();
@@ -1404,8 +1404,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     // 3p Grand: Cycles 1-8 = Turns 1..24; Sudden Death begins at Cycle 9 (Turn 25)
     const engine = new MatchEngine(
       makeBaseConfig({
-        roundDurationSec: 3600,
-        players: [
+          players: [
           { id: "p1", name: "Milo", species: "mole", team: 0, isBot: false, color: "#e67e22" },
           { id: "p2", name: "Remy", species: "norway_rat", team: 1, isBot: true, color: "#3498db" },
           { id: "p3", name: "Bram", species: "badger", team: 0, isBot: true, color: "#2ecc71" },
@@ -1566,8 +1565,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
   it("preserves outer-edge cliffs in Rounds 1-4 (no automatic crumbleOuterRing) while Cycle 9+ vine_grapple water plunge still drowns lethally", () => {
     const engine = new MatchEngine(
       makeBaseConfig({
-        roundDurationSec: 3600,
-        players: [
+          players: [
           { id: "p1", name: "Milo", species: "mole", team: 0, isBot: false, color: "#e67e22" },
           { id: "p2", name: "Remy", species: "norway_rat", team: 1, isBot: false, color: "#3498db" },
           { id: "p3", name: "Bram", species: "badger", team: 0, isBot: false, color: "#2ecc71" },
@@ -1805,8 +1803,8 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       const grandCarve = grandFire.find((e) => e.type === "TERRAIN_CARVED");
       expect(grandCarve).toBeDefined();
       if (grandCarve && grandCarve.type === "TERRAIN_CARVED") {
-        // Mole (1.2x) * Gale Mortar (3.2) * Grand (1.35x) = 5.184m
-        expect(grandCarve.op.radius).toBeCloseTo(3.2 * 1.2 * 1.35, 2);
+        // Mole (1.25x) * Gale Mortar (3.2) * Grand (1.35x) = 5.4m
+        expect(grandCarve.op.radius).toBeCloseTo(3.2 * 1.25 * 1.35, 2);
       }
     }
 
@@ -1901,14 +1899,12 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     }
   });
 
-  it("applies fair fall damage when dropping > 7.5m onto solid rock, capped at 25 and halved by Spring Paws", () => {
+  it("applies uniform fair fall damage when dropping > 7.5m onto solid rock, capped at 25 with no Spring Paws resistance", () => {
     // Pure formula verification
     expect(computeFallDamage(7.5, 0)).toBe(0);
     expect(computeFallDamage(5.0, 0)).toBe(0);
     expect(computeFallDamage(11.5, 0)).toBe(14);
-    expect(computeFallDamage(11.5, 0.5)).toBe(7);
     expect(computeFallDamage(20.0, 0)).toBe(25);
-    expect(computeFallDamage(20.0, 0.5)).toBe(13);
 
     // Runtime MatchEngine fall damage test on solid rock
     const engine = new MatchEngine(
@@ -1935,7 +1931,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     engine.applyMove("p1", landingPos, 0, 0);
     expect(engine.getSnapshot().critters.find((c) => c.id === "p1")?.hp).toBe(startHp - 14);
 
-    // Spring Paws (fallDamageResist: 0.5) halves fall damage on the same drop via simulateShot settle
+    // Spring Paws is pure mobility (fallDamageResist: 0) -> identical fall damage on same drop
     const world = new SdfWorld(3333, "emerald_spire");
     const sp = world.findSpawnPoints(1)[0];
     expect(sp).toBeDefined();
@@ -1945,26 +1941,25 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       id: "normal",
       species: "mole",
       position: { x: sp.x, y: sp.y + 11.5, z: sp.z },
-      hp: 100,
+      hp: 150,
     });
     const springDropper = makeDummyCritter({
       id: "spring",
       species: "mole",
       position: { x: sp.x, y: sp.y + 11.5, z: sp.z },
-      hp: 100,
+      hp: 150,
       equipped: { legs: "spring_paws" },
     });
 
-    // Trigger post-carve settle from 11.5m directly above solid landing rock (zero direct blast damage)
     const simNormal = simulateShot(
       world,
       [normalDropper],
       {
         shooterId: "other",
         gadgetId: "gale_mortar",
-        origin: { x: sp.x, y: sp.y + 1.0, z: sp.z },
-        direction: { x: 0, y: -1, z: 0 },
-        power: 0.2,
+        origin: { x: sp.x + 2.5, y: sp.y + 12.1, z: sp.z },
+        direction: { x: -1, y: 0, z: 0 },
+        power: 0.5,
         species: "mole",
         equipped: {},
         apex: null,
@@ -1978,9 +1973,9 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       {
         shooterId: "other",
         gadgetId: "gale_mortar",
-        origin: { x: sp.x, y: sp.y + 1.0, z: sp.z },
-        direction: { x: 0, y: -1, z: 0 },
-        power: 0.2,
+        origin: { x: sp.x + 2.5, y: sp.y + 12.1, z: sp.z },
+        direction: { x: -1, y: 0, z: 0 },
+        power: 0.5,
         species: "mole",
         equipped: {},
         apex: null,
@@ -1994,8 +1989,9 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     expect(normalHit).toBeDefined();
     expect(springHit).toBeDefined();
     if (normalHit && springHit) {
-      expect(normalHit.damage).toBeGreaterThanOrEqual(14);
-      expect(springHit.damage).toBe(Math.round(normalHit.damage * 0.5));
+      // Blast damage (42) + fall damage (>= 14 from >11.5m drop onto solid rock)
+      expect(normalHit.damage).toBeGreaterThanOrEqual(56);
+      expect(springHit.damage).toBe(normalHit.damage);
     }
   });
 
@@ -2225,12 +2221,11 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     }
   });
 
-  it("cycles air-drop crates across evo_dna, med_berry (+55 HP heal clamped to maxHp), and super_gadget (rare gadget +25 Evo)", () => {
+  it("cycles air-drop crates across evo_dna, coin_cache (+45 Siege Coins, 0 HP heal), and super_gadget (rare gadget +25 Evo)", () => {
     const engine = new MatchEngine(
       makeBaseConfig({
         seed: 7070,
         theme: "mountain_spine",
-        roundDurationSec: 3600,
       }),
     );
 
@@ -2244,16 +2239,16 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
         }
       }
     }
-    expect(seenKinds).toEqual(["evo_dna", "med_berry", "super_gadget"]);
+    expect(seenKinds).toEqual(["evo_dna", "coin_cache", "super_gadget"]);
 
     const pods = engine.getSnapshot().evoPods;
-    const medPod = pods.find((p) => p.kind === "med_berry");
+    const cachePod = pods.find((p) => p.kind === "coin_cache");
     const superPod = pods.find((p) => p.kind === "super_gadget");
-    expect(medPod).toBeDefined();
+    expect(cachePod).toBeDefined();
     expect(superPod).toBeDefined();
-    if (!medPod || !superPod) return;
+    if (!cachePod || !superPod) return;
 
-    // Damage p1 cleanly by ~75 HP via 3 vertical fall drops (25 dmg each) so +55 HP heals strictly without capping early
+    // Hurt p1 by 50 HP first to verify coin_cache does NOT heal HP
     for (let guard = 0; guard < 6 && engine.getSnapshot().activePlayerId !== "p1"; guard++) {
       engine.tick(36);
     }
@@ -2261,7 +2256,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     expect(p1BeforeDrop).toBeDefined();
     if (!p1BeforeDrop) return;
     const basePos = { ...p1BeforeDrop.position };
-    for (let d = 0; d < 3; d++) {
+    for (let d = 0; d < 2; d++) {
       engine.applyMove("p1", { x: basePos.x, y: basePos.y + 15.0, z: basePos.z }, 0, 0);
       engine.applyMove("p1", basePos, 0, 0);
     }
@@ -2269,25 +2264,35 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     const p1Hurt = engine.getSnapshot().critters.find((c) => c.id === "p1");
     expect(p1Hurt).toBeDefined();
     if (!p1Hurt) return;
-    const hpBeforeHeal = p1Hurt.hp;
-    expect(hpBeforeHeal).toBeLessThanOrEqual(p1Hurt.maxHp - 60);
+    const hpBeforeCache = p1Hurt.hp;
+    const coinsBeforeCache = p1Hurt.coins;
 
-    // Collect med_berry -> restores +55 HP (clamped to maxHp)
-    const medEvs = advanceAndWalkTo(engine, "p1", { ...medPod.position });
-    const medCollected = medEvs.find(
-      (e) => e.type === "EVO_POD_COLLECTED" && e.podId === medPod.id,
+    // Collect coin_cache -> awards +45 Siege Coins and 0 HP heal!
+    const cacheEvs = advanceAndWalkTo(engine, "p1", { ...cachePod.position });
+    const cacheCollected = cacheEvs.find(
+      (e) => e.type === "EVO_POD_COLLECTED" && e.podId === cachePod.id,
     );
-    expect(medCollected).toBeDefined();
-    if (medCollected && medCollected.type === "EVO_POD_COLLECTED") {
-      expect(medCollected.podKind).toBe("med_berry");
-      expect(medCollected.healedHp).toBe(55);
-      expect(medCollected.bonusGadget).toBeNull();
+    expect(cacheCollected).toBeDefined();
+    if (cacheCollected && cacheCollected.type === "EVO_POD_COLLECTED") {
+      expect(cacheCollected.podKind).toBe("coin_cache");
+      expect(cacheCollected.healedHp).toBe(0);
+      expect(cacheCollected.bonusGadget).toBeNull();
     }
-    const p1AfterMed = engine.getSnapshot().critters.find((c) => c.id === "p1");
-    expect(p1AfterMed?.hp).toBe(Math.min(p1Hurt.maxHp, hpBeforeHeal + 55));
+    expect(
+      cacheEvs.some(
+        (e) =>
+          e.type === "COINS_EARNED" &&
+          e.playerId === "p1" &&
+          e.amount === 45 &&
+          e.reason === "coin_cache",
+      ),
+    ).toBe(true);
+    const p1AfterCache = engine.getSnapshot().critters.find((c) => c.id === "p1");
+    expect(p1AfterCache?.hp).toBeLessThanOrEqual(hpBeforeCache);
+    expect(p1AfterCache?.coins).toBeGreaterThanOrEqual(coinsBeforeCache + 45);
 
     // Collect super_gadget -> grants +1 rare gadget charge + +25 Evo Charge
-    const evoBeforeSuper = p1AfterMed?.evoCharge ?? 0;
+    const evoBeforeSuper = p1AfterCache?.evoCharge ?? 0;
     const superEvs = advanceAndWalkTo(engine, "p1", { ...superPod.position });
     const superCollected = superEvs.find(
       (e) => e.type === "EVO_POD_COLLECTED" && e.podId === superPod.id,
@@ -2381,15 +2386,10 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
   });
 });
 
-function completeAllPendingDrafts(
-  engine: MatchEngine,
-  avoidAegis = false,
-): void {
+function completeAllPendingDrafts(engine: MatchEngine): void {
   const snap = engine.getSnapshot();
   for (const d of snap.pendingDrafts) {
-    const choice = avoidAegis
-      ? (d.options.find((opt) => opt !== "aegis_crest") ?? d.options[0])
-      : d.options[0];
+    const choice = d.options[0];
     if (choice) {
       engine.applyMutationPick(d.playerId, choice);
     }
@@ -2420,8 +2420,8 @@ function eliminateCritterByVerticalDrops(
   }
 }
 
-describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin Economy", () => {
-  it("defaults to 5 rounds x 120s (2:00 Blitz), plays all 5 rounds across eliminations & mutual KOs, and crowns final champion on Round 5 (or Round 1 when maxRounds: 1)", () => {
+describe("Phase 1 Overhaul: KO-Only Multi-Round Persistent Map, Sudden Death Tide & Siege Coin Economy", () => {
+  it("defaults to 5 KO-only rounds, plays all 5 rounds across eliminations & mutual KOs, and crowns final champion on Round 5 (or Round 1 when maxRounds: 1)", () => {
     // Part A: Default 5-round FFA match plays through Rounds 1..5 even on elimination!
     const engine = new MatchEngine({
       roomCode: "ELIM",
@@ -2436,10 +2436,8 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
 
     const init = engine.getSnapshot();
     expect(init.maxRounds).toBe(5);
-    expect(init.roundDurationSec).toBe(120);
-    expect(init.roundDurationSec).toBe(DEFAULT_ROUND_DURATION_SEC);
-    expect(init.roundTimeRemainingSec).toBe(DEFAULT_ROUND_DURATION_SEC);
     expect(init.round).toBe(1);
+    expect(init.critters.every((c) => c.hp === 150 && c.maxHp === 150)).toBe(true);
 
     // Eliminate p2 in Round 1 -> awards +2 pts to p1 and enters ROUND_DRAFT (NOT MATCH_OVER!)
     eliminateCritterByVerticalDrops(engine, "p2");
@@ -2450,27 +2448,27 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     expect(afterR1Elim.roundWinners).toEqual(["p1"]);
     expect(afterR1Elim.pendingDrafts.map((d) => d.playerId)).toEqual(["p1", "p2"]);
 
-    // Both p1 and knocked-out p2 pick mutations -> Round 2 starts with BOTH critters respawned at full maxHp!
-    completeAllPendingDrafts(engine, true);
+    // Both p1 and knocked-out p2 pick mutations -> Round 2 starts with BOTH critters respawned at uniform 150 HP!
+    completeAllPendingDrafts(engine);
     const r2Snap = engine.getSnapshot();
     expect(r2Snap.round).toBe(2);
     expect(r2Snap.phase).toBe("ACTIVE");
-    expect(r2Snap.critters.every((c) => c.alive && c.hp === c.maxHp)).toBe(true);
+    expect(r2Snap.critters.every((c) => c.alive && c.hp === 150 && c.maxHp === 150)).toBe(true);
 
     // Advance Rounds 2, 3, 4 by elimination (p2 wins R2 & R3 -> 4 pts; p1 wins R4 -> 4 pts) into Round 5!
     eliminateCritterByVerticalDrops(engine, "p1"); // p2 wins R2 (+2 -> 2)
     expect(engine.getSnapshot().phase).toBe("ROUND_DRAFT");
-    completeAllPendingDrafts(engine, true);
+    completeAllPendingDrafts(engine);
     expect(engine.getSnapshot().round).toBe(3);
 
     eliminateCritterByVerticalDrops(engine, "p1"); // p2 wins R3 (+2 -> 4)
     expect(engine.getSnapshot().phase).toBe("ROUND_DRAFT");
-    completeAllPendingDrafts(engine, true);
+    completeAllPendingDrafts(engine);
     expect(engine.getSnapshot().round).toBe(4);
 
     eliminateCritterByVerticalDrops(engine, "p2"); // p1 wins R4 (+2 -> 4)
     expect(engine.getSnapshot().phase).toBe("ROUND_DRAFT");
-    completeAllPendingDrafts(engine, true);
+    completeAllPendingDrafts(engine);
     expect(engine.getSnapshot().round).toBe(5);
     expect(engine.getSnapshot().phase).toBe("ACTIVE");
 
@@ -2486,7 +2484,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     expect(finalSnap.matchEndReason).toBe("elimination");
     expect(finalSnap.roundWinners).toEqual(["p1", "p2", "p2", "p1", "p1"]);
 
-    // Part B: Explicit maxRounds: 1 FFA & 2v2 conclude immediately on elimination
+    // Part B: Explicit maxRounds: 1 FFA & maxRounds: 2 2v2 conclude cleanly on KO
     const singleRoundFfa = new MatchEngine({
       roomCode: "ONE1",
       mode: "ffa",
@@ -2509,7 +2507,6 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       seed: 9102,
       mapScale: "duel",
       maxRounds: 2,
-      roundDurationSec: 300,
       players: [
         { id: "a1", name: "Alpha", species: "mole", team: "A", color: "#e67e22" },
         { id: "b1", name: "Bravo", species: "norway_rat", team: "B", color: "#3498db" },
@@ -2518,10 +2515,11 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       ],
     });
 
-    // Round 1 clock expires -> ROUND_DRAFT -> Round 2 (final round since maxRounds: 2)
-    teamEngine.tick(300);
+    // Eliminate Team B in Round 1 -> ROUND_DRAFT -> Round 2 (final round since maxRounds: 2)
+    eliminateCritterByVerticalDrops(teamEngine, "b1");
+    eliminateCritterByVerticalDrops(teamEngine, "b2");
     expect(teamEngine.getSnapshot().phase).toBe("ROUND_DRAFT");
-    completeAllPendingDrafts(teamEngine, true);
+    completeAllPendingDrafts(teamEngine);
     expect(teamEngine.getSnapshot().round).toBe(2);
     expect(teamEngine.getSnapshot().phase).toBe("ACTIVE");
 
@@ -2544,7 +2542,6 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       theme: "emerald_spire",
       seed: 9502,
       maxRounds: 5,
-      roundDurationSec: 3600,
       players: [
         { id: "p1", name: "Milo", species: "mole", color: "#e67e22" },
         { id: "p2", name: "Remy", species: "norway_rat", color: "#3498db" },
@@ -2559,7 +2556,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       const base = { ...c.position };
       for (let d = 0; d < 12; d++) {
         const cur = eng.getSnapshot().critters.find((x) => x.id === id);
-        if (!cur || !cur.alive || cur.hp <= 20) break;
+        if (!cur || !cur.alive || cur.hp <= 25) break;
         eng.applyMove(id, { x: base.x, y: base.y + 15.0, z: base.z }, 0, 0);
         eng.applyMove(id, base, 0, 0);
       }
@@ -2597,21 +2594,20 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     expect(mutualDraftSnap.roundWinners).toEqual(["p1"]);
     expect(mutualDraftSnap.pendingDrafts.map((d) => d.playerId)).toEqual(["p1", "p2"]);
 
-    completeAllPendingDrafts(mutualEngine, true);
+    completeAllPendingDrafts(mutualEngine);
     const mutualR2 = mutualEngine.getSnapshot();
     expect(mutualR2.round).toBe(2);
     expect(mutualR2.phase).toBe("ACTIVE");
-    expect(mutualR2.critters.every((c) => c.alive && c.hp === c.maxHp)).toBe(true);
+    expect(mutualR2.critters.every((c) => c.alive && c.hp === 150 && c.maxHp === 150)).toBe(true);
   });
 
-  it("respawns ALL critters (including knocked-out players) with full stats.maxHp across Rounds 1 -> 2 -> 3 while keeping mutations, loadouts, coins & scores", () => {
+  it("respawns ALL critters (including knocked-out players) with uniform 150 HP across Rounds 1 -> 2 -> 3 while keeping mutations, loadouts, coins & scores and resetting Mend Brew to 0", () => {
     const engine = new MatchEngine({
       roomCode: "PHPR",
       mode: "ffa",
       theme: "emerald_spire",
       seed: 9108,
       mapScale: "duel",
-      roundDurationSec: 300,
       players: [
         {
           id: "p1",
@@ -2649,7 +2645,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       p1Start.maxHp - 50,
     );
 
-    // Eliminate p3 in Round 1 -> 2 critters remain alive, so Round 1 continues
+    // Eliminate p3 then p2 in Round 1 -> Round 1 ends via KO -> ROUND_DRAFT for ALL 3 critters!
     eliminateCritterByVerticalDrops(engine, "p3");
     const preR1End = engine.getSnapshot();
     expect(preR1End.phase).toBe("ACTIVE");
@@ -2657,13 +2653,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     expect(preR1End.critters.find((c) => c.id === "p3")?.alive).toBe(false);
     expect(preR1End.critters.find((c) => c.id === "p3")?.hp).toBe(0);
 
-    // Expire Round 1 clock -> ROUND_DRAFT for ALL 3 critters (including knocked-out p3!)
-    const r1TimeUpEvs = engine.tick(300);
-    expect(
-      r1TimeUpEvs.some(
-        (e) => e.type === "ROUND_ENDED" && e.round === 1 && e.winnerLabel === "Draw",
-      ),
-    ).toBe(true);
+    eliminateCritterByVerticalDrops(engine, "p2");
     const r1DraftSnap = engine.getSnapshot();
     expect(r1DraftSnap.phase).toBe("ROUND_DRAFT");
     expect(r1DraftSnap.pendingDrafts.map((d) => d.playerId)).toEqual([
@@ -2677,15 +2667,18 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     expect(r2Snap.round).toBe(2);
     expect(r2Snap.phase).toBe("ACTIVE");
 
-    // ALL 3 critters respawn on dry ground with full stats.maxHp, 100 stamina, and equipped Round 1 mutations!
+    // ALL 3 critters respawn on dry ground with uniform 150 HP, 100 stamina, and equipped Round 1 mutations!
     for (const c of r2Snap.critters) {
       expect(c.alive).toBe(true);
-      expect(c.hp).toBe(c.maxHp);
+      expect(c.hp).toBe(150);
+      expect(c.maxHp).toBe(150);
       expect(c.moveStamina).toBe(100);
       expect(c.position.y).toBeGreaterThan(r2Snap.waterLevel + 0.5);
       expect(Object.keys(c.equipped)).toHaveLength(1);
+      expect(c.mendBrewPurchasedThisRound).toBe(0);
     }
-    expect(r2Snap.critters.find((c) => c.id === "p2")?.gadgetCharges.mend_brew).toBe(2);
+    // Purchased-only Mend Brew resets to 0 charges on Round 2 (never free round refills!)
+    expect(r2Snap.critters.find((c) => c.id === "p2")?.gadgetCharges.mend_brew).toBe(0);
 
     // Verify all 3 critters (p1, p2, AND respawned p3) rotate into active turns in Round 2!
     const activeTurnIds = new Set<string>();
@@ -2698,8 +2691,9 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     }
     expect(activeTurnIds).toEqual(new Set(["p1", "p2", "p3"]));
 
-    // Expire Round 2 clock -> ROUND_DRAFT for all 3 -> Round 3 stacks 2nd hardpoint mutation & full maxHp!
-    engine.tick(300);
+    // Finish Round 2 via KO -> ROUND_DRAFT for all 3 -> Round 3 stacks 2nd hardpoint mutation & uniform 150 HP!
+    eliminateCritterByVerticalDrops(engine, "p1");
+    eliminateCritterByVerticalDrops(engine, "p3");
     expect(engine.getSnapshot().phase).toBe("ROUND_DRAFT");
     expect(engine.getSnapshot().pendingDrafts.map((d) => d.playerId)).toEqual([
       "p1",
@@ -2713,18 +2707,18 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     expect(r3Snap.phase).toBe("ACTIVE");
     for (const c of r3Snap.critters) {
       expect(c.alive).toBe(true);
-      expect(c.hp).toBe(c.maxHp);
+      expect(c.hp).toBe(150);
+      expect(c.maxHp).toBe(150);
       expect(Object.keys(c.equipped).length).toBeGreaterThanOrEqual(1);
     }
   });
 
-  it("persists carved craters and cumulative carveLog across rounds while respawning all critters at full stats.maxHp and fresh hazards on dry ground", () => {
+  it("persists carved craters and cumulative carveLog across KO rounds while respawning all critters at uniform 150 HP and fresh hazards on dry ground", () => {
     const engine = new MatchEngine({
       roomCode: "PERS",
       mode: "ffa",
       theme: "emerald_spire",
       seed: 8202,
-      roundDurationSec: 300,
       players: [
         { id: "p1", name: "Milo", species: "mole", color: "#e67e22" },
         { id: "p2", name: "Remy", species: "norway_rat", color: "#3498db" },
@@ -2753,6 +2747,9 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     });
     expect(fireEvsR1.some((e) => e.type === "TERRAIN_CARVED")).toBe(true);
     engine.completeResolving();
+    if (engine.getSnapshot().phase === "RETREAT") {
+      engine.applyEndRetreat("p1");
+    }
 
     const afterCarveR1 = engine.getSnapshot();
     const carveCountR1 = afterCarveR1.carveLog.length;
@@ -2761,13 +2758,11 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       false,
     );
     const p1HpEndR1 = afterCarveR1.critters.find((c) => c.id === "p1")?.hp ?? 0;
-    const p1MaxHpEndR1 =
-      afterCarveR1.critters.find((c) => c.id === "p1")?.maxHp ?? 0;
     expect(p1HpEndR1).toBeGreaterThan(0);
-    expect(p1HpEndR1).toBeLessThan(p1MaxHpEndR1);
+    expect(p1HpEndR1).toBeLessThan(150);
 
-    // Finish Round 1 via time-up draw -> Round 2
-    engine.tick(300);
+    // Finish Round 1 via KO -> Round 2
+    eliminateCritterByVerticalDrops(engine, "p2");
     expect(engine.getSnapshot().phase).toBe("ROUND_DRAFT");
     completeAllPendingDrafts(engine);
 
@@ -2781,14 +2776,14 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     expect(r2Snap.carveLog.length).toBe(carveCountR1);
     expect(r2Snap.carveLog).toEqual(afterCarveR1.carveLog);
 
-    // All critters respawn safely above water restored to full stats.maxHp!
+    // All critters respawn safely above water restored to uniform 150 HP!
     const p1R2 = r2Snap.critters.find((c) => c.id === "p1");
     const p2R2 = r2Snap.critters.find((c) => c.id === "p2");
     expect(p1R2?.alive).toBe(true);
     expect(p2R2?.alive).toBe(true);
     if (p1R2 && p2R2) {
-      expect(p1R2.hp).toBe(p1R2.maxHp);
-      expect(p2R2.hp).toBe(p2R2.maxHp);
+      expect(p1R2.hp).toBe(150);
+      expect(p2R2.hp).toBe(150);
       expect(p1R2.position.y).toBeGreaterThan(r2Snap.waterLevel + 0.5);
       expect(p2R2.position.y).toBeGreaterThan(r2Snap.waterLevel + 0.5);
     }
@@ -2813,142 +2808,77 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     }
   });
 
-  it("executes Round 5 Two-Stage Tide (60s warning creep + lethal water) and FINAL_FLOOD ocean deluge on 0:00 and simultaneous KO", () => {
-    // Part A: Round 5 Stage 1 warning creep -> 0:00 Stage 2 FINAL_FLOOD
+  it("activates Cycle 9+ Sudden Death rising water (+0.65m/turn, lethal water plunges) and concludes final-round simultaneous KO directly in MATCH_OVER", () => {
+    // Part A: Cycle 1-8 stays at 1.5m water; Cycle 9+ rises +0.65m/turn and makes water lethal
     const engine = new MatchEngine({
       roomCode: "TIDE",
       mode: "ffa",
       theme: "emerald_spire",
       seed: 9501,
-      floodDurationSec: 6.0,
+      maxRounds: 1,
       players: [
         { id: "p1", name: "Milo", species: "mole", color: "#e67e22" },
         { id: "p2", name: "Remy", species: "norway_rat", color: "#3498db" },
       ],
     });
 
-    // Advance Rounds 1..4 via time-up draws to reach Round 5
-    for (let r = 1; r <= 4; r++) {
-      engine.tick(DEFAULT_ROUND_DURATION_SEC);
-      completeAllPendingDrafts(engine, true);
+    expect(SUDDEN_DEATH_CYCLE).toBe(9);
+    // Advance 15 turns (Turns 1..16 = Cycles 1..8) -> water stays at 1.5m
+    for (let i = 0; i < 15; i++) {
+      engine.tick(36);
     }
-    expect(engine.getSnapshot().round).toBe(5);
+    expect(engine.getRoundCycle()).toBe(8);
+    expect(engine.isSuddenDeath()).toBe(false);
     expect(engine.getSnapshot().waterLevel).toBe(1.5);
 
-    // Tick down to 60s remaining (Stage 1 warning begins) -> water still at 1.5m
-    engine.tick(DEFAULT_ROUND_DURATION_SEC - 60);
-    expect(engine.getSnapshot().roundTimeRemainingSec).toBe(60);
-    expect(engine.getSnapshot().waterLevel).toBe(1.5);
+    // Turn 17 enters Cycle 9 -> water rises +0.65m to 2.15m & emits WATER_ROSE
+    const riseEvs = engine.tick(36);
+    expect(engine.getRoundCycle()).toBe(9);
+    expect(engine.isSuddenDeath()).toBe(true);
+    expect(riseEvs.some((e) => e.type === "WATER_ROSE")).toBe(true);
+    expect(engine.getSnapshot().waterLevel).toBeCloseTo(2.15, 2);
 
-    // Tick 30s into Stage 1 warning -> water creeps +1.25m to 2.75m and emits WATER_ROSE
-    const stage1Evs = engine.tick(30);
-    expect(engine.getSnapshot().roundTimeRemainingSec).toBe(30);
-    expect(engine.getSnapshot().waterLevel).toBeCloseTo(2.75, 2);
-    expect(stage1Evs.some((e) => e.type === "WATER_ROSE")).toBe(true);
-
-    // Tick final 30s to 0:00 -> triggers FINAL_FLOOD (Stage 2)
-    const floodStartEvs = engine.tick(30);
-    expect(floodStartEvs.some((e) => e.type === "FINAL_FLOOD_STARTED")).toBe(
-      true,
-    );
-    const floodStartSnap = engine.getSnapshot();
-    expect(floodStartSnap.phase).toBe("FINAL_FLOOD");
-    expect(floodStartSnap.activePlayerId).toBeNull();
-    expect(floodStartSnap.floodTargetWaterLevel).not.toBeNull();
-    expect(floodStartSnap.floodTargetWaterLevel ?? 0).toBeGreaterThan(
-      engine.world.getHighestSolidY(),
-    );
-
-    // Tick through FINAL_FLOOD in 0.5s increments -> engulfs every critter and ends in flood_draw
-    const engulfedIds = new Set<string>();
-    let sawMatchEnded = false;
-    for (let step = 0; step < 20; step++) {
-      const evs = engine.tick(0.5);
-      for (const ev of evs) {
-        if (ev.type === "CRITTER_ENGULFED") {
-          engulfedIds.add(ev.playerId);
-        }
-        if (ev.type === "MATCH_ENDED") {
-          sawMatchEnded = true;
-        }
-      }
-      if (engine.getSnapshot().phase === "MATCH_OVER") {
-        break;
-      }
-    }
-
-    const endSnap = engine.getSnapshot();
-    expect(engulfedIds).toEqual(new Set(["p1", "p2"]));
-    expect(sawMatchEnded).toBe(true);
-    expect(endSnap.phase).toBe("MATCH_OVER");
-    expect(endSnap.waterLevel).toBeGreaterThan(engine.world.getHighestSolidY());
-    expect(endSnap.critters.every((c) => !c.alive && c.hp === 0)).toBe(true);
-    expect(endSnap.winnerId).toBeNull();
-    expect(endSnap.winnerTeam).toBeNull();
-    expect(endSnap.matchEndReason).toBe("flood_draw");
-
-    // Part B: Stage 1 water plunge is lethal (no parachute) & simultaneous KO in final round triggers FINAL_FLOOD
-    const simEngine = new MatchEngine({
-      roomCode: "SIMK",
-      mode: "ffa",
-      theme: "emerald_spire",
-      seed: 9502,
-      maxRounds: 1,
-      roundDurationSec: 300,
-      floodDurationSec: 4.0,
-      players: [
-        { id: "p1", name: "Milo", species: "mole", color: "#e67e22" },
-        { id: "p2", name: "Remy", species: "norway_rat", color: "#3498db" },
-      ],
-    });
-
-    // Verify Stage 1 warning water plunge is lethal (no WATER_RESCUED)
-    const lethalCheck = new MatchEngine({
-      roomCode: "LETH",
-      mode: "ffa",
-      theme: "emerald_spire",
-      seed: 9502,
-      maxRounds: 1,
-      roundDurationSec: 300,
-      players: [
-        { id: "p1", name: "Milo", species: "mole", color: "#e67e22" },
-        { id: "p2", name: "Remy", species: "norway_rat", color: "#3498db" },
-      ],
-    });
-    lethalCheck.tick(260); // 40s left -> inside final 60s Stage 1 warning
-    const activeLethal = lethalCheck.getSnapshot().activePlayerId;
+    // Water plunge during Cycle 9+ Sudden Death is instantly lethal (no WATER_RESCUED!)
+    const activeLethal = engine.getSnapshot().activePlayerId;
     expect(activeLethal).not.toBeNull();
     if (activeLethal) {
-      const c = lethalCheck
+      const c = engine
         .getSnapshot()
         .critters.find((x) => x.id === activeLethal);
       if (c) {
-        const plungeEvs = lethalCheck.applyMove(
+        const plungeEvs = engine.applyMove(
           activeLethal,
           {
             x: c.position.x,
-            y: lethalCheck.getSnapshot().waterLevel - 0.3,
+            y: engine.getSnapshot().waterLevel - 0.3,
             z: c.position.z,
           },
           0,
           0,
         );
         expect(plungeEvs.some((e) => e.type === "WATER_RESCUED")).toBe(false);
+        expect(plungeEvs.some((e) => e.type === "CRITTER_ENGULFED")).toBe(true);
         expect(
-          lethalCheck
-            .getSnapshot()
-            .critters.find((x) => x.id === activeLethal)?.alive,
+          engine.getSnapshot().critters.find((x) => x.id === activeLethal)?.alive,
         ).toBe(false);
+        expect(engine.getSnapshot().phase).toBe("MATCH_OVER");
       }
     }
 
-    // Simultaneous KO on final round: chip both critters down to <= 20 HP, stand adjacent, fire straight down
+    // Part B: Simultaneous KO on final round crowns Most-KOs winner immediately in MATCH_OVER (no FINAL_FLOOD!)
+    const simEngine = new MatchEngine({
+      roomCode: "SIMK",
+      mode: "ffa",
+      theme: "emerald_spire",
+      seed: 9502,
+      maxRounds: 1,
+      players: [
+        { id: "p1", name: "Milo", species: "mole", color: "#e67e22" },
+        { id: "p2", name: "Remy", species: "norway_rat", color: "#3498db" },
+      ],
+    });
     const chipToLowHp = (eng: MatchEngine, id: string): void => {
-      for (
-        let g = 0;
-        g < 6 && eng.getSnapshot().activePlayerId !== id;
-        g++
-      ) {
+      for (let g = 0; g < 6 && eng.getSnapshot().activePlayerId !== id; g++) {
         eng.tick(36);
       }
       const c = eng.getSnapshot().critters.find((x) => x.id === id);
@@ -2956,13 +2886,12 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       const base = { ...c.position };
       for (let d = 0; d < 12; d++) {
         const cur = eng.getSnapshot().critters.find((x) => x.id === id);
-        if (!cur || !cur.alive || cur.hp <= 20) break;
+        if (!cur || !cur.alive || cur.hp <= 25) break;
         eng.applyMove(id, { x: base.x, y: base.y + 15.0, z: base.z }, 0, 0);
         eng.applyMove(id, base, 0, 0);
       }
     };
 
-    // Move p1 next to p2 first, then chip both to <= 20 HP and blast both at once
     const p2Ref = simEngine.getSnapshot().critters.find((c) => c.id === "p2");
     expect(p2Ref).toBeDefined();
     if (p2Ref) {
@@ -2976,11 +2905,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     }
     chipToLowHp(simEngine, "p1");
     chipToLowHp(simEngine, "p2");
-    for (
-      let g = 0;
-      g < 6 && simEngine.getSnapshot().activePlayerId !== "p1";
-      g++
-    ) {
+    for (let g = 0; g < 6 && simEngine.getSnapshot().activePlayerId !== "p1"; g++) {
       simEngine.tick(36);
     }
     simEngine.applyFire("p1", {
@@ -2989,20 +2914,15 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       power: 0.25,
     });
     const simResolveEvs = simEngine.completeResolving();
-    expect(simResolveEvs.some((e) => e.type === "FINAL_FLOOD_STARTED")).toBe(
-      true,
-    );
-    expect(simEngine.getSnapshot().phase).toBe("FINAL_FLOOD");
-    simEngine.tick(4.5);
+    expect(simResolveEvs.some((e) => e.type === "MATCH_ENDED")).toBe(true);
     const simEnd = simEngine.getSnapshot();
     expect(simEnd.phase).toBe("MATCH_OVER");
-    // Even after the flood engulfs the whole island, p1 has 1 KO vs p2's 0 KOs -> p1 wins!
     expect(simEnd.winnerId).toBe("p1");
     expect(simEnd.winnerTeam).toBeNull();
-    expect(simEnd.matchEndReason).toBe("flood_ko");
+    expect(simEnd.matchEndReason).toBe("elimination");
   });
 
-  it("enforces 10-ability Siege Coin economy, mend_brew +45 HP non-turn-ending heal, anytime armory buys/refills/50% trade-in swaps, and persistent free per-round refills", () => {
+  it("enforces 9-ability Siege Coin economy, purchased-only mend_brew 2/round cap, anytime armory buys/refills/50% trade-in swaps, and persistent per-round refills", () => {
     // Part A: Starting loadout budget enforcement, mend_brew, and rival-turn open-slot purchase
     const engine = new MatchEngine({
       roomCode: "SHOP",
@@ -3014,7 +2934,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
           id: "p1",
           name: "Alchemist",
           species: "mole",
-          // 25 + 30 + 40 = 95 <= 100; seeker_firefly (70) exceeds remaining 5 -> rejected
+          // 25 + 30 + 35 = 90 <= 100; seeker_firefly (70) exceeds remaining 10 -> rejected
           startingLoadout: [
             "quake_club",
             "vine_grapple",
@@ -3039,8 +2959,9 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       "vine_grapple",
       "mend_brew",
     ]);
-    expect(p1Init?.coins).toBe(5);
-    expect(p1Init?.gadgetCharges.mend_brew).toBe(2);
+    expect(p1Init?.coins).toBe(10);
+    expect(p1Init?.gadgetCharges.mend_brew).toBe(1);
+    expect(p1Init?.mendBrewPurchasedThisRound).toBe(1);
     expect(p1Init?.gadgetCharges.seeker_firefly).toBe(0);
     expect(p2Init?.loadout).toEqual([
       "gale_mortar",
@@ -3059,15 +2980,17 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
     expect(
       engine.getSnapshot().critters.find((c) => c.id === "p1")?.gadgetCharges
         .mend_brew,
-    ).toBe(2);
+    ).toBe(1);
 
-    // Hurt p1 by 25 HP -> mend_brew heals +25 (clamped to maxHp), stays ACTIVE!
+    // Hurt p1 by 50 HP -> mend_brew heals exact +45 HP, stays ACTIVE, charges -> 0
     if (!p1Init) return;
     const base = { ...p1Init.position };
-    engine.applyMove("p1", { x: base.x, y: base.y + 15.0, z: base.z }, 0, 0);
-    engine.applyMove("p1", base, 0, 0);
+    for (let d = 0; d < 2; d++) {
+      engine.applyMove("p1", { x: base.x, y: base.y + 15.0, z: base.z }, 0, 0);
+      engine.applyMove("p1", base, 0, 0);
+    }
     expect(engine.getSnapshot().critters.find((c) => c.id === "p1")?.hp).toBe(
-      p1Init.maxHp - 25,
+      p1Init.maxHp - 50,
     );
 
     const heal1Evs = engine.applyUtility("p1", {
@@ -3078,35 +3001,12 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       {
         type: "ABILITY_HEALED",
         playerId: "p1",
-        amount: 25,
-        newHp: p1Init.maxHp,
-      },
-    ]);
-    expect(engine.getSnapshot().phase).toBe("ACTIVE");
-    expect(engine.getSnapshot().activePlayerId).toBe("p1");
-    expect(
-      engine.getSnapshot().critters.find((c) => c.id === "p1")?.gadgetCharges
-        .mend_brew,
-    ).toBe(1);
-
-    // Hurt p1 by 50 HP -> mend_brew heals exact +45 HP, stays ACTIVE, charges -> 0
-    for (let d = 0; d < 2; d++) {
-      engine.applyMove("p1", { x: base.x, y: base.y + 15.0, z: base.z }, 0, 0);
-      engine.applyMove("p1", base, 0, 0);
-    }
-    const heal2Evs = engine.applyUtility("p1", {
-      gadgetId: "mend_brew",
-      direction: { x: 1, y: 0, z: 0 },
-    });
-    expect(heal2Evs).toEqual([
-      {
-        type: "ABILITY_HEALED",
-        playerId: "p1",
         amount: 45,
         newHp: p1Init.maxHp - 5,
       },
     ]);
     expect(engine.getSnapshot().phase).toBe("ACTIVE");
+    expect(engine.getSnapshot().activePlayerId).toBe("p1");
     expect(
       engine.getSnapshot().critters.find((c) => c.id === "p1")?.gadgetCharges
         .mend_brew,
@@ -3119,10 +3019,10 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       }),
     ).toHaveLength(0);
 
-    // Anytime Armory: WHILE IT IS STILL p1's TURN, p2 buys into an open slot and fails overspend
+    // Anytime Armory: WHILE IT IS STILL p1's TURN, p2 buys mend_brew (35 <= 45) into an open slot and fails overspend
     expect(engine.getSnapshot().activePlayerId).toBe("p1");
     expect(engine.applyBuyAbility("p2", "seeker_firefly")).toHaveLength(0); // 70 > 45
-    const buyOpenEvs = engine.applyBuyAbility("p2", "mend_brew"); // 40 <= 45
+    const buyOpenEvs = engine.applyBuyAbility("p2", "mend_brew"); // 35 <= 45
     expect(buyOpenEvs).toEqual([
       {
         type: "ABILITY_PURCHASED",
@@ -3130,24 +3030,24 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
         gadgetId: "mend_brew",
         isRefill: false,
         replacedGadgetId: null,
-        cost: 40,
+        cost: 35,
         refund: 0,
-        newBalance: 5,
+        newBalance: 10,
       },
     ]);
     const p2AfterOpen = engine
       .getSnapshot()
       .critters.find((c) => c.id === "p2");
     expect(p2AfterOpen?.loadout).toContain("mend_brew");
-    expect(p2AfterOpen?.gadgetCharges.mend_brew).toBe(2);
+    expect(p2AfterOpen?.gadgetCharges.mend_brew).toBe(1);
+    expect(p2AfterOpen?.mendBrewPurchasedThisRound).toBe(1);
 
-    // Coin awards on Evo Pod (+25), enemy damage, and enemy KO (+40)
+    // Coin awards on Evo Pod (+25), enemy damage, and enemy KO (+40), plus Norway Rat +20% coin bonus
     const coinEngine = new MatchEngine({
       roomCode: "COIN",
       mode: "ffa",
       theme: "emerald_spire",
       seed: 9602,
-      roundDurationSec: 3600,
       players: [
         { id: "p1", name: "Hunter", species: "mole" },
         { id: "p2", name: "Prey", species: "norway_rat" },
@@ -3193,7 +3093,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
         const cur = coinEngine
           .getSnapshot()
           .critters.find((c) => c.id === "p2");
-        if (!cur || !cur.alive || cur.hp <= 15) break;
+        if (!cur || !cur.alive || cur.hp <= 25) break;
         coinEngine.applyMove(
           "p2",
           { x: p2Base.x, y: p2Base.y + 15.0, z: p2Base.z },
@@ -3257,7 +3157,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       }
     }
 
-    // Part B: Full 6-slot mid-round refill, 50% Trade-In Swap, gale_mortar protection & persistent free per-round refills
+    // Part B: Full 6-slot mid-round refill, strict Mend Brew 2/round cap, 50% Trade-In Swap & Round 2 refill rules
     const shopEngine = new MatchEngine({
       roomCode: "SWAP",
       mode: "ffa",
@@ -3275,9 +3175,9 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       shopEngine.getSnapshot().critters.find((c) => c.id === "p2")?.coins,
     ).toBe(245);
 
-    // Fill slots 4, 5, 6 during p1's turn (40 + 35 + 50 = 125 -> 120 coins left)
+    // Fill slots 4, 5, 6 during p1's turn (35 + 55 + 50 = 140 -> 105 coins left)
     expect(shopEngine.applyBuyAbility("p2", "mend_brew")).toHaveLength(1);
-    expect(shopEngine.applyBuyAbility("p2", "prism_wall")).toHaveLength(1);
+    expect(shopEngine.applyBuyAbility("p2", "burrow_bore")).toHaveLength(1);
     expect(shopEngine.applyBuyAbility("p2", "spore_burst")).toHaveLength(1);
     const p2Full = shopEngine
       .getSnapshot()
@@ -3287,12 +3187,13 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       "quake_club",
       "vine_grapple",
       "mend_brew",
-      "prism_wall",
+      "burrow_bore",
       "spore_burst",
     ]);
-    expect(p2Full?.coins).toBe(120);
+    expect(p2Full?.coins).toBe(105);
+    expect(p2Full?.mendBrewPurchasedThisRound).toBe(1);
 
-    // Mid-round charge refill on owned mend_brew (refillCost 25 -> 95 coins, charges 2 -> 4)
+    // 2nd Mend Brew purchase in the round succeeds (refillCost 35 -> 70 coins, charges 1 -> 2, cap 2/2)
     const refillEvs = shopEngine.applyBuyAbility("p2", "mend_brew");
     expect(refillEvs).toEqual([
       {
@@ -3301,15 +3202,22 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
         gadgetId: "mend_brew",
         isRefill: true,
         replacedGadgetId: null,
-        cost: 25,
+        cost: 35,
         refund: 0,
-        newBalance: 95,
+        newBalance: 70,
       },
     ]);
     expect(
       shopEngine.getSnapshot().critters.find((c) => c.id === "p2")
         ?.gadgetCharges.mend_brew,
-    ).toBe(4);
+    ).toBe(2);
+    expect(
+      shopEngine.getSnapshot().critters.find((c) => c.id === "p2")
+        ?.mendBrewPurchasedThisRound,
+    ).toBe(2);
+
+    // 3rd Mend Brew purchase in the same round MUST be strictly rejected even with 70 coins!
+    expect(shopEngine.applyBuyAbility("p2", "mend_brew")).toHaveLength(0);
 
     // Reject 7th ability without replaceGadgetId AND reject replacing gale_mortar
     expect(shopEngine.applyBuyAbility("p2", "seeker_firefly")).toHaveLength(0);
@@ -3317,7 +3225,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       shopEngine.applyBuyAbility("p2", "seeker_firefly", "gale_mortar"),
     ).toHaveLength(0);
 
-    // 50% Trade-In Swap: spore_burst (50 -> 25 refund) for seeker_firefly (70 -> net 45, balance 95 -> 50)
+    // 50% Trade-In Swap: spore_burst (50 -> 25 refund) for seeker_firefly (70 -> net 45, balance 70 -> 25)
     const swapEvs = shopEngine.applyBuyAbility(
       "p2",
       "seeker_firefly",
@@ -3332,7 +3240,7 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
         replacedGadgetId: "spore_burst",
         cost: 45,
         refund: 25,
-        newBalance: 50,
+        newBalance: 25,
       },
     ]);
     const p2Swapped = shopEngine
@@ -3343,13 +3251,13 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       "quake_club",
       "vine_grapple",
       "mend_brew",
-      "prism_wall",
+      "burrow_bore",
       "seeker_firefly",
     ]);
     expect(p2Swapped?.gadgetCharges.spore_burst).toBe(0);
     expect(p2Swapped?.gadgetCharges.seeker_firefly).toBe(1);
 
-    // Spend p2's vine_grapple charge on p2's turn, then advance Round 1 -> Round 2
+    // Spend p2's vine_grapple charge on p2's turn, then end Round 1 via KO -> Round 2
     shopEngine.tick(36);
     expect(shopEngine.getSnapshot().activePlayerId).toBe("p2");
     const p2Turn = shopEngine
@@ -3371,8 +3279,8 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       ).toBe(5);
     }
 
-    // Time-up Round 1 -> Round 2: Persistent loadout + unspent coins (+35 stipend) + FREE charge refills!
-    shopEngine.tick(300);
+    eliminateCritterByVerticalDrops(shopEngine, "p1");
+    expect(shopEngine.getSnapshot().phase).toBe("ROUND_DRAFT");
     completeAllPendingDrafts(shopEngine);
     const r2P2 = shopEngine
       .getSnapshot()
@@ -3383,578 +3291,148 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       "quake_club",
       "vine_grapple",
       "mend_brew",
-      "prism_wall",
+      "burrow_bore",
       "seeker_firefly",
     ]);
-    expect(r2P2?.coins).toBe(85); // 50 unspent + 35 stipend
+    expect(r2P2?.coins).toBe(60); // 25 unspent + 35 stipend
     expect(r2P2?.gadgetCharges.vine_grapple).toBe(6);
-    expect(r2P2?.gadgetCharges.mend_brew).toBe(2);
+    // Purchased-only Mend Brew resets to 0 charges & 0 purchased counter at Round 2 start!
+    expect(r2P2?.gadgetCharges.mend_brew).toBe(0);
+    expect(r2P2?.mendBrewPurchasedThisRound).toBe(0);
     expect(r2P2?.gadgetCharges.seeker_firefly).toBe(1);
     expect(r2P2?.gadgetCharges.spore_burst).toBe(0);
+    // p2 can now buy Mend Brew again in Round 2!
+    expect(shopEngine.applyBuyAbility("p2", "mend_brew")).toHaveLength(1);
   });
 
-  it("deploys Prism Wall into MatchState, intercepts enemy mortar with zero damage/carve, shatters cleanly, and lets the follow-up shot through", () => {
-    const engine = new MatchEngine(
-      makeBaseConfig({
-        seed: 1234,
-        roundDurationSec: 3600,
-        players: [
-          {
-            id: "p1",
-            name: "ShieldMole",
-            species: "mole",
-            startingLoadout: ["gale_mortar", "prism_wall"],
-          },
-          {
-            id: "p2",
-            name: "MortarRat",
-            species: "norway_rat",
-            startingLoadout: ["gale_mortar"],
-          },
-        ],
-      }),
-    );
-
-    const initSnap = engine.getSnapshot();
-    const p1Init = initSnap.critters.find((c) => c.id === "p1");
-    expect(p1Init).toBeDefined();
-    if (!p1Init) return;
-
-    // Pick a flat, unobstructed shooter spot ~6.0m from p1 on the same basin
-    let shooterSpot: { x: number; y: number; z: number } | null = null;
-    for (let i = 0; i < 16; i++) {
-      const ang = (i * Math.PI * 2) / 16;
-      const sx = p1Init.position.x + Math.cos(ang) * 6.0;
-      const sz = p1Init.position.z + Math.sin(ang) * 6.0;
-      const sy = engine.world.getSurfaceY(sx, sz);
-      if (sy === null || Math.abs(sy - p1Init.position.y) > 1.0) continue;
-      const wx = p1Init.position.x + Math.cos(ang) * 2.4;
-      const wz = p1Init.position.z + Math.sin(ang) * 2.4;
-      const wy = engine.world.getSurfaceY(wx, wz);
-      if (wy === null || Math.abs(wy - p1Init.position.y) > 1.0) continue;
-      if (
-        engine.world.hasDirectLineOfSight(
-          p1Init.position,
-          { x: sx, y: sy, z: sz },
-          0.7,
-        )
-      ) {
-        shooterSpot = { x: sx, y: sy, z: sz };
-        break;
-      }
-    }
-    expect(shooterSpot).not.toBeNull();
-    if (!shooterSpot) return;
-
-    // Walk p2 to shooterSpot, then cycle back to p1's ACTIVE turn
-    advanceAndWalkTo(engine, "p2", shooterSpot, 40);
-    for (
-      let g = 0;
-      g < 8 && engine.getSnapshot().activePlayerId !== "p1";
-      g++
-    ) {
-      engine.tick(36);
-    }
-    expect(engine.getSnapshot().activePlayerId).toBe("p1");
-
-    const p1Now = engine.getSnapshot().critters.find((c) => c.id === "p1");
-    const p2Now = engine.getSnapshot().critters.find((c) => c.id === "p2");
-    expect(p1Now?.alive).toBe(true);
-    expect(p2Now?.alive).toBe(true);
-    if (!p1Now || !p2Now) return;
-
-    // p1 deploys Prism Wall facing p2 (non-turn-ending utility)
-    const deployEvents = engine.applyUtility("p1", {
-      gadgetId: "prism_wall",
-      direction: {
-        x: p2Now.position.x - p1Now.position.x,
-        y: 0,
-        z: p2Now.position.z - p1Now.position.z,
-      },
+  it("executes active Species Signature Skills (non-turn-ending updraft_dive + turn-ending seismic_tunnel) with 1/round charge & Round 2 refill, plus Hedgehog 1.12x projectile speed parity", () => {
+    const engine = new MatchEngine({
+      roomCode: "SKIL",
+      mode: "ffa",
+      theme: "emerald_spire",
+      seed: 1234,
+      maxRounds: 3,
+      players: [
+        { id: "p1", name: "Glider", species: "glider_squirrel" },
+        { id: "p2", name: "Digger", species: "mole" },
+      ],
     });
-    const deployedEv = deployEvents.find(
-      (e) => e.type === "PRISM_WALL_DEPLOYED",
-    );
-    expect(deployedEv).toBeDefined();
-    expect(engine.getSnapshot().phase).toBe("ACTIVE");
-    const deployedWalls = engine.getSnapshot().prismWalls ?? [];
-    expect(deployedWalls).toHaveLength(1);
-    const activeWall = deployedWalls[0];
-    expect(activeWall).toBeDefined();
-    if (!activeWall) return;
-    expect(activeWall.ownerId).toBe("p1");
-    expect(activeWall.active).toBe(true);
 
-    // End p1's turn -> p2 becomes ACTIVE while wall remains active
-    engine.tick(36);
-    expect(engine.getSnapshot().activePlayerId).toBe("p2");
-    expect(engine.getSnapshot().prismWalls).toHaveLength(1);
+    const init = engine.getSnapshot();
+    const p1 = init.critters.find((c) => c.id === "p1");
+    expect(p1?.speciesSkillId).toBe("updraft_dive");
+    expect(p1?.speciesSkillCharges).toBe(1);
+    if (!p1) return;
 
-    const p1HpBefore =
-      engine.getSnapshot().critters.find((c) => c.id === "p1")?.hp ?? 0;
-    const carvesBefore = engine.getSnapshot().carveLog.length;
-    const aimDir = {
-      x: p1Now.position.x - p2Now.position.x,
-      y: p1Now.position.y - p2Now.position.y + 1.1,
-      z: p1Now.position.z - p2Now.position.z,
-    };
-
-    // Shot #1: intercepted by Prism Wall -> 0 damage, 0 carve, wall shatters!
-    const blockedEvents = engine.applyFire("p2", {
-      gadgetId: "gale_mortar",
-      direction: aimDir,
-      power: 0.6,
-    });
-    const shatterEv = blockedEvents.find(
-      (e) => e.type === "PRISM_WALL_SHATTERED",
-    );
-    expect(shatterEv).toBeDefined();
-    if (shatterEv && shatterEv.type === "PRISM_WALL_SHATTERED") {
-      expect(shatterEv.wallId).toBe(activeWall.id);
-    }
-    const shot1Ev = blockedEvents.find((e) => e.type === "SHOT_RESOLVED");
-    expect(shot1Ev).toBeDefined();
-    if (shot1Ev && shot1Ev.type === "SHOT_RESOLVED") {
-      expect(shot1Ev.simulation.shatteredPrismWallIds).toEqual([activeWall.id]);
-      expect(shot1Ev.simulation.carveOps).toHaveLength(0);
-      expect(shot1Ev.simulation.hits).toHaveLength(0);
-    }
-
-    const afterBlockSnap = engine.getSnapshot();
-    expect(
-      afterBlockSnap.critters.find((c) => c.id === "p1")?.hp,
-    ).toBe(p1HpBefore);
-    expect(afterBlockSnap.carveLog.length).toBe(carvesBefore);
-    expect(afterBlockSnap.prismWalls).toHaveLength(0);
-
-    // Complete p2's turn and skip p1's turn -> p2 fires exact same shot again!
-    engine.completeResolving();
-    if (engine.getSnapshot().phase === "RETREAT") {
-      engine.tick(6.1);
-    }
-    for (
-      let g = 0;
-      g < 6 && engine.getSnapshot().activePlayerId !== "p2";
-      g++
-    ) {
-      engine.tick(36);
-    }
-    expect(engine.getSnapshot().activePlayerId).toBe("p2");
-
-    // Shot #2: wall is gone -> hits p1 and carves terrain cleanly!
-    const followUpEvents = engine.applyFire("p2", {
-      gadgetId: "gale_mortar",
-      direction: aimDir,
-      power: 0.6,
+    // 1. Non-turn-ending updraft_dive boosts caster skyward, stays ACTIVE, and spends the 1/round charge
+    const startY = p1.position.y;
+    const updraftEvs = engine.applySpeciesSkill("p1", {
+      direction: { x: 0, y: 1, z: 0 },
     });
     expect(
-      followUpEvents.some((e) => e.type === "PRISM_WALL_SHATTERED"),
-    ).toBe(false);
-    const afterFollowUpSnap = engine.getSnapshot();
-    expect(afterFollowUpSnap.carveLog.length).toBeGreaterThan(carvesBefore);
-    expect(
-      afterFollowUpSnap.critters.find((c) => c.id === "p1")?.hp ?? p1HpBefore,
-    ).toBeLessThan(p1HpBefore);
-  });
-
-  it("allows owner one-way fire & aim arc through own Prism Wall, keeps bot preUtilities+fire intact, and blocks max-speed Grand tailwind shots without tunneling", () => {
-    // 1. Caster deploys Prism Wall directly in front of them, fires straight through it to damage rival
-    const engine = new MatchEngine(
-      makeBaseConfig({
-        seed: 77,
-        theme: "emerald_spire",
-        roundDurationSec: 3600,
-        players: [
-          {
-            id: "p1",
-            name: "ShieldMole",
-            species: "mole",
-            team: 0,
-            isBot: false,
-            color: "#e67e22",
-            startingLoadout: ["gale_mortar", "prism_wall"],
-          },
-          {
-            id: "p2",
-            name: "RivalRat",
-            species: "norway_rat",
-            team: 1,
-            isBot: false,
-            color: "#3498db",
-            startingLoadout: ["gale_mortar"],
-          },
-        ],
-      }),
-    );
-
-    const p1Init = engine.getSnapshot().critters.find((c) => c.id === "p1");
-    expect(p1Init).toBeDefined();
-    if (!p1Init) return;
-
-    let rivalSpot: { x: number; y: number; z: number } | null = null;
-    let bestInlandDist = Infinity;
-    for (let i = 0; i < 16; i++) {
-      const ang = (i * Math.PI * 2) / 16;
-      const sx = p1Init.position.x + Math.cos(ang) * 6.0;
-      const sz = p1Init.position.z + Math.sin(ang) * 6.0;
-      const sy = engine.world.getSurfaceY(sx, sz);
-      if (sy === null || Math.abs(sy - p1Init.position.y) > 1.0) continue;
-      const wx = p1Init.position.x + Math.cos(ang) * 2.4;
-      const wz = p1Init.position.z + Math.sin(ang) * 2.4;
-      const wy = engine.world.getSurfaceY(wx, wz);
-      if (wy === null || Math.abs(wy - p1Init.position.y) > 1.0) continue;
-      if (
-        engine.world.hasDirectLineOfSight(
-          p1Init.position,
-          { x: sx, y: sy, z: sz },
-          0.7,
-        )
-      ) {
-        const distToCenter = Math.hypot(
-          sx - engine.world.centerX,
-          sz - engine.world.centerZ,
-        );
-        if (distToCenter < bestInlandDist) {
-          bestInlandDist = distToCenter;
-          rivalSpot = { x: sx, y: sy, z: sz };
-        }
-      }
-    }
-    expect(rivalSpot).not.toBeNull();
-    if (!rivalSpot) return;
-
-    advanceAndWalkTo(engine, "p2", rivalSpot, 40);
-    for (
-      let g = 0;
-      g < 8 && engine.getSnapshot().activePlayerId !== "p1";
-      g++
-    ) {
-      engine.tick(36);
-    }
-    expect(engine.getSnapshot().activePlayerId).toBe("p1");
-
-    const p1Now = engine.getSnapshot().critters.find((c) => c.id === "p1");
-    const p2Now = engine.getSnapshot().critters.find((c) => c.id === "p2");
-    expect(p1Now?.alive).toBe(true);
-    expect(p2Now?.alive).toBe(true);
-    if (!p1Now || !p2Now) return;
-
-    const toRival = {
-      x: p2Now.position.x - p1Now.position.x,
-      y: 0,
-      z: p2Now.position.z - p1Now.position.z,
-    };
-    engine.applyUtility("p1", {
-      gadgetId: "prism_wall",
-      direction: toRival,
-    });
-    const wallsAfterDeploy = engine.getSnapshot().prismWalls ?? [];
-    expect(wallsAfterDeploy).toHaveLength(1);
-    const ownWall = wallsAfterDeploy[0];
-    expect(ownWall?.ownerId).toBe("p1");
-    if (!ownWall) return;
-
-    // Verify sampleAimArc passes through own wall for p1, but stops on p1's wall for p2
-    const p1AimDir = {
-      x: p2Now.position.x - p1Now.position.x,
-      y: p2Now.position.y - p1Now.position.y + 1.1,
-      z: p2Now.position.z - p1Now.position.z,
-    };
-    const ownArc = sampleAimArc(
-      engine.world,
-      {
-        gadgetId: "gale_mortar",
-        origin: { x: p1Now.position.x, y: p1Now.position.y + 0.6, z: p1Now.position.z },
-        direction: p1AimDir,
-        power: 0.45,
-      },
-      engine.getSnapshot().wind,
-      false,
-      wallsAfterDeploy,
-      "p1",
-    );
-    const ownArcEnd = ownArc[ownArc.length - 1];
-    expect(ownArcEnd).toBeDefined();
-    if (ownArcEnd) {
-      const distFromP1 = Math.hypot(
-        ownArcEnd.x - p1Now.position.x,
-        ownArcEnd.z - p1Now.position.z,
-      );
-      expect(distFromP1).toBeGreaterThan(3.5);
-    }
-
-    const rivalAimDir = {
-      x: p1Now.position.x - p2Now.position.x,
-      y: p1Now.position.y - p2Now.position.y + 1.1,
-      z: p1Now.position.z - p2Now.position.z,
-    };
-    const enemyArc = sampleAimArc(
-      engine.world,
-      {
-        gadgetId: "gale_mortar",
-        origin: { x: p2Now.position.x, y: p2Now.position.y + 0.6, z: p2Now.position.z },
-        direction: rivalAimDir,
-        power: 0.6,
-      },
-      engine.getSnapshot().wind,
-      false,
-      wallsAfterDeploy,
-      "p2",
-    );
-    const enemyArcEnd = enemyArc[enemyArc.length - 1];
-    expect(enemyArcEnd).toBeDefined();
-    if (enemyArcEnd) {
-      const distToWall = Math.hypot(
-        enemyArcEnd.x - ownWall.position.x,
-        enemyArcEnd.z - ownWall.position.z,
-      );
-      expect(distToWall).toBeLessThan(1.8);
-    }
-
-    // p1 fires gale_mortar directly through own Prism Wall -> wall stays intact & p2 takes damage!
-    const p2HpBefore = p2Now.hp;
-    const ownerShotEvents = engine.applyFire("p1", {
-      gadgetId: "gale_mortar",
-      direction: p1AimDir,
-      power: 0.23,
-    });
-    expect(
-      ownerShotEvents.some((e) => e.type === "PRISM_WALL_SHATTERED"),
-    ).toBe(false);
-    const afterOwnerShot = engine.getSnapshot();
-    expect(afterOwnerShot.prismWalls).toHaveLength(1);
-    expect(afterOwnerShot.prismWalls?.[0]?.id).toBe(ownWall.id);
-    expect(
-      afterOwnerShot.critters.find((c) => c.id === "p2")?.hp ?? p2HpBefore,
-    ).toBeLessThan(p2HpBefore);
-
-    // Complete p1's turn -> p2 fires return shot and is intercepted by p1's still-standing wall!
-    engine.completeResolving();
-    if (engine.getSnapshot().phase === "RETREAT") {
-      engine.tick(6.1);
-    }
-    expect(engine.getSnapshot().activePlayerId).toBe("p2");
-
-    const preReturnSnap = engine.getSnapshot();
-    const p2Current = preReturnSnap.critters.find((c) => c.id === "p2");
-    expect(p2Current?.alive).toBe(true);
-    if (!p2Current) return;
-
-    const p1HpBeforeReturn =
-      preReturnSnap.critters.find((c) => c.id === "p1")?.hp ?? 0;
-    const carvesBeforeReturn = preReturnSnap.carveLog.length;
-    const retOrigin = {
-      x: p2Current.position.x,
-      y: p2Current.position.y + 0.6,
-      z: p2Current.position.z,
-    };
-    const retTarget = {
-      x: ownWall.position.x,
-      y: ownWall.position.y + ownWall.height * 0.5,
-      z: ownWall.position.z,
-    };
-    const retSol = solveBallisticAim(engine.world, {
-      origin: retOrigin,
-      target: retTarget,
-      gadgetId: "gale_mortar",
-      wind: preReturnSnap.wind,
-      arcMode: "direct",
-      waterLevel: preReturnSnap.waterLevel,
-      prismWalls: preReturnSnap.prismWalls,
-      shooterId: "p2",
-      allowFallbackArcMode: true,
-    });
-    const retCosP = Math.cos(retSol.pitch);
-    const returnAimDir = {
-      x: Math.sin(retSol.yaw) * retCosP,
-      y: Math.sin(retSol.pitch),
-      z: Math.cos(retSol.yaw) * retCosP,
-    };
-
-    const returnEvents = engine.applyFire("p2", {
-      gadgetId: "gale_mortar",
-      direction: returnAimDir,
-      power: retSol.power,
-    });
-    expect(
-      returnEvents.some((e) => e.type === "PRISM_WALL_SHATTERED"),
+      updraftEvs.some(
+        (e) => e.type === "SPECIES_SKILL_USED" && e.skillId === "updraft_dive",
+      ),
     ).toBe(true);
-    const afterReturn = engine.getSnapshot();
-    expect(afterReturn.critters.find((c) => c.id === "p1")?.hp).toBe(
-      p1HpBeforeReturn,
-    );
-    expect(afterReturn.carveLog.length).toBe(carvesBeforeReturn);
-    expect(afterReturn.prismWalls).toHaveLength(0);
+    expect(engine.getPhase()).toBe("ACTIVE");
+    const p1After = engine.getCritter("p1");
+    expect(p1After?.speciesSkillCharges).toBe(0);
+    expect(p1After?.position.y ?? 0).toBeGreaterThan(startY + 4.0);
+    // 2nd call in same round is rejected!
+    expect(
+      engine.applySpeciesSkill("p1", { direction: { x: 0, y: 1, z: 0 } }),
+    ).toHaveLength(0);
 
-    // 2. Executing planBotTurn's preUtilities (mend_brew + prism_wall) + applyFire never self-shatters
-    const botEngine = new MatchEngine(
-      makeBaseConfig({
-        seed: 77,
-        theme: "emerald_spire",
-        roundDurationSec: 3600,
-        players: [
-          {
-            id: "bot-1",
-            name: "Bramble (Bot)",
-            species: "badger",
-            team: 0,
-            isBot: true,
-            color: "#22c55e",
-            startingLoadout: ["gale_mortar", "mend_brew", "prism_wall"],
-          },
-          {
-            id: "human-1",
-            name: "TargetRat",
-            species: "norway_rat",
-            team: 1,
-            isBot: false,
-            color: "#3498db",
-            startingLoadout: ["gale_mortar"],
-          },
-        ],
-      }),
-    );
+    // 2. Advance to p2 (Mole) and execute turn-ending seismic_tunnel -> carves terrain, moves Mole, enters RESOLVING!
+    engine.tick(36);
+    expect(engine.getActivePlayerId()).toBe("p2");
+    const p2Before = engine.getCritter("p2");
+    expect(p2Before?.speciesSkillId).toBe("seismic_tunnel");
+    expect(p2Before?.speciesSkillCharges).toBe(1);
+    const carvesBefore = engine.getSnapshot().carveLog.length;
 
-    const botInit = botEngine.getSnapshot().critters.find((c) => c.id === "bot-1");
-    expect(botInit).toBeDefined();
-    if (!botInit) return;
-
-    // Walk human-1 into unobstructed LOS of bot-1
-    let humanSpot: { x: number; y: number; z: number } | null = null;
-    for (let i = 0; i < 16; i++) {
-      const ang = (i * Math.PI * 2) / 16;
-      const sx = botInit.position.x + Math.cos(ang) * 7.5;
-      const sz = botInit.position.z + Math.sin(ang) * 7.5;
-      const sy = botEngine.world.getSurfaceY(sx, sz);
-      if (sy === null || Math.abs(sy - botInit.position.y) > 1.2) continue;
-      if (
-        botEngine.world.hasDirectLineOfSight(
-          botInit.position,
-          { x: sx, y: sy, z: sz },
-          1.1,
-        )
-      ) {
-        humanSpot = { x: sx, y: sy, z: sz };
-        break;
-      }
-    }
-    expect(humanSpot).not.toBeNull();
-    if (!humanSpot) return;
-
-    advanceAndWalkTo(botEngine, "human-1", humanSpot, 40);
-    for (
-      let g = 0;
-      g < 8 && botEngine.getSnapshot().activePlayerId !== "bot-1";
-      g++
-    ) {
-      botEngine.tick(36);
-    }
-    expect(botEngine.getSnapshot().activePlayerId).toBe("bot-1");
-
-    // Chip bot-1 down to <= 65% HP via vertical drops so planBotTurn queues both mend_brew & prism_wall
-    const botBase = botEngine.getSnapshot().critters.find((c) => c.id === "bot-1");
-    expect(botBase).toBeDefined();
-    if (!botBase) return;
-    const basePos = { ...botBase.position };
-    for (let d = 0; d < 6; d++) {
-      const cur = botEngine.getSnapshot().critters.find((c) => c.id === "bot-1");
-      if (!cur || cur.hp <= cur.maxHp * 0.62) break;
-      botEngine.applyMove("bot-1", { x: basePos.x, y: basePos.y + 15.0, z: basePos.z }, 0, 0);
-      botEngine.applyMove("bot-1", basePos, 0, 0);
-    }
-
-    const botSnapBefore = botEngine.getSnapshot();
-    const botBefore = botSnapBefore.critters.find((c) => c.id === "bot-1");
-    expect(botBefore).toBeDefined();
-    if (!botBefore) return;
-    expect(botBefore.hp).toBeLessThanOrEqual(botBefore.maxHp * 0.65);
-
-    const botPlan = planBotTurn(botSnapBefore, botEngine.world, "bot-1");
-    expect(botPlan.preUtilities?.map((u) => u.gadgetId)).toEqual([
-      "mend_brew",
-      "prism_wall",
-    ]);
-
-    botEngine.applyMove("bot-1", botPlan.moveTarget, 0, 0);
-    for (const util of botPlan.preUtilities ?? []) {
-      botEngine.applyUtility("bot-1", util);
-    }
-    expect(botEngine.getSnapshot().prismWalls).toHaveLength(1);
-
-    const botFireEvents = botEngine.applyFire("bot-1", {
-      gadgetId: botPlan.gadgetId,
-      direction: botPlan.direction,
-      power: botPlan.power,
-      ...(botPlan.droneTarget ? { droneTarget: botPlan.droneTarget } : {}),
+    const toCenterX = engine.world.centerX - (p2Before?.position.x ?? 0);
+    const toCenterZ = engine.world.centerZ - (p2Before?.position.z ?? 0);
+    const tunnelEvs = engine.applySpeciesSkill("p2", {
+      direction: { x: toCenterX, y: 0.05, z: toCenterZ },
+      power: 0.85,
     });
     expect(
-      botFireEvents.some((e) => e.type === "PRISM_WALL_SHATTERED"),
-    ).toBe(false);
-    expect(botEngine.getSnapshot().prismWalls).toHaveLength(1);
-    expect(botEngine.getSnapshot().prismWalls?.[0]?.ownerId).toBe("bot-1");
+      tunnelEvs.some(
+        (e) => e.type === "SPECIES_SKILL_USED" && e.skillId === "seismic_tunnel",
+      ),
+    ).toBe(true);
+    expect(engine.getPhase()).toBe("RESOLVING");
+    expect(engine.getCritter("p2")?.speciesSkillCharges).toBe(0);
+    expect(engine.getSnapshot().carveLog.length).toBeGreaterThan(carvesBefore);
 
-    // 3. Max Grand launch speed (42 m/s) + strong tailwind (>48 m/s -> >1.2m/step): zero tunneling!
-    const grandWorld = new SdfWorld(77, "emerald_spire", "grand");
-    const grandCenterY = grandWorld.worldHeight * 0.85;
-    const shieldedPos = {
-      x: grandWorld.centerX + 12.0,
-      y: grandCenterY,
-      z: grandWorld.centerZ,
-    };
-    const shooterPos = {
-      x: grandWorld.centerX - 12.0,
-      y: grandCenterY,
-      z: grandWorld.centerZ,
-    };
-    const grandWall = {
-      id: "grand-wall-1",
-      ownerId: "p1",
-      position: {
-        x: shieldedPos.x - 2.4,
-        y: shieldedPos.y - 0.5,
-        z: shieldedPos.z,
-      },
-      normal: { x: -1, y: 0, z: 0 },
-      width: 3.4,
-      height: 2.8,
-      active: true,
-    };
-    const shieldedCritter = makeDummyCritter({
-      id: "p1",
-      position: shieldedPos,
-      hp: 240,
-      maxHp: 240,
-    });
-    const highSpeedSim = simulateShot(
-      grandWorld,
-      [shieldedCritter],
+    // 3. Round 2 refills speciesSkillCharges back to 1
+    engine.completeResolving();
+    if (engine.getPhase() === "RETREAT") engine.applyEndRetreat("p2");
+    eliminateCritterByVerticalDrops(engine, "p1");
+    expect(engine.getPhase()).toBe("ROUND_DRAFT");
+    completeAllPendingDrafts(engine);
+    expect(engine.getSnapshot().round).toBe(2);
+    expect(engine.getCritter("p1")?.speciesSkillCharges).toBe(1);
+    expect(engine.getCritter("p2")?.speciesSkillCharges).toBe(1);
+
+    // 4. Hedgehog +12% projectile speed parity between sampleAimArc and simulateShot
+    const world = new SdfWorld(77, "emerald_spire", "duel");
+    const hOrigin = { x: world.centerX - 14.0, y: 18.0, z: world.centerZ };
+    const hDir = { x: 0.72, y: 0.69, z: 0 };
+    const baseArc = sampleAimArc(
+      world,
+      { gadgetId: "gale_mortar", origin: hOrigin, direction: hDir, power: 0.55 },
+      { x: 0, y: 0, z: 0 },
+      false,
+      1.5,
+      1.0,
+    );
+    const fastArc = sampleAimArc(
+      world,
+      { gadgetId: "gale_mortar", origin: hOrigin, direction: hDir, power: 0.55 },
+      { x: 0, y: 0, z: 0 },
+      false,
+      1.5,
+      1.12,
+    );
+    const hedgehogSim = simulateShot(
+      world,
+      [],
       {
-        shooterId: "p2",
+        shooterId: "h1",
         gadgetId: "gale_mortar",
-        origin: { x: shooterPos.x, y: shooterPos.y + 0.6, z: shooterPos.z },
-        direction: { x: 0.99, y: 0.14, z: 0 },
-        power: 1.0,
-        species: "norway_rat",
+        origin: hOrigin,
+        direction: hDir,
+        power: 0.55,
+        species: "hedgehog",
         equipped: {},
         apex: null,
       },
-      { x: 14.0, y: 0, z: 0 },
+      { x: 0, y: 0, z: 0 },
       1.5,
-      [grandWall],
     );
-    expect(highSpeedSim.shatteredPrismWallIds).toEqual(["grand-wall-1"]);
-    expect(highSpeedSim.hits).toHaveLength(0);
-    expect(highSpeedSim.carveOps).toHaveLength(0);
-    const interceptImpact = highSpeedSim.impacts[0];
-    expect(interceptImpact).toBeDefined();
-    if (interceptImpact) {
+    const baseEnd = baseArc[baseArc.length - 1];
+    const fastEnd = fastArc[fastArc.length - 1];
+    const simEnd =
+      hedgehogSim.impacts[0]?.position ??
+      hedgehogSim.path[hedgehogSim.path.length - 1];
+    expect(baseEnd && fastEnd && simEnd).toBeTruthy();
+    if (baseEnd && fastEnd && simEnd) {
+      const baseRange = Math.hypot(baseEnd.x - hOrigin.x, baseEnd.z - hOrigin.z);
+      const fastRange = Math.hypot(fastEnd.x - hOrigin.x, fastEnd.z - hOrigin.z);
+      expect(fastRange).toBeGreaterThan(baseRange + 0.5);
       expect(
-        Math.abs(interceptImpact.position.x - grandWall.position.x),
-      ).toBeLessThanOrEqual(0.45 + 1e-4);
+        Math.hypot(
+          fastEnd.x - simEnd.x,
+          fastEnd.y - simEnd.y,
+          fastEnd.z - simEnd.z,
+        ),
+      ).toBeLessThan(0.5);
     }
   });
 
-  it("plans tactical bot mend_brew, prism_wall, shock_magnet, and gravity_mine actions only when owned", () => {
+  it("plans tactical bot mend_brew, shock_magnet, and gravity_mine actions only when owned", () => {
     const world = new SdfWorld(42, "emerald_spire", "duel");
     const sp = world.findSpawnPoints(1)[0];
     expect(sp).toBeDefined();
@@ -3989,15 +3467,16 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
         isBot: true,
         position: { ...sp },
         moveStamina: 0,
-        hp: 120,
-        maxHp: 240,
+        hp: 75,
+        maxHp: 150,
+        speciesSkillCharges: 0,
         ...botOverrides,
       });
       const enemy = makeDummyCritter({
         id: "enemy-1",
         position: { ...enemyPos },
-        hp: 200,
-        maxHp: 240,
+        hp: 150,
+        maxHp: 150,
         ...enemyOverrides,
       });
       return {
@@ -4015,8 +3494,6 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
         activePlayerId: bot.id,
         phaseTimerMs: 28000,
         phaseTimeRemainingSec: 28,
-        roundTimeRemainingSec: 300,
-        roundDurationSec: 300,
         waterLevel: 1.5,
         floodTargetWaterLevel: null,
         matchEndReason: null,
@@ -4024,7 +3501,6 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
         critters: [bot, enemy],
         evoPods: [],
         hazards: [],
-        prismWalls: [],
         pendingDrafts: [],
         carveLog: [],
         scores: { "bot-1": 0, "enemy-1": 0 },
@@ -4035,9 +3511,9 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       };
     };
 
-    // 1. Damaged bot with mend_brew + prism_wall + shock_magnet queues both preUtilities and fires shock_magnet
+    // 1. Damaged bot with mend_brew + shock_magnet queues mend_brew preUtility and fires shock_magnet
     const shockState = makeState({
-      loadout: ["gale_mortar", "mend_brew", "prism_wall", "shock_magnet"],
+      loadout: ["gale_mortar", "mend_brew", "shock_magnet"],
       gadgetCharges: makeGadgetCharges({
         gale_mortar: null,
         quake_club: 0,
@@ -4046,22 +3522,20 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
         burrow_bore: 0,
         seeker_firefly: 0,
         gravity_mine: 0,
-        prism_wall: 2,
         shock_magnet: 2,
-        mend_brew: 2,
+        mend_brew: 1,
       }),
     });
     const shockPlan = planBotTurn(shockState, world, "bot-1");
     expect(shockPlan.preUtilities?.map((u) => u.gadgetId)).toEqual([
       "mend_brew",
-      "prism_wall",
     ]);
     expect(shockPlan.gadgetId).toBe("shock_magnet");
 
     // 2. Bot with gravity_mine (and no shock_magnet) targeting low-ledge enemy fires gravity_mine
     const gravityState = makeState({
-      hp: 240,
-      maxHp: 240,
+      hp: 150,
+      maxHp: 150,
       loadout: ["gale_mortar", "gravity_mine"],
       gadgetCharges: makeGadgetCharges({
         gale_mortar: null,
@@ -4071,7 +3545,6 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
         burrow_bore: 0,
         seeker_firefly: 0,
         gravity_mine: 2,
-        prism_wall: 0,
         shock_magnet: 0,
         mend_brew: 0,
       }),
@@ -4091,9 +3564,8 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
         burrow_bore: 0,
         seeker_firefly: 0,
         gravity_mine: 2,
-        prism_wall: 2,
         shock_magnet: 2,
-        mend_brew: 2,
+        mend_brew: 1,
       }),
     });
     const starterPlan = planBotTurn(starterState, world, "bot-1");
@@ -4362,58 +3834,8 @@ describe("Phase 1 Overhaul: 5-Round Persistent Map, Two-Stage Tide & Siege Coin 
       expect(wallSim.hits.find((h) => h.critterId === "behind-wall")).toBeUndefined();
     }
 
-    // 3. Close-range (<= 2.8m) still triggers bramble_shell meleeThorns; far-range (5.0m) does NOT
-    const thornyClose = makeDummyCritter({
-      id: "thorny-close",
-      species: "norway_rat",
-      position: closePos,
-      equipped: { back: "bramble_shell" },
-    });
-    const closeThornSim = simulateShot(
-      world,
-      [attacker, thornyClose],
-      {
-        shooterId: "attacker",
-        gadgetId: "quake_club",
-        origin,
-        direction: aimDir,
-        power: 1.0,
-        species: "norway_rat",
-        equipped: {},
-        apex: null,
-      },
-      { x: 0, y: 0, z: 0 },
-      1.5,
-    );
-    const attackerCloseThorns = closeThornSim.hits.find(
-      (h) => h.critterId === "attacker",
-    );
-    expect(attackerCloseThorns?.damage).toBe(15);
-
-    const thornyFar = makeDummyCritter({
-      id: "thorny-far",
-      species: "norway_rat",
-      position: farPos,
-      equipped: { back: "bramble_shell" },
-    });
-    const farThornSim = simulateShot(
-      world,
-      [attacker, thornyFar],
-      {
-        shooterId: "attacker",
-        gadgetId: "quake_club",
-        origin,
-        direction: aimDir,
-        power: 1.0,
-        species: "norway_rat",
-        equipped: {},
-        apex: null,
-      },
-      { x: 0, y: 0, z: 0 },
-      1.5,
-    );
-    expect(farThornSim.hits.find((h) => h.critterId === "thorny-far")).toBeDefined();
-    expect(farThornSim.hits.find((h) => h.critterId === "attacker")).toBeUndefined();
+    // 3. Zero melee thorns reflection on close-range Gale Scatter hits
+    expect(closeSim.hits.find((h) => h.critterId === "attacker")).toBeUndefined();
   });
 
   it("Review Focus #3 (Vine Grapple pod-pull & sampleGrappleTarget): direction-only pod pull emits isPodPull without moving critter, rappel works without pod, and sampleGrappleTarget detects pods & cliffs", () => {
@@ -4727,8 +4149,8 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
     }
   };
 
-  it("applies configurable roundClock presets (default blitz 120s, standard 180s, classic 300s) and explicit roundDurationSec overrides", () => {
-    const defaultBlitz = new MatchEngine({
+  it("applies selectable maxRounds presets (3, 5, 7, 10; default 5) and never ends rounds on elapsed time", () => {
+    const defaultMatch = new MatchEngine({
       roomCode: "DFLT",
       mode: "ffa",
       theme: "emerald_spire",
@@ -4738,75 +4160,38 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
         { id: "p2", name: "Remy", species: "norway_rat" },
       ],
     });
-    expect(defaultBlitz.getSnapshot().roundClock).toBe("blitz");
-    expect(defaultBlitz.getSnapshot().roundDurationSec).toBe(120);
-    expect(defaultBlitz.getSnapshot().roundTimeRemainingSec).toBe(120);
+    expect(defaultMatch.getSnapshot().maxRounds).toBe(5);
+    // Elapsed time advances turns via shot clock only — never ends Round 1 by clock!
+    for (let i = 0; i < 6; i++) {
+      defaultMatch.tick(36);
+    }
+    expect(defaultMatch.getSnapshot().round).toBe(1);
+    expect(defaultMatch.getSnapshot().phase).toBe("ACTIVE");
 
-    const blitz = new MatchEngine({
-      roomCode: "BLTZ",
-      mode: "ffa",
-      theme: "emerald_spire",
-      seed: 6101,
-      roundClock: "blitz",
-      players: [
-        { id: "p1", name: "Milo", species: "mole" },
-        { id: "p2", name: "Remy", species: "norway_rat" },
-      ],
-    });
-    expect(blitz.getSnapshot().roundClock).toBe("blitz");
-    expect(blitz.getSnapshot().roundDurationSec).toBe(120);
-    expect(blitz.getSnapshot().roundTimeRemainingSec).toBe(120);
-
-    const standard = new MatchEngine({
-      roomCode: "STND",
-      mode: "ffa",
-      theme: "emerald_spire",
-      seed: 6102,
-      roundClock: "standard",
-      players: [
-        { id: "p1", name: "Milo", species: "mole" },
-        { id: "p2", name: "Remy", species: "norway_rat" },
-      ],
-    });
-    expect(standard.getSnapshot().roundClock).toBe("standard");
-    expect(standard.getSnapshot().roundDurationSec).toBe(180);
-
-    const classic = new MatchEngine({
-      roomCode: "CLSC",
-      mode: "ffa",
-      theme: "emerald_spire",
-      seed: 6103,
-      roundClock: "classic",
-      players: [
-        { id: "p1", name: "Milo", species: "mole" },
-        { id: "p2", name: "Remy", species: "norway_rat" },
-      ],
-    });
-    expect(classic.getSnapshot().roundClock).toBe("classic");
-    expect(classic.getSnapshot().roundDurationSec).toBe(300);
-
-    const explicitOverride = new MatchEngine({
-      roomCode: "OVRD",
-      mode: "ffa",
-      theme: "emerald_spire",
-      seed: 6104,
-      roundClock: "classic",
-      roundDurationSec: 90,
-      players: [
-        { id: "p1", name: "Milo", species: "mole" },
-        { id: "p2", name: "Remy", species: "norway_rat" },
-      ],
-    });
-    expect(explicitOverride.getSnapshot().roundDurationSec).toBe(90);
+    for (const rounds of [3, 5, 7, 10] as const) {
+      const m = new MatchEngine({
+        roomCode: `R${rounds}`,
+        mode: "ffa",
+        theme: "emerald_spire",
+        seed: 6100 + rounds,
+        maxRounds: rounds,
+        players: [
+          { id: "p1", name: "Milo", species: "mole" },
+          { id: "p2", name: "Remy", species: "norway_rat" },
+        ],
+      });
+      expect(m.getSnapshot().maxRounds).toBe(rounds);
+    }
   });
 
-  it("auto-grants escalating Overdrive weapons at <= 60s across Rounds 1-5, preserves 6 regular slots, clears on fire, expires unused on next round, and rejects shop purchase", () => {
+  it("auto-grants escalating Overdrive weapons strictly at Cycle 4 across Rounds 1-5, preserves 6 regular slots, clears on fire, expires unused on next round, and rejects shop purchase", () => {
+    expect(OVERDRIVE_TRIGGER_CYCLE).toBe(4);
     const engine = new MatchEngine({
       roomCode: "OVDR",
       mode: "ffa",
       theme: "emerald_spire",
       seed: 7701,
-      roundClock: "blitz",
+      maxRounds: 5,
       startingCoins: 500,
       players: [
         {
@@ -4851,13 +4236,17 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       expect(expectedWeapon).toBeDefined();
       if (!expectedWeapon) break;
 
-      // Before <= 60s window (120s -> 65s remaining): not yet granted
-      const preEvs = engine.tick(55);
-      expect(preEvs.some((e) => e.type === "OVERDRIVE_GRANTED")).toBe(false);
-      expect(engine.getSnapshot().overdriveGrantedRound).toBe(r - 1);
+      // Advance Turns 1..6 (Cycles 1..3): not yet granted
+      for (let t = 0; t < 5; t++) {
+        const preEvs = engine.tick(36);
+        expect(preEvs.some((e) => e.type === "OVERDRIVE_GRANTED")).toBe(false);
+        expect(engine.getSnapshot().overdriveGrantedRound).toBe(r - 1);
+      }
+      expect(engine.getRoundCycle()).toBe(3);
 
-      // Crossing into <= 60s window (65s -> 55s): grants Round r Overdrive weapon to all alive critters!
-      const grantEvs = engine.tick(10);
+      // Turn 7 enters Cycle 4 -> grants Round r Overdrive weapon to all alive critters!
+      const grantEvs = engine.tick(36);
+      expect(engine.getRoundCycle()).toBe(4);
       expect(grantEvs).toContainEqual({
         type: "OVERDRIVE_GRANTED",
         round: r,
@@ -4897,12 +4286,15 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
           expect(afterFire?.overdriveGadget).toBeNull();
           expect(afterFire?.gadgetCharges[expectedWeapon]).toBe(0);
           engine.completeResolving();
+          if (engine.getPhase() === "RETREAT") {
+            engine.applyEndRetreat(activeId);
+          }
         }
       }
 
-      // Advance to next round via time-up draw (Rounds 1..4) — unused overdrive on rivals must expire!
+      // Advance to next round via KO (Rounds 1..4) — unused overdrive on rivals must expire!
       if (r < 5) {
-        engine.tick(60);
+        eliminateCritterByVerticalDrops(engine, "p2");
         expect(engine.getSnapshot().phase).toBe("ROUND_DRAFT");
         finishAllDrafts(engine);
 
@@ -5083,7 +4475,7 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       baseDamage: 140,
       knockback: 28,
     });
-    expect(nuke.carveOps[0]?.radius).toBeCloseTo(9.0, 2); // 7.5 * 1.2 mole = 9.0 <= 9.5 cap
+    expect(nuke.carveOps[0]?.radius).toBeCloseTo(9.375, 2); // 7.5 * 1.25 mole = 9.375 <= 9.5 cap
   });
 
   it("prioritizes active Overdrive weapons in Bot AI while avoiding point-blank acorn_nuke / singularity_rift self-blasts", () => {
@@ -5118,8 +4510,6 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       activePlayerId: "bot-1",
       phaseTimerMs: 28000,
       phaseTimeRemainingSec: 28,
-      roundTimeRemainingSec: 45,
-      roundDurationSec: 180,
       waterLevel: 1.5,
       floodTargetWaterLevel: null,
       matchEndReason: null,
@@ -5130,6 +4520,7 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
           isBot: true,
           position: { x: botX, y: botY, z: botZ },
           moveStamina: 0,
+          speciesSkillCharges: 0,
           overdriveGadget,
           gadgetCharges: makeGadgetCharges({ [overdriveGadget]: 1 }),
         }),
@@ -5141,7 +4532,6 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       ],
       evoPods: [],
       hazards: [],
-      prismWalls: [],
       pendingDrafts: [],
       carveLog: [],
       scores: { "bot-1": 0, p2: 0 },
@@ -5233,8 +4623,6 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
         },
         wind,
         false,
-        [],
-        "shooter-1",
         waterLevel,
       );
       const sim = simulateShot(
@@ -5252,7 +4640,6 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
         },
         wind,
         waterLevel,
-        [],
       );
       const previewEnd = arc[arc.length - 1];
       const simEnd =
@@ -5287,7 +4674,6 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       },
       { x: 0, y: 0, z: 0 },
       waterLevel,
-      [],
     );
     expect(oceanSim.impacts).toHaveLength(0);
     const waterEntryPt = oceanSim.path[oceanSim.path.length - 1];
@@ -5298,132 +4684,15 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
     }
   });
 
-  it("crowns the player with the most KOs at round end and after full-island flood, and grants an automatic early win at 3 KOs", () => {
-    const chipLow = (eng: MatchEngine, id: string): void => {
-      for (let g = 0; g < 8 && eng.getSnapshot().activePlayerId !== id; g++) {
-        eng.tick(36);
-      }
-      const c = eng.getSnapshot().critters.find((x) => x.id === id);
-      if (!c || !c.alive) return;
-      const base = { ...c.position };
-      for (let d = 0; d < 12; d++) {
-        const cur = eng.getSnapshot().critters.find((x) => x.id === id);
-        if (!cur || !cur.alive || cur.hp <= 20) break;
-        eng.applyMove(id, { x: base.x, y: base.y + 15.0, z: base.z }, 0, 0);
-        eng.applyMove(id, base, 0, 0);
-      }
-    };
-
-    const scoreDirectKo = (
-      eng: MatchEngine,
-      attackerId: string,
-      victimId: string,
-    ): ReturnType<MatchEngine["completeResolving"]> => {
-      chipLow(eng, victimId);
-      const victim = eng.getSnapshot().critters.find((c) => c.id === victimId);
-      expect(victim).toBeDefined();
-      if (!victim) return [];
-      const inwardX = victim.position.x < eng.world.centerX ? 1 : -1;
-      advanceAndWalkTo(
-        eng,
-        attackerId,
-        {
-          x: victim.position.x + inwardX * 2.2,
-          y: victim.position.y,
-          z: victim.position.z,
-        },
-        14,
-      );
-      for (
-        let g = 0;
-        g < 8 && eng.getSnapshot().activePlayerId !== attackerId;
-        g++
-      ) {
-        eng.tick(36);
-      }
-      const att = eng.getSnapshot().critters.find((c) => c.id === attackerId);
-      const vic = eng.getSnapshot().critters.find((c) => c.id === victimId);
-      if (!att || !vic) return [];
-      const dx = vic.position.x - att.position.x;
-      const dy = vic.position.y - att.position.y;
-      const dz = vic.position.z - att.position.z;
-      const len = Math.max(0.001, Math.hypot(dx, dy, dz));
-      eng.applyFire(attackerId, {
-        gadgetId: "gale_mortar",
-        direction: { x: dx / len, y: dy / len, z: dz / len },
-        power: 0.25,
-      });
-      return eng.completeResolving();
-    };
-
-    // Part A: Round ends on time-up -> whoever has the most KOs wins the round;
-    // then in the final round, even if the flood engulfs the whole island, whoever has the most KOs wins the match!
-    const floodKoEngine = new MatchEngine({
-      roomCode: "FLKO",
-      mode: "ffa",
-      theme: "emerald_spire",
-      seed: 9801,
-      mapScale: "duel",
-      maxRounds: 2,
-      roundDurationSec: 3600,
-      floodDurationSec: 4.0,
-      players: [
-        { id: "p1", name: "Milo", species: "mole", color: "#e67e22" },
-        { id: "p2", name: "Remy", species: "norway_rat", color: "#3498db" },
-        { id: "p3", name: "Bram", species: "badger", color: "#2ecc71" },
-      ],
-    });
-
-    // p1 KOs p2 in Round 1 (p1 and p3 both remain alive)
-    scoreDirectKo(floodKoEngine, "p1", "p2");
-    expect(
-      floodKoEngine.getSnapshot().critters.find((c) => c.id === "p1")?.kills,
-    ).toBe(1);
-    expect(floodKoEngine.getSnapshot().phase).not.toBe("MATCH_OVER");
-
-    // Advance past retreat if needed, then expire Round 1 clock -> p1 wins Round 1 by most KOs!
-    if (floodKoEngine.getSnapshot().phase === "RETREAT") {
-      floodKoEngine.tick(10);
-    }
-    const r1TimeUpEvs = floodKoEngine.tick(3600);
-    expect(
-      r1TimeUpEvs.some(
-        (e) => e.type === "ROUND_ENDED" && e.round === 1 && e.winnerLabel === "Milo",
-      ),
-    ).toBe(true);
-    expect(floodKoEngine.getSnapshot().roundWinners).toEqual(["p1"]);
-    expect(floodKoEngine.getSnapshot().phase).toBe("ROUND_DRAFT");
-
-    // Enter final Round 2 and let the round clock expire -> triggers FINAL_FLOOD engulfing whole island
-    completeAllPendingDrafts(floodKoEngine, true);
-    expect(floodKoEngine.getSnapshot().round).toBe(2);
-    const floodStartEvs = floodKoEngine.tick(3600);
-    expect(floodStartEvs.some((e) => e.type === "FINAL_FLOOD_STARTED")).toBe(true);
-    expect(floodKoEngine.getSnapshot().phase).toBe("FINAL_FLOOD");
-
-    // Tick through full-island flood -> all critters engulfed, yet Milo (most KOs) wins the match!
-    const floodFinishEvs = floodKoEngine.tick(5.0);
-    const floodSnap = floodKoEngine.getSnapshot();
-    expect(floodSnap.phase).toBe("MATCH_OVER");
-    expect(floodSnap.critters.every((c) => !c.alive && c.hp === 0)).toBe(true);
-    expect(floodSnap.winnerId).toBe("p1");
-    expect(floodSnap.winnerTeam).toBeNull();
-    expect(floodSnap.matchEndReason).toBe("flood_ko");
-    expect(
-      floodFinishEvs.some(
-        (e) => e.type === "MATCH_ENDED" && e.winnerLabel === "Milo",
-      ),
-    ).toBe(true);
-
-    // Part B: Reaching 3 KOs ends a 5-round match EARLY with an automatic win!
-    const earlyKoEngine = new MatchEngine({
-      roomCode: "KO3W",
+  it("plays all selected rounds without an early 3-KO cutoff and crowns the Most-KOs champion at match end", () => {
+    // Scoring 3 KOs in Round 1 of a 3-round match enters ROUND_DRAFT for Round 2 (NO early 3-KO cutoff!)
+    const multiRoundEngine = new MatchEngine({
+      roomCode: "FULL",
       mode: "ffa",
       theme: "emerald_spire",
       seed: 9802,
       mapScale: "duel",
-      maxRounds: 5,
-      roundDurationSec: 3600,
+      maxRounds: 3,
       players: [
         { id: "p1", name: "Milo", species: "mole", color: "#e67e22" },
         { id: "p2", name: "Remy", species: "norway_rat", color: "#3498db" },
@@ -5432,64 +4701,75 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       ],
     });
 
-    // KO #1 (p2)
-    scoreDirectKo(earlyKoEngine, "p1", "p2");
-    expect(
-      earlyKoEngine.getSnapshot().critters.find((c) => c.id === "p1")?.kills,
-    ).toBe(1);
-    expect(earlyKoEngine.getSnapshot().phase).not.toBe("MATCH_OVER");
-    if (earlyKoEngine.getSnapshot().phase === "RETREAT") {
-      earlyKoEngine.tick(10);
+    // Position rivals beside p1 at 20 HP so p1 scores 3 genuine KOs cleanly without burning past Cycle 8
+    const rawMulti = (
+      multiRoundEngine as unknown as { critters: CritterState[] }
+    ).critters;
+    const mp1 = rawMulti[0];
+    expect(mp1).toBeDefined();
+    if (mp1) {
+      for (const id of ["p2", "p3", "p4"]) {
+        if (multiRoundEngine.getSnapshot().phase === "DRAFT_IF_READY") {
+          completeAllPendingDrafts(multiRoundEngine);
+        }
+        const vic = rawMulti.find((c) => c.id === id);
+        if (!vic) continue;
+        vic.position = {
+          x: mp1.position.x + 1.4,
+          y: mp1.position.y,
+          z: mp1.position.z,
+        };
+        vic.hp = 20;
+        for (let g = 0; g < 8; g++) {
+          const s = multiRoundEngine.getSnapshot();
+          if (s.phase === "DRAFT_IF_READY") {
+            completeAllPendingDrafts(multiRoundEngine);
+            continue;
+          }
+          if (s.phase === "ACTIVE" && s.activePlayerId === "p1") break;
+          multiRoundEngine.tick(36);
+        }
+        multiRoundEngine.applyFire("p1", {
+          gadgetId: "quake_club",
+          direction: { x: 1, y: 0, z: 0 },
+          power: 0.9,
+        });
+        multiRoundEngine.completeResolving();
+        if (multiRoundEngine.getSnapshot().phase === "RETREAT") {
+          multiRoundEngine.applyEndRetreat("p1");
+        }
+        if (multiRoundEngine.getSnapshot().phase === "DRAFT_IF_READY") {
+          completeAllPendingDrafts(multiRoundEngine);
+        }
+      }
     }
 
-    // KO #2 (p3)
-    scoreDirectKo(earlyKoEngine, "p1", "p3");
-    expect(
-      earlyKoEngine.getSnapshot().critters.find((c) => c.id === "p1")?.kills,
-    ).toBe(2);
-    expect(earlyKoEngine.getSnapshot().phase).not.toBe("MATCH_OVER");
-    if (earlyKoEngine.getSnapshot().phase === "RETREAT") {
-      earlyKoEngine.tick(10);
-    }
-
-    // KO #3 (p4) in Round 1 of a 5-round match -> immediate automatic match win!
-    const thirdKoEvs = scoreDirectKo(earlyKoEngine, "p1", "p4");
-    const earlyWinSnap = earlyKoEngine.getSnapshot();
-    expect(earlyWinSnap.round).toBe(1);
-    expect(earlyWinSnap.phase).toBe("MATCH_OVER");
-    expect(earlyWinSnap.winnerId).toBe("p1");
-    expect(earlyWinSnap.matchEndReason).toBe("ko_limit");
-    expect(
-      earlyWinSnap.critters.find((c) => c.id === "p1")?.kills,
-    ).toBe(3);
-    expect(
-      thirdKoEvs.some(
-        (e) => e.type === "MATCH_ENDED" && e.winnerLabel === "Milo",
-      ),
-    ).toBe(true);
+    const afterR1 = multiRoundEngine.getSnapshot();
+    expect(afterR1.round).toBe(1);
+    expect(afterR1.critters.find((c) => c.id === "p1")?.kills).toBe(3);
+    expect(afterR1.phase).toBe("ROUND_DRAFT");
+    expect(afterR1.roundWinners).toEqual(["p1"]);
   });
 
-  it("applies Turn-1 Opening Guard (-35% damage & knockback) to unacted critters and drops it once their turn begins", () => {
+  it("deals full unmitigated Turn-1 damage and knockback (no Opening Guard penalty)", () => {
     const world = new SdfWorld(44, "emerald_spire", "duel");
     const sp = world.findSpawnPoints(1)[0];
     expect(sp).toBeDefined();
     if (!sp) return;
 
-    const guardedTarget = makeDummyCritter({
-      id: "guarded",
+    const targetA = makeDummyCritter({
+      id: "tA",
       species: "norway_rat",
       position: { x: sp.x, y: sp.y, z: sp.z },
-      hp: 240,
-      maxHp: 240,
-      actedThisRound: false,
+      hp: 150,
+      maxHp: 150,
     });
-    const unguardedTarget = makeDummyCritter({
-      id: "unguarded",
+    const targetB = makeDummyCritter({
+      id: "tB",
       species: "norway_rat",
       position: { x: sp.x, y: sp.y, z: sp.z },
-      hp: 240,
-      maxHp: 240,
-      actedThisRound: true,
+      hp: 150,
+      maxHp: 150,
     });
 
     const shotBase: ShotParams = {
@@ -5503,56 +4783,29 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       apex: null,
     };
 
-    const guardedRes = simulateShot(
+    const resA = simulateShot(
       world,
-      [guardedTarget],
+      [targetA],
       shotBase,
       { x: 0, y: 0, z: 0 },
       1.5,
     );
-    const unguardedRes = simulateShot(
+    const resB = simulateShot(
       world,
-      [unguardedTarget],
+      [targetB],
       shotBase,
       { x: 0, y: 0, z: 0 },
       1.5,
     );
 
-    const gHit = guardedRes.hits.find((h) => h.critterId === "guarded");
-    const uHit = unguardedRes.hits.find((h) => h.critterId === "unguarded");
-    expect(gHit).toBeDefined();
-    expect(uHit).toBeDefined();
-    if (gHit && uHit) {
-      expect(gHit.openingGuarded).toBe(true);
-      expect(uHit.openingGuarded).toBeUndefined();
-      expect(gHit.damage).toBe(
-        Math.max(1, Math.round(uHit.damage * OPENING_GUARD_DAMAGE_MULT)),
-      );
-      const gKb = Math.hypot(
-        gHit.knockbackVelocity.x,
-        gHit.knockbackVelocity.y,
-        gHit.knockbackVelocity.z,
-      );
-      const uKb = Math.hypot(
-        uHit.knockbackVelocity.x,
-        uHit.knockbackVelocity.y,
-        uHit.knockbackVelocity.z,
-      );
-      expect(gKb).toBeCloseTo(uKb * OPENING_GUARD_KNOCKBACK_MULT, 3);
+    const hitA = resA.hits.find((h) => h.critterId === "tA");
+    const hitB = resB.hits.find((h) => h.critterId === "tB");
+    expect(hitA).toBeDefined();
+    expect(hitB).toBeDefined();
+    if (hitA && hitB) {
+      expect(hitA.damage).toBe(44);
+      expect(hitA.damage).toBe(hitB.damage);
     }
-
-    // Engine lifecycle: active starter p1 has actedThisRound=true; waiting p2 has actedThisRound=false until p2's turn starts
-    const engine = new MatchEngine(makeBaseConfig({ seed: 441 }));
-    const snap1 = engine.getSnapshot();
-    expect(snap1.activePlayerId).toBe("p1");
-    expect(snap1.critters.find((c) => c.id === "p1")?.actedThisRound).toBe(true);
-    expect(snap1.critters.find((c) => c.id === "p2")?.actedThisRound).toBe(false);
-
-    // Advance past p1's turn -> p2 becomes active and drops Opening Guard
-    engine.tick(36);
-    const snap2 = engine.getSnapshot();
-    expect(snap2.activePlayerId).toBe("p2");
-    expect(snap2.critters.find((c) => c.id === "p2")?.actedThisRound).toBe(true);
   });
 
   it("enforces rebalanced island breeze ([0.8, 3.0] roll, <= 3.4 cap, gentle <= 0.45 shift) and rotates round-start turn order fairly across elimination rounds in FFA and 2v2", () => {
@@ -5585,7 +4838,6 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       seed: 9101,
       mapScale: "duel",
       maxRounds: 5,
-      roundDurationSec: 3600,
       players: [
         { id: "p1", name: "Milo", species: "mole", color: "#e67e22" },
         { id: "p2", name: "Remy", species: "norway_rat", color: "#3498db" },
@@ -5637,9 +4889,6 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
     const r2Snap = ffaEngine.getSnapshot();
     expect(r2Snap.round).toBe(2);
     expect(r2Snap.activePlayerId).toBe("p2");
-    expect(r2Snap.critters.find((c) => c.id === "p2")?.actedThisRound).toBe(true);
-    expect(r2Snap.critters.find((c) => c.id === "p1")?.actedThisRound).toBe(false);
-    expect(r2Snap.critters.find((c) => c.id === "p3")?.actedThisRound).toBe(false);
 
     eliminateAllButOne(ffaEngine, "p2");
     const r3Snap = ffaEngine.getSnapshot();
@@ -5654,7 +4903,6 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       seed: 9102,
       mapScale: "duel",
       maxRounds: 5,
-      roundDurationSec: 3600,
       players: [
         { id: "A1", name: "A1", species: "mole", team: 0, color: "#e74c3c" },
         { id: "A2", name: "A2", species: "norway_rat", team: 0, color: "#c0392b" },
@@ -5715,8 +4963,8 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
         velocity: { x: 0, y: 0, z: 0 },
         yaw: 0,
         pitch: 0,
-        hp: 170,
-        maxHp: 170,
+        hp: 150,
+        maxHp: 150,
         moveStamina: 100,
         maxMoveDistance: 14,
         alive: true,
@@ -5727,7 +4975,10 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
         coins: 100,
         loadout: ["gale_mortar"],
         gadgetCharges: makeGadgetCharges(),
-        roundShieldRemaining: 0,
+        overdriveGadget: null,
+        speciesSkillId: "boulder_hurl",
+        speciesSkillCharges: 1,
+        mendBrewPurchasedThisRound: 0,
         kills: 0,
         damageDealt: 0,
         podsCollected: 0,
@@ -5736,7 +4987,6 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
         retreatBurrowUsedThisTurn: false,
         skyBomberDropUsedThisTurn: false,
         grappleUsedThisTurn: false,
-        actedThisRound: true,
         colorIndex: 1,
         color: "#38bdf8",
       };
@@ -5854,8 +5104,7 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
     const engine = new MatchEngine(
       makeBaseConfig({
         seed: 707,
-        roundDurationSec: 3600,
-      }),
+        }),
     );
     const snap = engine.getSnapshot();
     const p1 = snap.critters.find((c) => c.id === "p1");
@@ -5896,8 +5145,8 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       velocity: { x: 0, y: 0, z: 0 },
       yaw: 0,
       pitch: 0,
-      hp: 130,
-      maxHp: 130,
+      hp: 150,
+      maxHp: 150,
       moveStamina: 100,
       maxMoveDistance: 14,
       alive: true,
@@ -5908,7 +5157,10 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       coins: 100,
       loadout: ["gale_mortar"],
       gadgetCharges: makeGadgetCharges(),
-      roundShieldRemaining: 0,
+      overdriveGadget: null,
+      speciesSkillId: "scrap_barrage",
+      speciesSkillCharges: 1,
+      mendBrewPurchasedThisRound: 0,
       kills: 0,
       damageDealt: 0,
       podsCollected: 0,
@@ -5917,7 +5169,6 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       retreatBurrowUsedThisTurn: false,
       skyBomberDropUsedThisTurn: false,
       grappleUsedThisTurn: false,
-      actedThisRound: true,
       colorIndex: 1,
       color: "#38bdf8",
     };
@@ -6006,8 +5257,7 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
       const eng = new MatchEngine(
         makeBaseConfig({
           seed,
-          roundDurationSec: 3600,
-          players: [
+              players: [
             {
               id: "bot-1",
               name: "BotMole",

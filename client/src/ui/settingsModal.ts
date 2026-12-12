@@ -1,8 +1,11 @@
 import {
+  AIM_CONTROL_MODES,
   BINDABLE_ACTIONS,
   COLORBLIND_MODES,
   formatKeyCodeLabel,
+  isAimControlMode,
   isColorblindMode,
+  type AimControlMode,
   type BindableAction,
   type ColorblindMode,
   type SettingsStore,
@@ -32,17 +35,118 @@ export interface SettingsModalOptions {
 }
 
 const ACTION_LABELS: Readonly<Record<BindableAction, string>> = {
+  // Movement (6)
   moveForward: "Move Forward",
   moveBack: "Move Backward",
   moveLeft: "Move Left",
   moveRight: "Move Right",
   jump: "Jump / Glide",
-  fire: "Hold to Stretch & Fire",
-  overviewZoom: "Overview Zoom Toggle",
+  backflip: "Backflip",
+  // Aiming & Targeting (8)
+  aimLeft: "Aim Left",
+  aimRight: "Aim Right",
+  aimUp: "Aim Up",
+  aimDown: "Aim Down",
+  targetLock: "Target Lock / Cycle",
   toggleArc: "Toggle Arc Mode",
+  toggleArcAlt: "Toggle Arc (Alt)",
+  cancelAim: "Cancel Charge / Aim",
+  // Firing & Abilities (13)
+  fire: "Fire / Hold to Stretch",
+  fireAlt: "Fire / Stretch (Alt)",
+  speciesSkill: "Signature Skill",
+  useUtility: "Use Utility Gadget",
   retreatBurrow: "Retreat Foxhole / Special",
+  endRetreat: "End Retreat Early",
+  slot1: "Weapon Slot 1",
+  slot2: "Weapon Slot 2",
+  slot3: "Weapon Slot 3",
+  slot4: "Weapon Slot 4",
+  slot5: "Weapon Slot 5",
+  slot6: "Weapon Slot 6",
+  slot7: "Weapon Slot 7",
+  // Camera & UI (9)
+  orbitCamera: "Orbit Camera (Hold)",
+  orbitLeft: "Orbit Camera Left",
+  orbitRight: "Orbit Camera Right",
+  zoomIn: "Camera Zoom In",
+  zoomOut: "Camera Zoom Out",
+  overviewZoom: "Overview Zoom Toggle",
+  droneNudge: "Drone / Camera Nudge",
   openArmory: "Open Armory",
   pause: "Pause / Match Menu",
+};
+
+interface KeybindSectionDef {
+  readonly title: string;
+  readonly hint?: string;
+  readonly actions: readonly BindableAction[];
+}
+
+const KEYBIND_SECTIONS: readonly KeybindSectionDef[] = [
+  {
+    title: "Movement Bindings",
+    hint: "Click a binding, then press any key, mouse button, or wheel (Esc cancels)",
+    actions: [
+      "moveForward",
+      "moveBack",
+      "moveLeft",
+      "moveRight",
+      "jump",
+      "backflip",
+    ],
+  },
+  {
+    title: "Aiming, Targeting &amp; Firing",
+    actions: [
+      "aimLeft",
+      "aimRight",
+      "aimUp",
+      "aimDown",
+      "targetLock",
+      "toggleArc",
+      "toggleArcAlt",
+      "cancelAim",
+      "fire",
+      "fireAlt",
+    ],
+  },
+  {
+    title: "Skills, Gadgets &amp; Slots (1–7)",
+    actions: [
+      "speciesSkill",
+      "useUtility",
+      "retreatBurrow",
+      "endRetreat",
+      "slot1",
+      "slot2",
+      "slot3",
+      "slot4",
+      "slot5",
+      "slot6",
+      "slot7",
+    ],
+  },
+  {
+    title: "Camera &amp; Menu Bindings",
+    actions: [
+      "orbitCamera",
+      "orbitLeft",
+      "orbitRight",
+      "zoomIn",
+      "zoomOut",
+      "overviewZoom",
+      "droneNudge",
+      "openArmory",
+      "pause",
+    ],
+  },
+];
+
+const AIM_MODE_LABELS: Readonly<Record<AimControlMode, string>> = {
+  cursor: "Mouse Cursor",
+  drag: "Click &amp; Drag",
+  keyboard: "Keyboard",
 };
 
 const COLORBLIND_LABELS: Readonly<Record<ColorblindMode, string>> = {
@@ -130,6 +234,15 @@ export class SettingsModal {
   private listeningAction: BindableAction | null = null;
   private backdropPointerDownOutside = false;
   private disposed = false;
+  private suppressDialogCancelUntilMs = 0;
+  private closedBySuspended = false;
+  private suppressClickActive = false;
+  private suppressPointerUpActive = false;
+  private suppressAbortActive = false;
+  private suppressAuxClickActive = false;
+  private suppressContextMenuActive = false;
+  private suppressMouseDownActive = false;
+  private suppressTimerId: ReturnType<typeof setTimeout> | null = null;
 
   // Controls references
   private readonly qualitySelect: HTMLSelectElement;
@@ -149,6 +262,8 @@ export class SettingsModal {
   private readonly announcerValEl: HTMLSpanElement;
   private readonly spatialCheck: HTMLInputElement;
 
+  private readonly aimModeSelect: HTMLSelectElement;
+  private readonly snapAssistCheck: HTMLInputElement;
   private readonly sensSlider: HTMLInputElement;
   private readonly sensValEl: HTMLSpanElement;
   private readonly invertYCheck: HTMLInputElement;
@@ -162,6 +277,15 @@ export class SettingsModal {
   private readonly visualCuesCheck: HTMLInputElement;
 
   private readonly onCaptureKeyDownBound: EventListener;
+  private readonly onCaptureMouseDownBound: EventListener;
+  private readonly onCaptureWheelBound: EventListener;
+  private readonly onCaptureContextMenuBound: EventListener;
+  private readonly onSuppressClickBound: EventListener;
+  private readonly onSuppressPointerUpBound: EventListener;
+  private readonly onSuppressAbortBound: EventListener;
+  private readonly onSuppressAuxClickBound: EventListener;
+  private readonly onSuppressContextMenuBound: EventListener;
+  private readonly onClearSuppressionMouseDownBound: EventListener;
 
   public constructor(parent: HTMLElement, options: SettingsModalOptions) {
     this.parent = parent;
@@ -185,14 +309,34 @@ export class SettingsModal {
       (mode) => `<option value="${mode}">${COLORBLIND_LABELS[mode]}</option>`,
     ).join("");
 
-    const keybindRowsHtml = BINDABLE_ACTIONS.map(
-      (action) => `
+    const aimModeOptionsHtml = AIM_CONTROL_MODES.map(
+      (mode) => `<option value="${mode}">${AIM_MODE_LABELS[mode]}</option>`,
+    ).join("");
+
+    const keybindSectionsHtml = KEYBIND_SECTIONS.map((section) => {
+      const hintHtml = section.hint
+        ? `<span class="cs-keybinds-hint">${section.hint}</span>`
+        : "";
+      const rowsHtml = section.actions
+        .map(
+          (action) => `
         <div class="cs-keybind-row">
           <span class="cs-keybind-label">${ACTION_LABELS[action]}</span>
           <button type="button" class="cs-keybind-btn" data-bind-action="${action}" aria-pressed="false"></button>
         </div>
       `,
-    ).join("");
+        )
+        .join("");
+      return `
+        <div class="cs-keybinds-heading">
+          <span>${section.title}</span>
+          ${hintHtml}
+        </div>
+        <div class="cs-keybinds-list">
+          ${rowsHtml}
+        </div>
+      `;
+    }).join("");
 
     this.dialog.innerHTML = `
       <div class="cs-settings-shell">
@@ -278,6 +422,17 @@ export class SettingsModal {
 
           <div class="cs-settings-panel" role="tabpanel" id="cs-panel-controls" aria-labelledby="cs-tab-controls" data-panel="controls" hidden>
             <div class="cs-setting-group">
+              <div class="cs-keybinds-heading">
+                <span>Aiming &amp; Camera Preferences</span>
+              </div>
+              <div class="cs-setting-row">
+                <label class="cs-setting-label" for="cs-set-aim-mode">Aim Control Mode</label>
+                <select id="cs-set-aim-mode" class="cs-settings-select" data-ref="set-aim-mode">${aimModeOptionsHtml}</select>
+              </div>
+              <div class="cs-setting-row cs-setting-toggle-row">
+                <label class="cs-setting-label" for="cs-set-snap-assist">Target Snap-Assist</label>
+                <input type="checkbox" id="cs-set-snap-assist" class="cs-settings-check" data-ref="set-snap-assist" />
+              </div>
               <div class="cs-setting-slider-row">
                 <div class="cs-setting-slider-head">
                   <label class="cs-setting-label" for="cs-set-sens">Mouse &amp; Aim Sensitivity</label>
@@ -296,13 +451,7 @@ export class SettingsModal {
                 </div>
                 <input type="range" id="cs-set-deadzone" class="cs-settings-range" min="5" max="35" step="1" value="16" data-ref="set-deadzone" />
               </div>
-              <div class="cs-keybinds-heading">
-                <span>Keyboard Bindings</span>
-                <span class="cs-keybinds-hint">Click a binding, then press any key (Esc cancels)</span>
-              </div>
-              <div class="cs-keybinds-list">
-                ${keybindRowsHtml}
-              </div>
+              ${keybindSectionsHtml}
             </div>
           </div>
 
@@ -375,6 +524,8 @@ export class SettingsModal {
     this.announcerValEl = this.dialog.querySelector('[data-ref="val-announcer-vol"]') as HTMLSpanElement;
     this.spatialCheck = this.dialog.querySelector('[data-ref="set-spatial"]') as HTMLInputElement;
 
+    this.aimModeSelect = this.dialog.querySelector('[data-ref="set-aim-mode"]') as HTMLSelectElement;
+    this.snapAssistCheck = this.dialog.querySelector('[data-ref="set-snap-assist"]') as HTMLInputElement;
     this.sensSlider = this.dialog.querySelector('[data-ref="set-sens"]') as HTMLInputElement;
     this.sensValEl = this.dialog.querySelector('[data-ref="val-sens"]') as HTMLSpanElement;
     this.invertYCheck = this.dialog.querySelector('[data-ref="set-invert-y"]') as HTMLInputElement;
@@ -388,6 +539,15 @@ export class SettingsModal {
     this.visualCuesCheck = this.dialog.querySelector('[data-ref="set-visual-cues"]') as HTMLInputElement;
 
     this.onCaptureKeyDownBound = (event) => this.handleKeybindCapture(event);
+    this.onCaptureMouseDownBound = (event) => this.handleMouseBindCapture(event);
+    this.onCaptureWheelBound = (event) => this.handleWheelBindCapture(event);
+    this.onCaptureContextMenuBound = (event) => this.handleContextMenuCapture(event);
+    this.onSuppressClickBound = (event) => this.handleSuppressClick(event);
+    this.onSuppressPointerUpBound = () => this.handleSuppressPointerUp();
+    this.onSuppressAbortBound = () => this.handleSuppressAbort();
+    this.onSuppressAuxClickBound = (event) => this.handleSuppressAuxClick(event);
+    this.onSuppressContextMenuBound = (event) => this.handleSuppressContextMenu(event);
+    this.onClearSuppressionMouseDownBound = () => this.clearPostCaptureSuppression();
 
     this.bindEvents();
     this.syncFromSettings(this.store.get());
@@ -405,6 +565,7 @@ export class SettingsModal {
 
   /** Return true when the Settings dialog is currently open. */
   public isOpen(): boolean {
+    if (this.disposed) return false;
     return this.openState || Boolean(this.dialog.open);
   }
 
@@ -416,6 +577,7 @@ export class SettingsModal {
   /** Open the Settings dialog via native `showModal()` (with headless fallback). */
   public open(initialTab?: SettingsTabId): void {
     if (this.disposed) return;
+    this.backdropPointerDownOutside = false;
     if (initialTab) {
       this.selectTab(initialTab, false);
     }
@@ -439,7 +601,9 @@ export class SettingsModal {
   /** Close the Settings dialog cleanly and cancel any active keybind capture. */
   public close(): void {
     if (this.disposed) return;
+    this.backdropPointerDownOutside = false;
     this.cancelKeybindListening();
+    this.clearPostCaptureSuppression();
     if (!this.isOpen()) {
       return;
     }
@@ -518,6 +682,9 @@ export class SettingsModal {
 
     this.spatialCheck.checked = settings.spatialAudioEnabled;
 
+    this.aimModeSelect.value = settings.aimControlMode;
+    this.snapAssistCheck.checked = settings.targetSnapAssist;
+
     this.sensSlider.value = settings.mouseSensitivity.toFixed(2);
     const sensText = `${settings.mouseSensitivity.toFixed(2)}×`;
     this.sensValEl.textContent = sensText;
@@ -561,7 +728,10 @@ export class SettingsModal {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.openState = false;
+    this.backdropPointerDownOutside = false;
     this.cancelKeybindListening();
+    this.clearPostCaptureSuppression();
     this.unsubscribeStore();
     try {
       this.listenerAbort?.abort();
@@ -572,8 +742,10 @@ export class SettingsModal {
       try {
         this.dialog.close();
       } catch {
-        // Safe cleanup in headless environments
+        this.dialog.removeAttribute("open");
       }
+    } else if (this.dialog.open) {
+      this.dialog.removeAttribute("open");
     }
     this.dialog.remove();
   }
@@ -621,24 +793,40 @@ export class SettingsModal {
 
     // Native <dialog> close event syncs state whether dismissed via Esc, light-dismiss, or close()
     this.listen(this.dialog, "close", () => {
+      if (this.dialog.open) {
+        return;
+      }
+      this.backdropPointerDownOutside = false;
       this.cancelKeybindListening();
+      this.clearPostCaptureSuppression();
       if (this.openState) {
         this.openState = false;
         this.onOpenChange?.(false);
       }
     });
 
-    // If keybind remapper is actively listening, prevent Esc from closing the dialog
+    // If keybind remapper is actively listening (or completing capture/Esc cancel), prevent dialog dismissal
     this.listen(this.dialog, "cancel", (event: Event) => {
-      if (this.listeningAction !== null) {
+      if (
+        this.listeningAction !== null ||
+        this.suppressClickActive ||
+        this.suppressPointerUpActive ||
+        Date.now() < this.suppressDialogCancelUntilMs
+      ) {
         event.preventDefault();
-        this.cancelKeybindListening();
+        if (this.listeningAction !== null) {
+          this.cancelKeybindListening();
+        }
       }
     });
 
     // Safari fallback for closedby="any" light-dismiss using pointerdown+pointerup outside bounding box
     if (!supportsNativeClosedBy()) {
       this.listen(this.dialog, "pointerdown", (ev: Event) => {
+        if (this.listeningAction !== null) {
+          this.backdropPointerDownOutside = false;
+          return;
+        }
         const event = ev as PointerEvent;
         if (event.target !== this.dialog) {
           this.backdropPointerDownOutside = false;
@@ -749,6 +937,14 @@ export class SettingsModal {
     });
 
     // Controls tab
+    this.listen(this.aimModeSelect, "change", () => {
+      if (isAimControlMode(this.aimModeSelect.value)) {
+        this.store.update({ aimControlMode: this.aimModeSelect.value });
+      }
+    });
+    this.listen(this.snapAssistCheck, "change", () => {
+      this.store.update({ targetSnapAssist: this.snapAssistCheck.checked });
+    });
     this.listen(this.sensSlider, "input", () => {
       const val = Number(this.sensSlider.value);
       syncSliderCssProps(this.sensSlider, `${val.toFixed(2)}×`);
@@ -794,19 +990,248 @@ export class SettingsModal {
     });
   }
 
+  private getWindowTarget(): Window | null {
+    return (
+      this.dialog.ownerDocument?.defaultView ??
+      (typeof window !== "undefined" ? window : null)
+    );
+  }
+
+  private detachCaptureListeners(): void {
+    const win = this.getWindowTarget();
+    if (!win) return;
+    win.removeEventListener("keydown", this.onCaptureKeyDownBound, true);
+    win.removeEventListener("mousedown", this.onCaptureMouseDownBound, true);
+    win.removeEventListener("wheel", this.onCaptureWheelBound, true);
+    win.removeEventListener("contextmenu", this.onCaptureContextMenuBound, true);
+  }
+
+  private suspendClosedByForCapture(): void {
+    if (
+      !this.closedBySuspended &&
+      this.dialog.getAttribute("closedby") === "any"
+    ) {
+      this.dialog.setAttribute("closedby", "closerequest");
+      this.closedBySuspended = true;
+    }
+  }
+
+  private restoreClosedByIfSuspended(): void {
+    if (!this.closedBySuspended) return;
+    this.closedBySuspended = false;
+    if (!this.disposed) {
+      this.dialog.setAttribute("closedby", "any");
+    }
+  }
+
+  private clearPostCaptureSuppression(restoreClosedBy = true): void {
+    if (this.suppressTimerId !== null) {
+      clearTimeout(this.suppressTimerId);
+      this.suppressTimerId = null;
+    }
+    const win = this.getWindowTarget();
+    if (win) {
+      if (this.suppressClickActive) {
+        win.removeEventListener("click", this.onSuppressClickBound, true);
+      }
+      if (this.suppressPointerUpActive) {
+        win.removeEventListener(
+          "pointerup",
+          this.onSuppressPointerUpBound,
+          true,
+        );
+      }
+      if (this.suppressAbortActive) {
+        win.removeEventListener("pointercancel", this.onSuppressAbortBound, true);
+        win.removeEventListener("blur", this.onSuppressAbortBound, false);
+      }
+      if (this.suppressAuxClickActive) {
+        win.removeEventListener("auxclick", this.onSuppressAuxClickBound, true);
+      }
+      if (this.suppressContextMenuActive) {
+        win.removeEventListener(
+          "contextmenu",
+          this.onSuppressContextMenuBound,
+          true,
+        );
+      }
+      if (this.suppressMouseDownActive) {
+        win.removeEventListener(
+          "mousedown",
+          this.onClearSuppressionMouseDownBound,
+          true,
+        );
+      }
+    }
+    this.suppressClickActive = false;
+    this.suppressPointerUpActive = false;
+    this.suppressAbortActive = false;
+    this.suppressAuxClickActive = false;
+    this.suppressContextMenuActive = false;
+    this.suppressMouseDownActive = false;
+    if (restoreClosedBy) {
+      this.restoreClosedByIfSuspended();
+    }
+  }
+
+  private armPostCaptureSuppression(button: number): void {
+    this.clearPostCaptureSuppression(false);
+    const win = this.getWindowTarget();
+    if (!win) {
+      this.restoreClosedByIfSuspended();
+      return;
+    }
+
+    if (button === 0) {
+      // Suppress the paired `click` event and keep `closedby="closerequest"` across
+      // `pointerup` (even on >400ms holds) so native `<dialog closedby="any">`
+      // never light-dismisses on outside Mouse0 capture.
+      win.addEventListener("click", this.onSuppressClickBound, true);
+      this.suppressClickActive = true;
+    } else if (button >= 1) {
+      win.addEventListener("auxclick", this.onSuppressAuxClickBound, true);
+      this.suppressAuxClickActive = true;
+      if (button === 2) {
+        win.addEventListener(
+          "contextmenu",
+          this.onSuppressContextMenuBound,
+          true,
+        );
+        this.suppressContextMenuActive = true;
+      }
+    }
+
+    if (
+      this.suppressClickActive ||
+      this.suppressAuxClickActive ||
+      this.suppressContextMenuActive
+    ) {
+      // Defer arming the 400ms fallback timer until `pointerup` for ALL buttons
+      // (`button === 0` and `button >= 1`) so >400ms holds never leak `click`,
+      // `auxclick`, or Windows `contextmenu`, while `pointercancel` and `window`
+      // `blur` immediately clean up without leaking listeners or locking `closedby`.
+      win.addEventListener("pointerup", this.onSuppressPointerUpBound, true);
+      this.suppressPointerUpActive = true;
+      win.addEventListener("pointercancel", this.onSuppressAbortBound, true);
+      win.addEventListener("blur", this.onSuppressAbortBound, false);
+      this.suppressAbortActive = true;
+      win.addEventListener(
+        "mousedown",
+        this.onClearSuppressionMouseDownBound,
+        true,
+      );
+      this.suppressMouseDownActive = true;
+    } else {
+      this.restoreClosedByIfSuspended();
+    }
+  }
+
+  private handleSuppressPointerUp(): void {
+    const win = this.getWindowTarget();
+    if (win) {
+      if (this.suppressPointerUpActive) {
+        win.removeEventListener(
+          "pointerup",
+          this.onSuppressPointerUpBound,
+          true,
+        );
+      }
+      if (this.suppressAbortActive) {
+        win.removeEventListener("pointercancel", this.onSuppressAbortBound, true);
+        win.removeEventListener("blur", this.onSuppressAbortBound, false);
+      }
+    }
+    this.suppressPointerUpActive = false;
+    this.suppressAbortActive = false;
+    if (
+      !this.suppressClickActive &&
+      !this.suppressAuxClickActive &&
+      !this.suppressContextMenuActive
+    ) {
+      this.clearPostCaptureSuppression();
+      return;
+    }
+    // Defer restoring `closedby="any"` until the paired click/auxclick/contextmenu
+    // fires (or the fallback timer expires) so Chromium's `pointerup` default handler
+    // still sees `closedby="closerequest"`.
+    if (this.suppressTimerId !== null) {
+      clearTimeout(this.suppressTimerId);
+    }
+    this.suppressTimerId = setTimeout(() => {
+      this.clearPostCaptureSuppression();
+    }, 400);
+  }
+
+  private handleSuppressAbort(): void {
+    this.clearPostCaptureSuppression();
+  }
+
+  private handleSuppressClick(event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation?.();
+    this.clearPostCaptureSuppression();
+  }
+
+  private handleSuppressAuxClick(event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation?.();
+    const win = this.getWindowTarget();
+    if (win && this.suppressAuxClickActive) {
+      win.removeEventListener("auxclick", this.onSuppressAuxClickBound, true);
+    }
+    this.suppressAuxClickActive = false;
+    if (!this.suppressClickActive && !this.suppressContextMenuActive) {
+      this.clearPostCaptureSuppression();
+    }
+  }
+
+  private handleSuppressContextMenu(event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation?.();
+    const win = this.getWindowTarget();
+    if (win && this.suppressContextMenuActive) {
+      win.removeEventListener(
+        "contextmenu",
+        this.onSuppressContextMenuBound,
+        true,
+      );
+    }
+    this.suppressContextMenuActive = false;
+    if (!this.suppressClickActive && !this.suppressAuxClickActive) {
+      this.clearPostCaptureSuppression();
+    }
+  }
+
   private startKeybindListening(action: BindableAction): void {
     if (this.disposed) return;
+    this.detachCaptureListeners();
+    this.clearPostCaptureSuppression();
+    this.backdropPointerDownOutside = false;
+    this.suspendClosedByForCapture();
     this.listeningAction = action;
     this.syncFromSettings(this.store.get());
-    const win = this.dialog.ownerDocument?.defaultView ?? (typeof window !== "undefined" ? window : null);
-    win?.addEventListener("keydown", this.onCaptureKeyDownBound, true);
+    const win = this.getWindowTarget();
+    if (!win) return;
+    win.addEventListener("keydown", this.onCaptureKeyDownBound, true);
+    win.addEventListener("mousedown", this.onCaptureMouseDownBound, true);
+    win.addEventListener("wheel", this.onCaptureWheelBound, {
+      capture: true,
+      passive: false,
+    });
+    win.addEventListener("contextmenu", this.onCaptureContextMenuBound, true);
   }
 
   private cancelKeybindListening(): void {
-    if (this.listeningAction === null) return;
+    if (this.listeningAction === null) {
+      this.clearPostCaptureSuppression();
+      return;
+    }
     this.listeningAction = null;
-    const win = this.dialog.ownerDocument?.defaultView ?? (typeof window !== "undefined" ? window : null);
-    win?.removeEventListener("keydown", this.onCaptureKeyDownBound, true);
+    this.detachCaptureListeners();
+    this.clearPostCaptureSuppression();
     if (!this.disposed) {
       this.syncFromSettings(this.store.get());
     }
@@ -817,17 +1242,74 @@ export class SettingsModal {
     const keyEvent = event as KeyboardEvent;
     keyEvent.preventDefault();
     keyEvent.stopPropagation();
+    keyEvent.stopImmediatePropagation?.();
 
     const code = typeof keyEvent.code === "string" ? keyEvent.code : "";
     if (!code || code === "Escape") {
+      this.suppressDialogCancelUntilMs = Date.now() + 200;
       this.cancelKeybindListening();
       return;
     }
 
     const action = this.listeningAction;
     this.listeningAction = null;
-    const win = this.dialog.ownerDocument?.defaultView ?? (typeof window !== "undefined" ? window : null);
-    win?.removeEventListener("keydown", this.onCaptureKeyDownBound, true);
-    this.store.setKeybind(action, code);
+    this.detachCaptureListeners();
+    this.restoreClosedByIfSuspended();
+    const updated = this.store.setKeybind(action, code);
+    if (!this.disposed) {
+      this.syncFromSettings(updated);
+    }
+  }
+
+  private handleMouseBindCapture(event: Event): void {
+    if (this.disposed || this.listeningAction === null) return;
+    const mouseEvent = event as MouseEvent;
+    const btn = mouseEvent.button;
+    if (typeof btn !== "number" || !Number.isInteger(btn) || btn < 0 || btn > 4) {
+      return;
+    }
+    mouseEvent.preventDefault();
+    mouseEvent.stopPropagation();
+    mouseEvent.stopImmediatePropagation?.();
+
+    const code = `Mouse${btn}`;
+    const action = this.listeningAction;
+    this.listeningAction = null;
+    this.backdropPointerDownOutside = false;
+    this.detachCaptureListeners();
+    this.armPostCaptureSuppression(btn);
+    const updated = this.store.setKeybind(action, code);
+    if (!this.disposed) {
+      this.syncFromSettings(updated);
+    }
+  }
+
+  private handleWheelBindCapture(event: Event): void {
+    if (this.disposed || this.listeningAction === null) return;
+    const wheelEvent = event as WheelEvent;
+    const deltaY = wheelEvent.deltaY;
+    if (typeof deltaY !== "number" || !Number.isFinite(deltaY) || deltaY === 0) {
+      return;
+    }
+    wheelEvent.preventDefault();
+    wheelEvent.stopPropagation();
+    wheelEvent.stopImmediatePropagation?.();
+
+    const code = deltaY < 0 ? "WheelUp" : "WheelDown";
+    const action = this.listeningAction;
+    this.listeningAction = null;
+    this.detachCaptureListeners();
+    this.restoreClosedByIfSuspended();
+    const updated = this.store.setKeybind(action, code);
+    if (!this.disposed) {
+      this.syncFromSettings(updated);
+    }
+  }
+
+  private handleContextMenuCapture(event: Event): void {
+    if (this.disposed || this.listeningAction === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation?.();
   }
 }

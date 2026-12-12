@@ -31,7 +31,7 @@ function buildDeterministicTestConfig(): MatchConfig {
     theme: "emerald_spire",
     mode: "ffa",
     mapScale: "duel",
-    roundClock: "blitz",
+    maxRounds: 3,
     botDifficulty: "veteran",
     players: [
       { id: "p1", name: "MoleOne", species: "mole", isBot: false },

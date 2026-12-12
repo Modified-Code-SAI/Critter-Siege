@@ -238,14 +238,6 @@ const WEAPON_ONE_LINERS: Readonly<Record<GadgetId, StaticCompactWeaponCue>> = {
       { command: "fire_now", label: "QUICK SHOT", primary: true },
     ],
   },
-  prism_wall: {
-    shortName: "PRISM WALL (FREE)",
-    bestLine:
-      "Point & click to raise one-way cover first — your shots pass through, rivals smash it!",
-    quickButtons: [
-      { command: "fire_now", label: "PLACE WALL", primary: true },
-    ],
-  },
   shock_magnet: {
     shortName: "MAGNET",
     bestLine:
@@ -633,7 +625,6 @@ export function getCompactWeaponCue(ctx: LiveShotContext): CompactWeaponCue {
 
   if (
     ctx.gadgetId === "mend_brew" ||
-    ctx.gadgetId === "prism_wall" ||
     ctx.gadgetId === "vine_grapple" ||
     ctx.gadgetId === "quake_club"
   ) {

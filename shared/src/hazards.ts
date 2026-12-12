@@ -1,9 +1,4 @@
 import {
-  OPENING_GUARD_DAMAGE_MULT,
-  OPENING_GUARD_KNOCKBACK_MULT,
-  computeCritterStats,
-} from "./catalog.js";
-import {
   CRITTER_HEIGHT_CENTER,
   GRAND_CARVE_MULTIPLIER,
   computeFallDamage,
@@ -79,6 +74,8 @@ export interface GroundHazardContext {
   ) => EngineEvent[];
   /** When true, Steam Geyser launches deterministically arc & settle onto terrain/water (for post-shot & bot triggers). */
   settleGeyserLanding?: boolean;
+  /** Optional set of critter IDs whose cushioned fall suppresses non-blast post-carve fall damage. */
+  cushionedCritterIds?: ReadonlySet<string>;
 }
 
 interface RadialHazardBlastConfig {
@@ -109,9 +106,10 @@ interface RadialHazardBlastConfig {
     critter: CritterState,
     attacker?: CritterState | null,
   ) => EngineEvent[];
+  cushionedCritterIds?: ReadonlySet<string>;
 }
 
-/** Shared radial explosion resolver for Blast Barrels and Spark Mines with Opening Guard, shields, fall damage, and KO credit. */
+/** Shared radial explosion resolver for Blast Barrels and Spark Mines with fall damage and KO credit. */
 function resolveRadialHazardBlast(
   cfg: RadialHazardBlastConfig,
 ): { events: EngineEvent[]; carveOp: CarveOp } {
@@ -136,7 +134,23 @@ function resolveRadialHazardBlast(
     onEnemyDamage,
     onEnemyKo,
     onWaterContact,
+    cushionedCritterIds,
   } = cfg;
+
+  // Capture which critters were standing on solid terrain BEFORE carving so already-airborne critters are never slammed down
+  const groundedBeforeCarve = new Map<string, boolean>();
+  for (const target of critters) {
+    if (!target.alive) continue;
+    groundedBeforeCarve.set(
+      target.id,
+      target.position.y > waterLevel &&
+        world.isSolid(
+          target.position.x,
+          target.position.y - 0.35,
+          target.position.z,
+        ),
+    );
+  }
 
   const events: EngineEvent[] = [];
   const op: CarveOp = {
@@ -181,17 +195,9 @@ function resolveRadialHazardBlast(
     if (dist > damageRadius) continue;
 
     affectedCritterIds.push(target.id);
-    const targetStats = computeCritterStats(target.species, target.equipped);
-    const targetApex = target.apex ?? targetStats.apex;
-    const bastionMult = targetApex === "bastion_tank" ? 0.9 : 1.0;
-    const openingGuarded =
-      target.actedThisRound === false &&
-      (shooter === null || target.id !== shooter.id);
-    const guardDmgMult = openingGuarded ? OPENING_GUARD_DAMAGE_MULT : 1.0;
-    const guardKbMult = openingGuarded ? OPENING_GUARD_KNOCKBACK_MULT : 1.0;
 
-    let damage = Math.round(
-      (dist <= coreRadius
+    const damage =
+      dist <= coreRadius
         ? baseDamage
         : Math.max(
             10,
@@ -199,15 +205,7 @@ function resolveRadialHazardBlast(
               baseDamage *
                 (1 - (dist - coreRadius) / (damageRadius - coreRadius + 0.8)),
             ),
-          )) *
-        guardDmgMult *
-        bastionMult,
-    );
-
-    if (target.roundShieldRemaining > 0 && damage > 0) {
-      target.roundShieldRemaining -= 1;
-      damage = 0;
-    }
+          );
 
     const kbDir = safeNormalizeVec3({
       x: Math.abs(dx) < 1e-4 && Math.abs(dz) < 1e-4 ? kbZeroX : dx,
@@ -216,8 +214,7 @@ function resolveRadialHazardBlast(
     }) ?? { x: 0, y: 1, z: 0 };
 
     const falloff = Math.max(minFalloff, 1 - dist / (damageRadius + 1.0));
-    const kbMag =
-      knockback * falloff * (1 - targetStats.knockbackResist) * guardKbMult;
+    const kbMag = knockback * falloff;
     const kbVel: Vec3 = {
       x: kbDir.x * kbMag,
       y: kbDir.y * kbMag,
@@ -231,10 +228,7 @@ function resolveRadialHazardBlast(
       kbVel,
       waterLevel,
     );
-    const fallDmg = computeFallDamage(
-      settled.fallDrop,
-      targetStats.fallDamageResist,
-    );
+    const fallDmg = computeFallDamage(settled.fallDrop);
     const totalDamage = damage + fallDmg;
     target.position = settled.position;
     target.velocity = { x: 0, y: 0, z: 0 };
@@ -281,13 +275,13 @@ function resolveRadialHazardBlast(
   const affectedSet = new Set<string>(affectedCritterIds);
   for (const target of critters) {
     if (!target.alive || affectedSet.has(target.id)) continue;
+    if (!groundedBeforeCarve.get(target.id)) continue;
     if (
       target.position.y <= waterLevel ||
       world.isSolid(target.position.x, target.position.y - 0.35, target.position.z)
     ) {
       continue;
     }
-    const targetStats = computeCritterStats(target.species, target.equipped);
     const settled = settleCritterPosition(
       world,
       EMPTY_CARVE_OPS,
@@ -295,10 +289,9 @@ function resolveRadialHazardBlast(
       { x: 0, y: 0, z: 0 },
       waterLevel,
     );
-    const fallDmg = computeFallDamage(
-      settled.fallDrop,
-      targetStats.fallDamageResist,
-    );
+    const fallDmg = cushionedCritterIds?.has(target.id)
+      ? 0
+      : computeFallDamage(settled.fallDrop);
     target.position = settled.position;
     target.velocity = { x: 0, y: 0, z: 0 };
     if (fallDmg > 0) {
@@ -415,6 +408,9 @@ export function applyGroundHazardsForCritter(
         ...(onEnemyDamage ? { onEnemyDamage } : {}),
         onEnemyKo,
         ...(onWaterContact ? { onWaterContact } : {}),
+        ...(context?.cushionedCritterIds
+          ? { cushionedCritterIds: context.cushionedCritterIds }
+          : {}),
       });
       events.push(...blastRes.events);
 
@@ -445,6 +441,9 @@ export function applyGroundHazardsForCritter(
             : {}),
           onEnemyKo,
           ...(onWaterContact ? { onWaterContact } : {}),
+          ...(context?.cushionedCritterIds
+            ? { cushionedCritterIds: context.cushionedCritterIds }
+            : {}),
         }),
       );
 
@@ -566,26 +565,11 @@ export function applyGroundHazardsForCritter(
         thornTriggeredThisTurn.add(critter.id);
 
         const shooter = context?.shooter ?? null;
-        const critterStats = computeCritterStats(
-          critter.species,
-          critter.equipped,
-        );
-        const critterApex = critter.apex ?? critterStats.apex;
-        const bastionMult = critterApex === "bastion_tank" ? 0.9 : 1.0;
-        const openingGuarded =
-          critter.actedThisRound === false &&
-          (shooter === null || critter.id !== shooter.id);
-        const guardDmgMult = openingGuarded ? OPENING_GUARD_DAMAGE_MULT : 1.0;
-        const guardKbMult = openingGuarded ? OPENING_GUARD_KNOCKBACK_MULT : 1.0;
-        const thornDmg = Math.round(THORN_DAMAGE * guardDmgMult * bastionMult);
+        const thornDmg = THORN_DAMAGE;
 
         const prevHp = critter.hp;
         const wasAlive = critter.alive;
-        if (critter.roundShieldRemaining > 0) {
-          critter.roundShieldRemaining -= 1;
-        } else {
-          critter.hp = Math.max(0, critter.hp - thornDmg);
-        }
+        critter.hp = Math.max(0, critter.hp - thornDmg);
 
         const dx = critter.position.x - h.position.x;
         const dz = critter.position.z - h.position.z;
@@ -595,11 +579,11 @@ export function applyGroundHazardsForCritter(
 
         const nudgeX = Math.max(
           2.0,
-          Math.min(maxX - 2.0, critter.position.x + dirX * 1.35 * guardKbMult),
+          Math.min(maxX - 2.0, critter.position.x + dirX * 1.35),
         );
         const nudgeZ = Math.max(
           2.0,
-          Math.min(maxZ - 2.0, critter.position.z + dirZ * 1.35 * guardKbMult),
+          Math.min(maxZ - 2.0, critter.position.z + dirZ * 1.35),
         );
         const surfY = world.getSurfaceY(nudgeX, nudgeZ);
         let nudgeDrowned = false;
@@ -617,19 +601,16 @@ export function applyGroundHazardsForCritter(
             EMPTY_CARVE_OPS,
             critter.position,
             {
-              x: dirX * 5.0 * guardKbMult,
-              y: 4.5 * guardKbMult,
-              z: dirZ * 5.0 * guardKbMult,
+              x: dirX * 5.0,
+              y: 4.5,
+              z: dirZ * 5.0,
             },
             waterLevel,
           );
           critter.position = settled.position;
           critter.velocity = { x: 0, y: 0, z: 0 };
           nudgeDrowned = settled.drowned;
-          const fallDmg = computeFallDamage(
-            settled.fallDrop,
-            critterStats.fallDamageResist,
-          );
+          const fallDmg = computeFallDamage(settled.fallDrop);
           if (fallDmg > 0) {
             critter.hp = Math.max(0, critter.hp - fallDmg);
           }
@@ -707,6 +688,7 @@ export interface BarrelChainParams {
     critter: CritterState,
     attacker?: CritterState | null,
   ) => EngineEvent[];
+  cushionedCritterIds?: ReadonlySet<string>;
 }
 
 /**
@@ -729,6 +711,7 @@ export function resolveBarrelChainDetonations(
     onEnemyDamage,
     onEnemyKo,
     onWaterContact,
+    cushionedCritterIds,
   } = params;
 
   const events: EngineEvent[] = [];
@@ -807,6 +790,7 @@ export function resolveBarrelChainDetonations(
         : {}),
       onEnemyKo,
       ...(onWaterContact ? { onWaterContact } : {}),
+      ...(cushionedCritterIds ? { cushionedCritterIds } : {}),
     });
 
     events.push(...blastRes.events);

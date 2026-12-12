@@ -144,17 +144,6 @@ export function getGadgetSvgIcon(gadget: GadgetId, size = 24): string {
         s,
       );
 
-    case "prism_wall":
-      // Faceted translucent ice-cyan crystal barricade
-      return wrapSvg(
-        `<path d="M3.5 19.2L8.4 7.5l3.6-4.2 3.6 4.2 4.9 11.7z" fill="#0891b2" fill-opacity="0.52" stroke="#38f5ff" stroke-width="1.6" stroke-linejoin="round"/>
-         <path d="M12 3.3L8.8 19.2h6.4z" fill="#67e8f9" fill-opacity="0.45"/>
-         <path d="M12 3.3v15.9M8.4 7.5l3.6 4.2 3.6-4.2" stroke="#e0f2fe" stroke-width="1.3" stroke-linejoin="round"/>
-         <path d="M3 19.5h18" stroke="#bae6fd" stroke-width="1.8" stroke-linecap="round"/>
-         <circle cx="12" cy="8.2" r="1.2" fill="#ffffff"/>`,
-        s,
-      );
-
     case "shock_magnet":
       // Magnetic crimson-steel horseshoe beacon + electric blue-gold arcs
       return wrapSvg(
@@ -251,11 +240,12 @@ export function getMutationSvgIcon(mutId: MutationId, size = 24): string {
         s,
       );
 
-    case "bramble_shell":
+    case "rocket_pack":
       return wrapSvg(
-        `<path d="M12 3.2l7.4 3.6v5.4c0 4.6-3.1 7.6-7.4 8.8-4.3-1.2-7.4-4.2-7.4-8.8V6.8z" fill="#065f46" stroke="#34d399" stroke-width="1.6" stroke-linejoin="round"/>
-         <path d="M12 6.2l4.2 2.2v3.6c0 2.6-1.7 4.4-4.2 5.2-2.5-.8-4.2-2.6-4.2-5.2V8.4z" fill="#10b981" fill-opacity="0.55" stroke="#fbbf24" stroke-width="1.2"/>
-         <path d="M12 2v2M4.2 6.2L2.6 5.2M19.8 6.2l1.6-1M4.2 13.4l-1.8.8M19.8 13.4l1.8.8" stroke="#fbbf24" stroke-width="1.6" stroke-linecap="round"/>`,
+        `<rect x="5.2" y="4.2" width="5.2" height="10.4" rx="2.4" fill="#475569" stroke="#fbbf24" stroke-width="1.4"/>
+         <rect x="13.6" y="4.2" width="5.2" height="10.4" rx="2.4" fill="#475569" stroke="#fbbf24" stroke-width="1.4"/>
+         <path d="M10.4 8.5h3.2" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round"/>
+         <path d="M6.4 15.2l1.4 5.4 1.4-5.4M14.8 15.2l1.4 5.4 1.4-5.4" fill="#f97316" stroke="#fde68a" stroke-width="1.2" stroke-linejoin="round"/>`,
         s,
       );
 
@@ -268,12 +258,11 @@ export function getMutationSvgIcon(mutId: MutationId, size = 24): string {
         s,
       );
 
-    case "anchor_talons":
+    case "strider_spurs":
       return wrapSvg(
-        `<circle cx="12" cy="5.2" r="2.2" fill="#1e293b" stroke="#fbbf24" stroke-width="1.6"/>
-         <path d="M12 7.4v12.2M7.5 10h9" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round"/>
-         <path d="M5 13.6c0 4 3 6.6 7 6.6s7-2.6 7-6.6" stroke="#38f5ff" stroke-width="2.1" stroke-linecap="round"/>
-         <path d="M3.8 14.8l1.6-2.4 2.2 1.6M20.2 14.8l-1.6-2.4-2.2 1.6" stroke="#fbbf24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`,
+        `<path d="M4.5 16.5l5.2-10.5 3.6 3.4 6.2-5.4-3.8 11.4-4.2-2.2z" fill="#f59e0b" fill-opacity="0.45" stroke="#fbbf24" stroke-width="1.6" stroke-linejoin="round"/>
+         <path d="M4 19.5h16" stroke="#38f5ff" stroke-width="1.8" stroke-linecap="round"/>
+         <path d="M6.5 11.2l-2.5 1.8M17.5 13.8l2.5-1.6" stroke="#fde68a" stroke-width="1.5" stroke-linecap="round"/>`,
         s,
       );
 
@@ -305,12 +294,67 @@ export function getMutationSvgIcon(mutId: MutationId, size = 24): string {
         s,
       );
 
-    case "aegis_crest":
+    case "predator_crest":
       return wrapSvg(
-        `<path d="M12 2.6l7.2 7.8L12 21.4 4.8 10.4z" fill="#0e7490" fill-opacity="0.65" stroke="#38f5ff" stroke-width="1.6" stroke-linejoin="round"/>
-         <path d="M12 5.4l4.2 5L12 18l-4.2-7.6z" fill="#67e8f9" fill-opacity="0.5"/>
-         <path d="M4.2 8.2l2.6-3.2L12 2.6l5.2 2.4 2.6 3.2" stroke="#fbbf24" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-         <circle cx="12" cy="10.4" r="1.8" fill="#fef08a"/>`,
+        `<path d="M3.5 16.5L6.5 6l5.5 5 5.5-5 3 10.5z" fill="#9f1239" fill-opacity="0.65" stroke="#fb7185" stroke-width="1.6" stroke-linejoin="round"/>
+         <path d="M6.5 16.5h11" stroke="#fbbf24" stroke-width="2" stroke-linecap="round"/>
+         <circle cx="12" cy="11.5" r="2.1" fill="#fbbf24" stroke="#fef08a" stroke-width="1"/>
+         <path d="M12 3.2v3" stroke="#fde68a" stroke-width="1.6" stroke-linecap="round"/>`,
+        s,
+      );
+  }
+}
+
+/**
+ * Handcrafted multi-tone stylized SVG emblem for all 6 unique Species Signature Skills.
+ */
+export function getSpeciesSkillSvgIcon(
+  skillId: import("@critter/shared").SpeciesSkillId,
+  size = 24,
+): string {
+  const s = sanitizeSize(size, 24);
+  switch (skillId) {
+    case "seismic_tunnel":
+      return wrapSvg(
+        `<path d="M3 16c2.5-6 5.5-9 9-9s6.5 3 9 9" stroke="#f59e0b" stroke-width="2" stroke-linecap="round"/>
+         <path d="M6.5 18l5.5-7 5.5 7" fill="#7c2d12" fill-opacity="0.55" stroke="#fde68a" stroke-width="1.6" stroke-linejoin="round"/>
+         <path d="M12 3.5v4.5M8.5 5.2l1.6 2.6M15.5 5.2l-1.6 2.6" stroke="#38f5ff" stroke-width="1.6" stroke-linecap="round"/>`,
+        s,
+      );
+    case "scrap_barrage":
+      return wrapSvg(
+        `<circle cx="7" cy="14.5" r="3.1" fill="#475569" stroke="#fbbf24" stroke-width="1.4"/>
+         <circle cx="16.5" cy="14" r="3.1" fill="#475569" stroke="#fb7185" stroke-width="1.4"/>
+         <circle cx="12" cy="7.5" r="3.3" fill="#334155" stroke="#38f5ff" stroke-width="1.5"/>
+         <path d="M12 2.4v2M4 10l2 1.2M20 10l-2 1.2" stroke="#fde68a" stroke-width="1.5" stroke-linecap="round"/>`,
+        s,
+      );
+    case "boulder_hurl":
+      return wrapSvg(
+        `<polygon points="7,6 15.5,4.8 20,10.5 17.5,18.2 9.2,19.4 4.2,13.5" fill="#78716c" stroke="#fbbf24" stroke-width="1.6" stroke-linejoin="round"/>
+         <path d="M8.5 10.5l4.2-1.8 2.6 3.5M6.5 15.2l3.8-1.4" stroke="#e2e8f0" stroke-width="1.3" stroke-linecap="round"/>
+         <path d="M3 5.5l2.5 2M19.5 4.2l-1.8 2.2" stroke="#fb7185" stroke-width="1.6" stroke-linecap="round"/>`,
+        s,
+      );
+    case "updraft_dive":
+      return wrapSvg(
+        `<path d="M12 3.5v11.5M8 7.5L12 3.5l4 4" stroke="#38f5ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+         <path d="M5 14c2.4-2.4 5-3 7-1 2-2 4.6-1.4 7 1" stroke="#34d399" stroke-width="1.8" stroke-linecap="round"/>
+         <circle cx="12" cy="18.2" r="2.6" fill="#f97316" stroke="#fde68a" stroke-width="1.3"/>`,
+        s,
+      );
+    case "quill_volley":
+      return wrapSvg(
+        `<path d="M4.5 19.5L19.5 4.5M14.5 4.5h5v5" stroke="#fb7185" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+         <path d="M3.5 13.5l10-10M10.5 20.5l10-10" stroke="#fbbf24" stroke-width="1.8" stroke-linecap="round"/>
+         <circle cx="12" cy="12" r="2" fill="#38f5ff"/>`,
+        s,
+      );
+    case "cannonball_roll":
+      return wrapSvg(
+        `<circle cx="12.8" cy="12.5" r="6.4" fill="#b45309" stroke="#fbbf24" stroke-width="1.7"/>
+         <path d="M9.5 9.8a4.2 4.2 0 0 1 6.4 1.2M9.2 15.2a4.2 4.2 0 0 0 6.6-1" stroke="#fde68a" stroke-width="1.5" stroke-linecap="round"/>
+         <path d="M2.5 10h3.2M2 13.5h3.5M3.2 17h3" stroke="#38f5ff" stroke-width="1.6" stroke-linecap="round"/>`,
         s,
       );
   }

@@ -494,7 +494,7 @@ describe("CameraRig", () => {
     windowBus.dispatch("keyup", { code: "KeyW" } as unknown as Event);
     expect(walkTap.backflipPressed).toBe(false);
 
-    // 6. Keyboard shortcuts: Tab (preventDefault -> overview zoom), 1..7, F, X (Spectator Wind Nudge), G
+    // 6. Keyboard shortcuts: Tab (preventDefault -> overview zoom), 1..7, F, N (Spectator Wind Nudge), G
     let tabPrevented = false;
     windowBus.dispatch("keydown", {
       code: "Tab",
@@ -509,7 +509,7 @@ describe("CameraRig", () => {
     windowBus.dispatch("keydown", { code: "Digit3", repeat: false } as unknown as Event);
     windowBus.dispatch("keydown", { code: "Digit7", repeat: false } as unknown as Event);
     windowBus.dispatch("keydown", { code: "KeyF", repeat: false } as unknown as Event);
-    windowBus.dispatch("keydown", { code: "KeyX", repeat: false } as unknown as Event);
+    windowBus.dispatch("keydown", { code: "KeyN", repeat: false } as unknown as Event);
     windowBus.dispatch("keydown", { code: "KeyG", repeat: false } as unknown as Event);
     expect(selectedIndices).toEqual([2, 6]);
     expect(burrowCalls).toBe(1);
@@ -1175,7 +1175,7 @@ describe("CameraRig", () => {
     windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
     expect(firedPowers).toEqual([1.0, 1.0]);
 
-    // 3. Pressing bare ShiftLeft does NOT misfire; Enter and KeyR fire at power 1.0 without double-firing on keyup
+    // 3. Pressing bare ShiftLeft or unbound KeyR does NOT misfire; Enter (fireAlt) fires at power 1.0 without double-firing on keyup
     windowBus.dispatch("keydown", { code: "ShiftLeft", repeat: false } as unknown as Event);
     windowBus.dispatch("keyup", { code: "ShiftLeft" } as unknown as Event);
     expect(firedPowers).toEqual([1.0, 1.0]);
@@ -1185,17 +1185,17 @@ describe("CameraRig", () => {
     windowBus.dispatch("keyup", { code: "Enter" } as unknown as Event);
     expect(firedPowers).toEqual([1.0, 1.0, 1.0]);
     windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0]);
     windowBus.dispatch("keyup", { code: "KeyR" } as unknown as Event);
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0]);
 
     // 4. Tapping HUD fire button fires immediately at power 1.0
     controller.triggerUiFire();
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0]);
     controller.startUiFireCharge();
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0]);
     controller.releaseUiFireCharge();
-    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+    expect(firedPowers).toEqual([1.0, 1.0, 1.0, 1.0, 1.0]);
 
     controller.dispose();
   });

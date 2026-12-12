@@ -14,7 +14,6 @@ import type { HudCompassState } from "../ui/hud.js";
 
 const UTILITY_FALLBACK_ORDER: readonly GadgetId[] = [
   "vine_grapple",
-  "prism_wall",
   "mend_brew",
 ];
 

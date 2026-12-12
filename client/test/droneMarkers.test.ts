@@ -27,7 +27,6 @@ function makeCritter(
     burrow_bore: 2,
     seeker_firefly: 1,
     gravity_mine: 1,
-    prism_wall: 1,
     shock_magnet: 1,
     mend_brew: 1,
     napalm_bomb: 0,

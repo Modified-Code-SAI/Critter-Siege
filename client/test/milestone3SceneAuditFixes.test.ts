@@ -212,9 +212,6 @@ describe("Milestone 3 — Client 3D Scene, GPU Memory Leaks & VFX Audit Fixes", 
       vfx.spawnSplash({ x: 5, y: 5, z: Number.NaN }),
     ).not.toThrow();
     expect(() =>
-      vfx.spawnPrismShatter({ x: Number.NaN, y: 5, z: 5 }),
-    ).not.toThrow();
-    expect(() =>
       vfx.updateWindRibbons({ x: Number.NaN, y: 0, z: Number.POSITIVE_INFINITY }, 0.05),
     ).not.toThrow();
     expect(particleGroup?.children.length).toBe(0);
@@ -422,22 +419,22 @@ describe("Milestone 3 — Client 3D Scene, GPU Memory Leaks & VFX Audit Fixes", 
     expect(resBuf).toBe(outBuf);
   });
 
-  it("CritterRig & modelLoader: guards NaN setHp, calibrates GLB hitFlash & team badge, projects selection ring onto groundY, unifies rim cache key, and disposes shared textures", () => {
+  it("CritterRig & modelLoader: guards NaN setHp, omits physical GLB team badge & Aegis bubble while keeping overhead beacon, projects contact shadow, unifies rim cache key, and disposes shared textures", () => {
     const { clearRectSpy } = makeFakeCanvasDocument();
 
     const rig = new CritterRig("badger", "#22c55e", "BadgeHero", false);
     // Constructor skips eager 100/100 draw until first setHp()
     expect(clearRectSpy).toHaveBeenCalledTimes(0);
 
-    rig.setHp(180, 200, true);
+    rig.setHp(150, 150, true);
     expect(clearRectSpy).toHaveBeenCalledTimes(1);
 
     // Calling setHp with NaN must NOT trigger redraw loops or corrupt HP
-    rig.setHp(Number.NaN, 200, true);
+    rig.setHp(Number.NaN, 150, true);
     rig.setHp(Number.NaN, Number.NaN, true);
     expect(clearRectSpy).toHaveBeenCalledTimes(1);
 
-    // Attach GLB model -> calibrates hitFlashMesh, attaches glb_team_badge, and calibrates aegis_crest shield
+    // Attach GLB model -> calibrates hitFlashMesh, omits physical glb_team_badge, preserves overhead beacon
     const glbClone = new THREE.Group();
     glbClone.userData.isCachedGlbClone = true;
     const glbGeo = new THREE.SphereGeometry(0.6, 10, 8);
@@ -445,16 +442,21 @@ describe("Milestone 3 — Client 3D Scene, GPU Memory Leaks & VFX Audit Fixes", 
     glbClone.add(new THREE.Mesh(glbGeo, glbMat));
 
     rig.attachCustomModel(glbClone);
-    const badge = rig.root.getObjectByName("glb_team_badge");
-    expect(badge).toBeDefined();
+    expect(rig.root.getObjectByName("glb_team_badge")).toBeUndefined();
+    expect(rig.root.getObjectByName("active_turn_beacon")).toBeDefined();
+    expect(rig.root.getObjectByName("active_turn_ring")).toBeDefined();
 
     const flash = rig.root.getObjectByName("hit_flash_shell") as THREE.Mesh;
     expect(flash.position.y).toBeGreaterThan(0.65);
 
-    rig.applyMutations({ crest: "aegis_crest" }, null);
-    const aegisBubble = rig.anchors.crest.getObjectByName("aegis_shield_bubble");
-    expect(aegisBubble).toBeDefined();
-    expect(aegisBubble?.scale.x).toBeGreaterThan(1.0);
+    rig.applyMutations({ crest: "predator_crest" }, null);
+    expect(rig.root.getObjectByName("aegis_shield_bubble")).toBeUndefined();
+    expect(rig.anchors.crest.children.length).toBe(1);
+    rig.anchors.crest.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        expect(obj.geometry.type).not.toBe("BoxGeometry");
+      }
+    });
 
     // Zero ground selection rings/halos under critters — only soft dark contact drop_shadow projects onto groundY
     rig.root.position.set(10, 14, 10);

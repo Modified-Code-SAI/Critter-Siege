@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { OverdriveGadgetId } from "@critter/shared";
+import { KO_SCENARIO_IDS, type OverdriveGadgetId } from "@critter/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ANNOUNCER_AUDIO_VERSION,
@@ -1009,5 +1009,41 @@ describe("SynthAudio.createAnnouncerAudioPlayer WebAudio clip bus", () => {
     deferredDispose.reject(new Error("Disposed"));
     await flushMicrotasks();
     expect(fallbackDisposed).not.toHaveBeenCalled();
+  });
+
+  it("emits distinct scenario-specific Chip Barkley commentary for all 6 KO comedy scenarios while preserving 19 event kinds and 99 on-disk clip IDs", () => {
+    expect(ANNOUNCER_EVENT_KINDS.length).toBe(19);
+    expect(ANNOUNCER_CLIP_IDS.length).toBe(99);
+
+    const clipSet = new Set<string>(ANNOUNCER_CLIP_IDS);
+    const announcer = new SarcasticAnnouncer({ now: () => 50_000 });
+    const seenByScenario = new Set<string>();
+
+    for (const scenario of KO_SCENARIO_IDS) {
+      const first = announcer.announce("ko", {
+        actor: "Mole",
+        target: "Badger",
+        koScenario: scenario,
+      });
+      expect(first).not.toBeNull();
+      expect(first?.tone).toBe("hype");
+      expect(first?.text).toContain("Badger");
+      expect(first?.text).not.toMatch(/\{[a-zA-Z]+\}/);
+      expect(first?.clipId).toBeDefined();
+      expect(clipSet.has(first?.clipId ?? "")).toBe(true);
+      seenByScenario.add(first?.text ?? "");
+
+      // Second emit for same scenario does not immediately repeat the first line
+      const second = announcer.announce("ko", {
+        actor: "Mole",
+        target: "Badger",
+        koScenario: scenario,
+      });
+      expect(second).not.toBeNull();
+      expect(second?.text).not.toBe(first?.text);
+    }
+
+    expect(seenByScenario.size).toBe(KO_SCENARIO_IDS.length);
+    announcer.dispose();
   });
 });

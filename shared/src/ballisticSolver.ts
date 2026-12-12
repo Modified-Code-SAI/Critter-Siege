@@ -9,7 +9,7 @@ import {
   simulateAimLandingPoint,
 } from "./physics.js";
 import type { SdfWorld } from "./sdf.js";
-import type { GadgetId, MapScale, PrismWallState, Vec3 } from "./types.js";
+import type { GadgetId, MapScale, Vec3 } from "./types.js";
 
 /** Trajectory elevation preference: low flat direct shot vs high arcing mortar lob. */
 export type BallisticArcMode = "direct" | "lob";
@@ -22,8 +22,8 @@ export interface BallisticSolveOptions {
   wind: Vec3;
   arcMode: BallisticArcMode;
   waterLevel?: number;
-  prismWalls?: readonly PrismWallState[];
-  shooterId?: string;
+  /** Optional launch speed multiplier (e.g. 1.12 for Quill Hedgehog passive). */
+  speedMultiplier?: number;
   /** When true, automatically tries the alternate arc mode if the requested mode is blocked or out of range. */
   allowFallbackArcMode?: boolean;
 }
@@ -79,6 +79,7 @@ function solveAnalyticalForTime(
   gravity: number,
   gadgetId: GadgetId,
   mapScale: MapScale,
+  speedMultiplier = 1.0,
 ): {
   yaw: number;
   pitch: number;
@@ -98,7 +99,12 @@ function solveAnalyticalForTime(
   if (!Number.isFinite(speed) || speed < 1e-4) {
     return null;
   }
-  const rawPower = powerFromLaunchSpeed(gadgetId, speed, mapScale);
+  const rawPower = powerFromLaunchSpeed(
+    gadgetId,
+    speed,
+    mapScale,
+    speedMultiplier,
+  );
   const horizSpeed = Math.hypot(vx, vz);
   const yaw = Math.atan2(vx, vz);
   const rawPitch = Math.atan2(vy, Math.max(1e-5, horizSpeed));
@@ -128,11 +134,13 @@ function evaluateCandidateOnWorld(
       power,
       ...(opts.gadgetId === "seeker_firefly" ? { droneTarget: opts.target } : {}),
       ...(opts.waterLevel !== undefined ? { waterLevel: opts.waterLevel } : {}),
+      ...(opts.speedMultiplier !== undefined
+        ? { speedMultiplier: opts.speedMultiplier }
+        : {}),
     },
     opts.wind,
-    opts.prismWalls,
-    opts.shooterId,
     opts.waterLevel,
+    opts.speedMultiplier,
   );
   // spore_burst splits in mid-air after bouncing and rains 5 bomblets straight down onto the ground beneath it
   if (
@@ -220,7 +228,12 @@ function solveSingleArcMode(
   const wx = gadget.windAffected && Number.isFinite(wind.x) ? wind.x : 0;
   const wy = gadget.windAffected && Number.isFinite(wind.y) ? wind.y : 0;
   const wz = gadget.windAffected && Number.isFinite(wind.z) ? wind.z : 0;
-  const { max: maxSpd } = getLaunchSpeedBounds(gadgetId, world.mapScale);
+  const speedMult = opts.speedMultiplier ?? 1.0;
+  const { max: maxSpd } = getLaunchSpeedBounds(
+    gadgetId,
+    world.mapScale,
+    speedMult,
+  );
 
   // Sweep flight times analytically to gather valid direct or lob trajectories
   const maxFlightSec =
@@ -248,6 +261,7 @@ function solveSingleArcMode(
       gravity,
       gadgetId,
       world.mapScale,
+      speedMult,
     );
     if (!sol) continue;
     if (
@@ -389,6 +403,7 @@ function solveSingleArcMode(
         gravity,
         gadgetId,
         world.mapScale,
+        speedMult,
       );
       if (!preSol) continue;
       const preEval = evaluateCandidateOnWorld(
@@ -436,6 +451,7 @@ function solveSingleArcMode(
         gravity,
         gadgetId,
         world.mapScale,
+        speedMult,
       );
       if (!nextSol) continue;
       const nextEval = evaluateCandidateOnWorld(

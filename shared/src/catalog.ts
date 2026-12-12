@@ -10,43 +10,49 @@ import type {
   GadgetId,
   GameMode,
   HardpointSlot,
+  KoScenarioId,
   MapScale,
   MutationDefinition,
   MutationId,
   OverdriveGadgetId,
-  RoundClockChoice,
+  RoundCountChoice,
   SpeciesDefinition,
   SpeciesId,
+  SpeciesSkillDefinition,
+  SpeciesSkillId,
   StandardGadgetId,
   ThemeId,
 } from "./types.js";
 
+/** Selectable full-match round counts (all chosen rounds play out; no 3-KO cutoff). */
+export const ROUND_COUNT_CHOICES: readonly RoundCountChoice[] = [
+  3, 5, 7, 10,
+] as const;
+
 /** Default total rounds played in every Critter Siege match. */
-export const DEFAULT_MAX_ROUNDS = 5;
+export const DEFAULT_MAX_ROUNDS: RoundCountChoice = 5;
 
-/** Configurable per-round combat clock durations in seconds. */
-export const ROUND_CLOCK_DURATIONS: Readonly<Record<RoundClockChoice, number>> = {
-  blitz: 120,
-  standard: 180,
-  classic: 300,
-};
+/** Uniform baseline maximum health shared by every playable species. */
+export const UNIFORM_CRITTER_MAX_HP = 150;
 
-/** Default per-round combat clock in seconds (2:00 Blitz pace so Overdrive hits at 1:00). */
-export const DEFAULT_ROUND_DURATION_SEC = 120;
+/** Strict maximum Mend Brew potion purchases allowed per critter per round. */
+export const MAX_MEND_BREW_PER_ROUND = 2;
 
-/** Final-minute Overdrive trigger window in seconds before the round clock hits 0:00. */
-export const FINAL_MINUTE_WINDOW_SEC = 60;
+/** Turn cycle at which Overdrive super-weapons are automatically granted each round. */
+export const OVERDRIVE_TRIGGER_CYCLE = 4;
 
-/** Resolve effective round duration in seconds from preset clock choice or explicit override. */
-export function resolveRoundDurationSec(
-  roundClock?: RoundClockChoice,
-  explicitSec?: number,
-): number {
-  if (explicitSec !== undefined && Number.isFinite(explicitSec)) {
-    return Math.max(5, explicitSec);
-  }
-  return ROUND_CLOCK_DURATIONS[roundClock ?? "blitz"];
-}
+/** Turn cycle at which Sudden Death rising water activates (+0.65m/turn) to prevent stalemates. */
+export const SUDDEN_DEATH_CYCLE = 9;
+
+/** Ordered list of all 6 synchronized 3D slapstick KO comedy scenarios. */
+export const KO_SCENARIO_IDS: readonly KoScenarioId[] = [
+  "stratosphere_yeet",
+  "anvil_pancake",
+  "ufo_abduction",
+  "balloon_deflate",
+  "spring_ejector",
+  "rubber_ducky_float",
+] as const;
 
 /** Default starting Siege Coins granted to every player at match start. */
 export const DEFAULT_STARTING_COINS = 100;
@@ -54,20 +60,8 @@ export const DEFAULT_STARTING_COINS = 100;
 /** Maximum equipped active ability slots per critter (Slot 1 is always free Gale Mortar). */
 export const MAX_LOADOUT_SLOTS = 6;
 
-/** Default duration in seconds for the Round 5 Stage 2 Ocean Deluge sequence. */
+/** Default duration in seconds for legacy flood visual timing compatibility. */
 export const DEFAULT_FLOOD_DURATION_SEC = 7.0;
-
-/** Final warning window in seconds on the final round where tide creeps upward. */
-export const ROUND5_WARNING_WINDOW_SEC = 60;
-
-/** Stage 1 gradual tide rise in meters over the final round warning window. */
-export const ROUND5_WARNING_TIDE_RISE = 2.5;
-
-/** Turn-1 Opening Guard damage multiplier for critters that have not yet acted in the current round. */
-export const OPENING_GUARD_DAMAGE_MULT = 0.65;
-
-/** Turn-1 Opening Guard knockback multiplier for critters that have not yet acted in the current round. */
-export const OPENING_GUARD_KNOCKBACK_MULT = 0.65;
 
 /** Ordered physical hardpoint slots on every critter rig. */
 export const HARDPOINT_SLOTS: readonly HardpointSlot[] = [
@@ -167,7 +161,12 @@ export function computeRetreatMoveDistance(
 ): number {
   const base = mapScale === "grand" ? 7.0 : 5.0;
   const speciesMult = species === "norway_rat" ? 1.18 : 1.0;
-  const mutMult = equipped.legs === "spring_paws" ? 1.2 : 1.0;
+  const mutMult =
+    equipped.legs === "spring_paws"
+      ? 1.2
+      : equipped.legs === "strider_spurs"
+        ? 1.25
+        : 1.0;
   const rollMult = SPECIES_CATALOG[species].retreatRollBoost;
   const apexMult =
     computeApexSynergy(equipped) === "tunnel_sapper" ? 1.2 : 1.0;
@@ -176,34 +175,35 @@ export function computeRetreatMoveDistance(
   );
 }
 
-/** Complete catalog of starter and Siege-Essence-unlockable species. */
+/** Complete catalog of starter and Siege-Essence-unlockable species (uniform 150 HP, unique offensive/mobility passives & active skills). */
 export const SPECIES_CATALOG: Readonly<Record<SpeciesId, SpeciesDefinition>> = {
   mole: {
     id: "mole",
     name: "Tunnel Mole",
     description:
-      "Excavation specialist whose blasts carve wider craters and deeper tunnels.",
+      "Excavation specialist with +25% blast crater carve radius and Seismic Tunnel.",
     starter: true,
     unlockCost: 0,
-    baseHp: 140,
+    baseHp: UNIFORM_CRITTER_MAX_HP,
     moveSpeed: 3.6,
     jumpImpulse: 9.8,
-    carveBonus: 1.2,
+    carveBonus: 1.25,
     knockbackResist: 0,
     grappleReachBonus: 1.0,
     podMagnetRadius: 1.4,
     airControl: 0.35,
     retreatRollBoost: 1.0,
     meleeThorns: 0,
+    skillId: "seismic_tunnel",
   },
   norway_rat: {
     id: "norway_rat",
     name: "Norway Rat",
     description:
-      "Nimble scavenger with +18% move stamina, quick footing, and wider Evo Pod magnet pull.",
+      "Nimble scavenger with +18% move speed/stamina, 2.3m pod magnet, +20% bonus Siege Coins, and Scrap Barrage.",
     starter: true,
     unlockCost: 0,
-    baseHp: 130,
+    baseHp: UNIFORM_CRITTER_MAX_HP,
     moveSpeed: 4.2,
     jumpImpulse: 10.8,
     carveBonus: 1.0,
@@ -213,33 +213,39 @@ export const SPECIES_CATALOG: Readonly<Record<SpeciesId, SpeciesDefinition>> = {
     airControl: 0.4,
     retreatRollBoost: 1.0,
     meleeThorns: 0,
+    skillId: "scrap_barrage",
+    coinBonusMult: 1.2,
   },
   badger: {
     id: "badger",
     name: "Ridge Badger",
     description:
-      "Sturdy ridge brawler boasting extra base health and built-in knockback brace.",
+      "Ferocious ridge brawler with +12% blast knockback, +10% close/mid blast damage (<=14m), and Boulder Hurl.",
     starter: true,
     unlockCost: 0,
-    baseHp: 170,
-    moveSpeed: 3.3,
+    baseHp: UNIFORM_CRITTER_MAX_HP,
+    moveSpeed: 3.5,
     jumpImpulse: 9.6,
     carveBonus: 1.0,
-    knockbackResist: 0.2,
+    knockbackResist: 0,
     grappleReachBonus: 1.0,
     podMagnetRadius: 1.4,
     airControl: 0.3,
     retreatRollBoost: 1.0,
     meleeThorns: 0,
+    skillId: "boulder_hurl",
+    knockbackBonus: 0.12,
+    closeRangeDamageBonus: 0.1,
+    closeRangeMaxDistM: 14,
   },
   glider_squirrel: {
     id: "glider_squirrel",
     name: "Glider Squirrel",
     description:
-      "Aerial acrobat with responsive mid-air steering and extended Vine Grapple reach.",
+      "Aerial acrobat with 0.75 air control, +15% grapple reach, built-in gentle glide, and Updraft Dive-Bomb.",
     starter: true,
     unlockCost: 0,
-    baseHp: 135,
+    baseHp: UNIFORM_CRITTER_MAX_HP,
     moveSpeed: 3.8,
     jumpImpulse: 10.2,
     carveBonus: 1.0,
@@ -249,16 +255,18 @@ export const SPECIES_CATALOG: Readonly<Record<SpeciesId, SpeciesDefinition>> = {
     airControl: 0.75,
     retreatRollBoost: 1.0,
     meleeThorns: 0,
+    skillId: "updraft_dive",
+    builtInGlide: true,
   },
   hedgehog: {
     id: "hedgehog",
     name: "Quill Hedgehog",
     description:
-      "Spined defender that punishes close-quarters attackers with razor-sharp melee thorns.",
+      "Precision sharpshooter with +15% direct-hit bonus damage, +12% projectile speed, and Quill Volley.",
     starter: false,
     unlockCost: 80,
-    baseHp: 150,
-    moveSpeed: 3.5,
+    baseHp: UNIFORM_CRITTER_MAX_HP,
+    moveSpeed: 3.6,
     jumpImpulse: 9.8,
     carveBonus: 1.0,
     knockbackResist: 0,
@@ -266,29 +274,121 @@ export const SPECIES_CATALOG: Readonly<Record<SpeciesId, SpeciesDefinition>> = {
     podMagnetRadius: 1.4,
     airControl: 0.35,
     retreatRollBoost: 1.0,
-    meleeThorns: 18,
+    meleeThorns: 0,
+    skillId: "quill_volley",
+    directHitBonus: 0.15,
+    projectileSpeedBonus: 0.12,
   },
   armadillo: {
     id: "armadillo",
     name: "Plated Armadillo",
     description:
-      "Armored roller with natural blast stability and rapid retreat-roll burst speed.",
+      "Momentum striker with +45% retreat roll burst distance, +15% jump impulse, and Cannonball Roll.",
     starter: false,
     unlockCost: 110,
-    baseHp: 160,
-    moveSpeed: 3.5,
-    jumpImpulse: 9.8,
+    baseHp: UNIFORM_CRITTER_MAX_HP,
+    moveSpeed: 3.6,
+    jumpImpulse: 11.27,
     carveBonus: 1.0,
-    knockbackResist: 0.15,
+    knockbackResist: 0,
     grappleReachBonus: 1.0,
     podMagnetRadius: 1.4,
     airControl: 0.35,
     retreatRollBoost: 1.45,
     meleeThorns: 0,
+    skillId: "cannonball_roll",
   },
 };
 
-/** Complete catalog of 8 physical hardpoint mutations (2 per slot). */
+/** Complete catalog of the 6 unique active per-round species Signature Skills. */
+export const SPECIES_SKILL_CATALOG: Readonly<
+  Record<SpeciesSkillId, SpeciesSkillDefinition>
+> = {
+  seismic_tunnel: {
+    id: "seismic_tunnel",
+    species: "mole",
+    name: "Seismic Tunnel",
+    description:
+      "Drills forward up to 14m through rock, carving a tunnel and launching nearby rivals skyward.",
+    chargesPerRound: 1,
+    turnEnding: true,
+    windAffected: false,
+    baseDamage: 28,
+    carveRadius: 1.6,
+    knockback: 18,
+  },
+  scrap_barrage: {
+    id: "scrap_barrage",
+    species: "norway_rat",
+    name: "Scrap Barrage",
+    description:
+      "Tosses a fast 3-bomblet bouncing scrap cluster (20 dmg each) that ignores wind.",
+    chargesPerRound: 1,
+    turnEnding: true,
+    windAffected: false,
+    baseDamage: 20,
+    carveRadius: 1.5,
+    knockback: 10,
+  },
+  boulder_hurl: {
+    id: "boulder_hurl",
+    species: "badger",
+    name: "Boulder Hurl",
+    description:
+      "Heaves a heavy siege boulder that carves a massive 4.2m crater with crushing knockback.",
+    chargesPerRound: 1,
+    turnEnding: true,
+    windAffected: true,
+    baseDamage: 56,
+    carveRadius: 4.2,
+    knockback: 20,
+  },
+  updraft_dive: {
+    id: "updraft_dive",
+    species: "glider_squirrel",
+    name: "Updraft Dive-Bomb",
+    description:
+      "Boosts +10m skyward and drops an explosive pinecone directly below without ending your turn.",
+    chargesPerRound: 1,
+    turnEnding: false,
+    windAffected: false,
+    baseDamage: 34,
+    carveRadius: 2.6,
+    knockback: 12,
+  },
+  quill_volley: {
+    id: "quill_volley",
+    species: "hedgehog",
+    name: "Quill Volley",
+    description:
+      "Fires a crisp 3-quill wind-ignoring fan spread (24 dmg per quill) that pops rivals and hazards.",
+    chargesPerRound: 1,
+    turnEnding: true,
+    windAffected: false,
+    baseDamage: 24,
+    carveRadius: 1.2,
+    knockback: 11,
+  },
+  cannonball_roll: {
+    id: "cannonball_roll",
+    species: "armadillo",
+    name: "Cannonball Roll",
+    description:
+      "Curls into a blazing boulder rolling up to 16m, carving terrain and punting rivals away.",
+    chargesPerRound: 1,
+    turnEnding: true,
+    windAffected: false,
+    baseDamage: 42,
+    carveRadius: 1.8,
+    knockback: 24,
+  },
+};
+
+export const SPECIES_SKILL_IDS: readonly SpeciesSkillId[] = Object.keys(
+  SPECIES_SKILL_CATALOG,
+) as SpeciesSkillId[];
+
+/** Complete catalog of 8 physical offensive & mobility hardpoint mutations (2 per slot, zero defensive stats). */
 export const MUTATION_CATALOG: Readonly<
   Record<MutationId, MutationDefinition>
 > = {
@@ -300,34 +400,32 @@ export const MUTATION_CATALOG: Readonly<
     mobilityBonus: 35,
     enablesGlide: true,
   },
-  bramble_shell: {
-    id: "bramble_shell",
-    name: "Bramble Shell",
+  rocket_pack: {
+    id: "rocket_pack",
+    name: "Rocket Pack",
     slot: "back",
     description:
-      "Thorny carapace granting +30 max HP, +20% knockback resist, and +15 melee thorns.",
-    maxHpBonus: 30,
-    knockbackResistBonus: 0.2,
-    meleeThornsBonus: 15,
+      "Twin brass thrusters granting +25% mobility and +15% blast knockback.",
+    mobilityBonus: 25,
+    knockbackBonus: 0.15,
   },
   spring_paws: {
     id: "spring_paws",
     name: "Spring Paws",
     slot: "legs",
     description:
-      "Coiled hind limbs boosting mobility +30%, +20% move stamina, jump impulse +22%, and halving fall damage.",
+      "Coiled hind limbs boosting mobility +30%, +20% move stamina, and jump impulse +22%.",
     mobilityBonus: 30,
     jumpBonus: 0.22,
-    fallDamageResist: 0.5,
   },
-  anchor_talons: {
-    id: "anchor_talons",
-    name: "Anchor Talons",
+  strider_spurs: {
+    id: "strider_spurs",
+    name: "Strider Spurs",
     slot: "legs",
     description:
-      "Heavy cliff claws granting +40% knockback resist, +15 max HP, and slope cling.",
-    knockbackResistBonus: 0.4,
-    maxHpBonus: 15,
+      "Precision ridge spurs granting +20% mobility, +25% retreat dash distance, and steep slope climb.",
+    mobilityBonus: 20,
+    retreatDistanceBonus: 0.25,
     slopeCling: true,
   },
   twin_pod: {
@@ -344,9 +442,8 @@ export const MUTATION_CATALOG: Readonly<
     name: "Burrow Claws",
     slot: "offense",
     description:
-      "Reinforced digging claws adding +30% carve power, +10% brace, and retreat tunneling.",
+      "Reinforced digging claws adding +30% crater carve power and retreat tunneling.",
     carveBonus: 30,
-    knockbackResistBonus: 0.1,
     enablesRetreatBurrow: true,
   },
   optic_visor: {
@@ -358,15 +455,14 @@ export const MUTATION_CATALOG: Readonly<
     carveBonus: 25,
     extendedTrajectory: true,
   },
-  aegis_crest: {
-    id: "aegis_crest",
-    name: "Aegis Crest",
+  predator_crest: {
+    id: "predator_crest",
+    name: "Predator Crest",
     slot: "crest",
     description:
-      "Crystal brow plate granting +25 max HP, +25% knockback resist, and a 1-hit round shield.",
-    maxHpBonus: 25,
-    knockbackResistBonus: 0.25,
-    roundShieldHits: 1,
+      "Targeting crest amplifying weapon damage +14% and crater carve radius +15%.",
+    damageBonus: 0.14,
+    carveBonus: 15,
   },
 };
 
@@ -377,17 +473,17 @@ export const APEX_CATALOG: Readonly<Record<ApexId, ApexDefinition>> = {
     name: "Sky Bomber",
     description: "Glider Wings + Twin Shoulder Pod: airborne barrage specialist.",
   },
-  bastion_tank: {
-    id: "bastion_tank",
-    name: "Bastion Tank",
+  blitz_raider: {
+    id: "blitz_raider",
+    name: "Blitz Raider",
     description:
-      "Bramble Shell + Anchor Talons: immovable armored fortress with -10% incoming damage reduction.",
+      "Rocket Pack + Strider Spurs: high-velocity skirmisher with +15% blast knockback and +20% move speed.",
   },
   tunnel_sapper: {
     id: "tunnel_sapper",
     name: "Tunnel Sapper",
     description:
-      "Burrow Claws + Spring Paws or Aegis Crest: rapid subterranean flanker with +20% retreat move distance.",
+      "Burrow Claws + Spring Paws or Predator Crest: rapid subterranean flanker with +20% retreat move distance.",
   },
   siege_sniper: {
     id: "siege_sniper",
@@ -403,7 +499,7 @@ export const APEX_CATALOG: Readonly<Record<ApexId, ApexDefinition>> = {
   },
 };
 
-/** Complete arsenal of 10 standard Siege Coin abilities + 5 escalating Final-Minute Overdrive super-weapons. */
+/** Complete arsenal of 9 standard Siege Coin abilities + 5 escalating Cycle-4 Overdrive super-weapons. */
 export const GADGET_CATALOG: Readonly<
   Record<StandardGadgetId | OverdriveGadgetId, GadgetDefinition>
 > = {
@@ -530,23 +626,6 @@ export const GADGET_CATALOG: Readonly<
     carveRadius: 2.2,
     knockback: -14,
   },
-  prism_wall: {
-    id: "prism_wall",
-    name: "Prism Wall",
-    description:
-      "Deploys a temporary translucent crystal barrier without ending the active turn.",
-    bonusLobbyOnly: true,
-    unlockCost: 90,
-    chargesPerRound: 0,
-    startingCharges: 2,
-    shopCost: 35,
-    refillCost: 20,
-    turnEnding: false,
-    windAffected: false,
-    baseDamage: 0,
-    carveRadius: 0,
-    knockback: 0,
-  },
   shock_magnet: {
     id: "shock_magnet",
     name: "Shock Magnet",
@@ -568,13 +647,13 @@ export const GADGET_CATALOG: Readonly<
     id: "mend_brew",
     name: "Mend Brew",
     description:
-      "Herbal restorative tonic that heals +45 HP without ending your turn.",
+      "Herbal restorative tonic that heals +45 HP without ending your turn (purchased only, max 2 per round).",
     bonusLobbyOnly: false,
     unlockCost: 0,
-    chargesPerRound: 2,
-    startingCharges: 2,
-    shopCost: 40,
-    refillCost: 25,
+    chargesPerRound: 0,
+    startingCharges: 1,
+    shopCost: 35,
+    refillCost: 35,
     healAmount: 45,
     turnEnding: false,
     windAffected: false,
@@ -688,7 +767,7 @@ export const MUTATION_IDS: readonly MutationId[] = Object.keys(
   MUTATION_CATALOG,
 ) as MutationId[];
 
-/** Ordered list of the 10 standard shop/Armory abilities. */
+/** Ordered list of the 9 standard shop/Armory abilities. */
 export const STANDARD_GADGET_IDS: readonly StandardGadgetId[] = [
   "gale_mortar",
   "quake_club",
@@ -697,12 +776,11 @@ export const STANDARD_GADGET_IDS: readonly StandardGadgetId[] = [
   "burrow_bore",
   "seeker_firefly",
   "gravity_mine",
-  "prism_wall",
   "shock_magnet",
   "mend_brew",
 ] as const;
 
-/** Ordered list of the 5 escalating Final-Minute Overdrive super-weapons (Rounds 1-5). */
+/** Ordered list of the 5 escalating Cycle-4 Overdrive super-weapons. */
 export const OVERDRIVE_GADGET_IDS: readonly OverdriveGadgetId[] = [
   "napalm_bomb",
   "thunder_barrage",
@@ -715,13 +793,25 @@ export const GADGET_IDS: readonly GadgetId[] = Object.keys(
   GADGET_CATALOG,
 ) as GadgetId[];
 
-/** Return the escalating Final-Minute Overdrive super-weapon for a given round (clamped 1..5). */
-export function getOverdriveGadgetForRound(round: number): OverdriveGadgetId {
-  const safeRound = Number.isFinite(round) ? Math.floor(round) : 1;
-  const idx = Math.max(
-    0,
-    Math.min(OVERDRIVE_GADGET_IDS.length - 1, safeRound - 1),
-  );
+/**
+ * Return the escalating Cycle-4 Overdrive super-weapon for a given round.
+ * Escalates/cycles 1..5 across rounds 1..10, and the final round (`round >= maxRounds`)
+ * always grants `"acorn_nuke"`.
+ */
+export function getOverdriveGadgetForRound(
+  round: number,
+  maxRounds?: number,
+): OverdriveGadgetId {
+  const safeRound = Number.isFinite(round) ? Math.max(1, Math.floor(round)) : 1;
+  if (
+    maxRounds !== undefined &&
+    Number.isFinite(maxRounds) &&
+    maxRounds >= 1 &&
+    safeRound >= Math.floor(maxRounds)
+  ) {
+    return "acorn_nuke";
+  }
+  const idx = (safeRound - 1) % OVERDRIVE_GADGET_IDS.length;
   return OVERDRIVE_GADGET_IDS[idx] ?? "napalm_bomb";
 }
 
@@ -736,14 +826,14 @@ export function computeApexSynergy(
     return "sky_bomber";
   }
   if (
-    equipped.back === "bramble_shell" &&
-    equipped.legs === "anchor_talons"
+    equipped.back === "rocket_pack" &&
+    equipped.legs === "strider_spurs"
   ) {
-    return "bastion_tank";
+    return "blitz_raider";
   }
   if (
     equipped.offense === "burrow_claws" &&
-    (equipped.legs === "spring_paws" || equipped.crest === "aegis_crest")
+    (equipped.legs === "spring_paws" || equipped.crest === "predator_crest")
   ) {
     return "tunnel_sapper";
   }
@@ -773,15 +863,13 @@ export function computeCritterStats(
 ): ComputedCritterStats {
   const base = SPECIES_CATALOG[species];
 
-  let maxHpBonus = 0;
   let mobilityBonus = 0;
   let carveBonusPercent = 0;
-  let knockbackResistBonus = 0;
-  let meleeThornsBonus = 0;
+  let mutDamageBonus = 0;
+  let mutKnockbackBonus = 0;
+  let mutRetreatDistanceBonus = 0;
   let jumpBonus = 0;
-  let fallDamageResist = 0;
-  let roundShieldHits = 0;
-  let enablesGlide = false;
+  let enablesGlide = Boolean(base.builtInGlide);
   let slopeCling = false;
   let bonusMiniDart = false;
   let enablesRetreatBurrow = false;
@@ -793,14 +881,12 @@ export function computeCritterStats(
     const mut = MUTATION_CATALOG[mutId];
     if (!mut || mut.slot !== slot) continue;
 
-    maxHpBonus += mut.maxHpBonus ?? 0;
     mobilityBonus += mut.mobilityBonus ?? 0;
     carveBonusPercent += mut.carveBonus ?? 0;
-    knockbackResistBonus += mut.knockbackResistBonus ?? 0;
-    meleeThornsBonus += mut.meleeThornsBonus ?? 0;
+    mutDamageBonus += mut.damageBonus ?? 0;
+    mutKnockbackBonus += mut.knockbackBonus ?? 0;
+    mutRetreatDistanceBonus += mut.retreatDistanceBonus ?? 0;
     jumpBonus += mut.jumpBonus ?? 0;
-    fallDamageResist += mut.fallDamageResist ?? 0;
-    roundShieldHits += mut.roundShieldHits ?? 0;
     if (mut.enablesGlide) enablesGlide = true;
     if (mut.slopeCling) slopeCling = true;
     if (mut.bonusMiniDart) bonusMiniDart = true;
@@ -808,27 +894,40 @@ export function computeCritterStats(
     if (mut.extendedTrajectory) extendedTrajectory = true;
   }
 
+  const apex = computeApexSynergy(equipped);
+  const apexMoveMult = apex === "blitz_raider" ? 1.2 : 1.0;
+  const apexKbBonus = apex === "blitz_raider" ? 0.15 : 0;
+
   return {
     species,
-    maxHp: base.baseHp + maxHpBonus,
+    maxHp: UNIFORM_CRITTER_MAX_HP,
     moveSpeed: Number(
-      (base.moveSpeed * (1 + mobilityBonus / 100)).toFixed(4),
+      (base.moveSpeed * (1 + mobilityBonus / 100) * apexMoveMult).toFixed(4),
     ),
     jumpImpulse: Number((base.jumpImpulse * (1 + jumpBonus)).toFixed(4)),
     carveMultiplier: Number(
       (base.carveBonus * (1 + carveBonusPercent / 100)).toFixed(4),
     ),
-    knockbackResist: Math.min(
-      0.85,
-      Number((base.knockbackResist + knockbackResistBonus).toFixed(4)),
-    ),
+    knockbackResist: 0,
     grappleReachBonus: base.grappleReachBonus,
     podMagnetRadius: base.podMagnetRadius,
     airControl: base.airControl,
     retreatRollBoost: base.retreatRollBoost,
-    meleeThorns: base.meleeThorns + meleeThornsBonus,
-    fallDamageResist: Math.min(1, fallDamageResist),
-    roundShieldHits,
+    meleeThorns: 0,
+    fallDamageResist: 0,
+    roundShieldHits: 0,
+    damageBonus: Number(((base.damageBonus ?? 0) + mutDamageBonus).toFixed(4)),
+    closeRangeDamageBonus: base.closeRangeDamageBonus ?? 0,
+    closeRangeMaxDistM: base.closeRangeMaxDistM ?? 0,
+    knockbackBonus: Number(
+      ((base.knockbackBonus ?? 0) + mutKnockbackBonus + apexKbBonus).toFixed(4),
+    ),
+    projectileSpeedMultiplier: Number(
+      (1 + (base.projectileSpeedBonus ?? 0)).toFixed(4),
+    ),
+    coinBonusMult: base.coinBonusMult ?? 1.0,
+    directHitBonus: base.directHitBonus ?? 0,
+    retreatDistanceBonus: Number(mutRetreatDistanceBonus.toFixed(4)),
     mobilityBonus,
     carveBonusPercent,
     enablesGlide,
@@ -836,7 +935,7 @@ export function computeCritterStats(
     bonusMiniDart,
     enablesRetreatBurrow,
     extendedTrajectory,
-    apex: computeApexSynergy(equipped),
+    apex,
   };
 }
 
@@ -859,7 +958,11 @@ export function createDefaultGadgetCharges(
   return charges;
 }
 
-/** Builds per-round charge counts for a critter's persistent equipped ability loadout. */
+/**
+ * Builds per-round charge counts for a critter's persistent equipped ability loadout.
+ * Overdrive weapons and `mend_brew` always reset to 0 on a new round (no free potion refill);
+ * all other owned gadgets refill to their `startingCharges`.
+ */
 export function createRoundLoadoutCharges(
   loadout: readonly GadgetId[],
 ): Record<GadgetId, number | null> {
@@ -867,11 +970,11 @@ export function createRoundLoadoutCharges(
   const charges = {} as Record<GadgetId, number | null>;
   for (const id of GADGET_IDS) {
     const def = GADGET_CATALOG[id];
-    charges[id] = def.isOverdrive
-      ? 0
-      : owned.has(id)
-        ? def.startingCharges
-        : 0;
+    if (def.isOverdrive || id === "mend_brew") {
+      charges[id] = 0;
+    } else {
+      charges[id] = owned.has(id) ? def.startingCharges : 0;
+    }
   }
   return charges;
 }
@@ -881,6 +984,7 @@ export interface StartingLoadoutResult {
   loadout: GadgetId[];
   remainingCoins: number;
   gadgetCharges: Record<GadgetId, number | null>;
+  mendBrewPurchased: number;
 }
 
 const DEFAULT_STARTER_KIT: readonly GadgetId[] = [
@@ -891,7 +995,8 @@ const DEFAULT_STARTER_KIT: readonly GadgetId[] = [
 
 /**
  * Validates and builds a critter's starting 1..6 slot loadout within a Siege Coin budget.
- * Always places free `gale_mortar` in slot 1, spends `shopCost` for valid unique standard abilities,
+ * Always places free `gale_mortar` in slot 1, spends `shopCost` for valid standard abilities,
+ * allows up to `MAX_MEND_BREW_PER_ROUND` (2) pre-bought `"mend_brew"` entries deduplicated into 1 slot,
  * excludes Overdrive super-weapons, and falls back to the balanced starter kit
  * (`gale_mortar`, `quake_club`, `vine_grapple`) when `requested` is undefined.
  */
@@ -899,24 +1004,50 @@ export function validateAndBuildStartingLoadout(
   requested: readonly GadgetId[] | undefined,
   budget: number = DEFAULT_STARTING_COINS,
 ): StartingLoadoutResult {
-  const safeBudget = Number.isFinite(budget) ? Math.max(0, Math.floor(budget)) : DEFAULT_STARTING_COINS;
+  const safeBudget = Number.isFinite(budget)
+    ? Math.max(0, Math.floor(budget))
+    : DEFAULT_STARTING_COINS;
   let remainingCoins = safeBudget;
   const loadout: GadgetId[] = ["gale_mortar"];
   const seen = new Set<GadgetId>(["gale_mortar"]);
+  let mendBrewPurchased = 0;
 
   const candidates = requested !== undefined ? requested : DEFAULT_STARTER_KIT;
   for (const rawId of candidates) {
-    if (loadout.length >= MAX_LOADOUT_SLOTS) {
-      break;
-    }
-    if (
-      !Object.prototype.hasOwnProperty.call(GADGET_CATALOG, rawId) ||
-      seen.has(rawId)
-    ) {
+    if (!Object.prototype.hasOwnProperty.call(GADGET_CATALOG, rawId)) {
       continue;
     }
     const def = GADGET_CATALOG[rawId];
     if (def.isOverdrive) {
+      continue;
+    }
+    if (rawId === "mend_brew") {
+      if (mendBrewPurchased >= MAX_MEND_BREW_PER_ROUND) {
+        continue;
+      }
+      if (seen.has("mend_brew")) {
+        // Second pre-bought Mend Brew adds +1 charge to the existing slot without taking another slot.
+        if (def.shopCost <= remainingCoins) {
+          remainingCoins -= def.shopCost;
+          mendBrewPurchased += 1;
+        }
+        continue;
+      }
+      if (loadout.length >= MAX_LOADOUT_SLOTS) {
+        continue;
+      }
+      if (def.shopCost <= remainingCoins) {
+        remainingCoins -= def.shopCost;
+        loadout.push(rawId);
+        seen.add(rawId);
+        mendBrewPurchased += 1;
+      }
+      continue;
+    }
+    if (loadout.length >= MAX_LOADOUT_SLOTS) {
+      continue;
+    }
+    if (seen.has(rawId)) {
       continue;
     }
     if (def.shopCost <= remainingCoins) {
@@ -926,10 +1057,14 @@ export function validateAndBuildStartingLoadout(
     }
   }
 
+  const gadgetCharges = createRoundLoadoutCharges(loadout);
+  gadgetCharges.mend_brew = mendBrewPurchased;
+
   return {
     loadout,
     remainingCoins,
-    gadgetCharges: createRoundLoadoutCharges(loadout),
+    gadgetCharges,
+    mendBrewPurchased,
   };
 }
 
@@ -957,7 +1092,7 @@ export function computeGrappleReach(
   return baseReach * SPECIES_CATALOG[species].grappleReachBonus;
 }
 
-/** Returns true when a gadget is a non-turn-ending utility tool (e.g. Vine Grapple, Prism Wall, Mend Brew). */
+/** Returns true when a gadget is a non-turn-ending utility tool (e.g. Vine Grapple, Mend Brew). */
 export function isUtilityGadget(gadgetId: GadgetId): boolean {
   const def = GADGET_CATALOG[gadgetId];
   return def !== undefined && !def.turnEnding;

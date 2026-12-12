@@ -601,7 +601,7 @@ describe("authoritative WebSocket room server", () => {
       "mend_brew",
       "vine_grapple",
     ]);
-    expect(hostCritter?.coins).toBe(30); // 100 - 40 - 30
+    expect(hostCritter?.coins).toBe(35); // 100 - 35 - 30
     expect(guestCritter?.loadout).toEqual([
       "gale_mortar",
       "quake_club",
@@ -631,7 +631,7 @@ describe("authoritative WebSocket room server", () => {
     expect(
       buyEvMsg.events.some(
         (e) =>
-          e.type === "ABILITY_PURCHASED" && e.cost === 40 && e.newBalance === 5,
+          e.type === "ABILITY_PURCHASED" && e.cost === 35 && e.newBalance === 10,
       ),
     ).toBe(true);
 
@@ -648,8 +648,9 @@ describe("authoritative WebSocket room server", () => {
     const guestAfterBuy = postBuySnap.state.critters.find(
       (c) => c.id === guestJoined.playerId,
     );
-    expect(guestAfterBuy?.coins).toBe(5);
-    expect(guestAfterBuy?.gadgetCharges.mend_brew).toBe(2);
+    expect(guestAfterBuy?.coins).toBe(10);
+    expect(guestAfterBuy?.gadgetCharges.mend_brew).toBe(1);
+    expect(guestAfterBuy?.mendBrewPurchasedThisRound).toBe(1);
 
     // Rejected overspend BUY_ABILITY (seeker_firefly costs 70 > 5 coins remaining)
     const errIdx = guest.messages.length;
@@ -672,7 +673,6 @@ describe("authoritative WebSocket room server", () => {
         tickIntervalMs: 40,
         disconnectGraceMs: 5000,
         botThinkDelayMs: 60,
-        roundDurationSec: 5,
         maxRounds: 5,
       });
 
@@ -705,11 +705,25 @@ describe("authoritative WebSocket room server", () => {
           m.type === "STATE_SNAPSHOT" && m.state.round === 1,
       );
 
-      // Carve terrain in Round 1
+      // Carve terrain in Round 1 and conclude Round 1 by genuine KO
       const p1R1 = r1Snap.state.critters.find(
         (c) => c.id === hostJoined.playerId,
       );
       expect(p1R1).toBeDefined();
+      const roomsMap = (
+        server.manager as unknown as {
+          rooms: Map<
+            string,
+            { engine: { critters: Array<{ id: string; hp: number }> } | null }
+          >;
+        }
+      ).rooms;
+      const liveP1 = roomsMap
+        .get(hostJoined.roomCode)
+        ?.engine?.critters.find((c) => c.id === hostJoined.playerId);
+      if (liveP1) {
+        liveP1.hp = 10;
+      }
       const r1FireIdx = host.messages.length;
       host.send({
         type: "FIRE_ACTION",
@@ -727,7 +741,7 @@ describe("authoritative WebSocket room server", () => {
       const r1CarveCount = r1CarvedSnap.state.carveLog.length;
       expect(r1CarveCount).toBeGreaterThanOrEqual(1);
 
-      // Wait for 5s Round 1 clock to expire -> ROUND_DRAFT, then pick mutations to enter Round 2
+      // Round 1 ends via KO -> ROUND_DRAFT, then pick mutations to enter Round 2
       const draftSnap = await host.waitFor(
         (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
           m.type === "STATE_SNAPSHOT" && m.state.phase === "ROUND_DRAFT",
@@ -822,21 +836,19 @@ describe("authoritative WebSocket room server", () => {
   );
 
   it(
-    "broadcasts periodic STATE_SNAPSHOT frames with strictly increasing waterLevel during online FINAL_FLOOD before MATCH_OVER",
+    "broadcasts strictly increasing waterLevel during online Cycle 9+ Sudden Death rising tide and concludes strictly on KO",
     async () => {
       server = await startServer(0, {
         tickIntervalMs: 30,
         disconnectGraceMs: 5000,
         botThinkDelayMs: 60,
         maxRounds: 1,
-        roundDurationSec: 5,
-        floodDurationSec: 1.0,
       });
 
       const host = await trackClient(server.port);
       host.send({
         type: "CREATE_ROOM",
-        playerName: "FloodHost",
+        playerName: "TideHost",
         species: "mole",
       });
       const hostJoined = await host.waitFor(
@@ -848,7 +860,7 @@ describe("authoritative WebSocket room server", () => {
       guest.send({
         type: "JOIN_ROOM",
         roomCode: hostJoined.roomCode,
-        playerName: "FloodGuest",
+        playerName: "TideGuest",
         species: "badger",
       });
       await guest.waitFor(
@@ -857,42 +869,114 @@ describe("authoritative WebSocket room server", () => {
       );
 
       host.send({ type: "START_MATCH" });
+      const initSnap = await host.waitFor(
+        (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
+          m.type === "STATE_SNAPSHOT" && m.state.phase === "ACTIVE",
+      );
+      expect(initSnap.state.waterLevel).toBe(1.5);
 
-      // Wait for both clients to observe the FINAL_FLOOD engulfment finish into MATCH_OVER
+      // Fast-forward engine to end of Cycle 8 (turnNumber = 16) while keeping critters alive & dry
+      const roomsMap = (
+        server.manager as unknown as {
+          rooms: Map<
+            string,
+            {
+              engine: {
+                turnNumber: number;
+                critters: Array<{ id: string; hp: number }>;
+              } | null;
+            }
+          >;
+        }
+      ).rooms;
+      const roomEngine = roomsMap.get(hostJoined.roomCode)?.engine;
+      expect(roomEngine).toBeDefined();
+      if (!roomEngine) return;
+      roomEngine.turnNumber = 16;
+
+      // Turn 16 -> Turn 17 (Cycle 9) and Turn 17 -> Turn 18 (Cycle 9) via genuine WS FIRE + END_RETREAT
+      const playSafeTurn = async (expectedTurnAfter: number): Promise<number> => {
+        const latestSnap =
+          [...host.messages]
+            .reverse()
+            .find(
+              (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
+                m.type === "STATE_SNAPSHOT",
+            )?.state ?? initSnap.state;
+        const actor =
+          latestSnap.activePlayerId === hostJoined.playerId ? host : guest;
+        const actorCritter = latestSnap.critters.find(
+          (c) => c.id === latestSnap.activePlayerId,
+        );
+        const startIdx = host.messages.length;
+        actor.send({
+          type: "FIRE_ACTION",
+          gadgetId: "gale_mortar",
+          origin: actorCritter?.position ?? { x: 20, y: 10, z: 20 },
+          direction: { x: 0.6, y: 0.8, z: 0 },
+          power: 0.9,
+        });
+        await host.waitFor(
+          (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
+            m.type === "STATE_SNAPSHOT" && m.state.phase === "RETREAT",
+          15000,
+          startIdx,
+        );
+        const endRetreatIdx = host.messages.length;
+        actor.send({ type: "END_RETREAT" });
+        const nextSnap = await host.waitFor(
+          (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
+            m.type === "STATE_SNAPSHOT" &&
+            m.state.turnNumber >= expectedTurnAfter,
+          15000,
+          endRetreatIdx,
+        );
+        return nextSnap.state.waterLevel;
+      };
+
+      const waterAfterT17 = await playSafeTurn(17);
+      expect(waterAfterT17).toBeGreaterThan(1.5);
+      const waterAfterT18 = await playSafeTurn(18);
+      expect(waterAfterT18).toBeGreaterThan(waterAfterT17);
+
+      // Now conclude the final round strictly via genuine KO
+      const preKoSnap = [...host.messages]
+        .reverse()
+        .find(
+          (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
+            m.type === "STATE_SNAPSHOT",
+        )?.state;
+      expect(preKoSnap?.phase).toBe("ACTIVE");
+      const koId = preKoSnap?.activePlayerId ?? hostJoined.playerId;
+      const koClient = koId === hostJoined.playerId ? host : guest;
+      const koCritter = preKoSnap?.critters.find((c) => c.id === koId);
+      const liveKo = roomEngine.critters.find((c) => c.id === koId);
+      if (liveKo) {
+        liveKo.hp = 10;
+      }
+      koClient.send({
+        type: "FIRE_ACTION",
+        gadgetId: "gale_mortar",
+        origin: koCritter?.position ?? { x: 20, y: 10, z: 20 },
+        direction: { x: 0, y: -1, z: 0 },
+        power: 0.15,
+      });
+
       const [hostMatchOver, guestMatchOver] = await Promise.all([
         host.waitFor(
           (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
             m.type === "STATE_SNAPSHOT" && m.state.phase === "MATCH_OVER",
-          20000,
+          15000,
         ),
         guest.waitFor(
           (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
             m.type === "STATE_SNAPSHOT" && m.state.phase === "MATCH_OVER",
-          20000,
+          15000,
         ),
       ]);
 
-      expect(hostMatchOver.state.matchEndReason).toBe("flood_draw");
-      expect(guestMatchOver.state.matchEndReason).toBe("flood_draw");
-
-      for (const client of [host, guest]) {
-        const floodSnaps = client.messages.filter(
-          (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
-            m.type === "STATE_SNAPSHOT" && m.state.phase === "FINAL_FLOOD",
-        );
-        expect(floodSnaps.length).toBeGreaterThanOrEqual(4);
-        for (let i = 1; i < floodSnaps.length; i++) {
-          const prev = floodSnaps[i - 1];
-          const curr = floodSnaps[i];
-          expect(prev).toBeDefined();
-          expect(curr).toBeDefined();
-          if (prev && curr) {
-            expect(curr.state.waterLevel).toBeGreaterThan(
-              prev.state.waterLevel,
-            );
-          }
-        }
-      }
+      expect(hostMatchOver.state.matchEndReason).toBe("elimination");
+      expect(guestMatchOver.state.matchEndReason).toBe("elimination");
     },
     30000,
   );
@@ -1054,8 +1138,6 @@ describe("authoritative WebSocket room server", () => {
         disconnectGraceMs: 5000,
         botThinkDelayMs: 60,
         maxRounds: 1,
-        roundDurationSec: 5,
-        floodDurationSec: 0.5,
         roomCleanupIntervalMs: 40,
         finishedRoomTtlMs: 80,
         idleRoomTtlMs: 80,
@@ -1117,10 +1199,39 @@ describe("authoritative WebSocket room server", () => {
       expect(server.manager.getRoomCount()).toBe(1);
 
       host.send({ type: "START_MATCH" });
+      const activeSnap = await host.waitFor(
+        (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
+          m.type === "STATE_SNAPSHOT" && m.state.phase === "ACTIVE",
+      );
+      const koId = activeSnap.state.activePlayerId ?? hostJoined.playerId;
+      const koClient = koId === hostJoined.playerId ? host : guest;
+      const koCritter = activeSnap.state.critters.find((c) => c.id === koId);
+      const roomsMap = (
+        server.manager as unknown as {
+          rooms: Map<
+            string,
+            { engine: { critters: Array<{ id: string; hp: number }> } | null }
+          >;
+        }
+      ).rooms;
+      const liveKo = roomsMap
+        .get(hostJoined.roomCode)
+        ?.engine?.critters.find((c) => c.id === koId);
+      if (liveKo) {
+        liveKo.hp = 10;
+      }
+      koClient.send({
+        type: "FIRE_ACTION",
+        gadgetId: "gale_mortar",
+        origin: koCritter?.position ?? { x: 20, y: 10, z: 20 },
+        direction: { x: 0, y: -1, z: 0 },
+        power: 0.15,
+      });
+
       await host.waitFor(
         (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
           m.type === "STATE_SNAPSHOT" && m.state.phase === "MATCH_OVER",
-        20000,
+        15000,
       );
 
       await waitUntil(() => server !== null && server.manager.getRoomCount() === 0);
@@ -1160,7 +1271,7 @@ describe("authoritative WebSocket room server", () => {
     expect(client.ws.readyState).toBe(WebSocket.OPEN);
   });
 
-  it("propagates roundClock via CREATE_ROOM and host-only LOBBY_CONFIG into MatchEngine roundDurationSec", async () => {
+  it("propagates maxRounds (3|5|7|10) via CREATE_ROOM and host-only LOBBY_CONFIG into MatchEngine", async () => {
     server = await startServer(0, {
       tickIntervalMs: 40,
       disconnectGraceMs: 150,
@@ -1170,21 +1281,21 @@ describe("authoritative WebSocket room server", () => {
     const host = await trackClient(server.port);
     host.send({
       type: "CREATE_ROOM",
-      playerName: "ClockHost",
+      playerName: "RoundsHost",
       species: "mole",
-      roundClock: "blitz",
+      maxRounds: 3,
     });
     const hostJoined = await host.waitFor(
       (m): m is Extract<ServerMessage, { type: "ROOM_JOINED" }> =>
         m.type === "ROOM_JOINED",
     );
-    expect(hostJoined.lobby.roundClock).toBe("blitz");
+    expect(hostJoined.lobby.maxRounds).toBe(3);
 
     const guest = await trackClient(server.port);
     guest.send({
       type: "JOIN_ROOM",
       roomCode: hostJoined.roomCode,
-      playerName: "ClockGuest",
+      playerName: "RoundsGuest",
       species: "badger",
     });
     await guest.waitFor(
@@ -1192,9 +1303,9 @@ describe("authoritative WebSocket room server", () => {
         m.type === "ROOM_JOINED",
     );
 
-    // Non-host cannot modify roundClock
+    // Non-host cannot modify maxRounds
     const guestErrIdx = guest.messages.length;
-    guest.send({ type: "LOBBY_CONFIG", roundClock: "classic" });
+    guest.send({ type: "LOBBY_CONFIG", maxRounds: 10 });
     const notHostErr = await guest.waitFor(
       (m): m is Extract<ServerMessage, { type: "ERROR" }> => m.type === "ERROR",
       15000,
@@ -1202,24 +1313,26 @@ describe("authoritative WebSocket room server", () => {
     );
     expect(notHostErr.code).toBe("NOT_HOST");
 
-    // Host updates roundClock to classic (300s) and starts match
+    // Host updates maxRounds to 7 and starts match
     const lobbyIdx = host.messages.length;
-    host.send({ type: "LOBBY_CONFIG", roundClock: "classic" });
+    host.send({ type: "LOBBY_CONFIG", maxRounds: 7 });
     const updatedLobby = await host.waitFor(
       (m): m is Extract<ServerMessage, { type: "LOBBY_UPDATED" }> =>
-        m.type === "LOBBY_UPDATED" && m.lobby.roundClock === "classic",
+        m.type === "LOBBY_UPDATED" && m.lobby.maxRounds === 7,
       15000,
       lobbyIdx,
     );
-    expect(updatedLobby.lobby.roundClock).toBe("classic");
+    expect(updatedLobby.lobby.maxRounds).toBe(7);
 
     host.send({ type: "START_MATCH" });
     const snap = await host.waitFor(
       (m): m is Extract<ServerMessage, { type: "STATE_SNAPSHOT" }> =>
         m.type === "STATE_SNAPSHOT",
     );
-    expect(snap.state.roundClock).toBe("classic");
-    expect(snap.state.roundDurationSec).toBe(300);
+    expect(snap.state.maxRounds).toBe(7);
     expect(snap.state.overdriveGrantedRound).toBe(0);
+    expect(snap.state.critters.every((c) => c.hp === 150 && c.maxHp === 150)).toBe(
+      true,
+    );
   });
 });

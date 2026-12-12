@@ -67,15 +67,14 @@ describe("Milestone 3: Selectable AI Difficulty Tiers", () => {
     }
   });
 
-  it("skips pre-shot utility chaining on casual while chaining Mend Brew / Prism Wall on tactical+ tiers", () => {
+  it("skips pre-shot utility chaining on casual while chaining Mend Brew on tactical+ tiers", () => {
     const { engine, state } = createBotTestMatch();
     const bot = state.critters.find((c) => c.id === "bot-1");
     expect(bot).toBeDefined();
     if (!bot) return;
     bot.hp = Math.round(bot.maxHp * 0.5);
-    bot.loadout = ["gale_mortar", "mend_brew", "prism_wall"];
-    bot.gadgetCharges.mend_brew = 2;
-    bot.gadgetCharges.prism_wall = 2;
+    bot.loadout = ["gale_mortar", "mend_brew"];
+    bot.gadgetCharges.mend_brew = 1;
 
     const casualPlan = planBotTurn(state, engine.world, "bot-1", "casual");
     const tacticalPlan = planBotTurn(state, engine.world, "bot-1", "tactical");
@@ -146,11 +145,11 @@ describe("Milestone 3: Selectable AI Difficulty Tiers", () => {
     for (const tier of BOT_DIFFICULTIES) {
       const pick = chooseBotMutationPick(
         { species: "mole", equipped: { offense: "burrow_claws" }, apex: null },
-        ["bramble_shell", "spring_paws", "glider_wings"],
+        ["rocket_pack", "spring_paws", "glider_wings"],
         tier,
       );
       expect(pick).not.toBeNull();
-      expect(["bramble_shell", "spring_paws", "glider_wings"]).toContain(
+      expect(["rocket_pack", "spring_paws", "glider_wings"]).toContain(
         pick?.mutationId,
       );
     }

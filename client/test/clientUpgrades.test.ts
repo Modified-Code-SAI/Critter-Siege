@@ -183,7 +183,7 @@ describe("HUD-wired gameplay triggers: Daily Siege sandbox launch & Final-KO Chi
       }),
     ).toBe(true);
 
-    // Reaching 3 KOs triggers Final-KO Chipcam even when another rival is still alive
+    // Reaching 3 KOs does NOT trigger Final-KO Chipcam while another rival is still alive (KO_WIN_TARGET removed)
     expect(
       isFinalKoShot({
         shooterId: "p1",
@@ -196,7 +196,7 @@ describe("HUD-wired gameplay triggers: Daily Siege sandbox launch & Final-KO Chi
         mode: "ffa",
         hasBatchRoundOrMatchEnd: false,
       }),
-    ).toBe(true);
+    ).toBe(false);
 
     // Self-KO alone -> false
     expect(
@@ -228,18 +228,18 @@ describe("HUD-wired gameplay triggers: Daily Siege sandbox launch & Final-KO Chi
     expect(MUTATION_STAT_CHIPS.glider_wings.join(" ")).toContain("Glide");
     expect(MUTATION_CATALOG.glider_wings.enablesGlide).toBe(true);
 
-    expect(MUTATION_STAT_CHIPS.bramble_shell.join(" ")).toContain(
-      `+${MUTATION_CATALOG.bramble_shell.maxHpBonus} Max HP`,
+    expect(MUTATION_STAT_CHIPS.rocket_pack.join(" ")).toContain(
+      `+${MUTATION_CATALOG.rocket_pack.mobilityBonus}% Mobility`,
     );
-    expect(MUTATION_STAT_CHIPS.bramble_shell.join(" ")).toContain(
-      `${Math.round((MUTATION_CATALOG.bramble_shell.knockbackResistBonus ?? 0) * 100)}% KB`,
+    expect(MUTATION_STAT_CHIPS.rocket_pack.join(" ")).toContain(
+      `+${Math.round((MUTATION_CATALOG.rocket_pack.knockbackBonus ?? 0) * 100)}% Knockback`,
     );
 
-    expect(MUTATION_STAT_CHIPS.anchor_talons.join(" ")).toContain(
-      `+${MUTATION_CATALOG.anchor_talons.maxHpBonus} Max HP`,
+    expect(MUTATION_STAT_CHIPS.strider_spurs.join(" ")).toContain(
+      `+${MUTATION_CATALOG.strider_spurs.mobilityBonus}% Mobility`,
     );
-    expect(MUTATION_STAT_CHIPS.anchor_talons.join(" ")).toContain(
-      `${Math.round((MUTATION_CATALOG.anchor_talons.knockbackResistBonus ?? 0) * 100)}% KB`,
+    expect(MUTATION_STAT_CHIPS.strider_spurs.join(" ")).toContain(
+      `+${Math.round((MUTATION_CATALOG.strider_spurs.retreatDistanceBonus ?? 0) * 100)}% Retreat`,
     );
 
     expect(MUTATION_STAT_CHIPS.burrow_claws.join(" ")).toContain(
@@ -249,11 +249,11 @@ describe("HUD-wired gameplay triggers: Daily Siege sandbox launch & Final-KO Chi
       `+${MUTATION_CATALOG.optic_visor.carveBonus}% Carve`,
     );
 
-    expect(MUTATION_STAT_CHIPS.aegis_crest.join(" ")).toContain(
-      `+${MUTATION_CATALOG.aegis_crest.maxHpBonus} HP`,
+    expect(MUTATION_STAT_CHIPS.predator_crest.join(" ")).toContain(
+      `+${Math.round((MUTATION_CATALOG.predator_crest.damageBonus ?? 0) * 100)}% Weapon Dmg`,
     );
-    expect(MUTATION_STAT_CHIPS.aegis_crest.join(" ")).toContain(
-      `${Math.round((MUTATION_CATALOG.aegis_crest.knockbackResistBonus ?? 0) * 100)}% KB`,
+    expect(MUTATION_STAT_CHIPS.predator_crest.join(" ")).toContain(
+      `+${MUTATION_CATALOG.predator_crest.carveBonus}% Carve`,
     );
   });
 

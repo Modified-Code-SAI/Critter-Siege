@@ -1,6 +1,8 @@
 import { randomInt, randomUUID } from "node:crypto";
 import {
+  DEFAULT_MAX_ROUNDS,
   MatchEngine,
+  ROUND_COUNT_CHOICES,
   buildSafeBotFallbackFire,
   chooseBotMutationPick,
   chooseBotShopPurchase,
@@ -22,7 +24,7 @@ import {
   type MatchPlayerSeed,
   type MatchState,
   type PublicRoomSummary,
-  type RoundClockChoice,
+  type RoundCountChoice,
   type ServerMessage,
   type SpeciesId,
   type TeamId,
@@ -39,7 +41,6 @@ export interface RoomManagerOptions {
   botThinkDelayMs?: number;
   botAimDelayMs?: number;
   socialCooldownMs?: number;
-  roundDurationSec?: number;
   maxRounds?: number;
   floodDurationSec?: number;
   roomCleanupIntervalMs?: number;
@@ -150,7 +151,8 @@ interface RoomRecord {
   isPublic: boolean;
   createdAtMs: number;
   mapScale?: MapScaleChoice;
-  roundClock?: RoundClockChoice;
+  maxRounds: RoundCountChoice;
+  hasExplicitMaxRounds: boolean;
   started: boolean;
   nextHumanSeq: number;
   nextSpectatorSeq: number;
@@ -197,7 +199,6 @@ export class RoomManager {
   private readonly idleLobbyTtlMs: number;
   private readonly maxActiveRooms: number;
   private readonly maxRoomsPerIp: number;
-  private readonly roundDurationSec?: number;
   private readonly maxRounds?: number;
   private readonly floodDurationSec?: number;
   private readonly rooms = new Map<string, RoomRecord>();
@@ -270,9 +271,6 @@ export class RoomManager {
       this.botPool = new BotWorkerPool();
       this.ownsBotPool = true;
     }
-    if (options?.roundDurationSec !== undefined) {
-      this.roundDurationSec = options.roundDurationSec;
-    }
     if (options?.maxRounds !== undefined) {
       this.maxRounds = options.maxRounds;
     }
@@ -317,6 +315,7 @@ export class RoomManager {
         theme: room.theme,
         mode: room.mode,
         mapScale: room.mapScale ?? "auto",
+        maxRounds: room.maxRounds,
         botDifficulty: room.botDifficulty,
         humanCount: room.humans.length,
         maxPlayers: MAX_ROOM_PLAYERS,
@@ -426,6 +425,9 @@ export class RoomManager {
         return;
       case "FIRE_ACTION":
         this.handleFireAction(socket, msg);
+        return;
+      case "SPECIES_SKILL":
+        this.handleSpeciesSkill(socket, msg);
         return;
       case "BUY_ABILITY":
         this.handleBuyAbility(socket, msg);
@@ -634,6 +636,12 @@ export class RoomManager {
       lastTeamPingAtMs: 0,
     };
 
+    const defaultMaxRounds: RoundCountChoice =
+      this.maxRounds !== undefined &&
+      ROUND_COUNT_CHOICES.includes(this.maxRounds as RoundCountChoice)
+        ? (this.maxRounds as RoundCountChoice)
+        : DEFAULT_MAX_ROUNDS;
+
     const nowMs = Date.now();
     const room: RoomRecord = {
       roomCode,
@@ -646,7 +654,8 @@ export class RoomManager {
       isPublic: msg.isPublic === true,
       createdAtMs: nowMs,
       mapScale: msg.mapScale ?? "auto",
-      roundClock: msg.roundClock ?? "blitz",
+      maxRounds: msg.maxRounds ?? defaultMaxRounds,
+      hasExplicitMaxRounds: msg.maxRounds !== undefined,
       started: false,
       nextHumanSeq: 2,
       nextSpectatorSeq: 1,
@@ -1316,13 +1325,13 @@ export class RoomManager {
       msg.botDifficulty !== undefined ||
       msg.isPublic !== undefined ||
       msg.mapScale !== undefined ||
-      msg.roundClock !== undefined;
+      msg.maxRounds !== undefined;
 
     if (touchesHostSettings && seat.id !== room.hostId) {
       this.sendError(
         socket,
         "NOT_HOST",
-        "Only the room host can update mode, theme, bot count, bot difficulty, room visibility, map scale, or round clock.",
+        "Only the room host can update mode, theme, bot count, bot difficulty, room visibility, map scale, or round count.",
       );
       return;
     }
@@ -1357,8 +1366,9 @@ export class RoomManager {
     if (msg.mapScale !== undefined) {
       room.mapScale = msg.mapScale;
     }
-    if (msg.roundClock !== undefined) {
-      room.roundClock = msg.roundClock;
+    if (msg.maxRounds !== undefined) {
+      room.maxRounds = msg.maxRounds;
+      room.hasExplicitMaxRounds = true;
     }
     if (msg.species !== undefined) {
       seat.species = msg.species;
@@ -1436,11 +1446,9 @@ export class RoomManager {
       mode: room.mode,
       botDifficulty: room.botDifficulty,
       mapScale: resolvedMapScale,
-      roundClock: room.roundClock ?? "blitz",
-      ...(this.roundDurationSec !== undefined
-        ? { roundDurationSec: this.roundDurationSec }
-        : {}),
-      ...(this.maxRounds !== undefined ? { maxRounds: this.maxRounds } : {}),
+      maxRounds: room.hasExplicitMaxRounds
+        ? room.maxRounds
+        : (this.maxRounds ?? room.maxRounds),
       ...(this.floodDurationSec !== undefined
         ? { floodDurationSec: this.floodDurationSec }
         : {}),
@@ -1538,7 +1546,6 @@ export class RoomManager {
 
     if (
       msg.gadgetId !== "vine_grapple" &&
-      msg.gadgetId !== "prism_wall" &&
       msg.gadgetId !== "mend_brew" &&
       msg.gadgetId !== "sky_bomber_drop"
     ) {
@@ -1653,6 +1660,86 @@ export class RoomManager {
     );
   }
 
+  private handleSpeciesSkill(
+    socket: ClientSocketLike,
+    msg: Extract<ClientMessage, { type: "SPECIES_SKILL" }>,
+  ): void {
+    const context = this.requireActiveEngineSeat(socket);
+    if (!context) return;
+    const { room, seat, engine } = context;
+
+    if (engine.getActivePlayerId() !== seat.id || engine.getPhase() !== "ACTIVE") {
+      this.sendError(
+        socket,
+        "NOT_YOUR_TURN",
+        "Only the active critter can use its species skill during ACTIVE phase.",
+      );
+      this.sendMessage(socket, {
+        type: "STATE_SNAPSHOT",
+        state: this.buildMatchSnapshot(room),
+      });
+      return;
+    }
+
+    const activeCritter = engine.getCritter(seat.id);
+    let moveEvents: EngineEvent[] = [];
+    if (
+      activeCritter &&
+      Number.isFinite(msg.direction.x) &&
+      Number.isFinite(msg.direction.y) &&
+      Number.isFinite(msg.direction.z)
+    ) {
+      const horizLen = Math.hypot(msg.direction.x, msg.direction.z);
+      const totalLen = Math.hypot(horizLen, msg.direction.y);
+      if (totalLen > 1e-6) {
+        const yawFromDir =
+          horizLen > 1e-6
+            ? Math.atan2(msg.direction.x, msg.direction.z)
+            : activeCritter.yaw;
+        const pitchFromDir = Math.atan2(msg.direction.y, horizLen);
+        if (Number.isFinite(yawFromDir) && Number.isFinite(pitchFromDir)) {
+          moveEvents = engine.applyMove(
+            seat.id,
+            activeCritter.position,
+            yawFromDir,
+            pitchFromDir,
+          );
+        }
+      }
+    }
+
+    seat.chargeStartedAtMs = null;
+
+    const events = engine.applySpeciesSkill(seat.id, {
+      direction: msg.direction,
+      ...(msg.power !== undefined ? { power: msg.power } : {}),
+      ...(msg.target !== undefined ? { target: msg.target } : {}),
+    });
+
+    if (events.length === 0) {
+      if (moveEvents.length > 0) {
+        this.publishEngineUpdate(room, moveEvents);
+      }
+      this.sendError(
+        socket,
+        "INVALID_SPECIES_SKILL",
+        "Species skill could not be used (already spent this round or invalid state).",
+      );
+      if (moveEvents.length === 0) {
+        this.sendMessage(socket, {
+          type: "STATE_SNAPSHOT",
+          state: this.buildMatchSnapshot(room),
+        });
+      }
+      return;
+    }
+
+    this.publishEngineUpdate(
+      room,
+      moveEvents.length > 0 ? [...moveEvents, ...events] : events,
+    );
+  }
+
   private handleBuyAbility(
     socket: ClientSocketLike,
     msg: Extract<ClientMessage, { type: "BUY_ABILITY" }>,
@@ -1670,7 +1757,7 @@ export class RoomManager {
       this.sendError(
         socket,
         "INVALID_BUY_ABILITY",
-        "Ability purchase rejected (insufficient Siege Coins, full loadout, or invalid phase).",
+        "Ability purchase rejected (insufficient Siege Coins, full loadout, per-round Mend Brew limit reached, or invalid phase).",
       );
       return;
     }
@@ -2329,8 +2416,9 @@ export class RoomManager {
 
     const preEvents: EngineEvent[] = [];
     const critter = room.engine.getCritter(playerId);
-    const yaw = Math.atan2(plan.direction.x, plan.direction.z);
-    const pitch = Math.asin(Math.max(-0.95, Math.min(0.95, plan.direction.y)));
+    const aimDir = plan.useSpeciesSkill?.direction ?? plan.direction;
+    const yaw = Math.atan2(aimDir.x, aimDir.z);
+    const pitch = Math.asin(Math.max(-0.95, Math.min(0.95, aimDir.y)));
 
     if (critter) {
       const dist = Math.hypot(
@@ -2361,6 +2449,29 @@ export class RoomManager {
       }
     }
 
+    if (
+      plan.preSpeciesSkill &&
+      room.engine.getPhase() === "ACTIVE" &&
+      room.engine.getActivePlayerId() === playerId
+    ) {
+      preEvents.push(
+        ...room.engine.applySpeciesSkill(playerId, {
+          direction: plan.preSpeciesSkill.direction,
+        }),
+      );
+    }
+
+    // If preUtilities or preSpeciesSkill (e.g. updraft_dive) already ended the turn/round, publish immediately!
+    if (
+      room.engine.getPhase() !== "ACTIVE" ||
+      room.engine.getActivePlayerId() !== playerId
+    ) {
+      if (preEvents.length > 0) {
+        this.publishEngineUpdate(room, preEvents);
+      }
+      return;
+    }
+
     const executeFire = (carriedEvents: EngineEvent[]): void => {
       if (
         !this.isBotPlanContextStillValid(
@@ -2376,12 +2487,18 @@ export class RoomManager {
       ) {
         return;
       }
-      let fireEvents = room.engine.applyFire(playerId, {
-        gadgetId: plan.gadgetId,
-        direction: plan.direction,
-        power: plan.power,
-        ...(plan.droneTarget ? { droneTarget: plan.droneTarget } : {}),
-      });
+      let fireEvents: EngineEvent[] = [];
+      if (plan.useSpeciesSkill) {
+        fireEvents = room.engine.applySpeciesSkill(playerId, plan.useSpeciesSkill);
+      }
+      if (fireEvents.length === 0) {
+        fireEvents = room.engine.applyFire(playerId, {
+          gadgetId: plan.gadgetId,
+          direction: plan.direction,
+          power: plan.power,
+          ...(plan.droneTarget ? { droneTarget: plan.droneTarget } : {}),
+        });
+      }
       if (fireEvents.length === 0) {
         const safeFallback = buildSafeBotFallbackFire(plan.direction);
         fireEvents = room.engine.applyFire(playerId, safeFallback);
@@ -2525,7 +2642,11 @@ export class RoomManager {
         if (!freshBot) {
           break;
         }
-        const purchase = chooseBotShopPurchase(freshBot, room.botDifficulty);
+        const purchase = chooseBotShopPurchase(
+          freshBot,
+          room.botDifficulty,
+          snap.phase,
+        );
         if (!purchase) {
           break;
         }
@@ -2617,7 +2738,7 @@ export class RoomManager {
       botDifficulty: room.botDifficulty,
       isPublic: room.isPublic,
       mapScale: room.mapScale ?? "auto",
-      roundClock: room.roundClock ?? "blitz",
+      maxRounds: room.maxRounds,
       started: room.started,
       spectatorCount: room.spectators.length,
       players,

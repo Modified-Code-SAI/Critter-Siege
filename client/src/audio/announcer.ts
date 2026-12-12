@@ -1,6 +1,7 @@
 import {
   GADGET_CATALOG,
   type GadgetId,
+  type KoScenarioId,
   type OverdriveGadgetId,
 } from "@critter/shared";
 
@@ -71,6 +72,7 @@ export interface AnnouncerContext {
   round?: number;
   winner?: string;
   gadgetId?: GadgetId;
+  koScenario?: KoScenarioId;
 }
 
 /** Animated sports-ticker caption payload emitted on every triggered callout. */
@@ -795,6 +797,124 @@ const FALLBACK_LINE: AnnouncerLine = {
   caption: "Live from Critter Siege!",
 };
 
+const KO_SCENARIO_LINES: Readonly<
+  Record<KoScenarioId, readonly AnnouncerLine[]>
+> = {
+  stratosphere_yeet: [
+    {
+      clipId: "ko_01",
+      caption:
+        "BLASTING OFF AGAIN! {target} just entered low-earth orbit—somebody wave at that twinkle star!",
+    },
+    {
+      clipId: "ko_02",
+      caption:
+        "SKYWARD YEET! {target} didn't just lose the round, they left the atmosphere with a cartoon DING!",
+    },
+    {
+      clipId: "ko_04",
+      caption:
+        "HOUSTON, WE HAVE A CRITTER! {actor} launched {target} straight into the stratosphere!",
+    },
+  ],
+  anvil_pancake: [
+    {
+      clipId: "ko_03",
+      caption:
+        "PANCAKED! A giant cartoon anvil just flattened {target} into a cozy woodland doormat!",
+    },
+    {
+      clipId: "ko_02",
+      caption:
+        "GRAVITY WINS BY KO! {target} is seeing three golden dizzy stars and zero comeback!",
+    },
+    {
+      clipId: "ko_01",
+      caption:
+        "SPECIAL DELIVERY FROM ABOVE! {target} caught an iron anvil right on the noggin!",
+    },
+  ],
+  ufo_abduction: [
+    {
+      clipId: "ko_04",
+      caption:
+        "BEAMED UP! Aliens just abducted {target} mid-match—does that count as a ring-out?!",
+    },
+    {
+      clipId: "ko_01",
+      caption:
+        "TRACTOR BEAM EXPRESS! {target} is someone else's galaxy's problem now!",
+    },
+    {
+      clipId: "ko_03",
+      caption:
+        "CLOSE ENCOUNTER OF THE KO KIND! A flying saucer just yoinked {target} off the island!",
+    },
+  ],
+  balloon_deflate: [
+    {
+      clipId: "ko_02",
+      caption:
+        "PFFFFFT! {target} just deflated like a birthday balloon and corkscrewed into next week!",
+    },
+    {
+      clipId: "ko_03",
+      caption:
+        "AIR LOSS CONFIRMED! {target} sputtered clear off the archipelago—what a majestic exit!",
+    },
+    {
+      clipId: "ko_04",
+      caption:
+        "WHO LET THE AIR OUT?! {target} zipped away in full cartoon balloon loops!",
+    },
+  ],
+  spring_ejector: [
+    {
+      clipId: "ko_01",
+      caption:
+        "BOING! {target} hit a giant brass spring-trap and left a tiny white surrender flag behind!",
+    },
+    {
+      clipId: "ko_03",
+      caption:
+        "SPRING-LOADED EXIT! {target} was politely catapulted out of the round—white flag waving!",
+    },
+    {
+      clipId: "ko_02",
+      caption:
+        "RETURN TO SENDER! That coil spring just launched {target} head-over-heels into retirement!",
+    },
+  ],
+  rubber_ducky_float: [
+    {
+      clipId: "drown_ko_01",
+      caption:
+        "BATH TIME! {target} splashed down and sailed off into the sunset aboard a giant rubber ducky!",
+    },
+    {
+      clipId: "drown_ko_02",
+      caption:
+        "SQUEAK-SQUEAK, GOODNIGHT! {target} traded artillery for rubber-ducky navigation!",
+    },
+    {
+      clipId: "drown_ko_04",
+      caption:
+        "BUBBLES UP! {target} flopped onto a cheerful yellow ducky and spun right out of the match!",
+    },
+  ],
+};
+
+function isKoScenarioId(id: KoScenarioId | undefined): id is KoScenarioId {
+  return (
+    id === "stratosphere_yeet" ||
+    id === "anvil_pancake" ||
+    id === "ufo_abduction" ||
+    id === "balloon_deflate" ||
+    id === "spring_ejector" ||
+    id === "rubber_ducky_float"
+  );
+}
+
 function isOverdriveGadgetId(id: GadgetId | undefined): id is OverdriveGadgetId {
   return (
     id === "napalm_bomb" ||
@@ -1237,7 +1357,7 @@ export class SarcasticAnnouncer {
       this.clearPendingHigh();
     }
 
-    const { poolKey, pool } = this.resolveLinePool(kind, context?.gadgetId);
+    const { poolKey, pool } = this.resolveLinePool(kind, context);
     const line = this.pickNonRepeatingLine(poolKey, pool);
     const text = formatTemplate(line.caption, context);
     const durationMs = computeCaptionDurationMs(text, tone);
@@ -1312,8 +1432,18 @@ export class SarcasticAnnouncer {
 
   private resolveLinePool(
     kind: AnnouncerEventKind,
-    gadgetId?: GadgetId,
+    context?: AnnouncerContext,
   ): { poolKey: string; pool: readonly AnnouncerLine[] } {
+    const gadgetId = context?.gadgetId;
+    if (
+      (kind === "ko" || kind === "drown_ko" || kind === "self_ko") &&
+      isKoScenarioId(context?.koScenario)
+    ) {
+      return {
+        poolKey: `${kind}:${context.koScenario}`,
+        pool: KO_SCENARIO_LINES[context.koScenario],
+      };
+    }
     if (kind === "overdrive_granted" && isOverdriveGadgetId(gadgetId)) {
       return {
         poolKey: `${kind}:${gadgetId}`,

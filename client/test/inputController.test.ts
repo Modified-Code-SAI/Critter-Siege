@@ -23,6 +23,7 @@ import {
   type TabletopOrbitHandler,
 } from "../src/game/inputController.js";
 import { TrajectoryPreview } from "../src/game/trajectoryPreview.js";
+import { DEFAULT_KEYBINDS } from "../src/profile/settingsStore.js";
 
 interface EventBus {
   addEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
@@ -409,7 +410,7 @@ describe("InputController — Unified Tabletop Cursor Aim, Right-Drag Orbit & Ho
     h.controller.dispose();
   });
 
-  it("supports Enter/KeyR hold-to-stretch, instant Seeker Firefly / utilities / Gale Scatter, Overdrive Hold-to-Stretch, and Tab overview zoom", () => {
+  it("supports Enter/custom keyboard fireAlt hold-to-stretch, instant Seeker Firefly / utilities / Gale Scatter, Overdrive Hold-to-Stretch, and Tab overview zoom", () => {
     const h = createHarness();
 
     // Tab invokes onToggleOverviewZoom and prevents browser focus cycling
@@ -459,7 +460,8 @@ describe("InputController — Unified Tabletop Cursor Aim, Right-Drag Orbit & Ho
     expect(h.firedEvents.length).toBe(1);
     expect(h.firedEvents[0]?.power).toBeCloseTo(MIN_AIM_POWER + CHARGE_SWEEP_RATE * 0.5, 4);
 
-    // KeyR hold-to-stretch & release-to-fire (and ignored inside INPUT elements)
+    // Custom keyboard rebind (fireAlt -> KeyR) hold-to-stretch & release-to-fire (ignored inside INPUT elements)
+    h.controller.setKeybinds({ ...DEFAULT_KEYBINDS, fireAlt: "KeyR" });
     h.windowBus.dispatch("keydown", {
       code: "KeyR",
       repeat: false,
@@ -473,6 +475,7 @@ describe("InputController — Unified Tabletop Cursor Aim, Right-Drag Orbit & Ho
     h.windowBus.dispatch("keyup", { code: "KeyR" } as unknown as Event);
     expect(h.firedEvents.length).toBe(2);
     expect(h.firedEvents[1]?.power).toBeCloseTo(rSnap.chargePower, 5);
+    h.controller.setKeybinds(DEFAULT_KEYBINDS);
 
     // Tutorial triggerUiFire() fires immediately at DEFAULT_AIM_POWER without tap guard
     h.controller.triggerUiFire();
@@ -512,8 +515,8 @@ describe("InputController — Unified Tabletop Cursor Aim, Right-Drag Orbit & Ho
       expect(h.firedEvents[countBefore]?.power).toBeCloseTo(odSnap.chargePower, 5);
     }
 
-    // Utility gadgets (vine_grapple, prism_wall, mend_brew) invoke onUtility immediately
-    const utilities: GadgetId[] = ["vine_grapple", "prism_wall", "mend_brew"];
+    // Utility gadgets (vine_grapple, mend_brew) invoke onUtility immediately
+    const utilities: GadgetId[] = ["vine_grapple", "mend_brew"];
     const fireCountBeforeUtils = h.firedEvents.length;
     for (const utilId of utilities) {
       expect(isInstantFireGadget(utilId)).toBe(true);
@@ -521,12 +524,11 @@ describe("InputController — Unified Tabletop Cursor Aim, Right-Drag Orbit & Ho
       h.controller.setSelectedGadget(utilId);
       const utilBefore = h.getUtilityCalls();
       h.windowBus.dispatch("keydown", { code: "Enter", repeat: false } as unknown as Event);
-      h.windowBus.dispatch("keydown", { code: "KeyR", repeat: false } as unknown as Event);
       h.canvasBus.dispatch("mousedown", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
       h.windowBus.dispatch("mouseup", { button: 0, clientX: 400, clientY: 300 } as unknown as Event);
       h.controller.startUiFireCharge();
       h.controller.releaseUiFireCharge();
-      expect(h.getUtilityCalls()).toBe(utilBefore + 4);
+      expect(h.getUtilityCalls()).toBe(utilBefore + 3);
     }
     expect(h.firedEvents.length).toBe(fireCountBeforeUtils);
 
@@ -565,7 +567,7 @@ describe("InputController — Unified Tabletop Cursor Aim, Right-Drag Orbit & Ho
     h.controller.dispose();
   });
 
-  it("preserves Space jump/backflip/glide in Tabletop mode, and restricts KO Spectator mode to orbit/zoom/KeyX nudge cleanly", () => {
+  it("preserves Space jump/backflip/glide in Tabletop mode, and restricts KO Spectator mode to orbit/zoom/KeyN drone nudge cleanly", () => {
     const h = createHarness();
 
     // Space jump -> hold glide -> double-tap backflip in Tabletop mode
@@ -583,7 +585,7 @@ describe("InputController — Unified Tabletop Cursor Aim, Right-Drag Orbit & Ho
     expect(backflipSnap.jumpPressed).toBe(false);
     h.windowBus.dispatch("keyup", { code: "Space" } as unknown as Event);
 
-    // KO Spectator Drone mode: blocks WASD, fire, and cursor aim, while Right-Drag, Wheel, Q/E, and KeyX wind nudge work cleanly
+    // KO Spectator Drone mode: blocks WASD, fire, and cursor aim, while Right-Drag, Wheel, Q/E, and KeyN wind nudge work cleanly
     h.controller.setCanAct(false, false, true);
     h.cursorAims.length = 0;
     const orbitsBeforeSpec = h.tabletopOrbits.length;
@@ -604,6 +606,8 @@ describe("InputController — Unified Tabletop Cursor Aim, Right-Drag Orbit & Ho
     h.windowBus.dispatch("keydown", { code: "KeyW", repeat: false } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "Space", repeat: false } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "KeyX", repeat: false } as unknown as Event);
+    expect(h.getNudgeCalls()).toBe(0);
+    h.windowBus.dispatch("keydown", { code: "KeyN", repeat: false } as unknown as Event);
     h.controller.triggerUiFire();
     const specSnap = h.controller.update(0.1);
     expect(specSnap.forward).toBe(0);

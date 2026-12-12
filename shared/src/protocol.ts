@@ -5,6 +5,7 @@ import {
   HARDPOINT_SLOTS,
   MAX_LOADOUT_SLOTS,
   MUTATION_CATALOG,
+  ROUND_COUNT_CHOICES,
   SPECIES_CATALOG,
   THEME_IDS,
 } from "./catalog.js";
@@ -21,7 +22,7 @@ import type {
   MatchState,
   MutationId,
   PublicRoomSummary,
-  RoundClockChoice,
+  RoundCountChoice,
   SpeciesId,
   TeamId,
   ThemeId,
@@ -41,7 +42,7 @@ export type ClientMessage =
       botDifficulty?: BotDifficulty;
       isPublic?: boolean;
       mapScale?: MapScaleChoice;
-      roundClock?: RoundClockChoice;
+      maxRounds?: RoundCountChoice;
       bonusGadget?: GadgetId | null;
       startingLoadout?: GadgetId[];
     }
@@ -86,6 +87,13 @@ export type ClientMessage =
       power: number;
       targetPing?: Vec3;
       perfectLaunch?: boolean;
+    }
+  | {
+      type: "SPECIES_SKILL";
+      origin: Vec3;
+      direction: Vec3;
+      power?: number;
+      target?: Vec3;
     }
   | {
       type: "BUY_ABILITY";
@@ -233,7 +241,7 @@ const MODE_SET = new Set<string>(["ffa", "2v2"]);
 const TEAM_SET = new Set<string>(["A", "B"]);
 const MAP_SCALE_CHOICE_SET = new Set<string>(["auto", "duel", "grand"]);
 const MAP_SCALE_SET = new Set<string>(["duel", "grand"]);
-const ROUND_CLOCK_CHOICE_SET = new Set<string>(["blitz", "standard", "classic"]);
+const ROUND_COUNT_CHOICE_SET = new Set<number>(ROUND_COUNT_CHOICES);
 const TURN_PHASE_SET = new Set<string>([
   "LOBBY",
   "ACTIVE",
@@ -247,10 +255,9 @@ const TURN_PHASE_SET = new Set<string>([
 const ENGINE_EVENT_TYPE_SET = new Set<string>([
   "PHASE_CHANGED",
   "SHOT_RESOLVED",
+  "SPECIES_SKILL_USED",
   "TERRAIN_CARVED",
   "HAZARD_TRIGGERED",
-  "PRISM_WALL_DEPLOYED",
-  "PRISM_WALL_SHATTERED",
   "EVO_POD_SPAWNED",
   "EVO_POD_COLLECTED",
   "MUTATION_EQUIPPED",
@@ -426,11 +433,15 @@ function parseMapScaleChoice(value: unknown): MapScaleChoice | null {
   return value as MapScaleChoice;
 }
 
-function parseRoundClockChoice(value: unknown): RoundClockChoice | null {
-  if (typeof value !== "string" || !ROUND_CLOCK_CHOICE_SET.has(value)) {
+function parseRoundCountChoice(value: unknown): RoundCountChoice | null {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    !ROUND_COUNT_CHOICE_SET.has(value)
+  ) {
     return null;
   }
-  return value as RoundClockChoice;
+  return value as RoundCountChoice;
 }
 
 function parseTeamId(value: unknown): TeamId | null {
@@ -504,10 +515,10 @@ function parseCreateRoom(raw: Record<string, unknown>): ClientMessage | null {
     if (!mapScale) return null;
     msg.mapScale = mapScale;
   }
-  if (raw.roundClock !== undefined) {
-    const roundClock = parseRoundClockChoice(raw.roundClock);
-    if (!roundClock) return null;
-    msg.roundClock = roundClock;
+  if (raw.maxRounds !== undefined) {
+    const maxRounds = parseRoundCountChoice(raw.maxRounds);
+    if (maxRounds === null) return null;
+    msg.maxRounds = maxRounds;
   }
   const color = parseOptionalHexColor(raw.color);
   if (!color.ok) return null;
@@ -610,10 +621,10 @@ function parseLobbyConfig(raw: Record<string, unknown>): ClientMessage | null {
     if (!mapScale) return null;
     msg.mapScale = mapScale;
   }
-  if (raw.roundClock !== undefined) {
-    const roundClock = parseRoundClockChoice(raw.roundClock);
-    if (!roundClock) return null;
-    msg.roundClock = roundClock;
+  if (raw.maxRounds !== undefined) {
+    const maxRounds = parseRoundCountChoice(raw.maxRounds);
+    if (maxRounds === null) return null;
+    msg.maxRounds = maxRounds;
   }
   if (raw.species !== undefined) {
     const species = parseSpeciesId(raw.species);
@@ -737,6 +748,36 @@ function parseFireAction(raw: Record<string, unknown>): ClientMessage | null {
   if (raw.perfectLaunch !== undefined) {
     if (typeof raw.perfectLaunch !== "boolean") return null;
     msg.perfectLaunch = raw.perfectLaunch;
+  }
+  return msg;
+}
+
+function parseSpeciesSkill(raw: Record<string, unknown>): ClientMessage | null {
+  const origin = parseVec3(raw.origin);
+  const direction = parseVec3(raw.direction);
+  if (!origin || !direction) return null;
+
+  const dirLenSq =
+    direction.x * direction.x +
+    direction.y * direction.y +
+    direction.z * direction.z;
+  if (dirLenSq <= 1e-8) return null;
+
+  const msg: Extract<ClientMessage, { type: "SPECIES_SKILL" }> = {
+    type: "SPECIES_SKILL",
+    origin,
+    direction,
+  };
+  if (raw.power !== undefined) {
+    if (!isFiniteNumber(raw.power) || raw.power < 0 || raw.power > 1) {
+      return null;
+    }
+    msg.power = raw.power;
+  }
+  if (raw.target !== undefined) {
+    const target = parseVec3(raw.target);
+    if (!target) return null;
+    msg.target = target;
   }
   return msg;
 }
@@ -870,6 +911,8 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return parseUtilityAction(raw);
     case "FIRE_ACTION":
       return parseFireAction(raw);
+    case "SPECIES_SKILL":
+      return parseSpeciesSkill(raw);
     case "BUY_ABILITY":
       return parseBuyAbility(raw);
     case "RETREAT_BURROW": {
@@ -956,6 +999,8 @@ function isValidPublicRoomSummary(value: unknown): value is PublicRoomSummary {
     parseThemeId(value.theme) !== null &&
     parseGameMode(value.mode) !== null &&
     parseMapScaleChoice(value.mapScale) !== null &&
+    (value.maxRounds === undefined ||
+      parseRoundCountChoice(value.maxRounds) !== null) &&
     parseBotDifficulty(value.botDifficulty) !== null &&
     isFiniteNumber(value.humanCount) &&
     Number.isInteger(value.humanCount) &&
@@ -985,6 +1030,8 @@ function isValidLobbyState(value: unknown): value is LobbyState {
     value.botCount < 0 ||
     (value.botDifficulty !== undefined &&
       parseBotDifficulty(value.botDifficulty) === null) ||
+    (value.maxRounds !== undefined &&
+      parseRoundCountChoice(value.maxRounds) === null) ||
     (value.isPublic !== undefined && typeof value.isPublic !== "boolean") ||
     (value.spectatorCount !== undefined &&
       (!isFiniteNumber(value.spectatorCount) ||

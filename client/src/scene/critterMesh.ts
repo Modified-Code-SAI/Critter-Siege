@@ -5,6 +5,7 @@ import type {
   HardpointSlot,
   MutationId,
   SpeciesId,
+  Vec3,
 } from "@critter/shared";
 import {
   getCachedSpeciesModel,
@@ -49,7 +50,7 @@ const HARDPOINT_SLOTS: readonly HardpointSlot[] = [
 
 const APEX_COLORS: Record<ApexId, number> = {
   sky_bomber: 0x38e8ff,
-  bastion_tank: 0x52e07a,
+  blitz_raider: 0xf97316,
   tunnel_sapper: 0xff9d38,
   siege_sniper: 0xb57cff,
   apex_hybrid: 0xffdf55,
@@ -184,26 +185,7 @@ function addEyes(
   });
 }
 
-function buildTeamCollar(
-  parent: THREE.Group,
-  teamColor: string,
-  yPos: number,
-  radius: number,
-  zOffset = 0.02,
-): void {
-  const collar = createMesh(
-    new THREE.TorusGeometry(radius, 0.042, 10, 22),
-    makeStandard(teamColor, 0.45, 0.1, {
-      emissive: teamColor,
-      emissiveIntensity: 0.15,
-    }),
-    [0, yPos, zOffset],
-    [Math.PI * 0.52, 0, 0],
-  );
-  parent.add(collar);
-}
-
-function buildMoleBody(group: THREE.Group, teamColor: string): void {
+function buildMoleBody(group: THREE.Group): void {
   // Stout charcoal-velvet ovoid torso
   group.add(
     createMesh(
@@ -324,10 +306,9 @@ function buildMoleBody(group: THREE.Group, teamColor: string): void {
       ),
     );
   }
-  buildTeamCollar(group, teamColor, 0.61, 0.26, 0.06);
 }
 
-function buildNorwayRatBody(group: THREE.Group, teamColor: string): void {
+function buildNorwayRatBody(group: THREE.Group): void {
   // Agile russet-brown torso
   group.add(
     createMesh(
@@ -438,10 +419,9 @@ function buildNorwayRatBody(group: THREE.Group, teamColor: string): void {
       ),
     );
   }
-  buildTeamCollar(group, teamColor, 0.64, 0.2, 0.06);
 }
 
-function buildBadgerBody(group: THREE.Group, teamColor: string): void {
+function buildBadgerBody(group: THREE.Group): void {
   // Broad-shouldered dark slate torso
   group.add(
     createMesh(
@@ -547,10 +527,9 @@ function buildBadgerBody(group: THREE.Group, teamColor: string): void {
       ),
     );
   }
-  buildTeamCollar(group, teamColor, 0.61, 0.29, 0.08);
 }
 
-function buildGliderSquirrelBody(group: THREE.Group, teamColor: string): void {
+function buildGliderSquirrelBody(group: THREE.Group): void {
   // Cinnamon rounded body + cream belly
   group.add(
     createMesh(
@@ -660,10 +639,9 @@ function buildGliderSquirrelBody(group: THREE.Group, teamColor: string): void {
       ),
     );
   }
-  buildTeamCollar(group, teamColor, 0.63, 0.21, 0.06);
 }
 
-function buildHedgehogBody(group: THREE.Group, teamColor: string): void {
+function buildHedgehogBody(group: THREE.Group): void {
   // Plump warm-brown rounded body
   group.add(
     createMesh(
@@ -773,10 +751,9 @@ function buildHedgehogBody(group: THREE.Group, teamColor: string): void {
       ),
     );
   }
-  buildTeamCollar(group, teamColor, 0.5, 0.29, 0.1);
 }
 
-function buildArmadilloBody(group: THREE.Group, teamColor: string): void {
+function buildArmadilloBody(group: THREE.Group): void {
   // Warm underbody
   group.add(
     createMesh(
@@ -870,34 +847,30 @@ function buildArmadilloBody(group: THREE.Group, teamColor: string): void {
       ),
     );
   }
-  buildTeamCollar(group, teamColor, 0.56, 0.25, 0.16);
 }
 
-function buildSpeciesGeometry(
-  species: SpeciesId,
-  teamColor: string,
-): THREE.Group {
+function buildSpeciesGeometry(species: SpeciesId): THREE.Group {
   const group = new THREE.Group();
   group.name = `species_${species}`;
 
   switch (species) {
     case "mole":
-      buildMoleBody(group, teamColor);
+      buildMoleBody(group);
       break;
     case "norway_rat":
-      buildNorwayRatBody(group, teamColor);
+      buildNorwayRatBody(group);
       break;
     case "badger":
-      buildBadgerBody(group, teamColor);
+      buildBadgerBody(group);
       break;
     case "glider_squirrel":
-      buildGliderSquirrelBody(group, teamColor);
+      buildGliderSquirrelBody(group);
       break;
     case "hedgehog":
-      buildHedgehogBody(group, teamColor);
+      buildHedgehogBody(group);
       break;
     case "armadillo":
-      buildArmadilloBody(group, teamColor);
+      buildArmadilloBody(group);
       break;
   }
 
@@ -948,49 +921,62 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
       break;
     }
 
-    case "bramble_shell": {
+    case "rocket_pack": {
+      // Twin brass jet thruster tanks with flared exhaust bells & plasma plumes
       group.add(
         createMesh(
-          new THREE.SphereGeometry(
-            0.34,
-            16,
-            12,
-            0,
-            Math.PI * 2,
-            0,
-            Math.PI * 0.62,
+          new THREE.CapsuleGeometry(0.055, 0.24, 8, 12),
+          makeStandard(0x3a4654, 0.4, 0.72),
+          [0, 0.04, -0.04],
+          [0, 0, Math.PI * 0.5],
+        ),
+      );
+      const tankGeo = new THREE.CylinderGeometry(0.088, 0.098, 0.34, 14);
+      const capGeo = new THREE.SphereGeometry(0.088, 12, 10);
+      const bandGeo = new THREE.TorusGeometry(0.095, 0.018, 8, 16);
+      const nozzleGeo = new THREE.ConeGeometry(0.078, 0.13, 12);
+      const plumeGeo = new THREE.ConeGeometry(0.058, 0.22, 10);
+      const brassMat = makeStandard(0xd19a3a, 0.28, 0.8);
+      const ironMat = makeStandard(0x2d3748, 0.36, 0.76);
+      const plumeMat = makeStandard(0xff8c2b, 0.15, 0.1, {
+        emissive: 0xff6b1a,
+        emissiveIntensity: 1.35,
+        transparent: true,
+        opacity: 0.84,
+      });
+      for (const side of [-1, 1] as const) {
+        const x = side * 0.155;
+        group.add(
+          createMesh(tankGeo, brassMat, [x, 0.05, -0.1], [0.12, 0, side * -0.06]),
+        );
+        group.add(
+          createMesh(capGeo, ironMat, [x, 0.22, -0.08]),
+        );
+        group.add(
+          createMesh(
+            bandGeo,
+            ironMat,
+            [x, 0.06, -0.1],
+            [Math.PI * 0.5 + 0.12, 0, 0],
           ),
-          makeStandard(0x486e36, 0.72, 0.12),
-          [0, -0.02, -0.04],
-          [-Math.PI * 0.5, 0, 0],
-        ),
-      );
-      group.add(
-        createMesh(
-          new THREE.TorusGeometry(0.31, 0.045, 8, 18),
-          makeStandard(0x6b4b2f, 0.78, 0.08),
-          [0, -0.02, -0.04],
-        ),
-      );
-      const spikePositions: ReadonlyArray<readonly [number, number, number]> = [
-        [0, 0.08, -0.34],
-        [-0.2, 0.16, -0.26],
-        [0.2, 0.16, -0.26],
-        [-0.22, -0.1, -0.24],
-        [0.22, -0.1, -0.24],
-        [0, -0.18, -0.28],
-      ];
-      const spikeGeo = new THREE.ConeGeometry(0.052, 0.22, 8);
-      const spikeMat = makeStandard(0xb8a374, 0.5, 0.14);
-      const upVec = new THREE.Vector3(0, 1, 0);
-      const dirVec = new THREE.Vector3();
-      for (const sp of spikePositions) {
-        dirVec.set(sp[0], sp[1], sp[2]).normalize();
-        const spike = new THREE.Mesh(spikeGeo, spikeMat);
-        spike.position.set(sp[0], sp[1], sp[2]);
-        spike.quaternion.setFromUnitVectors(upVec, dirVec);
-        spike.castShadow = true;
-        group.add(spike);
+        );
+        group.add(
+          createMesh(
+            nozzleGeo,
+            ironMat,
+            [x, -0.14, -0.12],
+            [0.12, 0, side * -0.06],
+          ),
+        );
+        const plume = createMesh(
+          plumeGeo,
+          plumeMat,
+          [x, -0.28, -0.14],
+          [Math.PI + 0.12, 0, side * -0.06],
+        );
+        plume.name = `rocket_pack_plume_${side < 0 ? "l" : "r"}`;
+        plume.castShadow = false;
+        group.add(plume);
       }
       break;
     }
@@ -1020,27 +1006,46 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
       break;
     }
 
-    case "anchor_talons": {
-      const cuffGeo = new THREE.CylinderGeometry(0.11, 0.12, 0.12, 12);
-      const clawGeo = new THREE.ConeGeometry(0.036, 0.18, 8);
+    case "strider_spurs": {
+      // Sleek metallic ankle greaves + swept golden speed-spurs + aero rings
+      const greaveGeo = new THREE.CylinderGeometry(0.105, 0.115, 0.13, 12);
+      const ringGeo = new THREE.TorusGeometry(0.115, 0.018, 8, 16);
+      const spurGeo = new THREE.ConeGeometry(0.036, 0.22, 8);
+      const greaveMat = makeStandard(0x374151, 0.34, 0.8);
+      const goldMat = makeStandard(0xfbbf24, 0.24, 0.78, {
+        emissive: 0xd97706,
+        emissiveIntensity: 0.42,
+      });
       for (const side of [-1, 1] as const) {
         group.add(
+          createMesh(greaveGeo, greaveMat, [side * 0.2, -0.02, 0.04]),
+        );
+        group.add(
           createMesh(
-            cuffGeo,
-            makeStandard(0x3a434e, 0.36, 0.82),
+            ringGeo,
+            goldMat,
             [side * 0.2, -0.02, 0.04],
+            [Math.PI * 0.5, 0, 0],
           ),
         );
-        for (let c = -1; c <= 1; c++) {
-          group.add(
-            createMesh(
-              clawGeo,
-              makeStandard(0x637282, 0.3, 0.86),
-              [side * 0.2 + c * 0.055, -0.06, 0.15],
-              [Math.PI * 0.65, c * 0.22, 0],
-            ),
-          );
-        }
+        // Swept back heel spur + side aero blade
+        group.add(
+          createMesh(
+            spurGeo,
+            goldMat,
+            [side * 0.2, -0.01, -0.14],
+            [-Math.PI * 0.42, 0, 0],
+          ),
+        );
+        group.add(
+          createMesh(
+            spurGeo,
+            goldMat,
+            [side * 0.3, -0.02, -0.03],
+            [-Math.PI * 0.36, 0, side * -0.58],
+            [0.82, 0.85, 0.82],
+          ),
+        );
       }
       break;
     }
@@ -1143,48 +1148,61 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
       break;
     }
 
-    case "aegis_crest": {
+    case "predator_crest": {
+      // Glowing crimson/amber targeting crown & swept predator horns (zero shield bubble)
+      const gem = createMesh(
+        new THREE.OctahedronGeometry(0.105, 0),
+        makeStandard(0xff4d4d, 0.14, 0.25, {
+          emissive: 0xff5a1f,
+          emissiveIntensity: 1.15,
+        }),
+        [0, 0.15, 0.07],
+        [0, Math.PI * 0.25, 0],
+        [0.8, 1.32, 0.8],
+      );
+      gem.name = "predator_crest_gem";
+      group.add(gem);
+
       group.add(
         createMesh(
-          new THREE.OctahedronGeometry(0.11, 0),
-          makeStandard(0x63f5ff, 0.15, 0.25, {
-            emissive: 0x26d8f8,
-            emissiveIntensity: 0.9,
+          new THREE.TorusGeometry(0.19, 0.022, 8, 18, Math.PI * 0.88),
+          makeStandard(0xf59e0b, 0.26, 0.78, {
+            emissive: 0xb45309,
+            emissiveIntensity: 0.3,
           }),
-          [0, 0.14, 0.06],
-          [0, Math.PI * 0.25, 0],
-          [0.75, 1.35, 0.75],
+          [0, 0.06, -0.02],
+          [0.18, 0, Math.PI * 0.06],
         ),
       );
-      const finGeo = new THREE.ConeGeometry(0.042, 0.16, 6);
+
+      const hornGeo = new THREE.ConeGeometry(0.044, 0.22, 8);
+      const cheekFinGeo = new THREE.ConeGeometry(0.032, 0.15, 6);
+      const goldHornMat = makeStandard(0xfbbf24, 0.24, 0.72, {
+        emissive: 0xd97706,
+        emissiveIntensity: 0.4,
+      });
+      const crimsonMat = makeStandard(0xef4444, 0.24, 0.35, {
+        emissive: 0xdc2626,
+        emissiveIntensity: 0.65,
+      });
       for (const side of [-1, 1] as const) {
         group.add(
           createMesh(
-            finGeo,
-            makeStandard(0xffe073, 0.25, 0.65, {
-              emissive: 0xd89f28,
-              emissiveIntensity: 0.35,
-            }),
-            [side * 0.12, 0.1, 0.02],
-            [0, 0, side * -0.45],
+            hornGeo,
+            goldHornMat,
+            [side * 0.13, 0.17, 0.01],
+            [-0.24, 0, side * -0.46],
+          ),
+        );
+        group.add(
+          createMesh(
+            cheekFinGeo,
+            crimsonMat,
+            [side * 0.19, 0.09, -0.04],
+            [-0.35, 0, side * -0.72],
           ),
         );
       }
-      const bubble = createMesh(
-        new THREE.IcosahedronGeometry(0.68, 2),
-        makeStandard(0x6ef7ff, 0.1, 0.1, {
-          emissive: 0x22c8e8,
-          emissiveIntensity: 0.35,
-          transparent: true,
-          opacity: 0.16,
-          depthWrite: false,
-        }),
-        [0, -0.34, -0.18],
-      );
-      bubble.name = "aegis_shield_bubble";
-      bubble.castShadow = false;
-      bubble.receiveShadow = false;
-      group.add(bubble);
       break;
     }
   }
@@ -1242,11 +1260,6 @@ interface AnchorLayout {
   ringScale: number;
   hitFlashY: number;
   hitFlashScale: number;
-  aegisShieldOffset: readonly [number, number, number];
-  aegisShieldScale: number;
-  badgeY: number;
-  badgeRadius: number;
-  badgeZ: number;
 }
 
 const GLB_ANCHOR_LAYOUTS: Record<SpeciesId, AnchorLayout> = {
@@ -1262,11 +1275,6 @@ const GLB_ANCHOR_LAYOUTS: Record<SpeciesId, AnchorLayout> = {
     ringScale: 1.24,
     hitFlashY: 0.72,
     hitFlashScale: 1.26,
-    aegisShieldOffset: [0, -0.36, -0.22],
-    aegisShieldScale: 1.26,
-    badgeY: 0.74,
-    badgeRadius: 0.34,
-    badgeZ: 0.06,
   },
   norway_rat: {
     back: [0, 0.78, -0.3],
@@ -1280,11 +1288,6 @@ const GLB_ANCHOR_LAYOUTS: Record<SpeciesId, AnchorLayout> = {
     ringScale: 1.18,
     hitFlashY: 0.78,
     hitFlashScale: 1.24,
-    aegisShieldOffset: [0, -0.38, -0.22],
-    aegisShieldScale: 1.24,
-    badgeY: 0.8,
-    badgeRadius: 0.28,
-    badgeZ: 0.08,
   },
   badger: {
     back: [0, 0.82, -0.28],
@@ -1298,11 +1301,6 @@ const GLB_ANCHOR_LAYOUTS: Record<SpeciesId, AnchorLayout> = {
     ringScale: 1.32,
     hitFlashY: 0.82,
     hitFlashScale: 1.34,
-    aegisShieldOffset: [0, -0.4, -0.2],
-    aegisShieldScale: 1.34,
-    badgeY: 0.84,
-    badgeRadius: 0.36,
-    badgeZ: 0.08,
   },
   glider_squirrel: {
     back: [0, 0.74, -0.32],
@@ -1316,17 +1314,12 @@ const GLB_ANCHOR_LAYOUTS: Record<SpeciesId, AnchorLayout> = {
     ringScale: 1.18,
     hitFlashY: 0.74,
     hitFlashScale: 1.22,
-    aegisShieldOffset: [0, -0.36, -0.2],
-    aegisShieldScale: 1.22,
-    badgeY: 0.76,
-    badgeRadius: 0.28,
-    badgeZ: 0.06,
   },
   hedgehog: {
     back: [0, 0.66, -0.34],
     legs: [0, 0.14, 0.02],
-    offense: [0, 0.60, 0.16],
-    crest: [0, 0.98, 0.20],
+    offense: [0, 0.6, 0.16],
+    crest: [0, 0.98, 0.2],
     hpSpriteY: 1.72,
     apexOffsetY: 0.12,
     aimY: 0.62,
@@ -1334,61 +1327,21 @@ const GLB_ANCHOR_LAYOUTS: Record<SpeciesId, AnchorLayout> = {
     ringScale: 1.14,
     hitFlashY: 0.62,
     hitFlashScale: 1.16,
-    aegisShieldOffset: [0, -0.38, -0.18],
-    aegisShieldScale: 1.18,
-    badgeY: 0.58,
-    badgeRadius: 0.30,
-    badgeZ: 0.12,
   },
   armadillo: {
     back: [0, 0.68, -0.18],
     legs: [0, 0.14, 0.02],
     offense: [0, 0.56, 0.24],
     crest: [0, 0.94, 0.28],
-    hpSpriteY: 1.70,
-    apexOffsetY: 0.10,
+    hpSpriteY: 1.7,
+    apexOffsetY: 0.1,
     aimY: 0.58,
     aimZ: 0.52,
     ringScale: 1.22,
     hitFlashY: 0.58,
     hitFlashScale: 1.22,
-    aegisShieldOffset: [0, -0.36, -0.24],
-    aegisShieldScale: 1.24,
-    badgeY: 0.56,
-    badgeRadius: 0.27,
-    badgeZ: 0.26,
   },
 };
-
-function buildGlbTeamBadge(teamColor: string, layout: AnchorLayout): THREE.Group {
-  const group = new THREE.Group();
-  group.name = "glb_team_badge";
-  withMaterialCache(() => {
-    const band = createMesh(
-      new THREE.TorusGeometry(layout.badgeRadius, 0.044, 10, 24),
-      makeStandard(teamColor, 0.38, 0.16, {
-        emissive: teamColor,
-        emissiveIntensity: 0.28,
-      }),
-      [0, layout.badgeY, layout.badgeZ],
-      [Math.PI * 0.52, 0, 0],
-    );
-    band.castShadow = false;
-    const emblem = createMesh(
-      new THREE.OctahedronGeometry(0.085, 0),
-      makeStandard(teamColor, 0.22, 0.35, {
-        emissive: teamColor,
-        emissiveIntensity: 0.65,
-      }),
-      [0, layout.badgeY - 0.02, layout.badgeZ + layout.badgeRadius + 0.03],
-      [0, Math.PI * 0.25, 0],
-      [0.85, 1.15, 0.65],
-    );
-    emblem.castShadow = false;
-    group.add(band, emblem);
-  });
-  return group;
-}
 
 type WeaponSilhouetteKind =
   | "mortar"
@@ -1410,7 +1363,6 @@ function resolveWeaponSilhouette(gadgetId: GadgetId): WeaponSilhouetteKind {
     case "quake_club":
     case "shock_magnet":
     case "gravity_mine":
-    case "prism_wall":
     case "mend_brew":
       return "club";
     case "meteor_swarm":
@@ -1816,7 +1768,6 @@ export class CritterRig {
   private proceduralBody: THREE.Group | null;
   private customModel: THREE.Object3D | null = null;
   private animator: CritterAnimator | null = null;
-  private glbTeamBadge: THREE.Group | null = null;
   private rimUniforms: CritterRimUniforms[] = [];
   private customRimState: {
     rimColor: THREE.Color;
@@ -1857,6 +1808,11 @@ export class CritterRig {
   private aliveState = true;
   private koTimerSec = 0;
   private koShadowScale = 1.0;
+  private koGagActive = false;
+  private koGagDurationSec = KO_ANIM_SEC;
+  private readonly koGagOffset = new THREE.Vector3();
+  private readonly koGagRotation = new THREE.Euler();
+  private readonly koGagScale = new THREE.Vector3(1, 1, 1);
   private baseRingScale = 1.0;
   private baseBeaconY = 1.56;
   private baseApexY = 0;
@@ -1889,7 +1845,7 @@ export class CritterRig {
       this.proceduralBody = null;
     } else {
       this.proceduralBody = withMaterialCache(() =>
-        buildSpeciesGeometry(species, teamColor),
+        buildSpeciesGeometry(species),
       );
       this.bodyGroup.add(this.proceduralBody);
       this.collectRimUniformsFrom(this.proceduralBody);
@@ -2022,12 +1978,6 @@ export class CritterRig {
       this.customModel = null;
     }
 
-    if (this.glbTeamBadge) {
-      this.bodyGroup.remove(this.glbTeamBadge);
-      disposeObjectTree(this.glbTeamBadge);
-      this.glbTeamBadge = null;
-    }
-
     this.rimUniforms = [];
     this.customRimState = {
       rimColor: new THREE.Color(1.0, 0.95, 0.84),
@@ -2096,7 +2046,7 @@ export class CritterRig {
       }
     }
 
-    // Calibrate hardpoint anchors, aiming barrel, hitFlash, Aegis shield, team badge, Apex halo, overhead beacon, and HP bar to GLB proportions
+    // Calibrate hardpoint anchors, aiming barrel, hitFlash, Apex halo, overhead beacon, and HP bar to GLB proportions
     const layout = GLB_ANCHOR_LAYOUTS[this.species];
     this.anchors.back.position.set(
       layout.back[0],
@@ -2129,10 +2079,6 @@ export class CritterRig {
     if (this.hpSprite) {
       this.hpSprite.position.y = layout.hpSpriteY;
     }
-
-    this.glbTeamBadge = buildGlbTeamBadge(this.teamColor, layout);
-    this.bodyGroup.add(this.glbTeamBadge);
-    this.calibrateAegisShield();
   }
 
   /**
@@ -2162,9 +2108,6 @@ export class CritterRig {
         anchor.add(attachment);
         this.currentEquipped.set(slot, nextMutation);
         upgraded = true;
-        if (nextMutation === "aegis_crest") {
-          this.calibrateAegisShield();
-        }
       } else {
         this.currentEquipped.delete(slot);
       }
@@ -2208,7 +2151,9 @@ export class CritterRig {
 
     if (!alive && this.aliveState) {
       this.aliveState = false;
-      this.koTimerSec = KO_ANIM_SEC;
+      this.koTimerSec = this.koGagActive
+        ? Math.max(this.koTimerSec, this.koGagDurationSec)
+        : KO_ANIM_SEC;
       this.koShadowScale = 1.0;
       this.victoryTimerSec = 0;
       this.shieldBlockTimerSec = 0;
@@ -2220,10 +2165,17 @@ export class CritterRig {
       this.activeTurnBeacon.visible = false;
       this.animator?.triggerKo();
     } else if (alive) {
-      if (!this.aliveState) {
+      const wasKoOrGag = !this.aliveState || this.koGagActive;
+      this.koGagActive = false;
+      this.koGagDurationSec = KO_ANIM_SEC;
+      this.koGagOffset.set(0, 0, 0);
+      this.koGagRotation.set(0, 0, 0);
+      this.koGagScale.set(1, 1, 1);
+      if (wasKoOrGag) {
         this.bodyGroup.scale.set(1, 1, 1);
         this.bodyGroup.rotation.set(0, 0, 0);
         this.bodyGroup.position.set(0, 0, 0);
+        this.dropShadow.scale.setScalar(this.baseRingScale);
         this.animator?.resetAlive();
       }
       this.aliveState = true;
@@ -2250,12 +2202,92 @@ export class CritterRig {
     }
   }
 
-  /** Return true when this critter is currently playing its brief KO topple/shrink transition. */
+  /** Enter opt-in 3D slapstick KO comedy gag mode, extending KO visibility beyond the default 0.48s tumble. */
+  public beginKoGag(durationSec = 1.9): void {
+    if (this.disposed) {
+      return;
+    }
+    const safeDur =
+      Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 1.9;
+    this.koGagActive = true;
+    this.koGagDurationSec = safeDur;
+    this.aliveState = false;
+    this.koTimerSec = safeDur;
+    this.koShadowScale = 1.0;
+    this.victoryTimerSec = 0;
+    this.shieldBlockTimerSec = 0;
+    this.koGagOffset.set(0, 0, 0);
+    this.koGagRotation.set(0, 0, 0);
+    this.koGagScale.set(1, 1, 1);
+    this.bodyGroup.position.set(0, 0, 0);
+    this.bodyGroup.rotation.set(0, 0, 0);
+    this.bodyGroup.scale.set(1, 1, 1);
+    this.root.visible = true;
+    if (this.hpSprite) {
+      this.hpSprite.visible = false;
+    }
+    this.aimIndicator.visible = false;
+    this.activeTurnBeacon.visible = false;
+    this.animator?.triggerKo();
+  }
+
+  /** Apply a slapstick KO gag pose (offset, Euler rotation, non-uniform scale) directly to the critter body. */
+  public setKoGagPose(offset: Vec3, rotation: Vec3, scale: Vec3): void {
+    if (this.disposed || !this.koGagActive || this.aliveState) {
+      return;
+    }
+    const ox = Number.isFinite(offset.x) ? offset.x : 0;
+    const oy = Number.isFinite(offset.y) ? offset.y : 0;
+    const oz = Number.isFinite(offset.z) ? offset.z : 0;
+    const rx = Number.isFinite(rotation.x) ? rotation.x : 0;
+    const ry = Number.isFinite(rotation.y) ? rotation.y : 0;
+    const rz = Number.isFinite(rotation.z) ? rotation.z : 0;
+    const sx = Number.isFinite(scale.x) ? Math.max(0.001, scale.x) : 1;
+    const sy = Number.isFinite(scale.y) ? Math.max(0.001, scale.y) : 1;
+    const sz = Number.isFinite(scale.z) ? Math.max(0.001, scale.z) : 1;
+
+    this.koGagOffset.set(ox, oy, oz);
+    this.koGagRotation.set(rx, ry, rz);
+    this.koGagScale.set(sx, sy, sz);
+
+    this.bodyGroup.position.copy(this.koGagOffset);
+    this.bodyGroup.rotation.copy(this.koGagRotation);
+    this.bodyGroup.scale.copy(this.koGagScale);
+
+    const horizScale = (sx + sz) * 0.5;
+    const altAtten = Math.max(0.1, 1 - Math.max(0, oy) * 0.08);
+    this.koShadowScale = Math.max(0.05, Math.min(1.5, horizScale * altAtten));
+    this.dropShadow.scale.setScalar(this.baseRingScale * this.koShadowScale);
+  }
+
+  /** End an active KO comedy gag and restore bodyGroup transforms cleanly to identity. */
+  public clearKoGag(): void {
+    if (this.disposed || !this.koGagActive) {
+      return;
+    }
+    this.koGagActive = false;
+    this.koGagDurationSec = KO_ANIM_SEC;
+    this.koGagOffset.set(0, 0, 0);
+    this.koGagRotation.set(0, 0, 0);
+    this.koGagScale.set(1, 1, 1);
+    this.bodyGroup.position.set(0, 0, 0);
+    this.bodyGroup.rotation.set(0, 0, 0);
+    this.bodyGroup.scale.set(1, 1, 1);
+    this.koTimerSec = 0;
+    this.koShadowScale = 1.0;
+    this.dropShadow.scale.setScalar(this.baseRingScale);
+    if (!this.aliveState) {
+      this.hitFlashMesh.visible = false;
+      this.root.visible = false;
+    }
+  }
+
+  /** Return true when this critter is currently playing its KO animation or comedy gag. */
   public isPlayingKoAnimation(): boolean {
     return !this.aliveState && this.koTimerSec > 0;
   }
 
-  /** Return true if this critter should remain visible in the scene (alive or mid-KO topple). */
+  /** Return true if this critter should remain visible in the scene (alive or mid-KO animation). */
   public isVisuallyActive(): boolean {
     return this.aliveState || this.koTimerSec > 0;
   }
@@ -2440,7 +2472,30 @@ export class CritterRig {
       if (this.hpSprite) {
         this.hpSprite.visible = false;
       }
-      if (this.koTimerSec > 0) {
+      if (this.koGagActive && this.koTimerSec > 0) {
+        this.animator?.update(safeDt * 0.6, {
+          moving: false,
+          airborne: false,
+          isActive: false,
+          alive: false,
+          aimPitch: 0,
+        });
+        this.koTimerSec = Math.max(0, this.koTimerSec - safeDt);
+        this.bodyGroup.position.copy(this.koGagOffset);
+        this.bodyGroup.rotation.copy(this.koGagRotation);
+        this.bodyGroup.scale.copy(this.koGagScale);
+        this.dropShadow.scale.setScalar(this.baseRingScale * this.koShadowScale);
+        if (this.hitFlashMesh.visible) {
+          this.hitFlashMat.opacity = Math.max(0, this.hitFlashMat.opacity - safeDt * 3.5);
+          if (this.hitFlashMat.opacity <= 0.01) {
+            this.hitFlashMesh.visible = false;
+          }
+        }
+        this.updateRimUniforms(false, 0);
+        if (this.koTimerSec <= 0) {
+          this.clearKoGag();
+        }
+      } else if (this.koTimerSec > 0) {
         // Advance baked 0.60s ko_tumble clip slightly faster so it finishes smoothly within KO_ANIM_SEC
         this.animator?.update(safeDt * 1.25, {
           moving: false,
@@ -2737,11 +2792,6 @@ export class CritterRig {
       disposeObjectTree(this.proceduralBody);
       this.proceduralBody = null;
     }
-    if (this.glbTeamBadge) {
-      this.bodyGroup.remove(this.glbTeamBadge);
-      disposeObjectTree(this.glbTeamBadge);
-      this.glbTeamBadge = null;
-    }
     if (this.animator) {
       this.animator.dispose();
       this.animator = null;
@@ -2880,29 +2930,28 @@ export class CritterRig {
       }
     }
 
-    // Living hex-shield shimmer & block-flare pulse on aegis_crest
-    if (this.currentEquipped.get("crest") === "aegis_crest") {
-      const bubble = this.anchors.crest.getObjectByName("aegis_shield_bubble");
-      if (
-        bubble instanceof THREE.Mesh &&
-        bubble.material instanceof THREE.MeshStandardMaterial
-      ) {
-        const baseScale = this.customModel
-          ? GLB_ANCHOR_LAYOUTS[this.species].aegisShieldScale
-          : 1.0;
-        const shimmer = 0.5 + 0.5 * Math.sin(this.animTime * 4.2);
-        if (this.shieldBlockTimerSec > 0) {
-          const frac = this.shieldBlockTimerSec / 0.44;
-          const flare = Math.sin(frac * Math.PI);
-          bubble.scale.setScalar(baseScale * (1.0 + flare * 0.22));
-          bubble.material.opacity = 0.18 + flare * 0.48;
-          bubble.material.emissiveIntensity = 0.4 + flare * 1.6;
-        } else {
-          bubble.scale.setScalar(baseScale * (1.0 + shimmer * 0.03));
-          bubble.material.opacity = 0.13 + shimmer * 0.07;
-          bubble.material.emissiveIntensity = 0.32 + shimmer * 0.22;
+    // Rocket pack thruster plume flicker
+    if (this.currentEquipped.get("back") === "rocket_pack") {
+      const flicker =
+        (airborne ? 1.25 : moving ? 1.0 : 0.72) +
+        Math.sin(this.animTime * 28.0) * 0.18;
+      for (const sideName of ["rocket_pack_plume_l", "rocket_pack_plume_r"]) {
+        const plume = this.anchors.back.getObjectByName(sideName);
+        if (plume) {
+          plume.scale.set(0.95, Math.max(0.4, flicker), 0.95);
         }
-        bubble.rotation.y += 0.008;
+      }
+    }
+
+    // Subtle targeting gem pulse on predator_crest
+    if (this.currentEquipped.get("crest") === "predator_crest") {
+      const gem = this.anchors.crest.getObjectByName("predator_crest_gem");
+      if (
+        gem instanceof THREE.Mesh &&
+        gem.material instanceof THREE.MeshStandardMaterial
+      ) {
+        const pulse = 0.5 + 0.5 * Math.sin(this.animTime * 5.0);
+        gem.material.emissiveIntensity = 0.95 + pulse * 0.45;
       }
     }
   }
@@ -2945,23 +2994,6 @@ export class CritterRig {
       group.remove(child);
       disposeObjectTree(child);
     }
-  }
-
-  private calibrateAegisShield(): void {
-    if (!this.customModel) {
-      return;
-    }
-    const bubble = this.anchors.crest.getObjectByName("aegis_shield_bubble");
-    if (!bubble) {
-      return;
-    }
-    const layout = GLB_ANCHOR_LAYOUTS[this.species];
-    bubble.position.set(
-      layout.aegisShieldOffset[0],
-      layout.aegisShieldOffset[1],
-      layout.aegisShieldOffset[2],
-    );
-    bubble.scale.setScalar(layout.aegisShieldScale);
   }
 
   private initHpBarSprite(): void {

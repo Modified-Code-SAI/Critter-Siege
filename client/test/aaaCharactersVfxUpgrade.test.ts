@@ -55,9 +55,8 @@ function makeCritterState(
     burrow_bore: 2,
     seeker_firefly: 1,
     gravity_mine: 1,
-    prism_wall: 1,
     shock_magnet: 1,
-    mend_brew: 1,
+    mend_brew: 0,
     napalm_bomb: 0,
     thunder_barrage: 0,
     meteor_swarm: 0,
@@ -67,6 +66,9 @@ function makeCritterState(
   return {
     name: overrides.id,
     species: "mole",
+    speciesSkillId: "seismic_tunnel",
+    speciesSkillCharges: 1,
+    mendBrewPurchasedThisRound: 0,
     isBot: false,
     team: null,
     seatIndex: 0,
@@ -75,8 +77,8 @@ function makeCritterState(
     velocity: { x: 0, y: 0, z: 0 },
     yaw: 0,
     pitch: 0,
-    hp: 200,
-    maxHp: 200,
+    hp: 150,
+    maxHp: 150,
     moveStamina: 100,
     maxMoveDistance: 10,
     alive: true,
@@ -87,7 +89,6 @@ function makeCritterState(
     coins: 0,
     loadout: ["gale_mortar", "quake_club", "vine_grapple"],
     gadgetCharges: defaultCharges,
-    roundShieldRemaining: 0,
     kills: 0,
     damageDealt: 0,
     podsCollected: 0,
@@ -223,17 +224,25 @@ describe("Phase 2 AAA Characters, Rigging & VFX Upgrades", () => {
     }
     expect(muzzleFlash?.visible).toBe(false);
 
-    // Shield block flares Aegis crest bubble & defensive brace
-    rig.applyMutations({ crest: "aegis_crest", back: "glider_wings" }, "sky_bomber");
-    rig.triggerShieldBlock();
+    // Offensive/mobility mutations (predator_crest, rocket_pack, strider_spurs) attach cleanly with zero Aegis shield bubble
+    rig.applyMutations(
+      {
+        crest: "predator_crest",
+        back: "rocket_pack",
+        legs: "strider_spurs",
+      },
+      "blitz_raider",
+    );
     rig.updateAnimation(0.08, false, 0, true, 0);
-    const aegisBubble = rig.anchors.crest.getObjectByName(
-      "aegis_shield_bubble",
+    expect(rig.anchors.crest.getObjectByName("aegis_shield_bubble")).toBeUndefined();
+    const predatorGem = rig.anchors.crest.getObjectByName(
+      "predator_crest_gem",
     ) as THREE.Mesh | undefined;
-    expect(aegisBubble).toBeDefined();
+    expect(predatorGem).toBeDefined();
     expect(
-      (aegisBubble?.material as THREE.MeshStandardMaterial).emissiveIntensity,
-    ).toBeGreaterThan(0.6);
+      (predatorGem?.material as THREE.MeshStandardMaterial).emissiveIntensity,
+    ).toBeGreaterThan(0.8);
+    assertZeroBoxGeometry(rig.root);
 
     // Victory celebration hops & animates cleanly
     rig.triggerVictoryCelebration();

@@ -11,7 +11,6 @@ import {
   sampleGrappleTarget,
   type EvoPodState,
   type GadgetId,
-  type PrismWallState,
   type SdfWorld,
   type Vec3,
   type WindDriftZone,
@@ -40,6 +39,7 @@ export interface TrajectoryPreviewParams {
   droneTarget?: Vec3;
   grappleReach?: number;
   waterLevel?: number;
+  speedMultiplier?: number;
   evoPods?: readonly EvoPodState[];
   enemyTargets?: readonly Vec3[];
   elapsedSec?: number;
@@ -731,7 +731,7 @@ export class TrajectoryPreview {
     extended: boolean,
     visible: boolean,
     ghostParams?: TrajectoryPreviewParams | null,
-    prismWalls?: readonly PrismWallState[],
+    _legacyWalls?: readonly unknown[],
     shooterId?: string,
     arcScale = 1.0,
     carveMultiplier = 1.0,
@@ -889,7 +889,6 @@ export class TrajectoryPreview {
       samplePower,
       wind,
       extended,
-      prismWalls,
       shooterId,
     );
     const activeCount = this.applyLiveArc(
@@ -962,7 +961,6 @@ export class TrajectoryPreview {
             ghostParams,
             wind,
             extended,
-            prismWalls,
             shooterId,
             safeArcScale,
           )
@@ -1132,23 +1130,14 @@ export class TrajectoryPreview {
     samplePower: number,
     windTag: string,
     extended: boolean,
-    prismWalls?: readonly PrismWallState[],
     shooterId?: string,
   ): string {
     const dt = params.droneTarget;
     const droneKey = dt
       ? `${Math.round(dt.x * 200)},${Math.round(dt.y * 200)},${Math.round(dt.z * 200)}`
       : "";
-    let wallKey = "";
-    if (prismWalls && prismWalls.length > 0) {
-      for (let i = 0; i < prismWalls.length; i++) {
-        const w = prismWalls[i];
-        if (w && w.active) {
-          wallKey += `${wallKey.length > 0 ? "," : ""}${w.id}`;
-        }
-      }
-    }
-    return `${world.seed}|${world.theme}|${world.mapScale}|${world.carveRev}|${world.getCarveLogReadonly().length}|${params.gadgetId}|${Math.round(params.origin.x * 200)},${Math.round(params.origin.y * 200)},${Math.round(params.origin.z * 200)}|${Math.round(params.direction.x * 1000)},${Math.round(params.direction.y * 1000)},${Math.round(params.direction.z * 1000)}|${Math.round(samplePower * 1000)}|${windTag}|${droneKey}|${extended ? 1 : 0}|${Math.round((params.waterLevel ?? -999) * 100)}|${wallKey}|${shooterId ?? ""}`;
+    const spdKey = Math.round((params.speedMultiplier ?? 1.0) * 1000);
+    return `${world.seed}|${world.theme}|${world.mapScale}|${world.carveRev}|${world.getCarveLogReadonly().length}|${params.gadgetId}|${Math.round(params.origin.x * 200)},${Math.round(params.origin.y * 200)},${Math.round(params.origin.z * 200)}|${Math.round(params.direction.x * 1000)},${Math.round(params.direction.y * 1000)},${Math.round(params.direction.z * 1000)}|${Math.round(samplePower * 1000)}|${windTag}|${droneKey}|${extended ? 1 : 0}|${Math.round((params.waterLevel ?? -999) * 100)}|${spdKey}|${shooterId ?? ""}`;
   }
 
   private getCachedLiveArc(
@@ -1157,7 +1146,6 @@ export class TrajectoryPreview {
     samplePower: number,
     wind: Vec3,
     extended: boolean,
-    prismWalls?: readonly PrismWallState[],
     shooterId?: string,
   ): {
     key: string;
@@ -1172,7 +1160,6 @@ export class TrajectoryPreview {
       samplePower,
       windTag,
       extended,
-      prismWalls,
       shooterId,
     );
     if (this.activeLiveArcCache && this.activeLiveArcCache.key === key) {
@@ -1190,9 +1177,8 @@ export class TrajectoryPreview {
       },
       wind,
       extended,
-      prismWalls,
-      shooterId,
       params.waterLevel,
+      params.speedMultiplier,
     );
     const dotCount = Math.min(points.length, MAX_ARC_DOTS);
     const landing = dotCount >= 2 ? points[dotCount - 1] : undefined;
@@ -1218,7 +1204,6 @@ export class TrajectoryPreview {
     params: TrajectoryPreviewParams,
     wind: Vec3,
     extended: boolean,
-    prismWalls?: readonly PrismWallState[],
     shooterId?: string,
   ): Vec3[] {
     const windTag = `${Math.round(wind.x * 100)},${Math.round(wind.y * 100)},${Math.round(wind.z * 100)}`;
@@ -1228,7 +1213,6 @@ export class TrajectoryPreview {
       params.power,
       windTag,
       extended,
-      prismWalls,
       shooterId,
     );
     if (this.ghostArcCache && this.ghostArcCache.key === key) {
@@ -1239,9 +1223,8 @@ export class TrajectoryPreview {
       params,
       wind,
       extended,
-      prismWalls,
-      shooterId,
       params.waterLevel,
+      params.speedMultiplier,
     );
     this.ghostArcCache = { key, points };
     return points;
@@ -1568,7 +1551,6 @@ export class TrajectoryPreview {
     params: TrajectoryPreviewParams,
     wind: Vec3,
     extended: boolean,
-    prismWalls?: readonly PrismWallState[],
     shooterId?: string,
     arcScale = 1.0,
   ): number {
@@ -1577,7 +1559,6 @@ export class TrajectoryPreview {
       params,
       wind,
       extended,
-      prismWalls,
       shooterId,
     );
     const dotCount = Math.min(points.length, MAX_ARC_DOTS);

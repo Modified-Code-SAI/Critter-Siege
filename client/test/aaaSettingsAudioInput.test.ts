@@ -778,8 +778,8 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       expect(swapped.keybinds.moveBack).toBe("KeyW");
 
       // Non-conflicting rebind updates only target action
-      const custom = store.setKeybind("toggleArc", "KeyZ");
-      expect(custom.keybinds.toggleArc).toBe("KeyZ");
+      const custom = store.setKeybind("toggleArc", "KeyH");
+      expect(custom.keybinds.toggleArc).toBe("KeyH");
       expect(custom.keybinds.moveForward).toBe("KeyS");
 
       // Invalid key code is ignored safely
@@ -814,13 +814,31 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       expect(restricted.get().fov).toBe(72);
     });
 
-    it("keeps Q/E unbound by default (toggleArc=KeyC, retreatBurrow=KeyF) and deduplicates partial/duplicate corrupt keybind JSON", () => {
+    it("binds Q/E to orbitLeft/orbitRight, allows contextual Mouse2 sharing between cancelAim & orbitCamera, and deduplicates partial/duplicate corrupt keybind JSON", () => {
       expect(DEFAULT_KEYBINDS.toggleArc).toBe("KeyC");
       expect(DEFAULT_KEYBINDS.retreatBurrow).toBe("KeyF");
+      expect(DEFAULT_KEYBINDS.orbitLeft).toBe("KeyQ");
+      expect(DEFAULT_KEYBINDS.orbitRight).toBe("KeyE");
+      expect(DEFAULT_KEYBINDS.cancelAim).toBe("Mouse2");
+      expect(DEFAULT_KEYBINDS.orbitCamera).toBe("Mouse2");
       const defaultVals = Object.values(DEFAULT_KEYBINDS);
-      expect(defaultVals).not.toContain("KeyQ");
-      expect(defaultVals).not.toContain("KeyE");
-      expect(new Set(defaultVals).size).toBe(BINDABLE_ACTIONS.length);
+      // 36 actions with 1 allowlisted contextual share (cancelAim + orbitCamera on Mouse2) -> 35 distinct codes
+      expect(new Set(defaultVals).size).toBe(BINDABLE_ACTIONS.length - 1);
+
+      const assertNoIllegalDuplicates = (keybinds: Record<string, string>): void => {
+        const owners = new Map<string, string[]>();
+        for (const [act, code] of Object.entries(keybinds)) {
+          const list = owners.get(code) ?? [];
+          list.push(act);
+          owners.set(code, list);
+        }
+        for (const [code, acts] of owners.entries()) {
+          if (acts.length > 1) {
+            expect(code).toBe("Mouse2");
+            expect(acts.slice().sort()).toEqual(["cancelAim", "orbitCamera"]);
+          }
+        }
+      };
 
       // Partial corrupt JSON where moveForward collides with default moveBack ("KeyS")
       const partialStorage = createMemoryStorage({
@@ -831,8 +849,9 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       const partialLoaded = new SettingsStore(partialStorage).get();
       expect(partialLoaded.keybinds.moveForward).toBe("KeyS");
       expect(new Set(Object.values(partialLoaded.keybinds)).size).toBe(
-        BINDABLE_ACTIONS.length,
+        BINDABLE_ACTIONS.length - 1,
       );
+      assertNoIllegalDuplicates(partialLoaded.keybinds);
 
       // Explicit duplicate JSON across multiple actions deduplicates every single action cleanly
       const dupStorage = createMemoryStorage({
@@ -847,8 +866,9 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       });
       const dupLoaded = new SettingsStore(dupStorage).get();
       expect(new Set(Object.values(dupLoaded.keybinds)).size).toBe(
-        BINDABLE_ACTIONS.length,
+        BINDABLE_ACTIONS.length - 1,
       );
+      assertNoIllegalDuplicates(dupLoaded.keybinds);
     });
   });
 
@@ -1076,7 +1096,7 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
         ...DEFAULT_KEYBINDS,
         moveForward: "KeyI",
         overviewZoom: "KeyO",
-        toggleArc: "KeyZ",
+        toggleArc: "KeyH",
         retreatBurrow: "KeyU",
         fire: "KeyJ",
       });
@@ -1089,13 +1109,17 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       expect(input.update(0.016).forward).toBe(1);
       windowBus.dispatch("keyup", { code: "KeyI" } as unknown as Event);
 
-      // Arrow keys remain preserved
+      // Arrow keys default to smooth keyboard aiming (aimUp adjusts pitch, does NOT walk forward)
+      input.setInvertY(false);
+      input.setAim(0, 0.2);
       windowBus.dispatch("keydown", { code: "ArrowUp", repeat: false } as unknown as Event);
-      expect(input.update(0.016).forward).toBe(1);
+      const arrowAimSnap = input.update(0.1);
+      expect(arrowAimSnap.forward).toBe(0);
+      expect(arrowAimSnap.pitch).toBeGreaterThan(0.2);
       windowBus.dispatch("keyup", { code: "ArrowUp" } as unknown as Event);
 
       windowBus.dispatch("keydown", { code: "KeyO", repeat: false } as unknown as Event);
-      windowBus.dispatch("keydown", { code: "KeyZ", repeat: false } as unknown as Event);
+      windowBus.dispatch("keydown", { code: "KeyH", repeat: false } as unknown as Event);
       windowBus.dispatch("keydown", { code: "KeyU", repeat: false } as unknown as Event);
       expect(overviewToggles).toBe(1);
       expect(arcToggles).toBe(1);

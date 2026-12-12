@@ -30,30 +30,30 @@ describe("Review fixes — shared bot AI, physics, and MatchEngine accessors", (
     const pick = chooseBotMutationPick(
       {
         species: "mole",
-        equipped: { legs: "burrow_claws" },
+        equipped: { offense: "burrow_claws" },
         apex: null,
       },
-      ["optic_visor", "aegis_crest", "glider_wings"],
+      ["optic_visor", "predator_crest", "glider_wings"],
     );
     expect(pick).not.toBeNull();
-    expect(pick?.mutationId).toBe("aegis_crest");
+    expect(pick?.mutationId).toBe("predator_crest");
     expect(pick?.replaceSlot).toBeUndefined();
 
     const fullSlotPick = chooseBotMutationPick(
       {
         species: "badger",
         equipped: {
-          back: "bramble_shell",
-          legs: "anchor_talons",
-          offense: "optic_visor",
-          crest: "aegis_crest",
+          back: "rocket_pack",
+          legs: "strider_spurs",
+          offense: "twin_pod",
+          crest: "predator_crest",
         },
-        apex: "bastion_tank",
+        apex: "blitz_raider",
       },
-      ["glider_wings", "spring_paws", "twin_pod"],
+      ["spring_paws", "glider_wings", "burrow_claws"],
     );
     expect(fullSlotPick).not.toBeNull();
-    expect(fullSlotPick?.mutationId).toBe("twin_pod");
+    expect(fullSlotPick?.mutationId).toBe("burrow_claws");
     expect(fullSlotPick?.replaceSlot).toBe("offense");
   });
 
@@ -135,14 +135,13 @@ describe("Review fixes — shared bot AI, physics, and MatchEngine accessors", (
     }
   });
 
-  it("preserves the active player's turn across round transitions in FFA and continues fair rotation", () => {
+  it("rotates the starting player fairly across KO-driven round transitions in FFA", () => {
     const engine = new MatchEngine({
-      matchId: "vitest-ffa-round-carryover",
+      matchId: "vitest-ffa-round-rotation",
       seed: 123,
       theme: "emerald_spire",
       mode: "ffa",
       maxRounds: 3,
-      roundDurationSec: 45,
       turnDurationMs: 20000,
       players: [
         { id: "p1", name: "One", species: "mole", isBot: false },
@@ -152,11 +151,21 @@ describe("Review fixes — shared bot AI, physics, and MatchEngine accessors", (
     });
 
     expect(engine.getActivePlayerId()).toBe("p1");
+    // Eliminate p2 and p3 via genuine self-drops to end Round 1 by KO
+    const crittersRef = (engine as unknown as { critters: Array<{ id: string; hp: number }> }).critters;
     engine.tick(20.1);
     expect(engine.getActivePlayerId()).toBe("p2");
+    const c2 = crittersRef.find((c) => c.id === "p2");
+    if (c2) c2.hp = 10;
+    engine.applyFire("p2", { gadgetId: "gale_mortar", direction: { x: 0, y: -1, z: 0 }, power: 0.15 });
+    engine.completeResolving();
 
-    // Round 1 expires on p2's turn -> ROUND_DRAFT -> Round 2 starts on p2's turn
-    engine.tick(30);
+    expect(engine.getActivePlayerId()).toBe("p3");
+    const c3 = crittersRef.find((c) => c.id === "p3");
+    if (c3) c3.hp = 10;
+    engine.applyFire("p3", { gadgetId: "gale_mortar", direction: { x: 0, y: -1, z: 0 }, power: 0.15 });
+    engine.completeResolving();
+
     expect(engine.getPhase()).toBe("ROUND_DRAFT");
     for (const draft of engine.getSnapshot().pendingDrafts) {
       const pick = draft.options[0];
@@ -175,14 +184,13 @@ describe("Review fixes — shared bot AI, physics, and MatchEngine accessors", (
     expect(engine.getActivePlayerId()).toBe("p1");
   });
 
-  it("preserves the active player's turn across round transitions in 2v2 and maintains alternating teams", () => {
+  it("alternates starting teams fairly across KO-driven round transitions in 2v2", () => {
     const engine = new MatchEngine({
-      matchId: "vitest-2v2-round-carryover",
+      matchId: "vitest-2v2-round-rotation",
       seed: 234,
       theme: "canyon_arch",
       mode: "2v2",
       maxRounds: 3,
-      roundDurationSec: 90,
       turnDurationMs: 20000,
       players: [
         { id: "A1", name: "Alpha 1", species: "mole", isBot: false, team: "A" },
@@ -193,10 +201,22 @@ describe("Review fixes — shared bot AI, physics, and MatchEngine accessors", (
     });
 
     expect(engine.getActivePlayerId()).toBe("A1");
+    const crittersRef = (engine as unknown as { critters: Array<{ id: string; hp: number }> }).critters;
     engine.tick(20.1);
     expect(engine.getActivePlayerId()).toBe("B1");
+    const cb1 = crittersRef.find((c) => c.id === "B1");
+    if (cb1) cb1.hp = 10;
+    engine.applyFire("B1", { gadgetId: "gale_mortar", direction: { x: 0, y: -1, z: 0 }, power: 0.15 });
+    engine.completeResolving();
 
-    engine.tick(75);
+    expect(engine.getActivePlayerId()).toBe("A2");
+    engine.tick(20.1);
+    expect(engine.getActivePlayerId()).toBe("B2");
+    const cb2 = crittersRef.find((c) => c.id === "B2");
+    if (cb2) cb2.hp = 10;
+    engine.applyFire("B2", { gadgetId: "gale_mortar", direction: { x: 0, y: -1, z: 0 }, power: 0.15 });
+    engine.completeResolving();
+
     expect(engine.getPhase()).toBe("ROUND_DRAFT");
     for (const draft of engine.getSnapshot().pendingDrafts) {
       const pick = draft.options[0];
@@ -209,11 +229,11 @@ describe("Review fixes — shared bot AI, physics, and MatchEngine accessors", (
     expect(engine.getActivePlayerId()).toBe("B1");
 
     engine.tick(20.1);
-    expect(engine.getActivePlayerId()).toBe("A2");
+    expect(engine.getActivePlayerId()).toBe("A1");
     engine.tick(20.1);
     expect(engine.getActivePlayerId()).toBe("B2");
     engine.tick(20.1);
-    expect(engine.getActivePlayerId()).toBe("A1");
+    expect(engine.getActivePlayerId()).toBe("A2");
   });
 
   it("rejects extreme finite float magnitudes and control characters in protocol payloads", () => {
@@ -310,7 +330,6 @@ describe("Review fixes — shared bot AI, physics, and MatchEngine accessors", (
     if (!shooter || !target) return;
     target.position = { x: world.centerX, y: surfaceY, z: world.centerZ };
     target.hp = 12;
-    target.roundShieldRemaining = 0;
 
     let creditedDamage = 0;
     let creditedKo = 0;
@@ -350,23 +369,29 @@ describe("Review fixes — shared bot AI, physics, and MatchEngine accessors", (
     expect(creditedKo).toBe(1);
   });
 
-  it("reports isWarningTideActive() in O(1) during final-round warning countdown", () => {
+  it("reports isWarningTideActive() in O(1) strictly once Cycle 9+ Sudden Death activates", () => {
     const engine = new MatchEngine({
       matchId: "vitest-warning-tide",
       seed: 91,
       theme: "emerald_spire",
       mode: "ffa",
       maxRounds: 1,
-      roundDurationSec: 90,
+      turnDurationMs: 10000,
       players: [
         { id: "p1", name: "One", species: "mole", isBot: false },
         { id: "p2", name: "Two", species: "badger", isBot: true },
       ],
     });
     expect(engine.isWarningTideActive()).toBe(false);
-    engine.tick(35); // 55s remaining > 45s dynamic half-round window
+    // Advance 15 turns (Turns 1..16 = Cycles 1..8) -> warning tide stays false
+    for (let i = 0; i < 15; i++) {
+      engine.tick(10.5);
+    }
+    expect(engine.getRoundCycle()).toBe(8);
     expect(engine.isWarningTideActive()).toBe(false);
-    engine.tick(15); // 40s remaining <= 45s dynamic window
+    // Advance to Turn 17 (Cycle 9) -> Sudden Death warning tide activates!
+    engine.tick(10.5);
+    expect(engine.getRoundCycle()).toBe(9);
     expect(engine.isWarningTideActive()).toBe(true);
   });
 });

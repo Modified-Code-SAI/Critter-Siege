@@ -3,7 +3,10 @@ import {
   DEFAULT_STARTING_COINS,
   GADGET_CATALOG,
   MAX_LOADOUT_SLOTS,
+  MAX_MEND_BREW_PER_ROUND,
   MUTATION_CATALOG,
+  SPECIES_SKILL_CATALOG,
+  SUDDEN_DEATH_CYCLE,
   computeApexSynergy,
   computeCritterStats,
   computeGrappleReach,
@@ -43,17 +46,28 @@ import type {
   MatchState,
   MutationId,
   SpeciesId,
+  TurnPhase,
   Vec3,
 } from "./types.js";
 
-/** Tactical move, pre-shot utility, and firing plan computed for an AI bot critter's turn. */
+/** Tactical move, pre-shot utility, signature skill, and firing plan computed for an AI bot critter's turn. */
 export interface BotPlan {
   moveTarget: Vec3;
   preUtilities?: Array<{
-    gadgetId: "mend_brew" | "prism_wall" | "vine_grapple" | "sky_bomber_drop";
+    gadgetId: "mend_brew" | "vine_grapple" | "sky_bomber_drop";
     direction: Vec3;
     target?: Vec3;
   }>;
+  /** Optional non-turn-ending active Species Signature Skill executed before firing (e.g. Updraft Dive-Bomb). */
+  preSpeciesSkill?: {
+    direction: Vec3;
+  };
+  /** Optional turn-ending active Species Signature Skill executed in place of a weapon shot. */
+  useSpeciesSkill?: {
+    direction: Vec3;
+    power?: number;
+    target?: Vec3;
+  };
   gadgetId: GadgetId;
   direction: Vec3;
   power: number;
@@ -122,7 +136,7 @@ const BOT_SPECIES_ARCHETYPES: Readonly<Record<SpeciesId, BotSpeciesArchetype>> =
 const BOT_SPECIES_LOADOUTS: Readonly<Record<SpeciesId, readonly GadgetId[]>> = {
   mole: ["gale_mortar", "burrow_bore", "mend_brew"],
   norway_rat: ["gale_mortar", "spore_burst", "mend_brew"],
-  badger: ["gale_mortar", "quake_club", "mend_brew", "prism_wall"],
+  badger: ["gale_mortar", "quake_club", "mend_brew", "vine_grapple"],
   glider_squirrel: ["gale_mortar", "seeker_firefly", "quake_club"],
   hedgehog: ["gale_mortar", "quake_club", "gravity_mine"],
   armadillo: ["gale_mortar", "shock_magnet", "mend_brew"],
@@ -133,7 +147,6 @@ const BOT_SHOP_PRIORITY: readonly GadgetId[] = [
   "burrow_bore",
   "mend_brew",
   "seeker_firefly",
-  "prism_wall",
   "quake_club",
   "gravity_mine",
   "shock_magnet",
@@ -158,12 +171,12 @@ export function chooseBotStartingLoadout(
 const BOT_SPECIES_MUTATION_AFFINITY: Readonly<
   Record<SpeciesId, readonly MutationId[]>
 > = {
-  mole: ["burrow_claws", "spring_paws", "aegis_crest", "twin_pod"],
-  norway_rat: ["spring_paws", "glider_wings", "twin_pod", "optic_visor"],
-  badger: ["bramble_shell", "anchor_talons", "aegis_crest", "burrow_claws"],
+  mole: ["burrow_claws", "spring_paws", "predator_crest", "twin_pod"],
+  norway_rat: ["spring_paws", "glider_wings", "strider_spurs", "optic_visor"],
+  badger: ["rocket_pack", "strider_spurs", "predator_crest", "burrow_claws"],
   glider_squirrel: ["glider_wings", "twin_pod", "spring_paws", "optic_visor"],
-  hedgehog: ["bramble_shell", "anchor_talons", "aegis_crest", "twin_pod"],
-  armadillo: ["aegis_crest", "anchor_talons", "bramble_shell", "burrow_claws"],
+  hedgehog: ["optic_visor", "twin_pod", "predator_crest", "rocket_pack"],
+  armadillo: ["rocket_pack", "strider_spurs", "burrow_claws", "predator_crest"],
 };
 
 /**
@@ -300,14 +313,20 @@ export function chooseBotMutationPick(
 export function chooseBotShopPurchase(
   critter: CritterState,
   difficulty: BotDifficulty = "tactical",
+  phase?: TurnPhase,
 ): { gadgetId: GadgetId; replaceGadgetId?: GadgetId } | null {
   const coinReserve = difficulty === "casual" ? 25 : 0;
+  const canBuyMendBrew =
+    (critter.mendBrewPurchasedThisRound ?? 0) < MAX_MEND_BREW_PER_ROUND;
+  const isCriticallyWounded =
+    critter.alive &&
+    phase !== "ROUND_DRAFT" &&
+    critter.hp <= critter.maxHp * 0.72;
   const priorityOrder: readonly GadgetId[] =
     difficulty === "veteran" || difficulty === "grandmaster"
-      ? critter.hp <= critter.maxHp * 0.72
+      ? isCriticallyWounded
         ? [
             "mend_brew",
-            "prism_wall",
             "spore_burst",
             "burrow_bore",
             "seeker_firefly",
@@ -319,7 +338,6 @@ export function chooseBotShopPurchase(
             "spore_burst",
             "burrow_bore",
             "seeker_firefly",
-            "prism_wall",
             "mend_brew",
             "shock_magnet",
             "gravity_mine",
@@ -329,6 +347,9 @@ export function chooseBotShopPurchase(
 
   if (critter.loadout.length < MAX_LOADOUT_SLOTS) {
     for (const candidate of priorityOrder) {
+      if (candidate === "mend_brew" && !canBuyMendBrew) {
+        continue;
+      }
       if (critter.loadout.includes(candidate)) {
         continue;
       }
@@ -340,6 +361,15 @@ export function chooseBotShopPurchase(
   }
 
   for (const ownedId of critter.loadout) {
+    if (ownedId === "mend_brew" && !canBuyMendBrew) {
+      continue;
+    }
+    if (
+      ownedId !== "mend_brew" &&
+      (phase === "ROUND_DRAFT" || !critter.alive)
+    ) {
+      continue;
+    }
     const def = GADGET_CATALOG[ownedId];
     const charges = critter.gadgetCharges[ownedId];
     if (
@@ -394,6 +424,7 @@ function isShotSafeForBot(
   direction: Vec3,
   power: number,
   droneTarget?: Vec3,
+  speedMultiplier = 1.0,
 ): boolean {
   const landing = simulateAimLandingPoint(
     world,
@@ -404,11 +435,11 @@ function isShotSafeForBot(
       power,
       ...(droneTarget ? { droneTarget } : {}),
       waterLevel: state.waterLevel,
+      speedMultiplier,
     },
     state.wind,
-    state.prismWalls,
-    bot.id,
     state.waterLevel,
+    speedMultiplier,
   );
   const landingDist = Math.hypot(
     landing.x - botPos.x,
@@ -449,9 +480,15 @@ function simulateBurrowEntryAndDir(
   direction: Vec3,
   power: number,
   waterLevel: number,
+  speedMultiplier = 1.0,
 ): { entryPos: Vec3; impactDir: Vec3 } {
   const normDir = safeNormalizeVec3(direction) ?? FALLBACK_DIR;
-  const speed = computeLaunchSpeed("burrow_bore", power, world.mapScale);
+  const speed = computeLaunchSpeed(
+    "burrow_bore",
+    power,
+    world.mapScale,
+    speedMultiplier,
+  );
   const dt = 0.025;
   const maxSteps = world.mapScale === "grand" ? 340 : 220;
   const ay = -GRAVITY * getGravityScale("burrow_bore");
@@ -488,6 +525,7 @@ function canBurrowBoreDrillThrough(
   direction: Vec3,
   power: number,
   carveMultiplier: number,
+  speedMultiplier = 1.0,
 ): boolean {
   const mapCarveScale =
     world.mapScale === "grand" ? GRAND_CARVE_MULTIPLIER : 1.0;
@@ -500,6 +538,7 @@ function canBurrowBoreDrillThrough(
     direction,
     power,
     state.waterLevel,
+    speedMultiplier,
   );
   if (
     Math.hypot(
@@ -652,12 +691,12 @@ function applyBotAimDispersion(
 function solveBotBallisticShot(
   world: SdfWorld,
   state: MatchState,
-  botId: string,
   origin: Vec3,
   target: Vec3,
   perceivedWind: Vec3,
   gadgetId: GadgetId,
   preferHighArc: boolean,
+  speedMultiplier = 1.0,
 ): { direction: Vec3; power: number } {
   const res = solveSharedBallisticAim(world, {
     origin,
@@ -666,11 +705,11 @@ function solveBotBallisticShot(
     wind: perceivedWind,
     arcMode: preferHighArc ? "lob" : "direct",
     waterLevel: state.waterLevel,
-    ...(state.prismWalls ? { prismWalls: state.prismWalls } : {}),
-    shooterId: botId,
+    speedMultiplier,
     allowFallbackArcMode: true,
   });
-  const dir = safeNormalizeVec3(directionFromYawPitch(res.yaw, res.pitch)) ?? FALLBACK_DIR;
+  const dir =
+    safeNormalizeVec3(directionFromYawPitch(res.yaw, res.pitch)) ?? FALLBACK_DIR;
   return {
     direction: dir,
     power: Number(clamp(res.power, MIN_BOT_POWER, MAX_BOT_POWER).toFixed(4)),
@@ -839,14 +878,10 @@ function chooseMoveTarget(
     }
   }
 
-  // 2. Climb to high elevation (y > waterLevel + 5m) during Warning Tide, Sudden Death Flood, or low shoreline
-  const suddenDeathWarnTurn = Math.max(1, state.critters.length) * 8;
-  const roundDuration =
-    state.roundDurationSec > 0 ? state.roundDurationSec : 120;
-  const warningTideActive =
-    state.round >= state.maxRounds &&
-    state.roundTimeRemainingSec <= Math.min(60, roundDuration * 0.5);
-  const floodUrgent = warningTideActive || state.turnNumber >= suddenDeathWarnTurn;
+  // 2. Climb to high elevation (y > waterLevel + 5m) during Cycle 9+ Sudden Death rising tide or low shoreline
+  const suddenDeathWarnTurn =
+    Math.max(1, state.critters.length) * (SUDDEN_DEATH_CYCLE - 1);
+  const floodUrgent = state.turnNumber >= suddenDeathWarnTurn;
 
   if (
     (floodUrgent && bot.position.y <= state.waterLevel + 5.0) ||
@@ -1183,8 +1218,8 @@ function findMultiTargetSplashPoint(
  * Plan a deterministic tactical turn for an AI bot critter across both 60m Duel
  * and 144m Grand islands: picks nearest/weakest enemy (never own teammate in 2v2),
  * advances safely toward passes/geysers while avoiding Spark Mines & thorns, queues
- * tactical Mend Brew heals, Prism Wall cover, Vine Grapple pod pulls/escapes, and
- * leverages all 10 loadout gadgets + species archetypes.
+ * tactical Mend Brew heals, Vine Grapple pod pulls/escapes, opportunistic Species Signature
+ * Skills, and leverages all 9 standard gadgets + Overdrive super-weapons.
  */
 export function planBotTurn(
   state: MatchState,
@@ -1314,18 +1349,16 @@ export function planBotTurn(
     return c === null || c > 0;
   };
 
-  const obstructed = !world.hasDirectLineOfSight(
-    moveTarget,
-    target.position,
-    1.1,
-  );
-
-  // Queue non-turn-ending defensive & tactical pre-utilities when owned with charges (skipped on casual)
+  // Queue non-turn-ending tactical pre-utilities when owned with charges (skipped on casual)
   const preUtilities: Array<{
-    gadgetId: "mend_brew" | "prism_wall" | "vine_grapple" | "sky_bomber_drop";
+    gadgetId: "mend_brew" | "vine_grapple" | "sky_bomber_drop";
     direction: Vec3;
     target?: Vec3;
   }> = [];
+  let preSpeciesSkill: { direction: Vec3 } | undefined;
+  let effectiveOrigin: Vec3 = { ...origin };
+  let effectiveBotPos: Vec3 = { ...moveTarget };
+
   if (difficulty !== "casual") {
     const healThresholdRatio =
       difficulty === "grandmaster"
@@ -1343,45 +1376,9 @@ export function planBotTurn(
         direction: { x: 0, y: 1, z: 0 },
       });
     }
-    const hasActiveNearbyWall = (state.prismWalls ?? []).some(
-      (w) =>
-        w.active &&
-        w.ownerId === bot.id &&
-        Math.hypot(
-          w.position.x - moveTarget.x,
-          w.position.y - moveTarget.y,
-          w.position.z - moveTarget.z,
-        ) <= 8.0,
-    );
-    const wallThresholdRatio =
-      difficulty === "grandmaster"
-        ? 0.95
-        : difficulty === "veteran"
-          ? 0.92
-          : 0.8;
-    const wantsPrismWall =
-      difficulty === "grandmaster"
-        ? !obstructed || bot.hp <= bot.maxHp * 0.88
-        : !obstructed && bot.hp <= bot.maxHp * wallThresholdRatio;
-    if (
-      bot.loadout.includes("prism_wall") &&
-      (bot.gadgetCharges.prism_wall ?? 0) > 0 &&
-      !hasActiveNearbyWall &&
-      wantsPrismWall
-    ) {
-      const dirTowardTarget = safeNormalizeVec3({
-        x: target.position.x - moveTarget.x,
-        y: 0,
-        z: target.position.z - moveTarget.z,
-      }) ?? { x: 0, y: 0, z: 1 };
-      preUtilities.push({
-        gadgetId: "prism_wall",
-        direction: dirTowardTarget,
-      });
-    }
 
     // Tactical Vine Grapple: yank an uncollected Evo Pod in reach with clear LOS,
-    // or climb up to safety when trapped low during rising tide
+    // or climb up to safety when trapped low during Cycle 9+ rising tide
     if (
       !bot.grappleUsedThisTurn &&
       bot.loadout.includes("vine_grapple") &&
@@ -1417,10 +1414,8 @@ export function planBotTurn(
       }
 
       const floodDanger =
-        (state.round >= state.maxRounds &&
-          state.roundTimeRemainingSec <=
-            Math.min(60, (state.roundDurationSec || 120) * 0.5)) ||
-        state.turnNumber >= Math.max(1, state.critters.length) * 8;
+        state.turnNumber >=
+        Math.max(1, state.critters.length) * (SUDDEN_DEATH_CYCLE - 1);
       if (!grappledPod && floodDanger && moveTarget.y <= state.waterLevel + 2.5) {
         for (let i = 0; i < 6; i++) {
           const ang = (i * Math.PI) / 3;
@@ -1467,21 +1462,75 @@ export function planBotTurn(
         });
       }
     }
+
+    // Non-turn-ending Glider Squirrel Updraft Dive-Bomb when low near water or enemy is right below
+    if (
+      bot.speciesSkillId === "updraft_dive" &&
+      bot.speciesSkillCharges > 0 &&
+      (moveTarget.y <= state.waterLevel + 3.0 ||
+        (dist <= 4.5 && target.position.y <= moveTarget.y + 1.5))
+    ) {
+      const allyBelow =
+        state.mode === "2v2" &&
+        bot.team !== null &&
+        state.critters.some(
+          (c) =>
+            c.alive &&
+            c.id !== bot.id &&
+            c.team === bot.team &&
+            Math.hypot(
+              c.position.x - moveTarget.x,
+              c.position.z - moveTarget.z,
+            ) <= 4.0,
+        );
+      if (!allyBelow) {
+        preSpeciesSkill = { direction: { x: 0, y: 1, z: 0 } };
+        // Mirror updraft_dive's skyward boost height so the follow-up weapon solve matches launch origin
+        const maxBoostY = Math.min(world.worldHeight - 2.0, moveTarget.y + 10.0);
+        let boostY = moveTarget.y;
+        for (let y = moveTarget.y + 0.5; y <= maxBoostY + 1e-4; y += 0.5) {
+          const probeY = Math.min(y, maxBoostY);
+          if (world.isSolid(moveTarget.x, probeY + 0.8, moveTarget.z)) {
+            break;
+          }
+          boostY = probeY;
+        }
+        effectiveBotPos = { x: moveTarget.x, y: boostY, z: moveTarget.z };
+        effectiveOrigin = {
+          x: moveTarget.x,
+          y: boostY + 0.6,
+          z: moveTarget.z,
+        };
+      }
+    }
   }
-  const withPreUtilities =
-    preUtilities.length > 0 ? { preUtilities } : {};
+  const withPreActions = {
+    ...(preUtilities.length > 0 ? { preUtilities } : {}),
+    ...(preSpeciesSkill ? { preSpeciesSkill } : {}),
+  };
+
+  const effectiveDist = Math.hypot(
+    targetAimPos.x - effectiveOrigin.x,
+    targetAimPos.y - effectiveOrigin.y,
+    targetAimPos.z - effectiveOrigin.z,
+  );
+  const effectiveObstructed = !world.hasDirectLineOfSight(
+    effectiveBotPos,
+    target.position,
+    1.1,
+  );
 
   // Point-blank Gale Scatter wind shotgun cone blast (<= 2.6m)
-  if (dist <= 2.6 && hasCharge("quake_club")) {
+  if (effectiveDist <= 2.6 && hasCharge("quake_club")) {
     const meleeDir =
       safeNormalizeVec3({
-        x: targetAimPos.x - origin.x,
-        y: Math.max(0.15, targetAimPos.y - origin.y + 0.2),
-        z: targetAimPos.z - origin.z,
+        x: targetAimPos.x - effectiveOrigin.x,
+        y: Math.max(0.15, targetAimPos.y - effectiveOrigin.y + 0.2),
+        z: targetAimPos.z - effectiveOrigin.z,
       }) ?? FALLBACK_DIR;
     return {
       moveTarget,
-      ...withPreUtilities,
+      ...withPreActions,
       gadgetId: "quake_club",
       direction: meleeDir,
       power: 0.85,
@@ -1492,6 +1541,7 @@ export function planBotTurn(
   const hasVisor = bot.equipped.crest === "optic_visor";
   const botStats = computeCritterStats(bot.species, bot.equipped);
   const botCarveMult = botStats.carveMultiplier;
+  const botSpeedMult = botStats.projectileSpeedMultiplier;
 
   // Match human wind-reading skill curve scaled by selectable AI difficulty tier
   const hash =
@@ -1522,13 +1572,13 @@ export function planBotTurn(
     state.turnNumber,
     bot.seatIndex,
     state.round,
-    dist,
+    effectiveDist,
     hasVisor,
     isGrand,
     difficulty,
   );
 
-  // 0. Prioritize active Final-Minute Overdrive super-weapon when charged & outside self/ally blast radius
+  // 0. Prioritize active Cycle-4 Overdrive super-weapon when charged & outside self/ally blast radius
   const overdriveId = bot.overdriveGadget;
   if (overdriveId && (bot.gadgetCharges[overdriveId] ?? 0) > 0) {
     const minOverdriveDist =
@@ -1539,17 +1589,17 @@ export function planBotTurn(
         : overdriveId === "singularity_rift"
           ? 12.0
           : 0;
-    if (dist >= minOverdriveDist) {
+    if (effectiveDist >= minOverdriveDist) {
       let solved = applyBotAimDispersion(
         solveBotBallisticShot(
           world,
           state,
-          bot.id,
-          origin,
+          effectiveOrigin,
           targetAimPos,
           perceivedWind,
           overdriveId,
-          obstructed,
+          effectiveObstructed,
+          botSpeedMult,
         ),
         aimDispersion,
       );
@@ -1558,23 +1608,25 @@ export function planBotTurn(
         state,
         bot,
         botCarveMult,
-        moveTarget,
-        origin,
+        effectiveBotPos,
+        effectiveOrigin,
         overdriveId,
         solved.direction,
         solved.power,
+        undefined,
+        botSpeedMult,
       );
-      if (!safeToFire && !obstructed) {
+      if (!safeToFire && !effectiveObstructed) {
         const highSolved = applyBotAimDispersion(
           solveBotBallisticShot(
             world,
             state,
-            bot.id,
-            origin,
+            effectiveOrigin,
             targetAimPos,
             perceivedWind,
             overdriveId,
             true,
+            botSpeedMult,
           ),
           aimDispersion,
         );
@@ -1584,11 +1636,13 @@ export function planBotTurn(
             state,
             bot,
             botCarveMult,
-            moveTarget,
-            origin,
+            effectiveBotPos,
+            effectiveOrigin,
             overdriveId,
             highSolved.direction,
             highSolved.power,
+            undefined,
+            botSpeedMult,
           )
         ) {
           solved = highSolved;
@@ -1598,7 +1652,7 @@ export function planBotTurn(
       if (safeToFire) {
         return {
           moveTarget,
-          ...withPreUtilities,
+          ...withPreActions,
           gadgetId: overdriveId,
           direction: solved.direction,
           power: solved.power,
@@ -1607,22 +1661,266 @@ export function planBotTurn(
     }
   }
 
+  // 0a. Opportunistic turn-ending Species Signature Skill when charged & tactically safe
+  const skillDef = SPECIES_SKILL_CATALOG[bot.speciesSkillId];
+  if (
+    difficulty !== "casual" &&
+    bot.speciesSkillCharges > 0 &&
+    skillDef &&
+    skillDef.turnEnding
+  ) {
+    const allyNearLine = (endPt: Vec3, radius: number): boolean => {
+      if (state.mode !== "2v2" || bot.team === null) return false;
+      return state.critters.some(
+        (c) =>
+          c.alive &&
+          c.id !== bot.id &&
+          c.team === bot.team &&
+          distToHorizontalSegmentScalars(
+            c.position.x,
+            c.position.z,
+            effectiveBotPos.x,
+            effectiveBotPos.z,
+            endPt.x,
+            endPt.z,
+          ) <= radius,
+      );
+    };
+
+    if (
+      bot.speciesSkillId === "boulder_hurl" &&
+      effectiveDist >= 6.5 &&
+      effectiveDist <= (isGrand ? 60 : 30)
+    ) {
+      const solvedBoulder = applyBotAimDispersion(
+        solveBotBallisticShot(
+          world,
+          state,
+          effectiveOrigin,
+          targetAimPos,
+          perceivedWind,
+          "gale_mortar",
+          effectiveObstructed,
+          botSpeedMult * 0.92,
+        ),
+        aimDispersion,
+      );
+      const allyNearTarget =
+        state.mode === "2v2" &&
+        bot.team !== null &&
+        state.critters.some(
+          (c) =>
+            c.alive &&
+            c.id !== bot.id &&
+            c.team === bot.team &&
+            Math.hypot(
+              c.position.x - targetAimPos.x,
+              c.position.y - targetAimPos.y,
+              c.position.z - targetAimPos.z,
+            ) <= 6.5,
+        );
+      if (
+        !allyNearTarget &&
+        isShotSafeForBot(
+          world,
+          state,
+          bot,
+          botCarveMult,
+          effectiveBotPos,
+          effectiveOrigin,
+          "gale_mortar",
+          solvedBoulder.direction,
+          solvedBoulder.power,
+          undefined,
+          botSpeedMult * 0.92,
+        )
+      ) {
+        return {
+          moveTarget,
+          ...withPreActions,
+          useSpeciesSkill: {
+            direction: solvedBoulder.direction,
+            power: solvedBoulder.power,
+          },
+          gadgetId: "gale_mortar",
+          direction: solvedBoulder.direction,
+          power: solvedBoulder.power,
+        };
+      }
+    } else if (
+      bot.speciesSkillId === "scrap_barrage" &&
+      effectiveDist >= 6.0 &&
+      effectiveDist <= (isGrand ? 54 : 28)
+    ) {
+      const solvedScrap = applyBotAimDispersion(
+        solveBotBallisticShot(
+          world,
+          state,
+          effectiveOrigin,
+          targetAimPos,
+          { x: 0, y: 0, z: 0 },
+          "gale_mortar",
+          effectiveObstructed,
+          botSpeedMult * 1.15,
+        ),
+        aimDispersion,
+      );
+      if (
+        isShotSafeForBot(
+          world,
+          state,
+          bot,
+          botCarveMult,
+          effectiveBotPos,
+          effectiveOrigin,
+          "gale_mortar",
+          solvedScrap.direction,
+          solvedScrap.power,
+          undefined,
+          botSpeedMult * 1.15,
+        )
+      ) {
+        return {
+          moveTarget,
+          ...withPreActions,
+          useSpeciesSkill: {
+            direction: solvedScrap.direction,
+            power: solvedScrap.power,
+          },
+          gadgetId: "gale_mortar",
+          direction: solvedScrap.direction,
+          power: solvedScrap.power,
+        };
+      }
+    } else if (
+      bot.speciesSkillId === "quill_volley" &&
+      !effectiveObstructed &&
+      effectiveDist >= 4.0 &&
+      effectiveDist <= (isGrand ? 50 : 28)
+    ) {
+      const quillDir = safeNormalizeVec3({
+        x: targetAimPos.x - effectiveOrigin.x,
+        y: targetAimPos.y - effectiveOrigin.y + effectiveDist * 0.04,
+        z: targetAimPos.z - effectiveOrigin.z,
+      });
+      if (quillDir && !allyNearLine(targetAimPos, 3.0)) {
+        return {
+          moveTarget,
+          ...withPreActions,
+          useSpeciesSkill: {
+            direction: quillDir,
+            power: 0.85,
+          },
+          gadgetId: "gale_mortar",
+          direction: quillDir,
+          power: 0.65,
+        };
+      }
+    } else if (
+      bot.speciesSkillId === "seismic_tunnel" &&
+      effectiveDist >= 2.0 &&
+      effectiveDist <= 13.5
+    ) {
+      const tunnelDir = safeNormalizeVec3({
+        x: target.position.x - effectiveBotPos.x,
+        y: clamp(
+          (target.position.y - effectiveBotPos.y) / Math.max(1, effectiveDist),
+          -0.3,
+          0.35,
+        ),
+        z: target.position.z - effectiveBotPos.z,
+      });
+      if (tunnelDir) {
+        const endX = clamp(
+          effectiveBotPos.x + tunnelDir.x * 14.0,
+          1.5,
+          world.worldWidth - 1.5,
+        );
+        const endZ = clamp(
+          effectiveBotPos.z + tunnelDir.z * 14.0,
+          1.5,
+          world.worldDepth - 1.5,
+        );
+        const surfY = world.getSurfaceY(endX, endZ);
+        if (
+          surfY !== null &&
+          surfY > state.waterLevel + 1.5 &&
+          !allyNearLine({ x: endX, y: surfY, z: endZ }, 3.2)
+        ) {
+          return {
+            moveTarget,
+            ...withPreActions,
+            useSpeciesSkill: {
+              direction: tunnelDir,
+              power: 0.85,
+            },
+            gadgetId: "gale_mortar",
+            direction: tunnelDir,
+            power: 0.55,
+          };
+        }
+      }
+    } else if (
+      bot.speciesSkillId === "cannonball_roll" &&
+      !effectiveObstructed &&
+      effectiveDist >= 2.5 &&
+      effectiveDist <= 15.0 &&
+      Math.abs(target.position.y - effectiveBotPos.y) <= 4.0
+    ) {
+      const rollDir = safeNormalizeVec3({
+        x: target.position.x - effectiveBotPos.x,
+        y: 0,
+        z: target.position.z - effectiveBotPos.z,
+      });
+      if (rollDir) {
+        const endX = clamp(
+          effectiveBotPos.x + rollDir.x * 16.0,
+          1.5,
+          world.worldWidth - 1.5,
+        );
+        const endZ = clamp(
+          effectiveBotPos.z + rollDir.z * 16.0,
+          1.5,
+          world.worldDepth - 1.5,
+        );
+        const surfY = world.getSurfaceY(endX, endZ);
+        if (
+          surfY !== null &&
+          surfY > state.waterLevel + 1.5 &&
+          !allyNearLine({ x: endX, y: surfY, z: endZ }, 2.6)
+        ) {
+          return {
+            moveTarget,
+            ...withPreActions,
+            useSpeciesSkill: {
+              direction: rollDir,
+              power: 0.9,
+            },
+            gadgetId: "gale_mortar",
+            direction: rollDir,
+            power: 0.55,
+          };
+        }
+      }
+    }
+  }
+
   // 0b. Unobstructed short-to-mid range Gale Scatter cone blast (up to 5.4m reach when no Overdrive super-weapon is active)
   if (
-    !obstructed &&
-    dist <= GALE_SCATTER_REACH * 0.9 &&
+    !effectiveObstructed &&
+    effectiveDist <= GALE_SCATTER_REACH * 0.9 &&
     bot.loadout.includes("quake_club") &&
     hasCharge("quake_club")
   ) {
     const scatterDir =
       safeNormalizeVec3({
-        x: targetAimPos.x - origin.x,
-        y: Math.max(0.15, targetAimPos.y - origin.y + 0.2),
-        z: targetAimPos.z - origin.z,
+        x: targetAimPos.x - effectiveOrigin.x,
+        y: Math.max(0.15, targetAimPos.y - effectiveOrigin.y + 0.2),
+        z: targetAimPos.z - effectiveOrigin.z,
       }) ?? FALLBACK_DIR;
     return {
       moveTarget,
-      ...withPreUtilities,
+      ...withPreActions,
       gadgetId: "quake_club",
       direction: scatterDir,
       power: 0.85,
@@ -1630,11 +1928,11 @@ export function planBotTurn(
   }
 
   // 1. If obstructed (or Grandmaster spotting an enemy-adjacent Blast Barrel), detonate a Blast Barrel!
-  if (obstructed || difficulty === "grandmaster") {
+  if (effectiveObstructed || difficulty === "grandmaster") {
     const barrelTarget = findTacticalBarrelTarget(
       world,
       state.hazards ?? [],
-      origin,
+      effectiveOrigin,
       targetAimPos,
       enemies,
     );
@@ -1648,11 +1946,11 @@ export function planBotTurn(
             e.position.z - barrelTarget.z,
           ) <= 6.5,
       );
-    if (barrelTarget && (obstructed || barrelHasEnemyChain)) {
+    if (barrelTarget && (effectiveObstructed || barrelHasEnemyChain)) {
       const barrelDist = Math.hypot(
-        barrelTarget.x - origin.x,
-        barrelTarget.y - origin.y,
-        barrelTarget.z - origin.z,
+        barrelTarget.x - effectiveOrigin.x,
+        barrelTarget.y - effectiveOrigin.y,
+        barrelTarget.z - effectiveOrigin.z,
       );
       const barrelDispersion = computeBotAimDispersion(
         state.turnNumber,
@@ -1667,12 +1965,12 @@ export function planBotTurn(
         solveBotBallisticShot(
           world,
           state,
-          bot.id,
-          origin,
+          effectiveOrigin,
           barrelTarget,
           perceivedWind,
           "gale_mortar",
           false,
+          botSpeedMult,
         ),
         barrelDispersion,
       );
@@ -1682,16 +1980,18 @@ export function planBotTurn(
           state,
           bot,
           botCarveMult,
-          moveTarget,
-          origin,
+          effectiveBotPos,
+          effectiveOrigin,
           "gale_mortar",
           solvedBarrel.direction,
           solvedBarrel.power,
+          undefined,
+          botSpeedMult,
         )
       ) {
         return {
           moveTarget,
-          ...withPreUtilities,
+          ...withPreActions,
           gadgetId: "gale_mortar",
           direction: solvedBarrel.direction,
           power: solvedBarrel.power,
@@ -1702,17 +2002,17 @@ export function planBotTurn(
 
   // 2. Drill straight through blocking cliffs with Burrow Bore when rock thickness is within drill range
   const boreRange = isGrand ? 72.0 : 34.0;
-  if (obstructed && hasCharge("burrow_bore") && dist <= boreRange) {
+  if (effectiveObstructed && hasCharge("burrow_bore") && effectiveDist <= boreRange) {
     const solved = applyBotAimDispersion(
       solveBotBallisticShot(
         world,
         state,
-        bot.id,
-        origin,
+        effectiveOrigin,
         targetAimPos,
         perceivedWind,
         "burrow_bore",
         false,
+        botSpeedMult,
       ),
       aimDispersion,
     );
@@ -1722,25 +2022,28 @@ export function planBotTurn(
         state,
         bot,
         botCarveMult,
-        moveTarget,
-        origin,
+        effectiveBotPos,
+        effectiveOrigin,
         "burrow_bore",
         solved.direction,
         solved.power,
+        undefined,
+        botSpeedMult,
       ) &&
       canBurrowBoreDrillThrough(
         world,
         state,
-        origin,
+        effectiveOrigin,
         targetAimPos,
         solved.direction,
         solved.power,
         botCarveMult,
+        botSpeedMult,
       )
     ) {
       return {
         moveTarget,
-        ...withPreUtilities,
+        ...withPreActions,
         gadgetId: "burrow_bore",
         direction: solved.direction,
         power: solved.power,
@@ -1749,12 +2052,15 @@ export function planBotTurn(
   }
 
   // 3. Vault over tall dividing walls & central spires with Seeker Firefly
-  if (obstructed && hasCharge("seeker_firefly")) {
+  if (effectiveObstructed && hasCharge("seeker_firefly")) {
     const fireflyDir =
       safeNormalizeVec3({
-        x: targetAimPos.x - origin.x,
-        y: Math.max(0.75, targetAimPos.y - origin.y + (isGrand ? 12.0 : 7.0)),
-        z: targetAimPos.z - origin.z,
+        x: targetAimPos.x - effectiveOrigin.x,
+        y: Math.max(
+          0.75,
+          targetAimPos.y - effectiveOrigin.y + (isGrand ? 12.0 : 7.0),
+        ),
+        z: targetAimPos.z - effectiveOrigin.z,
       }) ?? FALLBACK_DIR;
     if (
       isShotSafeForBot(
@@ -1762,17 +2068,18 @@ export function planBotTurn(
         state,
         bot,
         botCarveMult,
-        moveTarget,
-        origin,
+        effectiveBotPos,
+        effectiveOrigin,
         "seeker_firefly",
         fireflyDir,
         0.78,
         targetAimPos,
+        botSpeedMult,
       )
     ) {
       return {
         moveTarget,
-        ...withPreUtilities,
+        ...withPreActions,
         gadgetId: "seeker_firefly",
         direction: fireflyDir,
         power: 0.78,
@@ -1791,19 +2098,19 @@ export function planBotTurn(
     if (
       bot.loadout.includes("shock_magnet") &&
       hasCharge("shock_magnet") &&
-      !obstructed &&
-      dist <= (isGrand ? 62 : 30)
+      !effectiveObstructed &&
+      effectiveDist <= (isGrand ? 62 : 30)
     ) {
       const solved = applyBotAimDispersion(
         solveBotBallisticShot(
           world,
           state,
-          bot.id,
-          origin,
+          effectiveOrigin,
           targetAimPos,
           perceivedWind,
           "shock_magnet",
           false,
+          botSpeedMult,
         ),
         aimDispersion,
       );
@@ -1813,16 +2120,18 @@ export function planBotTurn(
           state,
           bot,
           botCarveMult,
-          moveTarget,
-          origin,
+          effectiveBotPos,
+          effectiveOrigin,
           "shock_magnet",
           solved.direction,
           solved.power,
+          undefined,
+          botSpeedMult,
         )
       ) {
         return {
           moveTarget,
-          ...withPreUtilities,
+          ...withPreActions,
           gadgetId: "shock_magnet",
           direction: solved.direction,
           power: solved.power,
@@ -1832,19 +2141,19 @@ export function planBotTurn(
     if (
       bot.loadout.includes("gravity_mine") &&
       hasCharge("gravity_mine") &&
-      dist >= 8 &&
-      dist <= (isGrand ? 66 : 32)
+      effectiveDist >= 8 &&
+      effectiveDist <= (isGrand ? 66 : 32)
     ) {
       const solved = applyBotAimDispersion(
         solveBotBallisticShot(
           world,
           state,
-          bot.id,
-          origin,
+          effectiveOrigin,
           targetAimPos,
           perceivedWind,
           "gravity_mine",
-          obstructed,
+          effectiveObstructed,
+          botSpeedMult,
         ),
         aimDispersion,
       );
@@ -1854,16 +2163,18 @@ export function planBotTurn(
           state,
           bot,
           botCarveMult,
-          moveTarget,
-          origin,
+          effectiveBotPos,
+          effectiveOrigin,
           "gravity_mine",
           solved.direction,
           solved.power,
+          undefined,
+          botSpeedMult,
         )
       ) {
         return {
           moveTarget,
-          ...withPreUtilities,
+          ...withPreActions,
           gadgetId: "gravity_mine",
           direction: solved.direction,
           power: solved.power,
@@ -1875,7 +2186,9 @@ export function planBotTurn(
   // 5. Fire wall-clearing high mortar arc (or Spore Burst cluster) over dividing barriers,
   //    preferring multi-enemy splash centroids or cliff-edge ring-out inland offsets on tactical+
   const gadgetId: GadgetId =
-    dist >= 10.0 && hasCharge("spore_burst") ? "spore_burst" : "gale_mortar";
+    effectiveDist >= 10.0 && hasCharge("spore_burst")
+      ? "spore_burst"
+      : "gale_mortar";
 
   let effectiveAimPos = targetAimPos;
   if (difficulty !== "casual") {
@@ -1910,12 +2223,12 @@ export function planBotTurn(
     solveBotBallisticShot(
       world,
       state,
-      bot.id,
-      origin,
+      effectiveOrigin,
       effectiveAimPos,
       perceivedWind,
       gadgetId,
-      obstructed,
+      effectiveObstructed,
+      botSpeedMult,
     ),
     aimDispersion,
   );
@@ -1927,23 +2240,25 @@ export function planBotTurn(
       state,
       bot,
       botCarveMult,
-      moveTarget,
-      origin,
+      effectiveBotPos,
+      effectiveOrigin,
       gadgetId,
       solved.direction,
       solved.power,
+      undefined,
+      botSpeedMult,
     )
   ) {
     const highLob = applyBotAimDispersion(
       solveBotBallisticShot(
         world,
         state,
-        bot.id,
-        origin,
+        effectiveOrigin,
         effectiveAimPos,
         perceivedWind,
         gadgetId,
         true,
+        botSpeedMult,
       ),
       aimDispersion,
     );
@@ -1953,11 +2268,13 @@ export function planBotTurn(
         state,
         bot,
         botCarveMult,
-        moveTarget,
-        origin,
+        effectiveBotPos,
+        effectiveOrigin,
         gadgetId,
         highLob.direction,
         highLob.power,
+        undefined,
+        botSpeedMult,
       )
     ) {
       solved = highLob;
@@ -1965,7 +2282,7 @@ export function planBotTurn(
       const safeFallback = buildSafeBotFallbackFire(solved.direction);
       return {
         moveTarget,
-        ...withPreUtilities,
+        ...withPreActions,
         gadgetId: safeFallback.gadgetId,
         direction: safeFallback.direction,
         power: safeFallback.power,
@@ -1975,7 +2292,7 @@ export function planBotTurn(
 
   return {
     moveTarget,
-    ...withPreUtilities,
+    ...withPreActions,
     gadgetId,
     direction: solved.direction,
     power: solved.power,
@@ -2001,7 +2318,8 @@ export function planBotRetreat(
 
   if (
     bot.equipped.offense === "burrow_claws" &&
-    !bot.retreatBurrowUsedThisTurn
+    !bot.retreatBurrowUsedThisTurn &&
+    world.isSolid(bot.position.x, bot.position.y - 0.55, bot.position.z)
   ) {
     // Burrow slightly inward toward center & downward so we never tunnel out into ocean
     const toCenterX = world.centerX - bot.position.x;
@@ -2032,12 +2350,9 @@ export function planBotRetreat(
     (c) => c.alive && isEnemyCritter(bot, c, state.mode),
   );
   const archetype = BOT_SPECIES_ARCHETYPES[bot.species];
-  const roundDuration =
-    state.roundDurationSec > 0 ? state.roundDurationSec : 120;
   const floodUrgent =
-    (state.round >= state.maxRounds &&
-      state.roundTimeRemainingSec <= Math.min(60, roundDuration * 0.5)) ||
-    state.turnNumber >= Math.max(1, state.critters.length) * 8;
+    state.turnNumber >=
+    Math.max(1, state.critters.length) * (SUDDEN_DEATH_CYCLE - 1);
 
   const scoreCandidate = (pos: Vec3): number => {
     let score = 0;

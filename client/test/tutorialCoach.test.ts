@@ -212,7 +212,7 @@ describe("shouldFreezeSoloTurnClock", () => {
 describe("getCompactWeaponCue", () => {
   it("provides a crisp 1-line bold Tabletop cue for every single gadget in GADGET_CATALOG with zero stale Drone/Visor wording", () => {
     const allGadgets = Object.keys(GADGET_CATALOG) as GadgetId[];
-    expect(allGadgets.length).toBeGreaterThanOrEqual(15);
+    expect(allGadgets.length).toBeGreaterThanOrEqual(14);
 
     for (const gadgetId of allGadgets) {
       const cue = getCompactWeaponCue(makeBaseContext({ gadgetId }));

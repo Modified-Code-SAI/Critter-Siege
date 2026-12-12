@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type {
-  CritterState,
-  MatchState,
-  OverdriveGadgetId,
-  StandardGadgetId,
-  TeamId,
-  ThemeId,
+import {
+  OVERDRIVE_TRIGGER_CYCLE,
+  SUDDEN_DEATH_CYCLE,
+  type CritterState,
+  type MatchState,
+  type OverdriveGadgetId,
+  type StandardGadgetId,
+  type TeamId,
+  type ThemeId,
 } from "@critter/shared";
 import {
   deriveMusicGameplayContext,
@@ -25,9 +27,8 @@ function makeCritter(overrides: Partial<CritterState> & { id: string }): Critter
     burrow_bore: 2,
     seeker_firefly: 1,
     gravity_mine: 1,
-    prism_wall: 1,
     shock_magnet: 1,
-    mend_brew: 1,
+    mend_brew: 0,
     napalm_bomb: 0,
     thunder_barrage: 0,
     meteor_swarm: 0,
@@ -38,6 +39,9 @@ function makeCritter(overrides: Partial<CritterState> & { id: string }): Critter
   return {
     name: overrides.id,
     species: "mole",
+    speciesSkillId: "seismic_tunnel",
+    speciesSkillCharges: 1,
+    mendBrewPurchasedThisRound: 0,
     isBot: false,
     team: null,
     seatIndex: 0,
@@ -46,8 +50,8 @@ function makeCritter(overrides: Partial<CritterState> & { id: string }): Critter
     velocity: { x: 0, y: 0, z: 0 },
     yaw: 0,
     pitch: 0,
-    hp: 100,
-    maxHp: 100,
+    hp: 150,
+    maxHp: 150,
     moveStamina: 100,
     maxMoveDistance: 10,
     alive: true,
@@ -58,7 +62,6 @@ function makeCritter(overrides: Partial<CritterState> & { id: string }): Critter
     coins: 0,
     loadout: ["gale_mortar", "quake_club", "vine_grapple"],
     gadgetCharges: defaultCharges,
-    roundShieldRemaining: 0,
     kills: 0,
     damageDealt: 0,
     podsCollected: 0,
@@ -89,8 +92,6 @@ function makeMatchState(overrides: Partial<MatchState> = {}): MatchState {
     activePlayerId: "p1",
     phaseTimerMs: 25_000,
     phaseTimeRemainingSec: 25,
-    roundTimeRemainingSec: 150,
-    roundDurationSec: 180,
     waterLevel: 1.8,
     floodTargetWaterLevel: null,
     matchEndReason: null,
@@ -356,28 +357,60 @@ describe("deriveMusicGameplayContext", () => {
       ).toBeCloseTo(1.0, 5);
     });
 
-    it("keeps floodIntensity at 0 in Rounds 1-3 with ample time and ramps 0.2..0.45 in Round 4+ or late clock", () => {
+    it("keeps floodIntensity at 0 in early rounds/cycles and ramps across Overdrive (Cycle 4+) and Sudden Death (Cycle 9+)", () => {
       const r1 = deriveMusicGameplayContext(
-        makeInput({ matchState: makeMatchState({ round: 1, roundTimeRemainingSec: 120 }) }),
+        makeInput({ matchState: makeMatchState({ round: 1, turnNumber: 1 }) }),
       );
       expect(r1.floodIntensity).toBe(0);
+      expect(r1.overdriveActive).toBeUndefined();
 
       const r3 = deriveMusicGameplayContext(
-        makeInput({ matchState: makeMatchState({ round: 3, roundTimeRemainingSec: 75 }) }),
+        makeInput({ matchState: makeMatchState({ round: 3, turnNumber: 9 }) }),
       );
       expect(r3.floodIntensity).toBe(0);
 
+      // Round 4 starts warning intensity even on Cycle 1
       const r4 = deriveMusicGameplayContext(
-        makeInput({ matchState: makeMatchState({ round: 4, roundTimeRemainingSec: 120 }) }),
+        makeInput({ matchState: makeMatchState({ round: 4, turnNumber: 1 }) }),
       );
       expect(r4.floodIntensity).toBeGreaterThanOrEqual(0.2);
       expect(r4.floodIntensity).toBeLessThanOrEqual(0.45);
 
-      const lateClock = deriveMusicGameplayContext(
-        makeInput({ matchState: makeMatchState({ round: 2, roundTimeRemainingSec: 15 }) }),
+      // Cycle 4 triggers Overdrive (4 players -> turn 13 = Cycle 4)
+      const overdriveTurn = (OVERDRIVE_TRIGGER_CYCLE - 1) * 4 + 1;
+      const cycle4 = deriveMusicGameplayContext(
+        makeInput({ matchState: makeMatchState({ round: 2, turnNumber: overdriveTurn }) }),
       );
-      expect(lateClock.floodIntensity).toBeGreaterThanOrEqual(0.2);
-      expect(lateClock.floodIntensity).toBeLessThanOrEqual(0.45);
+      expect(cycle4.overdriveActive).toBe(true);
+      expect(cycle4.mood).toBe("intense");
+      expect(cycle4.floodIntensity).toBeGreaterThanOrEqual(0.2);
+      expect(cycle4.floodIntensity).toBeLessThanOrEqual(0.45);
+
+      // Cycle 9+ triggers Sudden Death rising tide (4 players -> turn 33 = Cycle 9)
+      const sdTurn = (SUDDEN_DEATH_CYCLE - 1) * 4 + 1;
+      const suddenDeathLowWater = deriveMusicGameplayContext(
+        makeInput({
+          matchState: makeMatchState({
+            round: 2,
+            turnNumber: sdTurn,
+            waterLevel: 2.5,
+          }),
+        }),
+      );
+      expect(suddenDeathLowWater.mood).toBe("intense");
+      expect(suddenDeathLowWater.floodIntensity).toBeGreaterThanOrEqual(0.45);
+
+      const suddenDeathHighWater = deriveMusicGameplayContext(
+        makeInput({
+          matchState: makeMatchState({
+            round: 2,
+            turnNumber: sdTurn + 4,
+            waterLevel: 5.0,
+          }),
+        }),
+      );
+      expect(suddenDeathHighWater.mood).toBe("flood");
+      expect(suddenDeathHighWater.floodIntensity).toBeGreaterThan(0.5);
     });
   });
 
@@ -396,11 +429,13 @@ describe("deriveMusicGameplayContext", () => {
       ).toBe("shop");
     });
 
-    it("selects intense mood on late round clock, low turn timer on own turn, low HP, or late rounds", () => {
-      // Late round clock <= 60s
+    it("selects intense mood on Cycle-4 Overdrive, Sudden Death cycle, low turn timer on own turn, low HP, or late rounds", () => {
+      // Overdrive granted this round
       expect(
         deriveMusicGameplayContext(
-          makeInput({ matchState: makeMatchState({ roundTimeRemainingSec: 60 }) }),
+          makeInput({
+            matchState: makeMatchState({ round: 2, overdriveGrantedRound: 2 }),
+          }),
         ).mood,
       ).toBe("intense");
 

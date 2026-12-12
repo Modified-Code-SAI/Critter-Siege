@@ -1,7 +1,9 @@
 import { clamp, isUtilityGadget } from "@critter/shared";
 import type { GadgetId, Vec3 } from "@critter/shared";
 import {
-  BINDABLE_ACTIONS,
+  DEFAULT_KEYBINDS,
+  type AimControlMode,
+  type BindableAction,
   type KeybindMap,
 } from "../profile/settingsStore.js";
 
@@ -19,6 +21,12 @@ export interface InputCallbacks {
   onTapFireHint?: () => void;
   /** Optional tactile audio/haptic callback fired whenever Hold-to-Stretch peaks at 100% (`true`) or bottoms at 15% (`false`). */
   onChargeTurnaround?: (isHighPeak: boolean) => void;
+  /** Optional callback triggered when the player activates their species Signature Skill (`speciesSkill`, default `KeyV`). */
+  onSpeciesSkill?: () => void;
+  /** Optional callback triggered when the player cycles/locks onto a rival target (`targetLock`, default `KeyT`). */
+  onTargetLock?: () => void;
+  /** Optional callback triggered when the player ends the Retreat phase early (`endRetreat`, default `KeyX`). */
+  onEndRetreat?: () => void;
 }
 
 /** Per-frame polled movement, aim, backflip, and Hold-to-Stretch charge snapshot. */
@@ -111,20 +119,48 @@ const MIN_PITCH = -0.85;
 const MAX_PITCH = 1.15;
 
 const KEY_ORBIT_SPEED_RAD = 2.15;
+const KEY_AIM_YAW_RATE_RAD = 1.85;
+const KEY_AIM_PITCH_RATE_RAD = 1.25;
 const TABLETOP_ORBIT_SENSITIVITY = 0.0065;
+const DRAG_AIM_SENSITIVITY = 0.0055;
+const WHEEL_ZOOM_STEP = 1.8;
 const DOUBLE_TAP_SPACE_WINDOW_SEC = 0.28;
 const LMB_TURN_BUFFER_SEC = 0.18;
 const MAX_MOUSE_DELTA_PX = 48;
 
-const DIGIT_TO_INDEX: Readonly<Record<string, number>> = {
-  Digit1: 0,
-  Digit2: 1,
-  Digit3: 2,
-  Digit4: 3,
-  Digit5: 4,
-  Digit6: 5,
-  Digit7: 6,
-};
+const SLOT_ACTIONS: readonly BindableAction[] = [
+  "slot1",
+  "slot2",
+  "slot3",
+  "slot4",
+  "slot5",
+  "slot6",
+  "slot7",
+] as const;
+
+function mouseButtonToCode(button: number): string | null {
+  if (!Number.isInteger(button) || button < 0 || button > 4) {
+    return null;
+  }
+  return `Mouse${button}`;
+}
+
+function isMouseCode(code: string): boolean {
+  return (
+    code === "Mouse0" ||
+    code === "Mouse1" ||
+    code === "Mouse2" ||
+    code === "Mouse3" ||
+    code === "Mouse4"
+  );
+}
+
+function wheelDeltaToCode(deltaY: number): "WheelUp" | "WheelDown" | null {
+  if (!Number.isFinite(deltaY) || deltaY === 0) {
+    return null;
+  }
+  return deltaY < 0 ? "WheelUp" : "WheelDown";
+}
 
 /** Return true when the DOM event target is an editable form control or contentEditable region. */
 export function isEditableTarget(target: EventTarget | null): boolean {
@@ -186,7 +222,8 @@ export class InputController {
   private readonly callbacks: InputCallbacks;
   private tabletopOrbitHandler: TabletopOrbitHandler | null;
 
-  private readonly keysHeld = new Set<string>();
+  /** Unified set of currently held input codes (`KeyboardEvent.code` and `"Mouse0"`..`"Mouse4"`). */
+  private readonly inputsHeld = new Set<string>();
 
   private gameplayActive = true;
   private canMove = false;
@@ -203,10 +240,13 @@ export class InputController {
   private spaceTapCooldownSec = 0;
 
   private aimPower = DEFAULT_AIM_POWER;
+  private aimControlMode: AimControlMode = "cursor";
+  private dragAimHeld = false;
+  private dragAimCode: string | null = null;
 
-  // Unified Hold-to-Stretch launch state
-  private lmbHeld = false;
-  private lmbBufferSec = 0;
+  // Unified Hold-to-Stretch launch state (supports mouse & keyboard fire/fireAlt)
+  private fireBufferCode: string | null = null;
+  private fireBufferSec = 0;
   private chargeActive = false;
   private chargeSource: "lmb" | "key" | "ui" | null = null;
   private chargeKeyCode: string | null = null;
@@ -214,29 +254,20 @@ export class InputController {
   private chargeDir: 1 | -1 = 1;
   private chargeDwellSec = 0;
   private chargeElapsedSec = 0;
-  private lmbChargeCancelled = false;
-  private lmbActionConsumed = false;
+  private readonly fireCancelledCodes = new Set<string>();
+  private readonly fireActionConsumedCodes = new Set<string>();
 
-  private rmbHeld = false;
-  private rmbCancelledCharge = false;
+  // Unified camera orbit drag state (default Mouse2, supports any rebound mouse button or keyboard key)
+  private orbitDragHeld = false;
+  private orbitDragCode: string | null = null;
+  private orbitCancelledCharge = false;
   private pointerLastX = 0;
   private pointerLastY = 0;
+  private pointerPosInitialized = false;
 
   private sensitivityMult = 1.0;
   private invertY = false;
-  private keybinds: KeybindMap = {
-    moveForward: "KeyW",
-    moveBack: "KeyS",
-    moveLeft: "KeyA",
-    moveRight: "KeyD",
-    jump: "Space",
-    fire: "Enter",
-    overviewZoom: "Tab",
-    toggleArc: "KeyC",
-    retreatBurrow: "KeyF",
-    openArmory: "KeyB",
-    pause: "KeyP",
-  };
+  private keybinds: KeybindMap = { ...DEFAULT_KEYBINDS };
 
   private disposed = false;
 
@@ -376,12 +407,28 @@ export class InputController {
     return this.steadyCharge;
   }
 
-  /** Apply a new custom keyboard binding map while preserving Arrow-key & mouse defaults. */
-  public setKeybinds(keybinds: KeybindMap): void {
-    this.keybinds = { ...keybinds };
+  /** Configure the active aiming control scheme (`"cursor"`, `"drag"`, or `"keyboard"`). */
+  public setAimControlMode(mode: AimControlMode): void {
+    if (mode === "cursor" || mode === "drag" || mode === "keyboard") {
+      if (this.aimControlMode !== mode) {
+        this.aimControlMode = mode;
+        this.dragAimHeld = false;
+        this.dragAimCode = null;
+      }
+    }
   }
 
-  /** Return a defensive copy of the active keyboard binding map. */
+  /** Return the active aiming control scheme. */
+  public getAimControlMode(): AimControlMode {
+    return this.aimControlMode;
+  }
+
+  /** Apply a new custom unified keyboard/mouse/wheel binding map. */
+  public setKeybinds(keybinds: KeybindMap): void {
+    this.keybinds = { ...DEFAULT_KEYBINDS, ...keybinds };
+  }
+
+  /** Return a defensive copy of the active binding map. */
   public getKeybinds(): KeybindMap {
     return { ...this.keybinds };
   }
@@ -417,9 +464,9 @@ export class InputController {
     return this.chargeSource;
   }
 
-  /** Return true while the player is actively right-dragging to orbit the Tabletop camera. */
+  /** Return true while the player is actively holding `orbitCamera` to orbit the Tabletop camera. */
   public isRightDragging(): boolean {
-    return this.rmbHeld && !this.rmbCancelledCharge;
+    return this.orbitDragHeld && !this.orbitCancelledCharge;
   }
 
   /** Fire the currently selected gadget immediately for automated/tutorial one-click fire. */
@@ -464,8 +511,11 @@ export class InputController {
     }
     this.gameplayActive = next;
     if (!next) {
-      this.keysHeld.clear();
+      this.inputsHeld.clear();
       this.cancelCharge();
+      this.jumpQueued = false;
+      this.backflipQueued = false;
+      this.spaceTapCooldownSec = 0;
     }
   }
 
@@ -484,10 +534,7 @@ export class InputController {
       this.cancelCharge();
     }
     if (!this.canFire && this.chargeActive) {
-      this.clearChargeState();
-      if (this.lmbHeld) {
-        this.lmbChargeCancelled = true;
-      }
+      this.cancelActiveChargePreservingHeld();
     }
     if (!this.canMove || this.isSpectatorMode) {
       this.jumpQueued = false;
@@ -499,10 +546,7 @@ export class InputController {
   /** Sync currently selected gadget so utility gadgets, Gale Scatter, and Seeker Firefly trigger appropriately. */
   public setSelectedGadget(gadgetId: GadgetId): void {
     if (this.selectedGadget !== gadgetId && this.chargeActive) {
-      this.clearChargeState();
-      if (this.lmbHeld) {
-        this.lmbChargeCancelled = true;
-      }
+      this.cancelActiveChargePreservingHeld();
     }
     this.selectedGadget = gadgetId;
   }
@@ -537,13 +581,11 @@ export class InputController {
       this.spaceTapCooldownSec = Math.max(0, this.spaceTapCooldownSec - safeDt);
     }
 
-    // Smooth Q (left) / E (right) Tabletop camera orbit (works anytime — idle, walking, or charging)
+    // Smooth camera orbit via bound orbitLeft / orbitRight (works anytime — idle, walking, or charging)
     if (this.gameplayActive && safeDt > 0) {
-      const canOrbitQ = !this.isCodeBound("KeyQ");
-      const canOrbitE = !this.isCodeBound("KeyE");
       const orbitDir =
-        (canOrbitQ && this.keysHeld.has("KeyQ") ? 1 : 0) -
-        (canOrbitE && this.keysHeld.has("KeyE") ? 1 : 0);
+        (this.inputsHeld.has(this.keybinds.orbitLeft) ? 1 : 0) -
+        (this.inputsHeld.has(this.keybinds.orbitRight) ? 1 : 0);
       if (orbitDir !== 0) {
         this.tabletopOrbitHandler?.(
           orbitDir * KEY_ORBIT_SPEED_RAD * safeDt,
@@ -553,21 +595,65 @@ export class InputController {
       }
     }
 
-    if (this.lmbBufferSec > 0) {
-      this.lmbBufferSec = Math.max(0, this.lmbBufferSec - safeDt);
+    // Smooth continuous keyboard aiming (aimLeft / aimRight / aimUp / aimDown) across all aim modes
+    if (
+      this.gameplayActive &&
+      !this.isSpectatorMode &&
+      (this.canFire || this.canMove) &&
+      safeDt > 0
+    ) {
+      const aimYawDir =
+        (this.inputsHeld.has(this.keybinds.aimLeft) ? 1 : 0) -
+        (this.inputsHeld.has(this.keybinds.aimRight) ? 1 : 0);
+      const aimPitchDir =
+        (this.inputsHeld.has(this.keybinds.aimUp) ? 1 : 0) -
+        (this.inputsHeld.has(this.keybinds.aimDown) ? 1 : 0);
+      if (aimYawDir !== 0) {
+        this.yaw +=
+          aimYawDir * KEY_AIM_YAW_RATE_RAD * this.sensitivityMult * safeDt;
+      }
+      if (aimPitchDir !== 0) {
+        const pitchSign = this.invertY ? -1 : 1;
+        this.pitch = clamp(
+          this.pitch +
+            aimPitchDir *
+              pitchSign *
+              KEY_AIM_PITCH_RATE_RAD *
+              this.sensitivityMult *
+              safeDt,
+          MIN_PITCH,
+          MAX_PITCH,
+        );
+      }
+    }
+
+    if (this.fireBufferSec > 0) {
+      this.fireBufferSec = Math.max(0, this.fireBufferSec - safeDt);
+      const bufferedCode = this.fireBufferCode;
       if (
-        this.lmbHeld &&
-        !this.lmbChargeCancelled &&
-        !this.lmbActionConsumed &&
+        bufferedCode !== null &&
+        this.inputsHeld.has(bufferedCode) &&
+        !this.fireCancelledCodes.has(bufferedCode) &&
+        !this.fireActionConsumedCodes.has(bufferedCode) &&
         !this.chargeActive &&
         this.gameplayActive &&
         this.canFire &&
         !this.isSpectatorMode
       ) {
-        this.lmbBufferSec = 0;
+        this.fireBufferSec = 0;
+        this.fireBufferCode = null;
         if (isChargeFireGadget(this.selectedGadget, this.seekerLocked)) {
-          this.beginCharge("lmb");
+          if (this.aimControlMode === "drag" && isMouseCode(bufferedCode)) {
+            this.dragAimHeld = true;
+            this.dragAimCode = bufferedCode;
+          }
+          this.beginCharge(
+            isMouseCode(bufferedCode) ? "lmb" : "key",
+            bufferedCode,
+          );
         }
+      } else if (this.fireBufferSec <= 0) {
+        this.fireBufferCode = null;
       }
     }
 
@@ -600,36 +686,24 @@ export class InputController {
     let backflipPressed = false;
     let glideHeld = false;
 
-    if (this.canMove && !this.isSpectatorMode) {
-      if (
-        this.keysHeld.has(this.keybinds.moveForward) ||
-        this.keysHeld.has("ArrowUp")
-      ) {
+    if (this.gameplayActive && this.canMove && !this.isSpectatorMode) {
+      if (this.inputsHeld.has(this.keybinds.moveForward)) {
         forward += 1;
       }
-      if (
-        this.keysHeld.has(this.keybinds.moveBack) ||
-        this.keysHeld.has("ArrowDown")
-      ) {
+      if (this.inputsHeld.has(this.keybinds.moveBack)) {
         forward -= 1;
       }
-      if (
-        this.keysHeld.has(this.keybinds.moveRight) ||
-        this.keysHeld.has("ArrowRight")
-      ) {
+      if (this.inputsHeld.has(this.keybinds.moveRight)) {
         right += 1;
       }
-      if (
-        this.keysHeld.has(this.keybinds.moveLeft) ||
-        this.keysHeld.has("ArrowLeft")
-      ) {
+      if (this.inputsHeld.has(this.keybinds.moveLeft)) {
         right -= 1;
       }
       jumpPressed = this.jumpQueued;
       backflipPressed = this.backflipQueued;
       this.jumpQueued = false;
       this.backflipQueued = false;
-      glideHeld = this.keysHeld.has(this.keybinds.jump);
+      glideHeld = this.inputsHeld.has(this.keybinds.jump);
     } else {
       this.jumpQueued = false;
       this.backflipQueued = false;
@@ -695,7 +769,7 @@ export class InputController {
       );
     }
 
-    this.keysHeld.clear();
+    this.inputsHeld.clear();
     this.resetPointerAndChargeState();
     this.jumpQueued = false;
     this.backflipQueued = false;
@@ -704,12 +778,29 @@ export class InputController {
 
   private resetPointerAndChargeState(): void {
     this.clearChargeState();
-    this.lmbHeld = false;
-    this.lmbBufferSec = 0;
-    this.lmbChargeCancelled = false;
-    this.lmbActionConsumed = false;
-    this.rmbHeld = false;
-    this.rmbCancelledCharge = false;
+    this.fireBufferCode = null;
+    this.fireBufferSec = 0;
+    this.fireCancelledCodes.clear();
+    this.fireActionConsumedCodes.clear();
+    this.orbitDragHeld = false;
+    this.orbitDragCode = null;
+    this.orbitCancelledCharge = false;
+    this.dragAimHeld = false;
+    this.dragAimCode = null;
+    this.pointerPosInitialized = false;
+  }
+
+  private cancelActiveChargePreservingHeld(): void {
+    const activeCode = this.chargeKeyCode;
+    this.clearChargeState();
+    if (activeCode !== null && this.inputsHeld.has(activeCode)) {
+      this.fireCancelledCodes.add(activeCode);
+    }
+    if (this.fireBufferCode !== null) {
+      this.fireCancelledCodes.add(this.fireBufferCode);
+      this.fireBufferCode = null;
+      this.fireBufferSec = 0;
+    }
   }
 
   private beginCharge(
@@ -825,26 +916,201 @@ export class InputController {
     }
   }
 
-  private isCodeBound(code: string): boolean {
-    for (const action of BINDABLE_ACTIONS) {
-      if (this.keybinds[action] === code) {
+  private hasDirectionalMoveHeld(): boolean {
+    return (
+      this.inputsHeld.has(this.keybinds.moveForward) ||
+      this.inputsHeld.has(this.keybinds.moveBack) ||
+      this.inputsHeld.has(this.keybinds.moveLeft) ||
+      this.inputsHeld.has(this.keybinds.moveRight)
+    );
+  }
+
+  private dispatchBoundPress(
+    code: string,
+    ctx: { source: "key" | "mouse" | "wheel"; clientX?: number; clientY?: number },
+  ): boolean {
+    if (code === this.keybinds.overviewZoom) {
+      this.callbacks.onToggleOverviewZoom();
+      return true;
+    }
+
+    if (
+      code === this.keybinds.cancelAim &&
+      (this.chargeActive || this.fireBufferCode !== null)
+    ) {
+      this.cancelActiveChargePreservingHeld();
+      return true;
+    }
+
+    if (code === this.keybinds.jump) {
+      if (this.canMove && !this.isSpectatorMode) {
+        if (this.spaceTapCooldownSec > 0 && !this.hasDirectionalMoveHeld()) {
+          this.backflipQueued = true;
+          this.jumpQueued = false;
+          this.spaceTapCooldownSec = 0;
+        } else {
+          this.jumpQueued = true;
+          this.spaceTapCooldownSec = DOUBLE_TAP_SPACE_WINDOW_SEC;
+        }
+      }
+      return true;
+    }
+
+    if (code === this.keybinds.backflip) {
+      if (this.canMove && !this.isSpectatorMode) {
+        this.backflipQueued = true;
+        this.jumpQueued = false;
+        this.spaceTapCooldownSec = 0;
+      }
+      return true;
+    }
+
+    if (code === this.keybinds.fire || code === this.keybinds.fireAlt) {
+      if (this.isSpectatorMode || this.chargeActive) {
+        return true;
+      }
+      this.fireCancelledCodes.delete(code);
+      this.fireActionConsumedCodes.delete(code);
+      if (this.canFire) {
+        this.fireBufferSec = 0;
+        this.fireBufferCode = null;
+        if (
+          ctx.source === "mouse" &&
+          this.aimControlMode !== "keyboard" &&
+          ctx.clientX !== undefined &&
+          ctx.clientY !== undefined &&
+          Number.isFinite(ctx.clientX) &&
+          Number.isFinite(ctx.clientY)
+        ) {
+          this.callbacks.onCursorAim?.(ctx.clientX, ctx.clientY);
+        }
+        if (
+          !isChargeFireGadget(this.selectedGadget, this.seekerLocked) ||
+          ctx.source === "wheel"
+        ) {
+          if (ctx.source !== "wheel") {
+            this.fireActionConsumedCodes.add(code);
+          }
+          this.fireCurrentGadget();
+        } else {
+          this.beginCharge(isMouseCode(code) ? "lmb" : "key", code);
+        }
+      } else if (ctx.source !== "wheel") {
+        // Brief turn-start hold buffer so pressing fire slightly before turn handoff feels seamless
+        this.fireBufferCode = code;
+        this.fireBufferSec = LMB_TURN_BUFFER_SEC;
+      }
+      return true;
+    }
+
+    if (
+      code === this.keybinds.toggleArc ||
+      code === this.keybinds.toggleArcAlt
+    ) {
+      if (this.canFire && !this.isSpectatorMode) {
+        this.callbacks.onToggleArcMode?.();
+      }
+      return true;
+    }
+
+    if (code === this.keybinds.targetLock) {
+      if ((this.canFire || this.canMove) && !this.isSpectatorMode) {
+        this.callbacks.onTargetLock?.();
+      }
+      return true;
+    }
+
+    if (code === this.keybinds.speciesSkill) {
+      if (this.canFire && !this.isSpectatorMode) {
+        if (this.chargeActive || this.fireBufferCode !== null) {
+          this.cancelActiveChargePreservingHeld();
+        }
+        this.callbacks.onSpeciesSkill?.();
+      }
+      return true;
+    }
+
+    if (code === this.keybinds.useUtility) {
+      if (this.canFire && !this.isSpectatorMode) {
+        if (this.chargeActive || this.fireBufferCode !== null) {
+          this.cancelActiveChargePreservingHeld();
+        }
+        this.callbacks.onUtility();
+      }
+      return true;
+    }
+
+    if (code === this.keybinds.retreatBurrow) {
+      if (this.canMove && !this.isSpectatorMode) {
+        this.callbacks.onRetreatBurrow();
+      }
+      return true;
+    }
+
+    if (code === this.keybinds.endRetreat) {
+      if (this.canMove && !this.isSpectatorMode) {
+        this.callbacks.onEndRetreat?.();
+      }
+      return true;
+    }
+
+    for (let i = 0; i < SLOT_ACTIONS.length; i++) {
+      const slotAction = SLOT_ACTIONS[i];
+      if (slotAction && code === this.keybinds[slotAction]) {
+        this.callbacks.onSelectGadgetIndex(i);
         return true;
       }
     }
+
+    if (code === this.keybinds.droneNudge) {
+      this.callbacks.onDroneNudge({
+        x: Math.sin(this.yaw),
+        y: 0,
+        z: Math.cos(this.yaw),
+      });
+      return true;
+    }
+
+    if (code === this.keybinds.zoomIn) {
+      this.tabletopOrbitHandler?.(0, 0, -WHEEL_ZOOM_STEP);
+      return true;
+    }
+
+    if (code === this.keybinds.zoomOut) {
+      this.tabletopOrbitHandler?.(0, 0, WHEEL_ZOOM_STEP);
+      return true;
+    }
+
     return false;
   }
 
-  private hasDirectionalMoveHeld(): boolean {
-    return (
-      this.keysHeld.has(this.keybinds.moveForward) ||
-      this.keysHeld.has(this.keybinds.moveBack) ||
-      this.keysHeld.has(this.keybinds.moveLeft) ||
-      this.keysHeld.has(this.keybinds.moveRight) ||
-      this.keysHeld.has("ArrowUp") ||
-      this.keysHeld.has("ArrowDown") ||
-      this.keysHeld.has("ArrowLeft") ||
-      this.keysHeld.has("ArrowRight")
-    );
+  private handleFireCodeRelease(code: string): void {
+    if (this.fireBufferCode === code) {
+      this.fireBufferCode = null;
+      this.fireBufferSec = 0;
+    }
+
+    const wasChargingThisCode =
+      this.chargeActive && this.chargeKeyCode === code;
+    const wasCancelled = this.fireCancelledCodes.delete(code);
+    const wasConsumed = this.fireActionConsumedCodes.delete(code);
+
+    if (!wasChargingThisCode) {
+      return;
+    }
+
+    if (
+      !this.gameplayActive ||
+      !this.canFire ||
+      this.isSpectatorMode ||
+      wasConsumed ||
+      wasCancelled
+    ) {
+      this.clearChargeState();
+      return;
+    }
+
+    this.releaseChargeAndFire();
   }
 
   private handleContextMenu(event: Event): void {
@@ -857,63 +1123,67 @@ export class InputController {
     }
     const mouse = event as MouseEvent;
     const button = typeof mouse.button === "number" ? mouse.button : 0;
+    const code = mouseButtonToCode(button);
+    if (!code) {
+      return;
+    }
     const cx = typeof mouse.clientX === "number" ? mouse.clientX : 0;
     const cy = typeof mouse.clientY === "number" ? mouse.clientY : 0;
 
     this.pointerLastX = cx;
     this.pointerLastY = cy;
+    this.pointerPosInitialized = true;
 
-    // Right-Click: cancel active launch charge (ignoring orbit for this press), or begin Right-Drag Tabletop orbit
-    if (button === 2) {
-      this.rmbHeld = true;
-      if (this.chargeActive) {
-        this.clearChargeState();
-        if (this.lmbHeld) {
-          this.lmbChargeCancelled = true;
-        }
-        this.rmbCancelledCharge = true;
-        return;
+    if (
+      (button === 1 || button === 3 || button === 4) &&
+      typeof mouse.preventDefault === "function"
+    ) {
+      mouse.preventDefault();
+    }
+
+    this.inputsHeld.add(code);
+
+    // 1. Contextual cancelAim (checked before orbitCamera so shared Mouse2 cancels active or buffered fire without orbiting)
+    if (
+      code === this.keybinds.cancelAim &&
+      (this.chargeActive || this.fireBufferCode !== null)
+    ) {
+      this.cancelActiveChargePreservingHeld();
+      if (code === this.keybinds.orbitCamera) {
+        this.orbitCancelledCharge = true;
+        this.orbitDragHeld = false;
+        this.orbitDragCode = null;
       }
-      this.rmbCancelledCharge = false;
       return;
     }
 
-    // Middle-Click: toggle FLAT / HIGH LOB arc mode cleanly (even mid-stretch!)
-    if (button === 1) {
-      if (typeof mouse.preventDefault === "function") {
-        mouse.preventDefault();
-      }
-      if (this.canFire && !this.isSpectatorMode) {
-        this.callbacks.onToggleArcMode?.();
-      }
+    // 2. Orbit camera drag (default Mouse2, or any rebound mouse button)
+    if (code === this.keybinds.orbitCamera) {
+      this.orbitDragHeld = true;
+      this.orbitDragCode = code;
+      this.orbitCancelledCharge = false;
       return;
     }
 
-    if (button !== 0 || this.isSpectatorMode) {
-      return;
+    // 3. Click & Drag aim mode tracking
+    if (
+      this.aimControlMode === "drag" &&
+      !this.isSpectatorMode &&
+      (this.canFire || this.canMove) &&
+      (code === "Mouse0" ||
+        code === this.keybinds.fire ||
+        code === this.keybinds.fireAlt)
+    ) {
+      this.dragAimHeld = true;
+      this.dragAimCode = code;
     }
 
-    this.lmbHeld = true;
-    this.lmbChargeCancelled = false;
-    this.lmbActionConsumed = false;
-
-    if (this.canFire) {
-      this.lmbBufferSec = 0;
-      if (Number.isFinite(cx) && Number.isFinite(cy)) {
-        this.callbacks.onCursorAim?.(cx, cy);
-      }
-      if (!isChargeFireGadget(this.selectedGadget, this.seekerLocked)) {
-        // Instant-fire gadgets (utilities, Gale Scatter, Seeker Firefly) trigger immediately
-        this.lmbActionConsumed = true;
-        this.fireCurrentGadget();
-      } else if (!this.chargeActive) {
-        // Ballistic gadgets immediately start Hold-to-Stretch sweep from MIN_AIM_POWER
-        this.beginCharge("lmb");
-      }
-    } else {
-      // Brief turn-start hold buffer so pressing LMB slightly before turn handoff feels seamless
-      this.lmbBufferSec = LMB_TURN_BUFFER_SEC;
-    }
+    // 4. Unified bound action dispatch
+    this.dispatchBoundPress(code, {
+      source: "mouse",
+      clientX: cx,
+      clientY: cy,
+    });
   }
 
   private handlePointerMove(event: Event): void {
@@ -932,13 +1202,14 @@ export class InputController {
 
     const cx = mouse.clientX;
     const cy = mouse.clientY;
-    const rawDx = cx - this.pointerLastX;
-    const rawDy = cy - this.pointerLastY;
+    const rawDx = this.pointerPosInitialized ? cx - this.pointerLastX : 0;
+    const rawDy = this.pointerPosInitialized ? cy - this.pointerLastY : 0;
     this.pointerLastX = cx;
     this.pointerLastY = cy;
+    this.pointerPosInitialized = true;
 
-    // Right-Drag smoothly orbits the Tabletop / Spectator camera without modifying critter aim
-    if (this.rmbHeld && !this.rmbCancelledCharge) {
+    // Orbit-Drag smoothly orbits the Tabletop / Spectator camera without modifying critter aim
+    if (this.orbitDragHeld && !this.orbitCancelledCharge) {
       const dx = clamp(rawDx, -MAX_MOUSE_DELTA_PX, MAX_MOUSE_DELTA_PX);
       const dy = clamp(rawDy, -MAX_MOUSE_DELTA_PX, MAX_MOUSE_DELTA_PX);
       if (dx !== 0 || dy !== 0) {
@@ -952,6 +1223,11 @@ export class InputController {
       return;
     }
 
+    // Keyboard aim mode disables all mouse cursor/drag aiming while keeping camera orbit & wheel zoom active
+    if (this.aimControlMode === "keyboard") {
+      return;
+    }
+
     // Freeze cursor aim while holding the bottom HUD HOLD TO FIRE button, or while KO'd spectating
     if (
       this.isSpectatorMode ||
@@ -961,7 +1237,27 @@ export class InputController {
       return;
     }
 
-    // When idle (not actively stretching via LMB/keyboard), ignore hover over non-canvas HUD panels
+    // Click & Drag aim mode ignores passive hover and steers yaw/pitch + cursor ray only while dragging
+    if (this.aimControlMode === "drag") {
+      if (!this.dragAimHeld) {
+        return;
+      }
+      const dx = clamp(rawDx, -MAX_MOUSE_DELTA_PX, MAX_MOUSE_DELTA_PX);
+      const dy = clamp(rawDy, -MAX_MOUSE_DELTA_PX, MAX_MOUSE_DELTA_PX);
+      if (dx !== 0 || dy !== 0) {
+        const dragSens = DRAG_AIM_SENSITIVITY * this.sensitivityMult;
+        this.yaw -= dx * dragSens;
+        this.pitch = clamp(
+          this.pitch + (this.invertY ? dy : -dy) * dragSens,
+          MIN_PITCH,
+          MAX_PITCH,
+        );
+      }
+      this.callbacks.onCursorAim?.(cx, cy);
+      return;
+    }
+
+    // Cursor aim mode: when idle (not actively stretching), ignore hover over non-canvas HUD panels
     const target = event.target as unknown;
     if (
       !this.chargeActive &&
@@ -981,41 +1277,25 @@ export class InputController {
     }
     const mouse = event as MouseEvent;
     const button = typeof mouse.button === "number" ? mouse.button : 0;
-
-    if (button === 2) {
-      this.rmbHeld = false;
-      this.rmbCancelledCharge = false;
+    const code = mouseButtonToCode(button);
+    if (!code) {
       return;
     }
 
-    if (button !== 0 || !this.lmbHeld) {
-      return;
+    this.inputsHeld.delete(code);
+
+    if (code === this.orbitDragCode || code === this.keybinds.orbitCamera) {
+      this.orbitDragHeld = false;
+      this.orbitDragCode = null;
+      this.orbitCancelledCharge = false;
     }
 
-    const wasChargingLmb = this.chargeActive && this.chargeSource === "lmb";
-    const wasCancelled = this.lmbChargeCancelled;
-    const wasConsumed = this.lmbActionConsumed;
-    this.lmbHeld = false;
-    this.lmbBufferSec = 0;
-    this.lmbChargeCancelled = false;
-    this.lmbActionConsumed = false;
-
-    if (
-      !this.gameplayActive ||
-      !this.canFire ||
-      this.isSpectatorMode ||
-      wasConsumed ||
-      wasCancelled
-    ) {
-      if (wasChargingLmb) {
-        this.clearChargeState();
-      }
-      return;
+    if (code === this.dragAimCode) {
+      this.dragAimHeld = false;
+      this.dragAimCode = null;
     }
 
-    if (wasChargingLmb) {
-      this.releaseChargeAndFire();
-    }
+    this.handleFireCodeRelease(code);
   }
 
   private handleCanvasWheel(event: Event): void {
@@ -1024,13 +1304,54 @@ export class InputController {
     }
     const wheel = event as WheelEvent;
     const deltaY = typeof wheel.deltaY === "number" ? wheel.deltaY : 0;
-    if (deltaY === 0) {
+    const wheelCode = wheelDeltaToCode(deltaY);
+    if (!wheelCode) {
       return;
     }
-    if (typeof wheel.preventDefault === "function") {
+    const handled = this.dispatchBoundPress(wheelCode, { source: "wheel" });
+    if (handled && typeof wheel.preventDefault === "function") {
       wheel.preventDefault();
     }
-    this.tabletopOrbitHandler?.(0, 0, Math.sign(deltaY) * 1.8);
+  }
+
+  private isBoundGameplayCode(code: string): boolean {
+    const kb = this.keybinds;
+    return (
+      code === kb.moveForward ||
+      code === kb.moveBack ||
+      code === kb.moveLeft ||
+      code === kb.moveRight ||
+      code === kb.jump ||
+      code === kb.backflip ||
+      code === kb.aimLeft ||
+      code === kb.aimRight ||
+      code === kb.aimUp ||
+      code === kb.aimDown ||
+      code === kb.targetLock ||
+      code === kb.toggleArc ||
+      code === kb.toggleArcAlt ||
+      code === kb.cancelAim ||
+      code === kb.fire ||
+      code === kb.fireAlt ||
+      code === kb.speciesSkill ||
+      code === kb.useUtility ||
+      code === kb.retreatBurrow ||
+      code === kb.endRetreat ||
+      code === kb.slot1 ||
+      code === kb.slot2 ||
+      code === kb.slot3 ||
+      code === kb.slot4 ||
+      code === kb.slot5 ||
+      code === kb.slot6 ||
+      code === kb.slot7 ||
+      code === kb.orbitCamera ||
+      code === kb.orbitLeft ||
+      code === kb.orbitRight ||
+      code === kb.zoomIn ||
+      code === kb.zoomOut ||
+      code === kb.overviewZoom ||
+      code === kb.droneNudge
+    );
   }
 
   private handleKeyDown(event: Event): void {
@@ -1038,15 +1359,35 @@ export class InputController {
       return;
     }
     const key = event as KeyboardEvent;
-    if (key.ctrlKey || key.metaKey || key.altKey) {
+    const code = typeof key.code === "string" ? key.code : "";
+    const isStandaloneCtrl =
+      (code === "ControlLeft" || code === "ControlRight") &&
+      !key.altKey &&
+      !key.metaKey;
+    const isStandaloneAlt =
+      (code === "AltLeft" || code === "AltRight") &&
+      !key.ctrlKey &&
+      !key.metaKey;
+    if (
+      (key.ctrlKey && !isStandaloneCtrl) ||
+      (key.altKey && !isStandaloneAlt) ||
+      key.metaKey
+    ) {
       return;
     }
     if (!this.gameplayActive) {
       return;
     }
-    const code = typeof key.code === "string" ? key.code : "";
     if (!code) {
       return;
+    }
+
+    if (
+      (isStandaloneAlt || isStandaloneCtrl) &&
+      this.isBoundGameplayCode(code) &&
+      typeof key.preventDefault === "function"
+    ) {
+      key.preventDefault();
     }
 
     if (code === this.keybinds.overviewZoom) {
@@ -1061,6 +1402,10 @@ export class InputController {
 
     if (
       (code === this.keybinds.jump ||
+        code === this.keybinds.aimUp ||
+        code === this.keybinds.aimDown ||
+        code === this.keybinds.aimLeft ||
+        code === this.keybinds.aimRight ||
         code === "Space" ||
         code === "ArrowUp" ||
         code === "ArrowDown" ||
@@ -1073,107 +1418,53 @@ export class InputController {
     }
 
     if (
-      code === this.keybinds.fire &&
+      (code === this.keybinds.fire || code === this.keybinds.fireAlt) &&
       this.canFire &&
       typeof key.preventDefault === "function"
     ) {
       key.preventDefault();
     }
 
-    this.keysHeld.add(code);
+    this.inputsHeld.add(code);
 
     if (key.repeat) {
       return;
     }
 
+    // Non-rebindable Escape safety cancel when a launch charge or buffered fire is active
     if (code === "Escape") {
-      if (this.chargeActive) {
+      if (this.chargeActive || this.fireBufferCode !== null) {
         if (typeof key.preventDefault === "function") {
           key.preventDefault();
         }
-        this.clearChargeState();
-        if (this.lmbHeld) {
-          this.lmbChargeCancelled = true;
-        }
+        this.cancelActiveChargePreservingHeld();
       }
       return;
     }
 
-    if (code === this.keybinds.jump) {
-      if (this.canMove && !this.isSpectatorMode) {
-        if (this.spaceTapCooldownSec > 0 && !this.hasDirectionalMoveHeld()) {
-          this.backflipQueued = true;
-          this.jumpQueued = false;
-          this.spaceTapCooldownSec = 0;
-        } else {
-          this.jumpQueued = true;
-          this.spaceTapCooldownSec = DOUBLE_TAP_SPACE_WINDOW_SEC;
-        }
-      }
-      return;
-    }
-
+    // Contextual cancelAim before keyboard-bound orbitCamera
     if (
-      code === this.keybinds.fire ||
-      (code === "KeyR" && !this.isCodeBound("KeyR"))
+      code === this.keybinds.cancelAim &&
+      (this.chargeActive || this.fireBufferCode !== null)
     ) {
-      if (!this.canFire || this.isSpectatorMode) {
-        return;
-      }
-      if (!isChargeFireGadget(this.selectedGadget, this.seekerLocked)) {
-        this.fireCurrentGadget();
-      } else if (!this.chargeActive) {
-        this.beginCharge("key", code);
+      this.cancelActiveChargePreservingHeld();
+      if (code === this.keybinds.orbitCamera) {
+        this.orbitCancelledCharge = true;
+        this.orbitDragHeld = false;
+        this.orbitDragCode = null;
       }
       return;
     }
 
-    if (
-      code === this.keybinds.toggleArc ||
-      (code === "KeyC" && !this.isCodeBound("KeyC"))
-    ) {
-      if (this.canFire && !this.isSpectatorMode) {
-        this.callbacks.onToggleArcMode?.();
-      }
+    // Keyboard-bound orbitCamera (hold key + move mouse to orbit Tabletop / Spectator camera)
+    if (code === this.keybinds.orbitCamera) {
+      this.orbitDragHeld = true;
+      this.orbitDragCode = code;
+      this.orbitCancelledCharge = false;
       return;
     }
 
-    if (
-      code === this.keybinds.retreatBurrow ||
-      (code === "KeyF" && !this.isCodeBound("KeyF"))
-    ) {
-      if (this.canMove && !this.isSpectatorMode) {
-        this.callbacks.onRetreatBurrow();
-      }
-      return;
-    }
-
-    const gadgetIdx = DIGIT_TO_INDEX[code];
-    if (gadgetIdx !== undefined && !this.isCodeBound(code)) {
-      this.callbacks.onSelectGadgetIndex(gadgetIdx);
-      return;
-    }
-
-    if (code === "KeyX" && !this.isCodeBound("KeyX")) {
-      this.callbacks.onDroneNudge({
-        x: Math.sin(this.yaw),
-        y: 0,
-        z: Math.cos(this.yaw),
-      });
-      return;
-    }
-
-    if (code === "KeyG" && !this.isCodeBound("KeyG")) {
-      if (this.canFire && !this.isSpectatorMode) {
-        if (this.chargeActive) {
-          this.clearChargeState();
-          if (this.lmbHeld) {
-            this.lmbChargeCancelled = true;
-          }
-        }
-        this.callbacks.onUtility();
-      }
-    }
+    this.dispatchBoundPress(code, { source: "key" });
   }
 
   private handleKeyUp(event: Event): void {
@@ -1186,19 +1477,19 @@ export class InputController {
       return;
     }
 
-    this.keysHeld.delete(code);
+    this.inputsHeld.delete(code);
 
-    if (
-      this.chargeActive &&
-      this.chargeSource === "key" &&
-      this.chargeKeyCode === code
-    ) {
-      this.releaseChargeAndFire();
+    if (code === this.orbitDragCode || code === this.keybinds.orbitCamera) {
+      this.orbitDragHeld = false;
+      this.orbitDragCode = null;
+      this.orbitCancelledCharge = false;
     }
+
+    this.handleFireCodeRelease(code);
   }
 
   private handleWindowBlur(): void {
-    this.keysHeld.clear();
+    this.inputsHeld.clear();
     this.resetPointerAndChargeState();
     this.jumpQueued = false;
     this.backflipQueued = false;

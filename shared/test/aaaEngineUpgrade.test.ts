@@ -33,8 +33,8 @@ function makeTestCritter(overrides: Partial<CritterState> = {}): CritterState {
     velocity: { x: 0, y: 0, z: 0 },
     yaw: 0,
     pitch: 0,
-    hp: 140,
-    maxHp: 140,
+    hp: 150,
+    maxHp: 150,
     moveStamina: 100,
     maxMoveDistance: 14,
     alive: true,
@@ -51,7 +51,6 @@ function makeTestCritter(overrides: Partial<CritterState> = {}): CritterState {
       quake_club: null,
       vine_grapple: 2,
       seeker_firefly: 2,
-      prism_wall: 2,
       mend_brew: 1,
       gravity_mine: 0,
       shock_magnet: 0,
@@ -62,7 +61,9 @@ function makeTestCritter(overrides: Partial<CritterState> = {}): CritterState {
       acorn_nuke: 0,
     },
     overdriveGadget: null,
-    roundShieldRemaining: 0,
+    speciesSkillId: "seismic_tunnel",
+    speciesSkillCharges: 1,
+    mendBrewPurchasedThisRound: 0,
     kills: 0,
     damageDealt: 0,
     podsCollected: 0,
@@ -71,7 +72,6 @@ function makeTestCritter(overrides: Partial<CritterState> = {}): CritterState {
     retreatBurrowUsedThisTurn: false,
     skyBomberDropUsedThisTurn: false,
     grappleUsedThisTurn: false,
-    actedThisRound: true,
     colorIndex: 0,
     color: "#f97316",
     ...overrides,
@@ -207,15 +207,19 @@ describe("AAA Engine, Physics, Mesher, Protocol & Bot AI upgrades", () => {
     expect(sim.trickshotTags).toContain("air_shot");
   });
 
-  it("settles surviving critters outside barrel damageRadius when a chain-detonated barrel carves away their footing", () => {
+  it("does not slam already-airborne critters outside barrel damageRadius while still settling grounded critters caught in a barrel crater", () => {
     const world = new SdfWorld(42, "emerald_spire", "duel");
     const sp = world.findSpawnPoints(1)[0];
     expect(sp).toBeDefined();
     if (!sp) return;
     const shooter = makeTestCritter({ id: "p1", position: { x: sp.x + 15, y: sp.y, z: sp.z } });
-    const floating = makeTestCritter({
+    const airborne = makeTestCritter({
       id: "p2",
       position: { x: sp.x, y: sp.y + 6.0, z: sp.z },
+    });
+    const grounded = makeTestCritter({
+      id: "p3",
+      position: { x: sp.x + 1.5, y: sp.y, z: sp.z },
     });
     const barrel: HazardState = {
       id: "h-barrel-1",
@@ -228,7 +232,7 @@ describe("AAA Engine, Physics, Mesher, Protocol & Bot AI upgrades", () => {
     resolveBarrelChainDetonations({
       world,
       hazards: [barrel],
-      critters: [shooter, floating],
+      critters: [shooter, airborne, grounded],
       shooter,
       initialImpacts: [
         {
@@ -245,7 +249,15 @@ describe("AAA Engine, Physics, Mesher, Protocol & Bot AI upgrades", () => {
       onEnemyKo: () => [],
     });
 
-    expect(floating.position.y).toBeLessThan(sp.y + 1.0);
+    // Already-airborne critter outside damageRadius must NOT be slammed down by unrelated ground barrel
+    expect(airborne.position.y).toBeCloseTo(sp.y + 6.0, 3);
+    expect(airborne.hp).toBe(150);
+    // Grounded critter within barrel blast/crater takes damage and settles cleanly
+    expect(grounded.hp).toBeLessThan(150);
+    expect(
+      grounded.position.y <= 1.5 ||
+        world.isSolid(grounded.position.x, grounded.position.y - 0.35, grounded.position.z),
+    ).toBe(true);
   });
 
   it("supports MatchEngine.applyEndRetreat to finish RETREAT cleanly and documents Apex Hybrid +10% damage", () => {

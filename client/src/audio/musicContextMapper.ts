@@ -1,4 +1,8 @@
-import { clamp } from "@critter/shared";
+import {
+  OVERDRIVE_TRIGGER_CYCLE,
+  SUDDEN_DEATH_CYCLE,
+  clamp,
+} from "@critter/shared";
 import type { CritterState, MatchState, ThemeId } from "@critter/shared";
 import type { CameraMode } from "../game/cameraRig.js";
 import type { MusicGameplayContext, MusicMood } from "./musicTypes.js";
@@ -109,6 +113,24 @@ export function deriveMusicGameplayContext(
     isShowdown = state.critters.length > 2 && aliveCount === 2;
   }
 
+  const playerCount = Math.max(1, state.critters.length);
+  const turnNumber = Math.max(1, Math.floor(finiteOr(state.turnNumber, 1)));
+  const roundCycle = Math.max(
+    1,
+    Math.floor((turnNumber - 1) / playerCount) + 1,
+  );
+
+  const round = Math.max(1, Math.floor(finiteOr(state.round, 1)));
+  const maxRounds = Math.max(1, Math.floor(finiteOr(state.maxRounds, 5)));
+
+  const overdriveActive =
+    input.overdriveActive !== undefined
+      ? Boolean(input.overdriveActive)
+      : (state.overdriveGrantedRound !== undefined &&
+          Number.isFinite(state.overdriveGrantedRound) &&
+          state.overdriveGrantedRound >= round) ||
+        roundCycle >= OVERDRIVE_TRIGGER_CYCLE;
+
   const waterLevel = finiteOr(state.waterLevel, 1.8);
   let floodIntensity = 0;
   if (state.phase === "FINAL_FLOOD") {
@@ -119,26 +141,31 @@ export function deriveMusicGameplayContext(
         : 16;
     const frac = clamp((waterLevel - 4.0) / Math.max(1, targetY - 4.0), 0, 1);
     floodIntensity = 0.5 + 0.5 * frac;
-  } else if (state.round >= 4 || state.roundTimeRemainingSec <= 60) {
-    const clockRamp =
-      state.roundTimeRemainingSec <= 60
-        ? clamp(1 - state.roundTimeRemainingSec / 60, 0, 1)
-        : 0;
-    const roundFloor =
-      state.round >= state.maxRounds && state.round >= 4 ? 0.25 : 0.2;
+  } else if (roundCycle >= SUDDEN_DEATH_CYCLE) {
+    const sdRamp = clamp((roundCycle - SUDDEN_DEATH_CYCLE) / 4, 0, 1);
+    const waterRamp = clamp((waterLevel - 1.8) / 8.0, 0, 1);
     floodIntensity = clamp(
-      roundFloor + (0.45 - roundFloor) * clockRamp,
+      0.45 + 0.45 * Math.max(sdRamp, waterRamp),
+      0.45,
+      0.9,
+    );
+  } else if (overdriveActive || round >= 4) {
+    const cycleRamp =
+      roundCycle >= OVERDRIVE_TRIGGER_CYCLE
+        ? clamp(
+            (roundCycle - OVERDRIVE_TRIGGER_CYCLE) /
+              Math.max(1, SUDDEN_DEATH_CYCLE - OVERDRIVE_TRIGGER_CYCLE),
+            0,
+            1,
+          )
+        : 0;
+    const roundFloor = round >= maxRounds && round >= 4 ? 0.25 : 0.2;
+    floodIntensity = clamp(
+      roundFloor + (0.45 - roundFloor) * cycleRamp,
       0.2,
       0.45,
     );
   }
-
-  const overdriveActive =
-    input.overdriveActive !== undefined
-      ? Boolean(input.overdriveActive)
-      : state.overdriveGrantedRound !== undefined &&
-        Number.isFinite(state.overdriveGrantedRound) &&
-        state.overdriveGrantedRound >= state.round;
 
   let mood: MusicMood;
   if (state.phase === "MATCH_OVER") {
@@ -151,7 +178,10 @@ export function deriveMusicGameplayContext(
           localCritter !== null &&
           state.winnerId === localCritter.id));
     mood = localWon ? "victory" : "defeat";
-  } else if (state.phase === "FINAL_FLOOD") {
+  } else if (
+    state.phase === "FINAL_FLOOD" ||
+    (roundCycle >= SUDDEN_DEATH_CYCLE && waterLevel >= 4.0)
+  ) {
     mood = "flood";
   } else if (
     input.armoryOpen ||
@@ -160,12 +190,16 @@ export function deriveMusicGameplayContext(
   ) {
     mood = "shop";
   } else {
+    const isLateRound =
+      maxRounds <= 3
+        ? round >= maxRounds
+        : round >= Math.max(4, maxRounds - 1);
     const urgent =
       overdriveActive ||
-      state.roundTimeRemainingSec <= 60 ||
+      roundCycle >= SUDDEN_DEATH_CYCLE ||
       (isMyTurn && state.phaseTimeRemainingSec <= 6) ||
       (Boolean(localCritter?.alive) && hpRatio < 0.35) ||
-      state.round >= Math.max(4, state.maxRounds - 1) ||
+      isLateRound ||
       isShowdown;
     mood = urgent ? "intense" : "battle";
   }
@@ -173,8 +207,8 @@ export function deriveMusicGameplayContext(
   return {
     mood,
     theme: state.theme,
-    round: state.round,
-    maxRounds: state.maxRounds,
+    round,
+    maxRounds,
     isMyTurn,
     isCharging: Boolean(input.isCharging),
     chargePower: input.isCharging

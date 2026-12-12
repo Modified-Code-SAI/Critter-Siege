@@ -25,64 +25,222 @@ export const COLORBLIND_MODES: readonly ColorblindMode[] = [
   "tritanopia",
 ] as const;
 
-/** All user-remappable gameplay keyboard actions. */
+/** Supported aiming control schemes in Settings > Controls. */
+export type AimControlMode = "cursor" | "drag" | "keyboard";
+
+/** Ordered catalog of supported aim control modes. */
+export const AIM_CONTROL_MODES: readonly AimControlMode[] = [
+  "cursor",
+  "drag",
+  "keyboard",
+] as const;
+
+/** All user-remappable gameplay keyboard, mouse, and wheel actions (36 total). */
 export type BindableAction =
+  // Movement (6)
   | "moveForward"
   | "moveBack"
   | "moveLeft"
   | "moveRight"
   | "jump"
-  | "fire"
-  | "overviewZoom"
+  | "backflip"
+  // Aiming & Targeting (8)
+  | "aimLeft"
+  | "aimRight"
+  | "aimUp"
+  | "aimDown"
+  | "targetLock"
   | "toggleArc"
+  | "toggleArcAlt"
+  | "cancelAim"
+  // Firing & Abilities (13)
+  | "fire"
+  | "fireAlt"
+  | "speciesSkill"
+  | "useUtility"
   | "retreatBurrow"
+  | "endRetreat"
+  | "slot1"
+  | "slot2"
+  | "slot3"
+  | "slot4"
+  | "slot5"
+  | "slot6"
+  | "slot7"
+  // Camera & UI (9)
+  | "orbitCamera"
+  | "orbitLeft"
+  | "orbitRight"
+  | "zoomIn"
+  | "zoomOut"
+  | "overviewZoom"
+  | "droneNudge"
   | "openArmory"
   | "pause";
 
-/** Ordered list of all remappable keyboard actions for UI rendering and sanitization. */
+/** Ordered list of all 36 remappable actions for UI rendering and sanitization. */
 export const BINDABLE_ACTIONS: readonly BindableAction[] = [
+  // Movement (6)
   "moveForward",
   "moveBack",
   "moveLeft",
   "moveRight",
   "jump",
-  "fire",
-  "overviewZoom",
+  "backflip",
+  // Aiming & Targeting (8)
+  "aimLeft",
+  "aimRight",
+  "aimUp",
+  "aimDown",
+  "targetLock",
   "toggleArc",
+  "toggleArcAlt",
+  "cancelAim",
+  // Firing & Abilities (13)
+  "fire",
+  "fireAlt",
+  "speciesSkill",
+  "useUtility",
   "retreatBurrow",
+  "endRetreat",
+  "slot1",
+  "slot2",
+  "slot3",
+  "slot4",
+  "slot5",
+  "slot6",
+  "slot7",
+  // Camera & UI (9)
+  "orbitCamera",
+  "orbitLeft",
+  "orbitRight",
+  "zoomIn",
+  "zoomOut",
+  "overviewZoom",
+  "droneNudge",
   "openArmory",
   "pause",
 ] as const;
 
-/** Mapping from every bindable gameplay action to a KeyboardEvent.code string. */
+/** Mapping from every bindable gameplay action to a KeyboardEvent.code, MouseN, or WheelUp/WheelDown string. */
 export interface KeybindMap extends Record<BindableAction, string> {
   moveForward: string;
   moveBack: string;
   moveLeft: string;
   moveRight: string;
   jump: string;
-  fire: string;
-  overviewZoom: string;
+  backflip: string;
+  aimLeft: string;
+  aimRight: string;
+  aimUp: string;
+  aimDown: string;
+  targetLock: string;
   toggleArc: string;
+  toggleArcAlt: string;
+  cancelAim: string;
+  fire: string;
+  fireAlt: string;
+  speciesSkill: string;
+  useUtility: string;
   retreatBurrow: string;
+  endRetreat: string;
+  slot1: string;
+  slot2: string;
+  slot3: string;
+  slot4: string;
+  slot5: string;
+  slot6: string;
+  slot7: string;
+  orbitCamera: string;
+  orbitLeft: string;
+  orbitRight: string;
+  zoomIn: string;
+  zoomOut: string;
+  overviewZoom: string;
+  droneNudge: string;
   openArmory: string;
   pause: string;
 }
 
-/** Standard default Critter Siege keybindings. */
+/** Standard default Critter Siege unified keyboard, mouse, and wheel bindings. */
 export const DEFAULT_KEYBINDS: Readonly<KeybindMap> = Object.freeze({
+  // Movement (6)
   moveForward: "KeyW",
   moveBack: "KeyS",
   moveLeft: "KeyA",
   moveRight: "KeyD",
   jump: "Space",
-  fire: "Enter",
-  overviewZoom: "Tab",
+  backflip: "KeyZ",
+  // Aiming & Targeting (8)
+  aimLeft: "ArrowLeft",
+  aimRight: "ArrowRight",
+  aimUp: "ArrowUp",
+  aimDown: "ArrowDown",
+  targetLock: "KeyT",
   toggleArc: "KeyC",
+  toggleArcAlt: "Mouse1",
+  cancelAim: "Mouse2",
+  // Firing & Abilities (13)
+  fire: "Mouse0",
+  fireAlt: "Enter",
+  speciesSkill: "KeyV",
+  useUtility: "KeyG",
   retreatBurrow: "KeyF",
+  endRetreat: "KeyX",
+  slot1: "Digit1",
+  slot2: "Digit2",
+  slot3: "Digit3",
+  slot4: "Digit4",
+  slot5: "Digit5",
+  slot6: "Digit6",
+  slot7: "Digit7",
+  // Camera & UI (9)
+  orbitCamera: "Mouse2",
+  orbitLeft: "KeyQ",
+  orbitRight: "KeyE",
+  zoomIn: "WheelUp",
+  zoomOut: "WheelDown",
+  overviewZoom: "Tab",
+  droneNudge: "KeyN",
   openArmory: "KeyB",
   pause: "KeyP",
 });
+
+/**
+ * Extended fallback key-code pool so all 36 actions can always receive a unique
+ * non-colliding code even when arbitrary custom bindings occupy default slots.
+ */
+const SPARE_KEY_CODES: readonly string[] = [
+  ...new Set([
+    ...Object.values(DEFAULT_KEYBINDS),
+    "KeyH",
+    "KeyI",
+    "KeyJ",
+    "KeyK",
+    "KeyL",
+    "KeyM",
+    "KeyO",
+    "KeyR",
+    "KeyU",
+    "KeyY",
+    "Digit8",
+    "Digit9",
+    "Digit0",
+    "Mouse3",
+    "Mouse4",
+    "Semicolon",
+    "Quote",
+    "Comma",
+    "Period",
+    "Slash",
+    "Backslash",
+    "BracketLeft",
+    "BracketRight",
+    "Minus",
+    "Equal",
+    "Backquote",
+  ]),
+];
 
 /** Persistent client user settings across Graphics, Audio, Controls, and Accessibility. */
 export interface UserSettings {
@@ -95,6 +253,8 @@ export interface UserSettings {
   musicVolume: number;
   announcerVolume: number;
   spatialAudioEnabled: boolean;
+  aimControlMode: AimControlMode;
+  targetSnapAssist: boolean;
   mouseSensitivity: number;
   invertY: boolean;
   gamepadDeadzone: number;
@@ -154,12 +314,34 @@ export function isColorblindMode(value: unknown): value is ColorblindMode {
   );
 }
 
-/** Return true if `code` is a valid non-empty KeyboardEvent.code string suitable for binding. */
+/** Type guard verifying an unknown value is a supported AimControlMode. */
+export function isAimControlMode(value: unknown): value is AimControlMode {
+  return value === "cursor" || value === "drag" || value === "keyboard";
+}
+
+/** Return true if `code` is a valid non-empty keyboard, mouse, or wheel binding string. */
 export function isValidKeyCode(code: unknown): code is string {
   return typeof code === "string" && SAFE_KEY_CODE_RE.test(code.trim());
 }
 
-/** Format a KeyboardEvent.code (e.g. `"KeyW"`, `"Space"`, `"ArrowUp"`) into a clean keycap label. */
+/**
+ * Contextual sharing allowlist: `cancelAim` (active only while stretching a shot) and
+ * `orbitCamera` (active when idle) may share `"Mouse2"` without clobbering each other.
+ */
+function canShareKeybind(
+  a: BindableAction,
+  b: BindableAction,
+  code: string,
+): boolean {
+  if (a === b) return true;
+  return (
+    code === "Mouse2" &&
+    ((a === "cancelAim" && b === "orbitCamera") ||
+      (a === "orbitCamera" && b === "cancelAim"))
+  );
+}
+
+/** Format a key, mouse, or wheel code (e.g. `"KeyW"`, `"Mouse0"`, `"WheelUp"`) into a clean label. */
 export function formatKeyCodeLabel(code: string): string {
   const trimmed = code.trim();
   if (trimmed.startsWith("Key") && trimmed.length === 4) {
@@ -169,6 +351,20 @@ export function formatKeyCodeLabel(code: string): string {
     return trimmed.slice(5);
   }
   switch (trimmed) {
+    case "Mouse0":
+      return "Left Click";
+    case "Mouse1":
+      return "Middle Click";
+    case "Mouse2":
+      return "Right Click";
+    case "Mouse3":
+      return "Mouse 4";
+    case "Mouse4":
+      return "Mouse 5";
+    case "WheelUp":
+      return "Scroll Up";
+    case "WheelDown":
+      return "Scroll Down";
     case "Space":
       return "Space";
     case "Enter":
@@ -178,6 +374,14 @@ export function formatKeyCodeLabel(code: string): string {
     case "ShiftLeft":
     case "ShiftRight":
       return "Shift";
+    case "ControlLeft":
+    case "ControlRight":
+      return "Ctrl";
+    case "AltLeft":
+    case "AltRight":
+      return "Alt";
+    case "Backspace":
+      return "Bksp";
     case "ArrowUp":
       return "↑";
     case "ArrowDown":
@@ -196,8 +400,13 @@ export function formatKeyCodeLabel(code: string): string {
       return "=";
     case "Backquote":
       return "`";
-    default:
+    default: {
+      const mouseMatch = /^Mouse(\d+)$/.exec(trimmed);
+      if (mouseMatch && mouseMatch[1] !== undefined) {
+        return `Mouse ${Number(mouseMatch[1]) + 1}`;
+      }
       return trimmed || "?";
+    }
   }
 }
 
@@ -215,6 +424,8 @@ export function createDefaultSettings(
     musicVolume: 0.65,
     announcerVolume: 0.95,
     spatialAudioEnabled: true,
+    aimControlMode: "cursor",
+    targetSnapAssist: true,
     mouseSensitivity: 1.0,
     invertY: false,
     gamepadDeadzone: 0.16,
@@ -253,47 +464,84 @@ function sanitizeKeybinds(
   if (!raw || typeof raw !== "object") {
     return result;
   }
-  const record = raw as Record<string, unknown>;
-  const used = new Set<string>();
+  const normalized: Record<string, unknown> = {
+    ...(raw as Record<string, unknown>),
+  };
+
+  // Legacy migration: persisted profiles from before unified mouse bindings stored
+  // `fire: "Enter"` without `fireAlt`. Migrate cleanly to `fire: "Mouse0", fireAlt: "Enter"`.
+  if (
+    normalized["fireAlt"] === undefined &&
+    typeof normalized["fire"] === "string" &&
+    normalized["fire"].trim() === "Enter"
+  ) {
+    normalized["fire"] = DEFAULT_KEYBINDS.fire;
+    normalized["fireAlt"] = "Enter";
+  }
+
+  const owners = new Map<string, BindableAction[]>();
   const assigned = new Set<BindableAction>();
+
+  const canAssign = (action: BindableAction, code: string): boolean => {
+    const existing = owners.get(code);
+    if (!existing || existing.length === 0) {
+      return true;
+    }
+    return existing.every((owner) => canShareKeybind(action, owner, code));
+  };
+
+  const claim = (action: BindableAction, code: string): void => {
+    result[action] = code;
+    assigned.add(action);
+    const list = owners.get(code);
+    if (list) {
+      list.push(action);
+    } else {
+      owners.set(code, [action]);
+    }
+  };
+
+  // Pass 1: claim explicitly persisted/migrated bindings (including legacy `toggleDrone` -> `overviewZoom`)
   for (const action of BINDABLE_ACTIONS) {
     const candidate =
-      record[action] !== undefined
-        ? record[action]
+      normalized[action] !== undefined
+        ? normalized[action]
         : action === "overviewZoom"
-          ? record["toggleDrone"]
+          ? normalized["toggleDrone"]
           : undefined;
     if (isValidKeyCode(candidate)) {
       const clean = candidate.trim();
-      if (!used.has(clean)) {
-        result[action] = clean;
-        used.add(clean);
-        assigned.add(action);
+      if (canAssign(action, clean)) {
+        claim(action, clean);
       }
     }
   }
-  // Assign remaining/colliding actions cleanly using the first unused fallback or default key
-  const defaultCodes = Object.values(DEFAULT_KEYBINDS);
+
+  // Pass 2: preserve non-colliding fallback / default bindings for all remaining actions
+  // before allocating from SPARE_KEY_CODES so a single collision cannot domino-steal later defaults.
   for (const action of BINDABLE_ACTIONS) {
     if (assigned.has(action)) {
       continue;
     }
     const preferred = fallback[action];
-    if (!used.has(preferred)) {
-      result[action] = preferred;
-      used.add(preferred);
+    if (canAssign(action, preferred)) {
+      claim(action, preferred);
       continue;
     }
     const defCode = DEFAULT_KEYBINDS[action];
-    if (!used.has(defCode)) {
-      result[action] = defCode;
-      used.add(defCode);
+    if (canAssign(action, defCode)) {
+      claim(action, defCode);
+    }
+  }
+
+  // Pass 3: assign any still-unassigned colliding actions from the extended spare pool
+  for (const action of BINDABLE_ACTIONS) {
+    if (assigned.has(action)) {
       continue;
     }
-    const spare = defaultCodes.find((code) => !used.has(code));
+    const spare = SPARE_KEY_CODES.find((code) => canAssign(action, code));
     if (spare !== undefined) {
-      result[action] = spare;
-      used.add(spare);
+      claim(action, spare);
     }
   }
   return result;
@@ -331,6 +579,13 @@ function sanitizeSettingsRecord(
       typeof raw.spatialAudioEnabled === "boolean"
         ? raw.spatialAudioEnabled
         : base.spatialAudioEnabled,
+    aimControlMode: isAimControlMode(raw.aimControlMode)
+      ? raw.aimControlMode
+      : base.aimControlMode,
+    targetSnapAssist:
+      typeof raw.targetSnapAssist === "boolean"
+        ? raw.targetSnapAssist
+        : base.targetSnapAssist,
     mouseSensitivity: clampFinite(
       raw.mouseSensitivity,
       SENSITIVITY_MIN,
@@ -406,8 +661,9 @@ export class SettingsStore {
   }
 
   /**
-   * Bind `action` to `code`. If another action already uses `code`,
-   * cleanly swap that action to `action`'s previous key code so no binding is ever orphaned.
+   * Bind `action` to `code`. If another non-shareable action already uses `code`,
+   * cleanly swap that action to `action`'s previous code (or an unused spare code if
+   * `prevCode` is still legally held by a contextually shared partner such as `orbitCamera`).
    */
   public setKeybind(action: BindableAction, code: string): UserSettings {
     if (!isValidKeyCode(code)) {
@@ -420,12 +676,33 @@ export class SettingsStore {
     }
 
     const nextKeybinds: KeybindMap = { ...this.settings.keybinds };
-    for (const other of BINDABLE_ACTIONS) {
-      if (other !== action && nextKeybinds[other] === cleanCode) {
+    const conflicts = BINDABLE_ACTIONS.filter(
+      (other) =>
+        other !== action &&
+        nextKeybinds[other] === cleanCode &&
+        !canShareKeybind(action, other, cleanCode),
+    );
+
+    nextKeybinds[action] = cleanCode;
+
+    const isCodeSafeFor = (target: BindableAction, candidate: string): boolean =>
+      BINDABLE_ACTIONS.every(
+        (other) =>
+          other === target ||
+          nextKeybinds[other] !== candidate ||
+          canShareKeybind(target, other, candidate),
+      );
+
+    for (const other of conflicts) {
+      if (isCodeSafeFor(other, prevCode)) {
         nextKeybinds[other] = prevCode;
+      } else {
+        const spare = SPARE_KEY_CODES.find((c) => isCodeSafeFor(other, c));
+        if (spare !== undefined) {
+          nextKeybinds[other] = spare;
+        }
       }
     }
-    nextKeybinds[action] = cleanCode;
 
     this.settings = {
       ...this.settings,

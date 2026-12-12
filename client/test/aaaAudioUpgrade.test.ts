@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MatchState, ThemeId } from "@critter/shared";
+import {
+  KO_SCENARIO_IDS,
+  SPECIES_SKILL_IDS,
+  type CritterState,
+  type MatchState,
+  type OverdriveGadgetId,
+  type StandardGadgetId,
+  type ThemeId,
+} from "@critter/shared";
 import { AmbienceEngine } from "../src/audio/ambienceEngine.js";
 import {
   SarcasticAnnouncer,
@@ -299,13 +307,71 @@ function stubAudioContext(ctx: AudioContext | undefined): void {
 }
 
 function createMinimalMatchState(overrides?: Partial<MatchState>): MatchState {
+  const defaultCharges: Record<
+    StandardGadgetId | OverdriveGadgetId,
+    number | null
+  > = {
+    gale_mortar: null,
+    quake_club: null,
+    vine_grapple: 1,
+    spore_burst: 2,
+    burrow_bore: 2,
+    seeker_firefly: 1,
+    gravity_mine: 1,
+    shock_magnet: 1,
+    mend_brew: 0,
+    napalm_bomb: 0,
+    thunder_barrage: 0,
+    meteor_swarm: 0,
+    singularity_rift: 0,
+    acorn_nuke: 0,
+  };
+  const makeCritter = (partial: Partial<CritterState> & { id: string }): CritterState => ({
+    name: partial.id,
+    species: "mole",
+    speciesSkillId: "seismic_tunnel",
+    speciesSkillCharges: 1,
+    mendBrewPurchasedThisRound: 0,
+    isBot: false,
+    team: "A",
+    seatIndex: 0,
+    connected: true,
+    position: { x: 0, y: 8, z: 0 },
+    velocity: { x: 0, y: 0, z: 0 },
+    yaw: 0,
+    pitch: 0.4,
+    hp: 150,
+    maxHp: 150,
+    moveStamina: 100,
+    maxMoveDistance: 10,
+    alive: true,
+    evoCharge: 0,
+    pendingEvoDraft: false,
+    equipped: {},
+    apex: null,
+    coins: 0,
+    loadout: ["gale_mortar", "quake_club", "vine_grapple"],
+    gadgetCharges: { ...defaultCharges },
+    kills: 0,
+    damageDealt: 0,
+    podsCollected: 0,
+    score: 0,
+    droneNudgeUsedThisTurn: false,
+    retreatBurrowUsedThisTurn: false,
+    skyBomberDropUsedThisTurn: false,
+    grappleUsedThisTurn: false,
+    colorIndex: 0,
+    color: "#44aa66",
+    ...partial,
+  });
+
   return {
     matchId: "m-aaa",
     roomCode: "AAA1",
     seed: 123,
     theme: "emerald_spire",
     mode: "ffa",
-    mapScale: "standard",
+    mapScale: "duel",
     phase: "ACTIVE",
     round: 2,
     maxRounds: 5,
@@ -314,61 +380,31 @@ function createMinimalMatchState(overrides?: Partial<MatchState>): MatchState {
     activePlayerId: "p1",
     phaseTimerMs: 25_000,
     phaseTimeRemainingSec: 20,
-    roundTimeRemainingSec: 120,
-    roundDurationSec: 180,
     waterLevel: 1.8,
     floodTargetWaterLevel: null,
     matchEndReason: null,
     wind: { x: 3, y: 0, z: 2 },
     critters: [
-      {
+      makeCritter({
         id: "p1",
         name: "Digby",
         species: "mole",
         team: "A",
+        seatIndex: 0,
         color: "#44aa66",
-        isBot: false,
-        alive: true,
-        hp: 100,
-        maxHp: 100,
-        position: { x: 0, y: 8, z: 0 },
-        yaw: 0,
-        pitch: 0.4,
-        moveStamina: 1,
-        ammo: {},
-        mutations: [],
-        kills: 0,
-        damageDealt: 0,
-        podsCollected: 0,
-        coins: 0,
-        shieldHp: 0,
-        shieldMaxHp: 0,
-        waterRescues: 0,
-      },
-      {
+      }),
+      makeCritter({
         id: "p2",
         name: "Pip",
         species: "norway_rat",
+        speciesSkillId: "scrap_barrage",
         team: "B",
+        seatIndex: 1,
         color: "#cc5544",
         isBot: true,
-        alive: true,
-        hp: 100,
-        maxHp: 100,
         position: { x: 18, y: 8, z: 0 },
         yaw: Math.PI,
-        pitch: 0.4,
-        moveStamina: 1,
-        ammo: {},
-        mutations: [],
-        kills: 0,
-        damageDealt: 0,
-        podsCollected: 0,
-        coins: 0,
-        shieldHp: 0,
-        shieldMaxHp: 0,
-        waterRescues: 0,
-      },
+      }),
     ],
     evoPods: [],
     pendingDrafts: [],
@@ -577,6 +613,12 @@ describe("AAA Audio Upgrade Suite", () => {
         audio.playFootstep("water", { x: 5, y: 5, z: 6 });
         audio.playLanding(11, { x: 5, y: 5, z: 6 });
         audio.playSplashBoing({ x: 10, y: 1.8, z: -8 });
+        for (const scenario of KO_SCENARIO_IDS) {
+          audio.playKoComedySfx(scenario, { x: 8, y: 4, z: 8 });
+        }
+        for (const skillId of SPECIES_SKILL_IDS) {
+          audio.playSpeciesSkill(skillId, { x: 6, y: 5, z: 6 });
+        }
       }).not.toThrow();
 
       // Headless safety for all new APIs
@@ -599,6 +641,12 @@ describe("AAA Audio Upgrade Suite", () => {
         headless.playFootstep("grass", { x: 0, y: 0, z: 0 });
         headless.playLanding(8, { x: 0, y: 0, z: 0 });
         headless.playSplashBoing({ x: 0, y: 0, z: 0 });
+        for (const scenario of KO_SCENARIO_IDS) {
+          headless.playKoComedySfx(scenario, { x: 0, y: 0, z: 0 });
+        }
+        for (const skillId of SPECIES_SKILL_IDS) {
+          headless.playSpeciesSkill(skillId, { x: 0, y: 0, z: 0 });
+        }
         headless.dispose();
       }).not.toThrow();
     });

@@ -2,24 +2,29 @@ import { describe, expect, it } from "vitest";
 import {
   APEX_CATALOG,
   DEFAULT_MAX_ROUNDS,
-  DEFAULT_ROUND_DURATION_SEC,
   DEFAULT_STARTING_COINS,
-  FINAL_MINUTE_WINDOW_SEC,
   GADGET_CATALOG,
   GAME_TITLE,
+  KO_SCENARIO_IDS,
   MAX_LOADOUT_SLOTS,
+  MAX_MEND_BREW_PER_ROUND,
   MUTATION_CATALOG,
   OVERDRIVE_GADGET_IDS,
-  ROUND_CLOCK_DURATIONS,
+  OVERDRIVE_TRIGGER_CYCLE,
+  ROUND_COUNT_CHOICES,
   SPECIES_CATALOG,
+  SPECIES_IDS,
+  SPECIES_SKILL_CATALOG,
+  SPECIES_SKILL_IDS,
   STANDARD_GADGET_IDS,
+  SUDDEN_DEATH_CYCLE,
+  UNIFORM_CRITTER_MAX_HP,
   computeApexSynergy,
   computeCritterStats,
   createDefaultGadgetCharges,
   createRoundLoadoutCharges,
   getOverdriveGadgetForRound,
   parseClientMessage,
-  resolveRoundDurationSec,
   validateAndBuildStartingLoadout,
   type GadgetId,
   type HardpointSlot,
@@ -46,16 +51,17 @@ describe("Critter Siege catalogs & stats", () => {
       name: "Tunnel Mole",
       starter: true,
       unlockCost: 0,
-      baseHp: 140,
+      baseHp: 150,
       moveSpeed: 3.6,
       jumpImpulse: 9.8,
-      carveBonus: 1.2,
+      carveBonus: 1.25,
       knockbackResist: 0,
       grappleReachBonus: 1.0,
       podMagnetRadius: 1.4,
       airControl: 0.35,
       retreatRollBoost: 1.0,
       meleeThorns: 0,
+      skillId: "seismic_tunnel",
     });
 
     expect(SPECIES_CATALOG.norway_rat).toMatchObject({
@@ -63,11 +69,15 @@ describe("Critter Siege catalogs & stats", () => {
       name: "Norway Rat",
       starter: true,
       unlockCost: 0,
-      baseHp: 130,
+      baseHp: 150,
       moveSpeed: 4.2,
       jumpImpulse: 10.8,
       podMagnetRadius: 2.3,
       airControl: 0.4,
+      coinBonusMult: 1.2,
+      knockbackResist: 0,
+      meleeThorns: 0,
+      skillId: "scrap_barrage",
     });
 
     expect(SPECIES_CATALOG.badger).toMatchObject({
@@ -75,11 +85,16 @@ describe("Critter Siege catalogs & stats", () => {
       name: "Ridge Badger",
       starter: true,
       unlockCost: 0,
-      baseHp: 170,
-      moveSpeed: 3.3,
+      baseHp: 150,
+      moveSpeed: 3.5,
       jumpImpulse: 9.6,
-      knockbackResist: 0.2,
+      knockbackResist: 0,
+      meleeThorns: 0,
+      knockbackBonus: 0.12,
+      closeRangeDamageBonus: 0.1,
+      closeRangeMaxDistM: 14,
       airControl: 0.3,
+      skillId: "boulder_hurl",
     });
 
     expect(SPECIES_CATALOG.glider_squirrel).toMatchObject({
@@ -87,11 +102,15 @@ describe("Critter Siege catalogs & stats", () => {
       name: "Glider Squirrel",
       starter: true,
       unlockCost: 0,
-      baseHp: 135,
+      baseHp: 150,
       moveSpeed: 3.8,
       jumpImpulse: 10.2,
       grappleReachBonus: 1.15,
       airControl: 0.75,
+      builtInGlide: true,
+      knockbackResist: 0,
+      meleeThorns: 0,
+      skillId: "updraft_dive",
     });
 
     expect(SPECIES_CATALOG.hedgehog).toMatchObject({
@@ -100,8 +119,12 @@ describe("Critter Siege catalogs & stats", () => {
       starter: false,
       unlockCost: 80,
       baseHp: 150,
-      moveSpeed: 3.5,
-      meleeThorns: 18,
+      moveSpeed: 3.6,
+      knockbackResist: 0,
+      meleeThorns: 0,
+      directHitBonus: 0.15,
+      projectileSpeedBonus: 0.12,
+      skillId: "quill_volley",
     });
 
     expect(SPECIES_CATALOG.armadillo).toMatchObject({
@@ -109,14 +132,27 @@ describe("Critter Siege catalogs & stats", () => {
       name: "Plated Armadillo",
       starter: false,
       unlockCost: 110,
-      baseHp: 160,
-      moveSpeed: 3.5,
-      knockbackResist: 0.15,
+      baseHp: 150,
+      moveSpeed: 3.6,
+      jumpImpulse: 11.27,
+      knockbackResist: 0,
+      meleeThorns: 0,
       retreatRollBoost: 1.45,
+      skillId: "cannonball_roll",
     });
+
+    expect(SPECIES_SKILL_IDS).toHaveLength(6);
+    for (const speciesId of SPECIES_IDS) {
+      const spec = SPECIES_CATALOG[speciesId];
+      expect(spec.baseHp).toBe(UNIFORM_CRITTER_MAX_HP);
+      expect(spec.knockbackResist).toBe(0);
+      expect(spec.meleeThorns).toBe(0);
+      expect(SPECIES_SKILL_CATALOG[spec.skillId].species).toBe(speciesId);
+      expect(SPECIES_SKILL_CATALOG[spec.skillId].chargesPerRound).toBe(1);
+    }
   });
 
-  it("maps all 8 mutations to the 4 hardpoint slots", () => {
+  it("maps all 8 offensive & mobility mutations to the 4 hardpoint slots", () => {
     const slotCounts: Record<HardpointSlot, number> = {
       back: 0,
       legs: 0,
@@ -137,13 +173,13 @@ describe("Critter Siege catalogs & stats", () => {
     });
 
     expect(MUTATION_CATALOG.glider_wings.slot).toBe("back");
-    expect(MUTATION_CATALOG.bramble_shell.slot).toBe("back");
+    expect(MUTATION_CATALOG.rocket_pack.slot).toBe("back");
     expect(MUTATION_CATALOG.spring_paws.slot).toBe("legs");
-    expect(MUTATION_CATALOG.anchor_talons.slot).toBe("legs");
+    expect(MUTATION_CATALOG.strider_spurs.slot).toBe("legs");
     expect(MUTATION_CATALOG.twin_pod.slot).toBe("offense");
     expect(MUTATION_CATALOG.burrow_claws.slot).toBe("offense");
     expect(MUTATION_CATALOG.optic_visor.slot).toBe("crest");
-    expect(MUTATION_CATALOG.aegis_crest.slot).toBe("crest");
+    expect(MUTATION_CATALOG.predator_crest.slot).toBe("crest");
   });
 
   it("computes Apex synergies for all 4 named pairs, hybrid fallback, and null", () => {
@@ -166,10 +202,10 @@ describe("Critter Siege catalogs & stats", () => {
 
     expect(
       computeApexSynergy({
-        back: "bramble_shell",
-        legs: "anchor_talons",
+        back: "rocket_pack",
+        legs: "strider_spurs",
       }),
-    ).toBe("bastion_tank");
+    ).toBe("blitz_raider");
 
     expect(
       computeApexSynergy({
@@ -181,7 +217,7 @@ describe("Critter Siege catalogs & stats", () => {
     expect(
       computeApexSynergy({
         offense: "burrow_claws",
-        crest: "aegis_crest",
+        crest: "predator_crest",
       }),
     ).toBe("tunnel_sapper");
 
@@ -196,34 +232,43 @@ describe("Critter Siege catalogs & stats", () => {
     expect(
       computeApexSynergy({
         back: "glider_wings",
-        legs: "anchor_talons",
+        legs: "strider_spurs",
         crest: "optic_visor",
       }),
     ).toBe("apex_hybrid");
   });
 
-  it("computes combined critter stats with equipped mutations", () => {
+  it("computes combined critter stats with uniform 150 HP and zero defensive bonuses", () => {
     const baseMole = computeCritterStats("mole", {});
-    expect(baseMole.maxHp).toBe(140);
-    expect(baseMole.carveMultiplier).toBeCloseTo(1.2, 4);
+    expect(baseMole.maxHp).toBe(150);
+    expect(baseMole.carveMultiplier).toBeCloseTo(1.25, 4);
     expect(baseMole.enablesGlide).toBe(false);
     expect(baseMole.apex).toBeNull();
 
+    const baseSquirrel = computeCritterStats("glider_squirrel", {});
+    expect(baseSquirrel.maxHp).toBe(150);
+    expect(baseSquirrel.enablesGlide).toBe(true);
+
     const equipped: Partial<Record<HardpointSlot, MutationId>> = {
-      back: "bramble_shell",
-      legs: "anchor_talons",
+      back: "rocket_pack",
+      legs: "strider_spurs",
       offense: "burrow_claws",
-      crest: "aegis_crest",
+      crest: "predator_crest",
     };
-    const tankBadger = computeCritterStats("badger", equipped);
-    // 170 + 30 + 15 + 25 = 240
-    expect(tankBadger.maxHp).toBe(240);
-    expect(tankBadger.meleeThorns).toBe(15);
-    expect(tankBadger.roundShieldHits).toBe(1);
-    expect(tankBadger.slopeCling).toBe(true);
-    expect(tankBadger.enablesRetreatBurrow).toBe(true);
-    expect(tankBadger.carveMultiplier).toBeCloseTo(1.3, 4);
-    expect(tankBadger.apex).toBe("bastion_tank");
+    const blitzBadger = computeCritterStats("badger", equipped);
+    expect(blitzBadger.maxHp).toBe(150);
+    expect(blitzBadger.meleeThorns).toBe(0);
+    expect(blitzBadger.knockbackResist).toBe(0);
+    expect(blitzBadger.fallDamageResist).toBe(0);
+    expect(blitzBadger.roundShieldHits).toBe(0);
+    expect(blitzBadger.slopeCling).toBe(true);
+    expect(blitzBadger.enablesRetreatBurrow).toBe(true);
+    // Badger base carve 1.0 * (1 + 0.30 + 0.15) = 1.45
+    expect(blitzBadger.carveMultiplier).toBeCloseTo(1.45, 4);
+    // Badger +12% KB + Rocket Pack +15% KB + Blitz Raider +15% KB = 0.42
+    expect(blitzBadger.knockbackBonus).toBeCloseTo(0.42, 4);
+    expect(blitzBadger.damageBonus).toBeCloseTo(0.14, 4);
+    expect(blitzBadger.apex).toBe("blitz_raider");
 
     const skySniper = computeCritterStats("glider_squirrel", {
       back: "glider_wings",
@@ -231,8 +276,9 @@ describe("Critter Siege catalogs & stats", () => {
       offense: "twin_pod",
       crest: "optic_visor",
     });
+    expect(skySniper.maxHp).toBe(150);
     expect(skySniper.enablesGlide).toBe(true);
-    expect(skySniper.fallDamageResist).toBe(0.5);
+    expect(skySniper.fallDamageResist).toBe(0);
     expect(skySniper.bonusMiniDart).toBe(true);
     expect(skySniper.extendedTrajectory).toBe(true);
     expect(skySniper.mobilityBonus).toBe(65);
@@ -251,28 +297,21 @@ describe("Critter Siege catalogs & stats", () => {
 
     const withBonus = createDefaultGadgetCharges("gravity_mine");
     expect(withBonus.gravity_mine).toBe(1);
-    expect(withBonus.prism_wall).toBe(0);
+    expect(withBonus.shock_magnet).toBe(0);
   });
 
-  it("defines all 10 standard Siege Coin abilities + 5 escalating Overdrive super-weapons and configurable round clocks", () => {
+  it("defines all 9 standard Siege Coin abilities + 5 escalating Overdrive super-weapons and round-count presets", () => {
+    expect(ROUND_COUNT_CHOICES).toEqual([3, 5, 7, 10]);
     expect(DEFAULT_MAX_ROUNDS).toBe(5);
-    expect(DEFAULT_ROUND_DURATION_SEC).toBe(120);
-    expect(FINAL_MINUTE_WINDOW_SEC).toBe(60);
-    expect(ROUND_CLOCK_DURATIONS).toEqual({
-      blitz: 120,
-      standard: 180,
-      classic: 300,
-    });
-    expect(resolveRoundDurationSec()).toBe(120);
-    expect(resolveRoundDurationSec("blitz")).toBe(120);
-    expect(resolveRoundDurationSec("standard")).toBe(180);
-    expect(resolveRoundDurationSec("classic")).toBe(300);
-    expect(resolveRoundDurationSec("blitz", 45)).toBe(45);
-    expect(resolveRoundDurationSec("classic", 2)).toBe(5);
+    expect(UNIFORM_CRITTER_MAX_HP).toBe(150);
+    expect(MAX_MEND_BREW_PER_ROUND).toBe(2);
+    expect(OVERDRIVE_TRIGGER_CYCLE).toBe(4);
+    expect(SUDDEN_DEATH_CYCLE).toBe(9);
+    expect(KO_SCENARIO_IDS).toHaveLength(6);
     expect(DEFAULT_STARTING_COINS).toBe(100);
     expect(MAX_LOADOUT_SLOTS).toBe(6);
 
-    expect(STANDARD_GADGET_IDS).toHaveLength(10);
+    expect(STANDARD_GADGET_IDS).toHaveLength(9);
     expect(OVERDRIVE_GADGET_IDS).toEqual([
       "napalm_bomb",
       "thunder_barrage",
@@ -280,7 +319,7 @@ describe("Critter Siege catalogs & stats", () => {
       "singularity_rift",
       "acorn_nuke",
     ]);
-    expect(Object.keys(GADGET_CATALOG)).toHaveLength(15);
+    expect(Object.keys(GADGET_CATALOG)).toHaveLength(14);
 
     expect(getOverdriveGadgetForRound(0)).toBe("napalm_bomb");
     expect(getOverdriveGadgetForRound(1)).toBe("napalm_bomb");
@@ -288,7 +327,11 @@ describe("Critter Siege catalogs & stats", () => {
     expect(getOverdriveGadgetForRound(3)).toBe("meteor_swarm");
     expect(getOverdriveGadgetForRound(4)).toBe("singularity_rift");
     expect(getOverdriveGadgetForRound(5)).toBe("acorn_nuke");
-    expect(getOverdriveGadgetForRound(9)).toBe("acorn_nuke");
+    expect(getOverdriveGadgetForRound(6)).toBe("napalm_bomb");
+    expect(getOverdriveGadgetForRound(3, 3)).toBe("acorn_nuke");
+    expect(getOverdriveGadgetForRound(5, 5)).toBe("acorn_nuke");
+    expect(getOverdriveGadgetForRound(7, 7)).toBe("acorn_nuke");
+    expect(getOverdriveGadgetForRound(10, 10)).toBe("acorn_nuke");
 
     const standardNonBonus = STANDARD_GADGET_IDS.map(
       (id) => GADGET_CATALOG[id],
@@ -299,7 +342,7 @@ describe("Critter Siege catalogs & stats", () => {
     const overdrive = OVERDRIVE_GADGET_IDS.map((id) => GADGET_CATALOG[id]);
 
     expect(standardNonBonus).toHaveLength(7);
-    expect(bonus).toHaveLength(3);
+    expect(bonus).toHaveLength(2);
     expect(overdrive).toHaveLength(5);
 
     for (let i = 0; i < OVERDRIVE_GADGET_IDS.length; i++) {
@@ -458,19 +501,6 @@ describe("Critter Siege catalogs & stats", () => {
       knockback: -14,
     });
 
-    expect(GADGET_CATALOG.prism_wall).toMatchObject({
-      bonusLobbyOnly: true,
-      unlockCost: 90,
-      chargesPerRound: 0,
-      startingCharges: 2,
-      shopCost: 35,
-      refillCost: 20,
-      turnEnding: false,
-      baseDamage: 0,
-      carveRadius: 0,
-      knockback: 0,
-    });
-
     expect(GADGET_CATALOG.shock_magnet).toMatchObject({
       bonusLobbyOnly: true,
       unlockCost: 110,
@@ -489,10 +519,10 @@ describe("Critter Siege catalogs & stats", () => {
       name: "Mend Brew",
       bonusLobbyOnly: false,
       unlockCost: 0,
-      chargesPerRound: 2,
-      startingCharges: 2,
-      shopCost: 40,
-      refillCost: 25,
+      chargesPerRound: 0,
+      startingCharges: 1,
+      shopCost: 35,
+      refillCost: 35,
       healAmount: 45,
       turnEnding: false,
       windAffected: false,
@@ -501,8 +531,8 @@ describe("Critter Siege catalogs & stats", () => {
       knockback: 0,
     });
 
-    // Tactical 4-6 turn duel pacing invariants:
-    // 3 direct Burrow Bores KO a Mole (2 do not), 4 direct Mortars KO a Badger (3 do not), and Acorn Nuke deletes Mole/Rat/Squirrel
+    // Tactical duel pacing invariants against uniform 150 HP:
+    // 3 direct Burrow Bores KO (2 do not), 4 direct Mortars KO (3 do not), and Acorn Nuke deals 140 base dmg
     expect(GADGET_CATALOG.burrow_bore.baseDamage * 2).toBeLessThan(
       SPECIES_CATALOG.mole.baseHp,
     );
@@ -515,15 +545,13 @@ describe("Critter Siege catalogs & stats", () => {
     expect(GADGET_CATALOG.gale_mortar.baseDamage * 4).toBeGreaterThanOrEqual(
       SPECIES_CATALOG.badger.baseHp,
     );
-    expect(GADGET_CATALOG.acorn_nuke.baseDamage).toBeGreaterThanOrEqual(
-      SPECIES_CATALOG.mole.baseHp,
-    );
+    expect(GADGET_CATALOG.acorn_nuke.baseDamage).toBe(140);
     expect(MUTATION_CATALOG.optic_visor.description).toBe(
       "Targeting monocle that steadies Launch Charge (-30% sweep speed), extends your wind-curved aiming guide, and boosts crater carve +25%.",
     );
   });
 
-  it("validates starting loadouts within 100 Siege Coin budget, builds per-round charges, and excludes overdrive weapons", () => {
+  it("validates starting loadouts within 100 Siege Coin budget, builds per-round charges, enforces 2/round Mend Brew cap, and excludes overdrive weapons", () => {
     const defaultKit = validateAndBuildStartingLoadout(undefined);
     const expectedDefault: GadgetId[] = [
       "gale_mortar",
@@ -532,6 +560,7 @@ describe("Critter Siege catalogs & stats", () => {
     ];
     expect(defaultKit.loadout).toEqual(expectedDefault);
     expect(defaultKit.remainingCoins).toBe(45);
+    expect(defaultKit.mendBrewPurchased).toBe(0);
     expect(defaultKit.gadgetCharges.gale_mortar).toBeNull();
     expect(defaultKit.gadgetCharges.quake_club).toBeNull();
     expect(defaultKit.gadgetCharges.vine_grapple).toBe(6);
@@ -555,8 +584,8 @@ describe("Critter Siege catalogs & stats", () => {
       "quake_club", // 25 -> 75 left
       "quake_club", // duplicate ignored
       "vine_grapple", // 30 -> 45 left
-      "mend_brew", // 40 -> 5 left
-      "seeker_firefly", // 70 > 5 -> skipped
+      "mend_brew", // 35 -> 10 left (1 pre-bought charge)
+      "seeker_firefly", // 70 > 10 -> skipped
     ]);
     expect(customKit.loadout).toEqual([
       "gale_mortar",
@@ -564,12 +593,22 @@ describe("Critter Siege catalogs & stats", () => {
       "vine_grapple",
       "mend_brew",
     ]);
-    expect(customKit.remainingCoins).toBe(5);
-    expect(customKit.gadgetCharges).toEqual(
-      createRoundLoadoutCharges(customKit.loadout),
-    );
-    expect(customKit.gadgetCharges.mend_brew).toBe(2);
+    expect(customKit.remainingCoins).toBe(10);
+    expect(customKit.mendBrewPurchased).toBe(1);
+    expect(customKit.gadgetCharges.mend_brew).toBe(1);
+    // Subsequent rounds reset Mend Brew to 0 (no free round-start refill!)
+    expect(createRoundLoadoutCharges(customKit.loadout).mend_brew).toBe(0);
     expect(customKit.gadgetCharges.seeker_firefly).toBe(0);
+
+    // Pre-buying 3 Mend Brews caps strictly at 2 (70 coins, 1 slot, 2 charges)
+    const doubleBrewKit = validateAndBuildStartingLoadout(
+      ["mend_brew", "mend_brew", "mend_brew"],
+      200,
+    );
+    expect(doubleBrewKit.loadout).toEqual(["gale_mortar", "mend_brew"]);
+    expect(doubleBrewKit.mendBrewPurchased).toBe(2);
+    expect(doubleBrewKit.gadgetCharges.mend_brew).toBe(2);
+    expect(doubleBrewKit.remainingCoins).toBe(130);
 
     // Enforces MAX_LOADOUT_SLOTS (6) even with large coin budget
     const cappedKit = validateAndBuildStartingLoadout(
@@ -577,7 +616,7 @@ describe("Critter Siege catalogs & stats", () => {
         "quake_club",
         "vine_grapple",
         "mend_brew",
-        "prism_wall",
+        "gravity_mine",
         "spore_burst",
         "burrow_bore",
         "seeker_firefly",
@@ -863,26 +902,40 @@ describe("WebSocket client message parser", () => {
       parseClientMessage({
         type: "LOBBY_CONFIG",
         startingLoadout: ["gale_mortar", "quake_club", "mend_brew"],
-        roundClock: "blitz",
+        maxRounds: 7,
       }),
     ).toEqual({
       type: "LOBBY_CONFIG",
       startingLoadout: ["gale_mortar", "quake_club", "mend_brew"],
-      roundClock: "blitz",
+      maxRounds: 7,
     });
 
     expect(
       parseClientMessage({
         type: "CREATE_ROOM",
-        playerName: "BlitzHost",
+        playerName: "RoundsHost",
         species: "mole",
-        roundClock: "classic",
+        maxRounds: 10,
       }),
     ).toEqual({
       type: "CREATE_ROOM",
-      playerName: "BlitzHost",
+      playerName: "RoundsHost",
       species: "mole",
-      roundClock: "classic",
+      maxRounds: 10,
+    });
+
+    expect(
+      parseClientMessage({
+        type: "SPECIES_SKILL",
+        origin: { x: 10, y: 8, z: 12 },
+        direction: { x: 0.7, y: 0.5, z: 0.5 },
+        power: 0.75,
+      }),
+    ).toEqual({
+      type: "SPECIES_SKILL",
+      origin: { x: 10, y: 8, z: 12 },
+      direction: { x: 0.7, y: 0.5, z: 0.5 },
+      power: 0.75,
     });
 
     // Overdrive weapons are valid in FIRE_ACTION (authorized by MatchEngine when granted)
@@ -920,11 +973,28 @@ describe("WebSocket client message parser", () => {
         type: "CREATE_ROOM",
         playerName: "Scout",
         species: "mole",
-        roundClock: "turbo",
+        maxRounds: 4,
+      },
+      {
+        type: "CREATE_ROOM",
+        playerName: "Scout",
+        species: "mole",
+        maxRounds: "5",
       },
       {
         type: "LOBBY_CONFIG",
-        roundClock: "infinite",
+        maxRounds: 12,
+      },
+      {
+        type: "SPECIES_SKILL",
+        origin: { x: 1, y: 2, z: 3 },
+        direction: { x: 0, y: 0, z: 0 },
+      },
+      {
+        type: "SPECIES_SKILL",
+        origin: { x: 1, y: 2, z: 3 },
+        direction: { x: 1, y: 0, z: 0 },
+        power: 1.5,
       },
       {
         type: "CREATE_ROOM",

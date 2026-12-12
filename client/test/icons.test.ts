@@ -36,12 +36,12 @@ function assertValidMultiToneSvg(svg: string, expectedSize: number): void {
 }
 
 describe("Custom Multi-Tone Stylized SVG Icon Library (icons.ts)", () => {
-  it("renders unique, valid, multi-tone SVGs with zero emojis for all 15 standard and Overdrive gadgets", () => {
+  it("renders unique, valid, multi-tone SVGs with zero emojis for all 14 standard and Overdrive gadgets", () => {
     const allGadgets: readonly GadgetId[] = [
       ...STANDARD_GADGET_IDS,
       ...OVERDRIVE_GADGET_IDS,
     ];
-    expect(allGadgets).toHaveLength(15);
+    expect(allGadgets).toHaveLength(14);
 
     const seen = new Set<string>();
     for (const gadgetId of allGadgets) {
@@ -49,7 +49,7 @@ describe("Custom Multi-Tone Stylized SVG Icon Library (icons.ts)", () => {
       assertValidMultiToneSvg(svg, 24);
       seen.add(svg);
     }
-    expect(seen.size).toBe(15);
+    expect(seen.size).toBe(14);
 
     const resized = getGadgetSvgIcon("acorn_nuke", 32);
     assertValidMultiToneSvg(resized, 32);

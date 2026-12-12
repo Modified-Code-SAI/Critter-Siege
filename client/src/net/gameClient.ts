@@ -27,7 +27,7 @@ import {
   type MatchState,
   type MutationId,
   type PublicRoomSummary,
-  type RoundClockChoice,
+  type RoundCountChoice,
   type ServerMessage,
   type SpeciesId,
   type TeamId,
@@ -88,7 +88,7 @@ export interface LobbyViewState {
   gameMode: GameMode;
   theme: ThemeId;
   mapScale?: MapScaleChoice;
-  roundClock?: RoundClockChoice;
+  maxRounds?: RoundCountChoice;
   botCount: number;
   botDifficulty?: BotDifficulty;
   isPublic?: boolean;
@@ -151,7 +151,7 @@ export interface SandboxConfig {
   gameMode: GameMode;
   theme: ThemeId;
   mapScale?: MapScaleChoice;
-  roundClock?: RoundClockChoice;
+  maxRounds?: RoundCountChoice;
   botCount: number;
   botDifficulty?: BotDifficulty;
   bonusGadget: GadgetId | null;
@@ -163,7 +163,7 @@ export interface LobbyConfigUpdate {
   theme?: ThemeId;
   mode?: GameMode;
   mapScale?: MapScaleChoice;
-  roundClock?: RoundClockChoice;
+  maxRounds?: RoundCountChoice;
   botCount?: number;
   botDifficulty?: BotDifficulty;
   isPublic?: boolean;
@@ -290,7 +290,7 @@ function mapLobbyToView(
     gameMode: lobby.mode,
     theme: lobby.theme,
     mapScale: lobby.mapScale ?? "auto",
-    roundClock: lobby.roundClock ?? "blitz",
+    maxRounds: lobby.maxRounds ?? 5,
     botCount: lobby.botCount,
     botDifficulty: lobby.botDifficulty ?? "tactical",
     isPublic: lobby.isPublic ?? false,
@@ -526,7 +526,7 @@ export class GameClient {
       mode: config.gameMode,
       botDifficulty: this.sandboxBotDifficulty,
       ...(config.mapScale !== undefined ? { mapScale: config.mapScale } : {}),
-      ...(config.roundClock !== undefined ? { roundClock: config.roundClock } : {}),
+      ...(config.maxRounds !== undefined ? { maxRounds: config.maxRounds } : {}),
       players,
     };
     this.sandboxEngine = new MatchEngine(matchConfig);
@@ -540,7 +540,7 @@ export class GameClient {
       gameMode: config.gameMode,
       theme: config.theme,
       mapScale: config.mapScale ?? "auto",
-      roundClock: config.roundClock ?? "blitz",
+      maxRounds: config.maxRounds ?? 5,
       botCount: clampedBots,
       botDifficulty: this.sandboxBotDifficulty,
       players: players.map((p, idx) => ({
@@ -631,7 +631,7 @@ export class GameClient {
       gameMode: puzzle.matchConfig.mode,
       theme: puzzle.theme,
       mapScale: puzzle.matchConfig.mapScale ?? "duel",
-      roundClock: puzzle.matchConfig.roundClock ?? "blitz",
+      maxRounds: 3,
       botCount: seededPlayers.filter((pl) => pl.isBot).length,
       players: seededPlayers.map((pl, idx) => ({
         id: pl.id,
@@ -675,7 +675,7 @@ export class GameClient {
       theme?: ThemeId;
       mode?: GameMode;
       mapScale?: MapScaleChoice;
-      roundClock?: RoundClockChoice;
+      maxRounds?: RoundCountChoice;
       botCount?: number;
       botDifficulty?: BotDifficulty;
       isPublic?: boolean;
@@ -692,8 +692,8 @@ export class GameClient {
       ...(options?.theme !== undefined ? { theme: options.theme } : {}),
       ...(options?.mode !== undefined ? { mode: options.mode } : {}),
       ...(options?.mapScale !== undefined ? { mapScale: options.mapScale } : {}),
-      ...(options?.roundClock !== undefined
-        ? { roundClock: options.roundClock }
+      ...(options?.maxRounds !== undefined
+        ? { maxRounds: options.maxRounds }
         : {}),
       ...(options?.botCount !== undefined
         ? { botCount: Math.max(0, Math.min(3, Math.floor(options.botCount))) }
@@ -849,7 +849,7 @@ export class GameClient {
     return true;
   }
 
-  /** Update lobby settings (theme, mode, mapScale, bot count/difficulty, visibility, species, team, color, bonus gadget, starting loadout). */
+  /** Update lobby settings (theme, mode, mapScale, maxRounds, bot count/difficulty, visibility, species, team, color, bonus gadget, starting loadout). */
   public sendLobbyConfig(config: LobbyConfigUpdate): void {
     if (this.mode !== "online" || this.spectatorMode) {
       return;
@@ -866,8 +866,8 @@ export class GameClient {
       ...(config.theme !== undefined ? { theme: config.theme } : {}),
       ...(config.mode !== undefined ? { mode: config.mode } : {}),
       ...(config.mapScale !== undefined ? { mapScale: config.mapScale } : {}),
-      ...(config.roundClock !== undefined
-        ? { roundClock: config.roundClock }
+      ...(config.maxRounds !== undefined
+        ? { maxRounds: config.maxRounds }
         : {}),
       ...(config.botCount !== undefined
         ? { botCount: Math.max(0, Math.min(3, Math.floor(config.botCount))) }
@@ -1008,7 +1008,7 @@ export class GameClient {
     }
   }
 
-  /** Trigger a non-turn-ending utility gadget (Vine Grapple, Prism Wall, Mend Brew, or Sky Bomber air-drop). */
+  /** Trigger a non-turn-ending utility gadget (Vine Grapple, Mend Brew, or Sky Bomber air-drop). */
   public sendUtility(
     gadgetId: GadgetId | "sky_bomber_drop",
     dir: Vec3,
@@ -1028,7 +1028,6 @@ export class GameClient {
     if (this.mode === "sandbox" && this.sandboxEngine && this.playerId) {
       if (
         gadgetId !== "vine_grapple" &&
-        gadgetId !== "prism_wall" &&
         gadgetId !== "mend_brew" &&
         gadgetId !== "sky_bomber_drop"
       ) {
@@ -1038,6 +1037,43 @@ export class GameClient {
       const events = this.sandboxEngine.applyUtility(this.playerId, {
         gadgetId,
         direction: dir,
+        ...(target ? { target } : {}),
+      });
+      if (events.length > 0) {
+        this.emitRecordedAction(this.playerId, recordMsg);
+      }
+      this.publishSandboxResult(events, true);
+      return;
+    }
+    if (this.mode === "online") {
+      this.recordLocalPositionBeforeAction();
+      this.emitRecordedAction(this.playerId, recordMsg);
+      this.sendWsMessage(recordMsg);
+    }
+  }
+
+  /** Activate the local critter's unique Species Signature Skill (1 charge/round). */
+  public sendSpeciesSkill(dir: Vec3, power?: number, target?: Vec3): void {
+    if (this.spectatorMode) {
+      return;
+    }
+    const safePower =
+      power !== undefined && Number.isFinite(power)
+        ? Math.max(0.1, Math.min(1.0, power))
+        : undefined;
+    const origin = this.getLocalAimOrigin();
+    const recordMsg: ClientMessage = {
+      type: "SPECIES_SKILL",
+      origin,
+      direction: { x: dir.x, y: dir.y, z: dir.z },
+      ...(safePower !== undefined ? { power: safePower } : {}),
+      ...(target ? { target: { x: target.x, y: target.y, z: target.z } } : {}),
+    };
+    if (this.mode === "sandbox" && this.sandboxEngine && this.playerId) {
+      this.recordLocalPositionBeforeAction();
+      const events = this.sandboxEngine.applySpeciesSkill(this.playerId, {
+        direction: dir,
+        ...(safePower !== undefined ? { power: safePower } : {}),
         ...(target ? { target } : {}),
       });
       if (events.length > 0) {
@@ -2009,40 +2045,71 @@ export class GameClient {
       }
       this.sandboxBotMovedTurnKey = null;
       this.sandboxBotPendingPlan = null;
-      let usedGadget: GadgetId = plan.gadgetId;
-      let usedDir = plan.direction;
-      let usedPower = plan.power;
-      let usedDroneTarget = plan.droneTarget;
-      let fireEvents = this.sandboxEngine.applyFire(botId, {
-        gadgetId: plan.gadgetId,
-        direction: plan.direction,
-        power: plan.power,
-        ...(plan.droneTarget ? { droneTarget: plan.droneTarget } : {}),
-      });
-      if (fireEvents.length === 0) {
-        const safeFallback = buildSafeBotFallbackFire(plan.direction);
-        usedGadget = safeFallback.gadgetId;
-        usedDir = safeFallback.direction;
-        usedPower = safeFallback.power;
-        usedDroneTarget = undefined;
-        fireEvents = this.sandboxEngine.applyFire(botId, safeFallback);
+      let fireEvents: EngineEvent[] = [];
+      let usedSpeciesSkill = false;
+      if (plan.useSpeciesSkill) {
+        fireEvents = this.sandboxEngine.applySpeciesSkill(
+          botId,
+          plan.useSpeciesSkill,
+        );
+        if (fireEvents.length > 0) {
+          usedSpeciesSkill = true;
+          const botState = this.sandboxEngine.getCritter(botId);
+          this.emitRecordedAction(botId, {
+            type: "SPECIES_SKILL",
+            origin: botState
+              ? {
+                  x: botState.position.x,
+                  y: botState.position.y + 0.6,
+                  z: botState.position.z,
+                }
+              : { x: 0, y: 0, z: 0 },
+            direction: plan.useSpeciesSkill.direction,
+            ...(plan.useSpeciesSkill.power !== undefined
+              ? { power: plan.useSpeciesSkill.power }
+              : {}),
+            ...(plan.useSpeciesSkill.target
+              ? { target: plan.useSpeciesSkill.target }
+              : {}),
+          });
+        }
       }
-      if (fireEvents.length > 0) {
-        const botState = this.sandboxEngine.getCritter(botId);
-        this.emitRecordedAction(botId, {
-          type: "FIRE_ACTION",
-          gadgetId: usedGadget,
-          origin: botState
-            ? {
-                x: botState.position.x,
-                y: botState.position.y + 0.6,
-                z: botState.position.z,
-              }
-            : { x: 0, y: 0, z: 0 },
-          direction: usedDir,
-          power: usedPower,
-          ...(usedDroneTarget ? { targetPing: usedDroneTarget } : {}),
+      if (!usedSpeciesSkill) {
+        let usedGadget: GadgetId = plan.gadgetId;
+        let usedDir = plan.direction;
+        let usedPower = plan.power;
+        let usedDroneTarget = plan.droneTarget;
+        fireEvents = this.sandboxEngine.applyFire(botId, {
+          gadgetId: plan.gadgetId,
+          direction: plan.direction,
+          power: plan.power,
+          ...(plan.droneTarget ? { droneTarget: plan.droneTarget } : {}),
         });
+        if (fireEvents.length === 0) {
+          const safeFallback = buildSafeBotFallbackFire(plan.direction);
+          usedGadget = safeFallback.gadgetId;
+          usedDir = safeFallback.direction;
+          usedPower = safeFallback.power;
+          usedDroneTarget = undefined;
+          fireEvents = this.sandboxEngine.applyFire(botId, safeFallback);
+        }
+        if (fireEvents.length > 0) {
+          const botState = this.sandboxEngine.getCritter(botId);
+          this.emitRecordedAction(botId, {
+            type: "FIRE_ACTION",
+            gadgetId: usedGadget,
+            origin: botState
+              ? {
+                  x: botState.position.x,
+                  y: botState.position.y + 0.6,
+                  z: botState.position.z,
+                }
+              : { x: 0, y: 0, z: 0 },
+            direction: usedDir,
+            power: usedPower,
+            ...(usedDroneTarget ? { targetPing: usedDroneTarget } : {}),
+          });
+        }
       }
       this.publishSandboxResult(fireEvents, true);
     }, 450);
@@ -2108,6 +2175,26 @@ export class GameClient {
           });
           this.publishSandboxResult(utilEvents, true);
         }
+      }
+    }
+
+    if (
+      plan.preSpeciesSkill &&
+      this.sandboxEngine &&
+      !this.sandboxPaused &&
+      this.sandboxEngine.getPhase() === "ACTIVE" &&
+      this.sandboxEngine.getActivePlayerId() === botId
+    ) {
+      const preSkillEvents = this.sandboxEngine.applySpeciesSkill(botId, {
+        direction: plan.preSpeciesSkill.direction,
+      });
+      if (preSkillEvents.length > 0) {
+        this.emitRecordedAction(botId, {
+          type: "SPECIES_SKILL",
+          origin: { ...plan.moveTarget },
+          direction: { ...plan.preSpeciesSkill.direction },
+        });
+        this.publishSandboxResult(preSkillEvents, true);
       }
     }
 

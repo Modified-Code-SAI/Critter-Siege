@@ -265,7 +265,7 @@ function makeDefaultSelection(joinCodeInput = ""): LobbySelectionState {
     mode: "ffa",
     theme: "emerald_spire",
     mapScale: "duel",
-    roundClock: "standard",
+    maxRounds: 5,
     joinCodeInput,
     startingLoadout: ["gale_mortar", "quake_club", "vine_grapple"],
     tutorialEnabled: true,

@@ -14,24 +14,45 @@ export type SpeciesId =
   | "hedgehog"
   | "armadillo";
 
+/** Selectable full-match round counts (all chosen rounds play out; no 3-KO cutoff). */
+export type RoundCountChoice = 3 | 5 | 7 | 10;
+
+/** Unique active per-round Signature Skill identifier for each of the 6 species. */
+export type SpeciesSkillId =
+  | "seismic_tunnel"
+  | "scrap_barrage"
+  | "boulder_hurl"
+  | "updraft_dive"
+  | "quill_volley"
+  | "cannonball_roll";
+
+/** Synchronized 3D slapstick knockout comedy gag identifier. */
+export type KoScenarioId =
+  | "stratosphere_yeet"
+  | "anvil_pancake"
+  | "ufo_abduction"
+  | "balloon_deflate"
+  | "spring_ejector"
+  | "rubber_ducky_float";
+
 /** Physical hardpoint attachment slots on every critter rig. */
 export type HardpointSlot = "back" | "legs" | "offense" | "crest";
 
 /** Physical evolution mutations that bolt onto critter hardpoints. */
 export type MutationId =
   | "glider_wings"
-  | "bramble_shell"
+  | "rocket_pack"
   | "spring_paws"
-  | "anchor_talons"
+  | "strider_spurs"
   | "twin_pod"
   | "burrow_claws"
   | "optic_visor"
-  | "aegis_crest";
+  | "predator_crest";
 
 /** Synergy archetypes unlocked when matching hardpoints combine. */
 export type ApexId =
   | "sky_bomber"
-  | "bastion_tank"
+  | "blitz_raider"
   | "tunnel_sapper"
   | "siege_sniper"
   | "apex_hybrid";
@@ -45,11 +66,10 @@ export type StandardGadgetId =
   | "burrow_bore"
   | "seeker_firefly"
   | "gravity_mine"
-  | "prism_wall"
   | "shock_magnet"
   | "mend_brew";
 
-/** Escalating Final-Minute Overdrive super-weapons (Rounds 1-5). */
+/** Escalating Cycle-4 Overdrive super-weapons (Rounds 1-10, Acorn Nuke on final round). */
 export type OverdriveGadgetId =
   | "napalm_bomb"
   | "thunder_barrage"
@@ -57,11 +77,8 @@ export type OverdriveGadgetId =
   | "singularity_rift"
   | "acorn_nuke";
 
-/** Artillery weapons, utility gadgets, and escalating Final-Minute Overdrive super-weapons. */
+/** Artillery weapons, utility gadgets, and escalating Cycle-4 Overdrive super-weapons. */
 export type GadgetId = StandardGadgetId | OverdriveGadgetId;
-
-/** Configurable per-round combat clock presets (2:00 Blitz, 3:00 Standard, 5:00 Classic). */
-export type RoundClockChoice = "blitz" | "standard" | "classic";
 
 /** Visual/audio impact archetype tag for escalating Overdrive super-weapons. */
 export type ImpactKind =
@@ -110,6 +127,7 @@ export interface PublicRoomSummary {
   theme: ThemeId;
   mode: GameMode;
   mapScale: MapScaleChoice;
+  maxRounds?: RoundCountChoice;
   botDifficulty: BotDifficulty;
   humanCount: number;
   maxPlayers: number;
@@ -150,17 +168,10 @@ export interface ImpactEvent {
   impactKind?: ImpactKind;
 }
 
-/** Resolved damage, shield absorption, knockback, and KO outcome for one critter. */
+/** Resolved damage, knockback, and KO outcome for one critter. */
 export interface CritterHitResult {
   critterId: string;
   damage: number;
-  shieldAbsorbed: boolean;
-  /** Number of Aegis Crest shield charges consumed by this shot (may exceed 1 on multi-hit blasts). */
-  shieldHitsAbsorbed?: number;
-  /** True when Turn-1 Opening Guard mitigated incoming damage and knockback on an unacted critter. */
-  openingGuarded?: boolean;
-  /** Defender critter ID responsible when this hit represents reflected melee thorns damage. */
-  thornsSourceId?: string;
   /** True when the blast or close-range strike landed within the direct-hit core radius. */
   directHit?: boolean;
   /** True when the shot was released inside the Charge-to-Notch sweet spot (+10% precision damage). */
@@ -170,6 +181,8 @@ export interface CritterHitResult {
   newHp: number;
   drowned: boolean;
   knockedOut: boolean;
+  /** Synchronized 3D slapstick comedy scenario assigned when `knockedOut === true`. */
+  koScenario?: KoScenarioId;
 }
 
 /** Highlight callout tags emitted for skillful shots, combos, and environmental kills. */
@@ -189,7 +202,6 @@ export interface ShotSimulationResult {
   impacts: ImpactEvent[];
   carveOps: CarveOp[];
   hits: CritterHitResult[];
-  shatteredPrismWallIds?: string[];
   trickshotTags?: TrickshotTag[];
   shotDistanceM?: number;
 }
@@ -211,6 +223,29 @@ export interface SpeciesDefinition {
   airControl: number;
   retreatRollBoost: number;
   meleeThorns: number;
+  skillId: SpeciesSkillId;
+  damageBonus?: number;
+  closeRangeDamageBonus?: number;
+  closeRangeMaxDistM?: number;
+  knockbackBonus?: number;
+  projectileSpeedBonus?: number;
+  coinBonusMult?: number;
+  directHitBonus?: number;
+  builtInGlide?: boolean;
+}
+
+/** Static metadata for a species' unique 1/round active Signature Skill. */
+export interface SpeciesSkillDefinition {
+  id: SpeciesSkillId;
+  species: SpeciesId;
+  name: string;
+  description: string;
+  chargesPerRound: number;
+  turnEnding: boolean;
+  windAffected: boolean;
+  baseDamage: number;
+  carveRadius: number;
+  knockback: number;
 }
 
 /** Static hardpoint mutation definition. */
@@ -221,12 +256,10 @@ export interface MutationDefinition {
   description: string;
   mobilityBonus?: number;
   carveBonus?: number;
-  maxHpBonus?: number;
-  knockbackResistBonus?: number;
-  meleeThornsBonus?: number;
+  damageBonus?: number;
+  knockbackBonus?: number;
+  retreatDistanceBonus?: number;
   jumpBonus?: number;
-  fallDamageResist?: number;
-  roundShieldHits?: number;
   enablesGlide?: boolean;
   slopeCling?: boolean;
   bonusMiniDart?: boolean;
@@ -281,6 +314,14 @@ export interface ComputedCritterStats {
   meleeThorns: number;
   fallDamageResist: number;
   roundShieldHits: number;
+  damageBonus: number;
+  closeRangeDamageBonus: number;
+  closeRangeMaxDistM: number;
+  knockbackBonus: number;
+  projectileSpeedMultiplier: number;
+  coinBonusMult: number;
+  directHitBonus: number;
+  retreatDistanceBonus: number;
   mobilityBonus: number;
   carveBonusPercent: number;
   enablesGlide: boolean;
@@ -317,7 +358,9 @@ export interface CritterState {
   loadout: GadgetId[];
   gadgetCharges: Record<GadgetId, number | null>;
   overdriveGadget?: OverdriveGadgetId | null;
-  roundShieldRemaining: number;
+  speciesSkillId: SpeciesSkillId;
+  speciesSkillCharges: number;
+  mendBrewPurchasedThisRound: number;
   kills: number;
   damageDealt: number;
   podsCollected: number;
@@ -326,8 +369,6 @@ export interface CritterState {
   retreatBurrowUsedThisTurn: boolean;
   skyBomberDropUsedThisTurn: boolean;
   grappleUsedThisTurn: boolean;
-  /** False until this critter's first turn of the current round starts (grants Turn-1 Opening Guard). */
-  actedThisRound?: boolean;
   colorIndex: number;
   color: string;
 }
@@ -365,7 +406,7 @@ export interface HazardState {
 }
 
 /** Risk-reward air-drop crate archetype. */
-export type EvoPodKind = "evo_dna" | "med_berry" | "super_gadget";
+export type EvoPodKind = "evo_dna" | "coin_cache" | "super_gadget";
 
 /** Parachuting or landed Evolution Pod / supply crate pickup state. */
 export interface EvoPodState {
@@ -402,7 +443,7 @@ export interface LobbyConfigMessage {
   botDifficulty?: BotDifficulty;
   isPublic?: boolean;
   mapScale?: MapScaleChoice;
-  roundClock?: RoundClockChoice;
+  maxRounds?: RoundCountChoice;
   species?: SpeciesId;
   team?: TeamId;
   color?: string;
@@ -434,7 +475,7 @@ export interface LobbyState {
   botDifficulty?: BotDifficulty;
   isPublic?: boolean;
   mapScale?: MapScaleChoice;
-  roundClock?: RoundClockChoice;
+  maxRounds?: RoundCountChoice;
   started: boolean;
   spectatorCount?: number;
   players: LobbyPlayer[];
@@ -465,10 +506,8 @@ export interface MatchConfig {
   mode: GameMode;
   botDifficulty?: BotDifficulty;
   mapScale?: MapScaleChoice;
-  roundClock?: RoundClockChoice;
   maxRounds?: number;
   roundCount?: number;
-  roundDurationSec?: number;
   startingCoins?: number;
   floodDurationSec?: number;
   turnDurationMs?: number;
@@ -480,21 +519,8 @@ export interface MatchConfig {
 export type MatchEndReason =
   | "elimination"
   | "score"
-  | "ko_limit"
   | "flood_ko"
   | "flood_draw";
-
-/** Authoritative runtime state for a deployed temporary crystal Prism Wall barrier. */
-export interface PrismWallState {
-  id: string;
-  ownerId: string;
-  position: Vec3;
-  normal: Vec3;
-  width: number;
-  height: number;
-  turnsLeft: number;
-  active: boolean;
-}
 
 /** Complete authoritative match state snapshot. */
 export interface MatchState {
@@ -504,7 +530,6 @@ export interface MatchState {
   theme: ThemeId;
   mode: GameMode;
   mapScale: MapScale;
-  roundClock?: RoundClockChoice;
   phase: TurnPhase;
   round: number;
   maxRounds: number;
@@ -514,8 +539,6 @@ export interface MatchState {
   activePlayerId: string | null;
   phaseTimerMs: number;
   phaseTimeRemainingSec: number;
-  roundTimeRemainingSec: number;
-  roundDurationSec: number;
   waterLevel: number;
   floodTargetWaterLevel: number | null;
   matchEndReason: MatchEndReason | null;
@@ -523,7 +546,6 @@ export interface MatchState {
   critters: CritterState[];
   evoPods: EvoPodState[];
   hazards?: HazardState[];
-  prismWalls?: PrismWallState[];
   pendingDrafts: PendingDraftState[];
   carveLog: CarveOp[];
   scores: Record<string, number>;
@@ -547,6 +569,14 @@ export type EngineEvent =
       simulation: ShotSimulationResult;
     }
   | {
+      type: "SPECIES_SKILL_USED";
+      playerId: string;
+      skillId: SpeciesSkillId;
+      origin: Vec3;
+      destination?: Vec3;
+      simulation?: ShotSimulationResult;
+    }
+  | {
       type: "TERRAIN_CARVED";
       op: CarveOp;
       dirtyChunks: string[];
@@ -557,15 +587,6 @@ export type EngineEvent =
       hazardType: HazardType;
       position: Vec3;
       affectedCritterIds: string[];
-    }
-  | {
-      type: "PRISM_WALL_DEPLOYED";
-      wall: PrismWallState;
-    }
-  | {
-      type: "PRISM_WALL_SHATTERED";
-      wallId: string;
-      position: Vec3;
     }
   | {
       type: "EVO_POD_SPAWNED";

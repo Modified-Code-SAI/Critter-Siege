@@ -194,7 +194,7 @@ export function projectDroneMarkers(
       team: critter.team,
       isLocal,
       isActiveTurn,
-      openingGuarded: critter.actedThisRound === false,
+      openingGuarded: false,
       distanceMeters,
       screenX,
       screenY,

@@ -407,7 +407,6 @@ function makeCritter(overrides: Partial<CritterState> & { id: string }): Critter
     burrow_bore: 2,
     seeker_firefly: 1,
     gravity_mine: 1,
-    prism_wall: 1,
     shock_magnet: 1,
     mend_brew: 1,
     napalm_bomb: 0,
@@ -882,7 +881,7 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
         c.classList.contains("cs-help-card"),
       );
       expect(helpCard?.innerHTML).toContain(
-        "Hold <kbd>LMB</kbd> / <kbd>FIRE</kbd> / <kbd>Enter</kbd> to Stretch, Move Mouse to Steer, Release to Fire",
+        "Hold <kbd>Left Click</kbd> / <kbd>Enter</kbd> Stretch &amp; Fire",
       );
       expect(helpCard?.innerHTML).not.toContain("Gold Notch");
       expect(helpCard?.innerHTML).not.toContain("Optic Visor");
@@ -903,8 +902,6 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
         turnNumber: 2,
         phase: "MATCH_OVER",
         phaseTimeRemainingSec: 0,
-        roundTimeRemainingSec: 90,
-        overdriveGrantedThisRound: false,
         activePlayerId: "p1",
         activeCritterId: "p1",
         turnOrder: ["p1", "p2"],
@@ -913,12 +910,11 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
         carveLog: [],
         critters: [c1, c2],
         evoPods: [],
-        prismWalls: [],
         hazards: [],
         pendingDrafts: [],
         winnerId: "p1",
         winnerTeam: null,
-        matchEndReason: "ko_limit",
+        matchEndReason: "elimination",
       };
 
       hud.updateGameHud({

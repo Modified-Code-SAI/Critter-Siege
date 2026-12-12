@@ -2130,6 +2130,44 @@
   box-shadow: 0 0 8px rgba(251, 113, 133, 0.65);
 }
 
+.cs-species-skill-btn {
+  position: relative;
+  min-width: 72px;
+  padding: 6px 8px 5px;
+  border: 1.5px solid color-mix(in srgb, var(--slot-accent, #38bdf8) 70%, rgba(255, 255, 255, 0.25));
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--slot-accent, #38bdf8) 24%, rgba(15, 23, 42, 0.85)),
+    rgba(15, 23, 42, 0.92)
+  );
+  transition: transform 0.14s ease, box-shadow 0.16s ease, opacity 0.16s ease;
+}
+
+.cs-species-skill-btn.cs-skill-ready {
+  box-shadow: 0 0 14px color-mix(in srgb, var(--slot-accent, #38bdf8) 45%, transparent);
+}
+
+.cs-species-skill-btn.cs-skill-ready:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 0 20px color-mix(in srgb, var(--slot-accent, #38bdf8) 65%, transparent);
+}
+
+.cs-species-skill-btn.cs-skill-used,
+.cs-species-skill-btn:disabled {
+  opacity: 0.48;
+  filter: grayscale(0.55);
+  cursor: not-allowed;
+}
+
+.cs-end-retreat-btn kbd {
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.14);
+}
+
 @keyframes csOverdrivePulse {
   0%, 100% {
     opacity: 0.9;

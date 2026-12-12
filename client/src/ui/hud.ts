@@ -7,12 +7,16 @@ import {
   STANDARD_GADGET_IDS,
   GAME_TITLE,
   HARDPOINT_SLOTS,
-  KO_WIN_TARGET,
   MAX_LOADOUT_SLOTS,
+  MAX_MEND_BREW_PER_ROUND,
   MUTATION_CATALOG,
+  OVERDRIVE_TRIGGER_CYCLE,
   PLAYER_COLOR_PALETTE,
+  ROUND_COUNT_CHOICES,
   SPECIES_CATALOG,
   SPECIES_IDS,
+  SPECIES_SKILL_CATALOG,
+  SUDDEN_DEATH_CYCLE,
   validateAndBuildStartingLoadout,
   type BallisticArcMode,
   type BotDifficulty,
@@ -27,7 +31,7 @@ import {
   type OverdriveGadgetId,
   type PendingDraftState,
   type PublicRoomSummary,
-  type RoundClockChoice,
+  type RoundCountChoice,
   type SpeciesId,
   type StandardGadgetId,
   type TeamId,
@@ -71,6 +75,7 @@ import {
   getGadgetSvgIcon,
   getMutationSvgIcon,
   getSlotSvgIcon,
+  getSpeciesSkillSvgIcon,
   getSpeciesTraitIcon,
   getUiIcon,
 } from "./icons.js";
@@ -227,7 +232,7 @@ export interface HudCallbacks {
   onThemeChange: (theme: ThemeId) => void;
   onGameModeChange: (mode: GameMode) => void;
   onMapScaleChange?: (mapScale: MapScaleChoice) => void;
-  onRoundClockChange?: (clock: RoundClockChoice) => void;
+  onMaxRoundsChange?: (maxRounds: RoundCountChoice) => void;
   onBotCountChange: (count: number) => void;
   onBotDifficultyChange?: (difficulty: BotDifficulty) => void;
   onPublicVisibilityChange?: (isPublic: boolean) => void;
@@ -256,6 +261,7 @@ export interface HudCallbacks {
   onLeaveRoom: () => void;
   onCopyInviteLink: () => void;
   onSelectGadget: (gadgetId: GadgetId) => void;
+  onActivateSpeciesSkill?: () => void;
   onBuyAbility: (gadgetId: GadgetId, replaceGadgetId?: GadgetId) => void;
   onPickMutation: (mutationId: MutationId, replaceSlot?: HardpointSlot) => void;
   onRerollDraft: () => void;
@@ -363,7 +369,7 @@ export interface LobbySelectionState {
   theme: ThemeId;
   gameMode: GameMode;
   mapScale?: MapScaleChoice;
-  roundClock?: RoundClockChoice;
+  maxRounds?: RoundCountChoice;
   botCount: number;
   botDifficulty?: BotDifficulty;
   isPublic?: boolean;
@@ -380,7 +386,7 @@ const BOT_DIFFICULTY_META: ReadonlyArray<{
 }> = [
   { id: "casual", label: "Casual", title: "Relaxed aim & no pre-shot utilities" },
   { id: "tactical", label: "Tactical", title: "Balanced wind reading & tactics" },
-  { id: "veteran", label: "Veteran", title: "Tighter aim & proactive cover/heals" },
+  { id: "veteran", label: "Veteran", title: "Tighter aim & proactive skills/heals" },
   { id: "grandmaster", label: "GM", title: "Grandmaster pinpoint aim & hazard chains" },
 ];
 
@@ -397,27 +403,15 @@ const MAP_SCALE_META: ReadonlyArray<{ id: MapScaleChoice; label: string; title: 
   { id: "grand", label: "4p 144m", title: "Massive 144m Grand Archipelago" },
 ];
 
-const ROUND_CLOCK_META: ReadonlyArray<{
-  id: RoundClockChoice;
+const ROUND_COUNT_META: ReadonlyArray<{
+  id: RoundCountChoice;
   label: string;
   title: string;
-}> = [
-  {
-    id: "blitz",
-    label: "2:00 Blitz",
-    title: "Fast 2-minute rounds (Overdrive triggers at 1:00)",
-  },
-  {
-    id: "standard",
-    label: "3:00 Std",
-    title: "Balanced 3-minute rounds (Overdrive triggers at 1:00)",
-  },
-  {
-    id: "classic",
-    label: "5:00 Classic",
-    title: "Extended 5-minute rounds (Overdrive triggers at 1:00)",
-  },
-];
+}> = ROUND_COUNT_CHOICES.map((rounds) => ({
+  id: rounds,
+  label: `${rounds} Rds`,
+  title: `Play all ${rounds} rounds — no round time limit, rounds end only on KO`,
+}));
 
 const SLOT_LABELS: Record<HardpointSlot, string> = {
   back: "BACK",
@@ -430,23 +424,23 @@ const SPECIES_BADGE_META: Record<
   SpeciesId,
   { shortName: string; traitLabel: string; roleLabel: string; accent: string }
 > = {
-  mole: { shortName: "Mole", traitLabel: "Dig", roleLabel: "Excavator", accent: "#f97316" },
-  norway_rat: { shortName: "Rat", traitLabel: "Fast", roleLabel: "Skirmisher", accent: "#38bdf8" },
-  badger: { shortName: "Badger", traitLabel: "Tank", roleLabel: "Bastion", accent: "#22c55e" },
-  glider_squirrel: { shortName: "Squirrel", traitLabel: "Glide", roleLabel: "Skyrider", accent: "#fb7185" },
-  hedgehog: { shortName: "Hedgehog", traitLabel: "Thorns", roleLabel: "Thornguard", accent: "#eab308" },
-  armadillo: { shortName: "Armadillo", traitLabel: "Roll", roleLabel: "Juggernaut", accent: "#c084fc" },
+  mole: { shortName: "Mole", traitLabel: "Seismic", roleLabel: "Excavator", accent: "#f97316" },
+  norway_rat: { shortName: "Rat", traitLabel: "Barrage", roleLabel: "Skirmisher", accent: "#38bdf8" },
+  badger: { shortName: "Badger", traitLabel: "Boulder", roleLabel: "Brawler", accent: "#22c55e" },
+  glider_squirrel: { shortName: "Squirrel", traitLabel: "Updraft", roleLabel: "Skyrider", accent: "#fb7185" },
+  hedgehog: { shortName: "Hedgehog", traitLabel: "Quills", roleLabel: "Sniper", accent: "#eab308" },
+  armadillo: { shortName: "Armadillo", traitLabel: "Cannon", roleLabel: "Striker", accent: "#c084fc" },
 };
 
 export const MUTATION_STAT_CHIPS: Record<MutationId, readonly [string, string]> = {
   glider_wings: ["Glide Wings", "+60% Air Control"],
-  bramble_shell: ["+30 Max HP", "+15 Thorns · 20% KB"],
+  rocket_pack: ["+25% Mobility", "+15% Knockback"],
   spring_paws: ["+24% Jump", "+12% Move Speed"],
-  anchor_talons: ["+15 Max HP", "40% KB · Slope Cling"],
+  strider_spurs: ["+20% Mobility", "+25% Retreat · Slope Cling"],
   twin_pod: ["+12% Blast Dmg", "+1 Mini Dart"],
   burrow_claws: ["+30% Carve", "[F] Foxhole"],
   optic_visor: ["Steady Charge", "Longer Guide · +25% Carve"],
-  aegis_crest: ["1-Hit Shield/Rd", "+25 HP · 25% KB"],
+  predator_crest: ["+14% Weapon Dmg", "+15% Carve Radius"],
 };
 
 const GADGET_SHORT_LABEL: Record<StandardGadgetId | OverdriveGadgetId, string> = {
@@ -457,7 +451,6 @@ const GADGET_SHORT_LABEL: Record<StandardGadgetId | OverdriveGadgetId, string> =
   burrow_bore: "Drill",
   seeker_firefly: "Firefly",
   gravity_mine: "Vortex",
-  prism_wall: "Prism",
   shock_magnet: "Magnet",
   mend_brew: "Brew",
   napalm_bomb: "NAPALM",
@@ -475,7 +468,6 @@ const GADGET_SLOT_ACCENT: Record<StandardGadgetId | OverdriveGadgetId, string> =
   burrow_bore: "#f97316",
   seeker_firefly: "#38f5ff",
   gravity_mine: "#c084fc",
-  prism_wall: "#67e8f9",
   shock_magnet: "#60a5fa",
   mend_brew: "#4ade80",
   napalm_bomb: "#ff5a1f",
@@ -493,14 +485,13 @@ const GADGET_SHORT_TOOLTIP: Record<StandardGadgetId | OverdriveGadgetId, string>
   burrow_bore: "Burrow Bore — Drills straight through rock walls",
   seeker_firefly: "Seeker Firefly — Wind-ignoring GPS homing missile onto any hovered or clicked rival",
   gravity_mine: "Gravity Mine — Pulls rivals inward before blast",
-  prism_wall: "Prism Wall — Raises sculpted cover shelter (non-turn-ending)",
   shock_magnet: "Shock Magnet — Snaps onto rock and jolts rivals away",
-  mend_brew: "Mend Brew — Herbal tonic that heals +45 HP without ending your turn",
-  napalm_bomb: "Napalm Firebomb — Overdrive R1: Carpet of 6 scorching fireballs",
-  thunder_barrage: "Thunderhead Strike — Overdrive R2: 5 sequential high-voltage lightning bolts",
-  meteor_swarm: "Meteor Swarm — Overdrive R3: 7 flaming sky-boulders from orbit",
-  singularity_rift: "Singularity Rift — Overdrive R4: Cosmic vacuum vortex + supernova blast",
-  acorn_nuke: "Acorn Nuke — Overdrive R5: Colossal island-splitting tactical mega-nuke",
+  mend_brew: "Mend Brew — Purchased healing potion (+45 HP, max 2/round, no free refill)",
+  napalm_bomb: "Napalm Firebomb — Overdrive: Carpet of 6 scorching fireballs",
+  thunder_barrage: "Thunderhead Strike — Overdrive: 5 sequential high-voltage lightning bolts",
+  meteor_swarm: "Meteor Swarm — Overdrive: 7 flaming sky-boulders from orbit",
+  singularity_rift: "Singularity Rift — Overdrive: Cosmic vacuum vortex + supernova blast",
+  acorn_nuke: "Acorn Nuke — Final-Round Overdrive: Colossal island-splitting tactical mega-nuke",
 };
 
 const GADGET_CONCISE_EFFECT: Record<StandardGadgetId | OverdriveGadgetId, string> = {
@@ -511,14 +502,13 @@ const GADGET_CONCISE_EFFECT: Record<StandardGadgetId | OverdriveGadgetId, string
   burrow_bore: "Drills 0.6s through solid rock",
   seeker_firefly: "Wind-ignoring GPS homing missile",
   gravity_mine: "Vortex implosion yanks rivals",
-  prism_wall: "Free-action crystal cover wall",
   shock_magnet: "Electrified ledge-jolt beacon",
-  mend_brew: "Free-action +45 HP herbal heal",
-  napalm_bomb: "R1 Overdrive · 6 scorching fireballs",
-  thunder_barrage: "R2 Overdrive · 5 lightning bolts",
-  meteor_swarm: "R3 Overdrive · 7 orbital meteors",
-  singularity_rift: "R4 Overdrive · Vacuum + supernova",
-  acorn_nuke: "R5 Overdrive · Colossal mega-nuke",
+  mend_brew: "Purchased +45 HP potion · max 2/rd",
+  napalm_bomb: "Overdrive · 6 scorching fireballs",
+  thunder_barrage: "Overdrive · 5 lightning bolts",
+  meteor_swarm: "Overdrive · 7 orbital meteors",
+  singularity_rift: "Overdrive · Vacuum + supernova",
+  acorn_nuke: "Final Overdrive · Colossal mega-nuke",
 };
 
 const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -553,13 +543,6 @@ interface DroneMarkerCacheEntry {
 }
 
 const COMPASS_STRIP_HALF_TRAVEL_PX = 104.16;
-
-function formatRoundClock(seconds: number): string {
-  const clamped = Math.max(0, Math.ceil(Number.isFinite(seconds) ? seconds : 0));
-  const mins = Math.floor(clamped / 60);
-  const secs = clamped % 60;
-  return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
-}
 
 const VALID_TUTORIAL_COMMANDS: ReadonlySet<string> = new Set<TutorialBannerCommand>([
   "pick_nearest_enemy",
@@ -605,7 +588,7 @@ export class HudController {
   // Fast-updated In-Game HUD references
   private readonly topStackEl: HTMLDivElement;
   private readonly topRoundEl: HTMLSpanElement;
-  private readonly topRoundTimerEl: HTMLSpanElement;
+  private readonly topRoundCycleEl: HTMLSpanElement;
   private readonly topPhaseEl: HTMLSpanElement;
   private readonly topTimerEl: HTMLSpanElement;
   private readonly topActiveEl: HTMLSpanElement;
@@ -685,12 +668,19 @@ export class HudController {
   private lastWindRelSig = "";
   private readonly quickStartEl: HTMLDivElement;
   private readonly hotbarListEl: HTMLDivElement;
+  private readonly speciesSkillBtnEl: HTMLButtonElement;
+  private readonly speciesSkillKbdEl: HTMLSpanElement;
+  private readonly speciesSkillBadgeEl: HTMLSpanElement;
+  private readonly speciesSkillIconEl: HTMLSpanElement;
+  private readonly speciesSkillLabelEl: HTMLSpanElement;
+  private lastSpeciesSkillSig = "";
   private readonly armoryBtnEl: HTMLButtonElement;
   private readonly armoryBtnCoinsEl: HTMLSpanElement;
   private readonly armoryBtnKbdEl: HTMLElement | null;
   private readonly holdFireBtnEl: HTMLButtonElement;
   private readonly holdFireBtnLabelEl: HTMLSpanElement;
   private readonly endRetreatBtnEl: HTMLButtonElement;
+  private readonly endRetreatBtnKbdEl: HTMLElement | null;
 
   private readonly broadcastTickerEl: HTMLDivElement;
   private readonly broadcastTagEl: HTMLSpanElement;
@@ -818,7 +808,7 @@ export class HudController {
       <div class="cs-top-center-stack">
         <div class="cs-glass cs-turn-pill">
           <span class="cs-round-badge" data-ref="round">R1/5</span>
-          <span class="cs-round-timer" data-ref="round-timer" title="Round Clock">2:00</span>
+          <span class="cs-round-timer cs-round-cycle" data-ref="round-cycle" title="Turn Cycle &amp; Escalation (No Round Time Limit — KO Ends Round)">CYCLE 1</span>
           <span class="cs-phase-badge" data-ref="phase">YOUR TURN</span>
           <span class="cs-timer-readout" data-ref="timer">35s</span>
           <span class="cs-divider"></span>
@@ -859,7 +849,7 @@ export class HudController {
     this.gameLayer.appendChild(topBar);
 
     this.topRoundEl = topBar.querySelector('[data-ref="round"]') as HTMLSpanElement;
-    this.topRoundTimerEl = topBar.querySelector('[data-ref="round-timer"]') as HTMLSpanElement;
+    this.topRoundCycleEl = topBar.querySelector('[data-ref="round-cycle"]') as HTMLSpanElement;
     this.topPhaseEl = topBar.querySelector('[data-ref="phase"]') as HTMLSpanElement;
     this.topTimerEl = topBar.querySelector('[data-ref="timer"]') as HTMLSpanElement;
     this.topActiveEl = topBar.querySelector('[data-ref="active"]') as HTMLSpanElement;
@@ -1199,10 +1189,10 @@ export class HudController {
         </div>
         <div class="cs-hp-cluster">
           <div class="cs-hp-num-row">
-            <span class="cs-hp-big" data-ref="bl-hp-text">140</span>
+            <span class="cs-hp-big" data-ref="bl-hp-text">150</span>
             <span class="cs-bl-team cs-hidden" data-ref="bl-team">A</span>
             <span class="cs-bl-shield cs-hidden" data-ref="bl-shield" title="Round Shield Active">${getUiIcon("shield", 15)}</span>
-            <span class="cs-bl-guard cs-hidden" data-ref="bl-guard" title="Opening Guard: -35% incoming damage &amp; knockback until your first turn this round">GUARD</span>
+            <span class="cs-bl-guard cs-hidden" data-ref="bl-guard" title="Opening Guard">GUARD</span>
           </div>
           <div class="cs-hp-track">
             <div class="cs-hp-ghost" data-ref="bl-hp-ghost"></div>
@@ -1263,7 +1253,7 @@ export class HudController {
       '[data-ref="bt-text"]',
     ) as HTMLDivElement;
 
-    // Bottom-center: Tabletop controls hint + Live Honest Power Bar + Quick-Start Pill + Gadget Dock + Armory Pill + HOLD TO FIRE
+    // Bottom-center: Tabletop controls hint + Live Honest Power Bar + Quick-Start Pill + Gadget Dock + Species Skill + Armory Pill + HOLD TO FIRE
     const bottomCenter = document.createElement("div");
     bottomCenter.className = "cs-bottom-center";
     this.bottomCenterEl = bottomCenter;
@@ -1303,14 +1293,20 @@ export class HudController {
       </div>
       <div class="cs-dock-row">
         <div class="cs-gadget-dock cs-glass" data-ref="hotbar"></div>
+        <button type="button" class="cs-dock-slot cs-species-skill-btn cs-glass cs-hidden" data-ref="species-skill-btn" title="Signature Species Skill (V)">
+          <span class="cs-slot-key" data-ref="species-skill-kbd">V</span>
+          <span class="cs-slot-charges" data-ref="species-skill-badge">1×</span>
+          <span class="cs-slot-svg" data-ref="species-skill-icon"></span>
+          <span class="cs-slot-label" data-ref="species-skill-label">SKILL</span>
+        </button>
         <button type="button" class="cs-armory-pill-btn cs-glass" data-ref="armory-btn" title="Open Tactical Armory (B)">
           ${getUiIcon("coin", 16)}<span data-ref="armory-coins">0</span><span class="cs-armory-sep">·</span>${getUiIcon("armory", 15)}<span>Armory</span><kbd data-ref="armory-kbd">B</kbd>
         </button>
-        <button type="button" tabindex="-1" class="cs-hold-fire-btn cs-hidden" data-ref="hold-fire" title="Hold to Stretch Shot, Release to Fire (Hold LMB / Enter / R)">
+        <button type="button" tabindex="-1" class="cs-hold-fire-btn cs-hidden" data-ref="hold-fire" title="Hold to Stretch Shot, Release to Fire (Hold LMB / Enter)">
           ${getUiIcon("fire", 18)}<span data-ref="hold-fire-label">HOLD TO FIRE</span>
         </button>
-        <button type="button" tabindex="-1" class="cs-end-retreat-btn cs-glass cs-hidden" data-ref="end-retreat-btn" title="Finish retreating early to speed up turn flow">
-          <span>END RETREAT</span>
+        <button type="button" tabindex="-1" class="cs-end-retreat-btn cs-glass cs-hidden" data-ref="end-retreat-btn" title="Finish retreating early to speed up turn flow (X)">
+          <span>END RETREAT</span><kbd data-ref="end-retreat-kbd">X</kbd>
         </button>
       </div>
     `;
@@ -1357,6 +1353,21 @@ export class HudController {
     this.hotbarListEl = bottomCenter.querySelector(
       '[data-ref="hotbar"]',
     ) as HTMLDivElement;
+    this.speciesSkillBtnEl = bottomCenter.querySelector(
+      '[data-ref="species-skill-btn"]',
+    ) as HTMLButtonElement;
+    this.speciesSkillKbdEl = bottomCenter.querySelector(
+      '[data-ref="species-skill-kbd"]',
+    ) as HTMLSpanElement;
+    this.speciesSkillBadgeEl = bottomCenter.querySelector(
+      '[data-ref="species-skill-badge"]',
+    ) as HTMLSpanElement;
+    this.speciesSkillIconEl = bottomCenter.querySelector(
+      '[data-ref="species-skill-icon"]',
+    ) as HTMLSpanElement;
+    this.speciesSkillLabelEl = bottomCenter.querySelector(
+      '[data-ref="species-skill-label"]',
+    ) as HTMLSpanElement;
     this.armoryBtnEl = bottomCenter.querySelector(
       '[data-ref="armory-btn"]',
     ) as HTMLButtonElement;
@@ -1375,6 +1386,14 @@ export class HudController {
     this.endRetreatBtnEl = bottomCenter.querySelector(
       '[data-ref="end-retreat-btn"]',
     ) as HTMLButtonElement;
+    this.endRetreatBtnKbdEl = bottomCenter.querySelector(
+      '[data-ref="end-retreat-kbd"]',
+    );
+    this.speciesSkillBtnEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.callbacks.onActivateSpeciesSkill?.();
+    });
     this.endRetreatBtnEl.addEventListener("click", (e) => {
       e.stopPropagation();
       (e.currentTarget as HTMLButtonElement).blur();
@@ -1564,10 +1583,19 @@ export class HudController {
       this.armoryBtnKbdEl.textContent = armoryKey;
     }
     this.armoryBtnEl.title = `Open Tactical Armory (${armoryKey})`;
+    const skillKey = formatKeyCodeLabel(this.keybinds.speciesSkill);
+    this.speciesSkillKbdEl.textContent = skillKey;
+    const endRetreatKey = formatKeyCodeLabel(this.keybinds.endRetreat);
+    if (this.endRetreatBtnKbdEl) {
+      this.endRetreatBtnKbdEl.textContent = endRetreatKey;
+    }
+    this.endRetreatBtnEl.title = `Finish retreating early (${endRetreatKey})`;
     const pauseKey = formatKeyCodeLabel(this.keybinds.pause);
     this.pauseBtnEl.title = `Pause / Match Menu (${pauseKey} / Esc)`;
     this.lastArcMode = null;
     this.lastHotbarSig = "";
+    this.lastSpeciesSkillSig = "";
+    this.lastArmorySig = "";
     this.renderQuickControlsCard();
   }
 
@@ -1580,12 +1608,29 @@ export class HudController {
         ? "WASD"
         : `${formatKeyCodeLabel(this.keybinds.moveForward)}${formatKeyCodeLabel(this.keybinds.moveLeft)}${formatKeyCodeLabel(this.keybinds.moveBack)}${formatKeyCodeLabel(this.keybinds.moveRight)}`;
     const jumpKey = formatKeyCodeLabel(this.keybinds.jump);
+    const backflipKey = formatKeyCodeLabel(this.keybinds.backflip);
+    const aimKeys = `${formatKeyCodeLabel(this.keybinds.aimLeft)}/${formatKeyCodeLabel(this.keybinds.aimRight)}/${formatKeyCodeLabel(this.keybinds.aimUp)}/${formatKeyCodeLabel(this.keybinds.aimDown)}`;
+    const targetLockKey = formatKeyCodeLabel(this.keybinds.targetLock);
     const fireKey = formatKeyCodeLabel(this.keybinds.fire);
+    const fireAltKey = formatKeyCodeLabel(this.keybinds.fireAlt);
+    const cancelAimKey = formatKeyCodeLabel(this.keybinds.cancelAim);
+    const skillKey = formatKeyCodeLabel(this.keybinds.speciesSkill);
+    const utilityKey = formatKeyCodeLabel(this.keybinds.useUtility);
+    const burrowKey = formatKeyCodeLabel(this.keybinds.retreatBurrow);
+    const endRetreatKey = formatKeyCodeLabel(this.keybinds.endRetreat);
+    const orbitKey = formatKeyCodeLabel(this.keybinds.orbitCamera);
+    const orbitLeftKey = formatKeyCodeLabel(this.keybinds.orbitLeft);
+    const orbitRightKey = formatKeyCodeLabel(this.keybinds.orbitRight);
+    const zoomInKey = formatKeyCodeLabel(this.keybinds.zoomIn);
+    const zoomOutKey = formatKeyCodeLabel(this.keybinds.zoomOut);
     const zoomKey = formatKeyCodeLabel(this.keybinds.overviewZoom);
     const arcKey = formatKeyCodeLabel(this.keybinds.toggleArc);
+    const arcAltKey = formatKeyCodeLabel(this.keybinds.toggleArcAlt);
     const armoryKey = formatKeyCodeLabel(this.keybinds.openArmory);
-    const specialKey = formatKeyCodeLabel(this.keybinds.retreatBurrow);
+    const droneNudgeKey = formatKeyCodeLabel(this.keybinds.droneNudge);
     const pauseKey = formatKeyCodeLabel(this.keybinds.pause);
+    const slot1Key = formatKeyCodeLabel(this.keybinds.slot1);
+    const slot7Key = formatKeyCodeLabel(this.keybinds.slot7);
 
     this.helpCardEl.innerHTML = `
       <div class="cs-help-head">
@@ -1596,28 +1641,28 @@ export class HudController {
         <div class="cs-help-icon" aria-hidden="true">${getSlotSvgIcon("legs", 20)}</div>
         <div class="cs-help-text">
           <strong>Move &amp; Backflip</strong>
-          <span><kbd>${escapeHtml(moveKeys)}</kbd> / <kbd>Arrows</kbd> Walk (Camera-Relative) · <kbd>${escapeHtml(jumpKey)}</kbd> Jump · <kbd>2× ${escapeHtml(jumpKey)}</kbd> High Backflip</span>
+          <span><kbd>${escapeHtml(moveKeys)}</kbd> Walk · <kbd>${escapeHtml(jumpKey)}</kbd> Jump · <kbd>${escapeHtml(backflipKey)}</kbd> / <kbd>2× ${escapeHtml(jumpKey)}</kbd> Backflip · <kbd>${escapeHtml(endRetreatKey)}</kbd> End Retreat</span>
         </div>
       </div>
       <div class="cs-help-row">
         <div class="cs-help-icon" aria-hidden="true">${getUiIcon("cam_drone", 20)}</div>
         <div class="cs-help-text">
-          <strong>Tabletop Camera &amp; Point Aim</strong>
-          <span>Point Mouse to Aim · <kbd>Right-Drag</kbd> or <kbd>Q</kbd>/<kbd>E</kbd> Rotate Island · <kbd>Scroll</kbd> Zoom · <kbd>${escapeHtml(zoomKey)}</kbd> Overview Zoom</span>
+          <strong>Aiming, Target Lock &amp; Camera</strong>
+          <span>Mouse or <kbd>${escapeHtml(aimKeys)}</kbd> Aim · <kbd>${escapeHtml(targetLockKey)}</kbd> Lock Rival · <kbd>${escapeHtml(orbitKey)}</kbd> / <kbd>${escapeHtml(orbitLeftKey)}</kbd>/<kbd>${escapeHtml(orbitRightKey)}</kbd> Orbit · <kbd>${escapeHtml(zoomInKey)}</kbd>/<kbd>${escapeHtml(zoomOutKey)}</kbd> Zoom · <kbd>${escapeHtml(zoomKey)}</kbd> Overview</span>
         </div>
       </div>
       <div class="cs-help-row">
         <div class="cs-help-icon" aria-hidden="true">${getUiIcon("fire", 20)}</div>
         <div class="cs-help-text">
-          <strong>Hold-to-Stretch &amp; Gear</strong>
-          <span>Hold <kbd>LMB</kbd> / <kbd>FIRE</kbd> / <kbd>${escapeHtml(fireKey)}</kbd> to Stretch, Move Mouse to Steer, Release to Fire · <kbd>RMB</kbd> / <kbd>Esc</kbd> Cancel · <kbd>${escapeHtml(arcKey)}</kbd> / <kbd>MMB</kbd> Flat/High Lob · <kbd>1–7</kbd> Gear</span>
+          <strong>Fire, Signature Skill &amp; Gear</strong>
+          <span>Hold <kbd>${escapeHtml(fireKey)}</kbd> / <kbd>${escapeHtml(fireAltKey)}</kbd> Stretch &amp; Fire · <kbd>${escapeHtml(cancelAimKey)}</kbd> / <kbd>Esc</kbd> Cancel · <kbd>${escapeHtml(arcKey)}</kbd> / <kbd>${escapeHtml(arcAltKey)}</kbd> Lob · <kbd>${escapeHtml(skillKey)}</kbd> Species Skill · <kbd>${escapeHtml(slot1Key)}–${escapeHtml(slot7Key)}</kbd> Gear</span>
         </div>
       </div>
       <div class="cs-help-row">
         <div class="cs-help-icon" aria-hidden="true">${getUiIcon("broadcast_mic", 20)}</div>
         <div class="cs-help-text">
-          <strong>Armory, Social &amp; Audio</strong>
-          <span><kbd>${escapeHtml(armoryKey)}</kbd> Armory · <kbd>G</kbd> Utility · <kbd>${escapeHtml(specialKey)}</kbd> Special · <kbd>H</kbd> Emotes · <kbd>Shift+P</kbd> Ping · <kbd>X</kbd> Wind Nudge · <kbd>T</kbd> Tutorial · <kbd>${escapeHtml(pauseKey)}</kbd> Pause · <kbd>L</kbd> Standings · <kbd>K</kbd>/<kbd>N</kbd>/<kbd>M</kbd> Audio</span>
+          <strong>Armory, Utility &amp; Menu</strong>
+          <span><kbd>${escapeHtml(armoryKey)}</kbd> Armory · <kbd>${escapeHtml(utilityKey)}</kbd> Utility · <kbd>${escapeHtml(burrowKey)}</kbd> Foxhole · <kbd>${escapeHtml(droneNudgeKey)}</kbd> Wind Nudge · <kbd>${escapeHtml(pauseKey)}</kbd> Pause · <kbd>H</kbd> Emotes · <kbd>L</kbd> Standings</span>
         </div>
       </div>
     `;
@@ -2453,6 +2498,7 @@ export class HudController {
     this.lastTimerIsFlood = null;
     this.lastHardpointSig = "";
     this.lastHotbarSig = "";
+    this.lastSpeciesSkillSig = "";
     this.lastStandingsSig = "";
     this.lastDraftSig = "";
     this.lastArmorySig = "";
@@ -2464,6 +2510,7 @@ export class HudController {
     this.shotCamBadgeEl.classList.add("cs-hidden");
     this.topRttEl.classList.add("cs-hidden");
     this.lastRttText = "";
+    this.speciesSkillBtnEl.classList.add("cs-hidden");
     this.endRetreatBtnEl.classList.add("cs-hidden");
     this.bottomLeftEl.classList.remove("cs-shotcam-tucked");
     this.bottomCenterEl.classList.remove("cs-shotcam-tucked");
@@ -2631,109 +2678,116 @@ export class HudController {
       this.setArmoryOpen(false);
     }
 
-    // Top telemetry pill: Round badge + Round Clock + Phase badge + Turn timer + Camera-aligned Wind (dirty-gated)
-    const topRoundSec = Math.max(0, Math.ceil(matchState.roundTimeRemainingSec));
+    // Top telemetry pill: Round badge + Turn Cycle / Escalation + Phase badge + Turn timer + Camera-aligned Wind (dirty-gated)
+    const turnCycle =
+      Math.floor(
+        Math.max(0, matchState.turnNumber - 1) /
+          Math.max(1, matchState.critters.length),
+      ) + 1;
+    const isFinalFlood = matchState.phase === "FINAL_FLOOD";
+    const isRisingTide = !isFinalFlood && turnCycle >= SUDDEN_DEATH_CYCLE;
+    const isOverdriveCycle =
+      !isFinalFlood &&
+      !isRisingTide &&
+      ((matchState.overdriveGrantedRound !== undefined &&
+        matchState.overdriveGrantedRound >= matchState.round) ||
+        turnCycle >= OVERDRIVE_TRIGGER_CYCLE);
     const topPhaseSec = Math.max(0, Math.ceil(matchState.phaseTimeRemainingSec));
     const qWindX = Math.round(matchState.wind.x * 20);
     const qWindZ = Math.round(matchState.wind.z * 20);
     const qCamYaw = Math.round(((frame.cameraYawRad ?? 0) * 180) / Math.PI);
     const clockFrozen = Boolean(frame.tutorialClockFrozen);
-    const topSig = `${matchState.round}/${matchState.maxRounds}|${matchState.phase}|${topRoundSec}|${topPhaseSec}|${matchState.activePlayerId ?? ""}|${localPlayerId ?? ""}|${qWindX},${qWindZ}|${qCamYaw}|${clockFrozen ? 1 : 0}`;
+    const topSig = `${matchState.round}/${matchState.maxRounds}|${matchState.phase}|${turnCycle}|${isRisingTide ? 1 : 0}|${isOverdriveCycle ? 1 : 0}|${topPhaseSec}|${matchState.activePlayerId ?? ""}|${localPlayerId ?? ""}|${qWindX},${qWindZ}|${qCamYaw}|${clockFrozen ? 1 : 0}`;
     const windSpeed = Math.hypot(matchState.wind.x, matchState.wind.z);
     const isMyTurn =
       localPlayerId !== null && matchState.activePlayerId === localPlayerId;
     if (topSig !== this.lastTopTelemetrySig) {
       this.lastTopTelemetrySig = topSig;
-    this.topRoundEl.textContent = `R${matchState.round}/${matchState.maxRounds}`;
-    const isFinalFlood = matchState.phase === "FINAL_FLOOD";
-    const roundSec = Math.max(0, Math.ceil(matchState.roundTimeRemainingSec));
-    this.topRoundTimerEl.textContent = isFinalFlood
-      ? "FLOOD!"
-      : formatRoundClock(roundSec);
-    this.topRoundTimerEl.classList.toggle("cs-rt-flood", isFinalFlood);
-    this.topRoundTimerEl.classList.toggle(
-      "cs-rt-urgent",
-      !isFinalFlood && roundSec <= 20,
-    );
-    this.topRoundTimerEl.classList.toggle(
-      "cs-rt-warn",
-      !isFinalFlood && roundSec > 20 && roundSec <= 60,
-    );
+      this.topRoundEl.textContent = `R${matchState.round}/${matchState.maxRounds}`;
+      this.topRoundCycleEl.textContent = isFinalFlood
+        ? "FLOOD!"
+        : isRisingTide
+          ? "RISING TIDE"
+          : isOverdriveCycle
+            ? "OVERDRIVE!"
+            : `CYCLE ${turnCycle}`;
+      this.topRoundCycleEl.classList.toggle("cs-rt-flood", isFinalFlood);
+      this.topRoundCycleEl.classList.toggle("cs-rt-urgent", isRisingTide);
+      this.topRoundCycleEl.classList.toggle("cs-rt-warn", isOverdriveCycle);
 
-    const phaseLabel =
-      matchState.phase === "RETREAT"
-        ? isMyTurn
-          ? "RETREAT!"
-          : "RETREAT"
-        : matchState.phase === "RESOLVING"
-          ? "IN FLIGHT"
-          : matchState.phase === "ROUND_DRAFT" ||
-              matchState.phase === "DRAFT_IF_READY"
-            ? "EVO DRAFT"
-            : matchState.phase === "FINAL_FLOOD"
-              ? "FINAL FLOOD"
-              : matchState.phase === "MATCH_OVER"
-                ? "FINISH"
-                : isMyTurn
-                  ? "YOUR TURN"
-                  : "RIVAL";
-    this.topPhaseEl.textContent = phaseLabel;
-    this.topPhaseEl.dataset.tone =
-      matchState.phase === "FINAL_FLOOD"
-        ? "flood"
-        : matchState.phase === "RETREAT"
-          ? "retreat"
-          : isMyTurn && matchState.phase === "ACTIVE"
-            ? "mine"
-            : "neutral";
+      const phaseLabel =
+        matchState.phase === "RETREAT"
+          ? isMyTurn
+            ? "RETREAT!"
+            : "RETREAT"
+          : matchState.phase === "RESOLVING"
+            ? "IN FLIGHT"
+            : matchState.phase === "ROUND_DRAFT" ||
+                matchState.phase === "DRAFT_IF_READY"
+              ? "EVO DRAFT"
+              : matchState.phase === "FINAL_FLOOD"
+                ? "FINAL FLOOD"
+                : matchState.phase === "MATCH_OVER"
+                  ? "FINISH"
+                  : isMyTurn
+                    ? "YOUR TURN"
+                    : "RIVAL";
+      this.topPhaseEl.textContent = phaseLabel;
+      this.topPhaseEl.dataset.tone =
+        matchState.phase === "FINAL_FLOOD"
+          ? "flood"
+          : matchState.phase === "RETREAT"
+            ? "retreat"
+            : isMyTurn && matchState.phase === "ACTIVE"
+              ? "mine"
+              : "neutral";
 
-    const secs = Math.max(0, Math.ceil(matchState.phaseTimeRemainingSec));
-    if (isFinalFlood) {
-      if (this.lastTimerIsFlood !== true) {
-        this.lastTimerIsFlood = true;
-        this.topTimerEl.innerHTML = getUiIcon("flood", 18);
+      const secs = Math.max(0, Math.ceil(matchState.phaseTimeRemainingSec));
+      if (isFinalFlood) {
+        if (this.lastTimerIsFlood !== true) {
+          this.lastTimerIsFlood = true;
+          this.topTimerEl.innerHTML = getUiIcon("flood", 18);
+        }
+      } else if (clockFrozen && matchState.phase === "ACTIVE") {
+        this.lastTimerIsFlood = false;
+        this.topTimerEl.textContent = "PAUSED";
+      } else {
+        this.lastTimerIsFlood = false;
+        this.topTimerEl.textContent = `${secs}s`;
       }
-    } else if (clockFrozen && matchState.phase === "ACTIVE") {
-      this.lastTimerIsFlood = false;
-      this.topTimerEl.textContent = "PAUSED";
-    } else {
-      this.lastTimerIsFlood = false;
-      this.topTimerEl.textContent = `${secs}s`;
-    }
-    this.topTimerEl.classList.toggle(
-      "cs-timer-paused",
-      !isFinalFlood && clockFrozen && matchState.phase === "ACTIVE",
-    );
-    this.topTimerEl.classList.toggle(
-      "cs-timer-warn",
-      !isFinalFlood &&
-        !clockFrozen &&
-        matchState.phase === "ACTIVE" &&
-        secs >= 4 &&
-        secs <= 10,
-    );
-    this.topTimerEl.classList.toggle(
-      "cs-timer-urgent",
-      !isFinalFlood &&
-        !clockFrozen &&
-        ((matchState.phase === "ACTIVE" && secs >= 1 && secs <= 3) ||
-          (matchState.phase === "RETREAT" && secs >= 1 && secs <= 5)),
-    );
+      this.topTimerEl.classList.toggle(
+        "cs-timer-paused",
+        !isFinalFlood && clockFrozen && matchState.phase === "ACTIVE",
+      );
+      this.topTimerEl.classList.toggle(
+        "cs-timer-warn",
+        !isFinalFlood &&
+          !clockFrozen &&
+          matchState.phase === "ACTIVE" &&
+          secs >= 4 &&
+          secs <= 10,
+      );
+      this.topTimerEl.classList.toggle(
+        "cs-timer-urgent",
+        !isFinalFlood &&
+          !clockFrozen &&
+          ((matchState.phase === "ACTIVE" && secs >= 1 && secs <= 3) ||
+            (matchState.phase === "RETREAT" && secs >= 1 && secs <= 5)),
+      );
 
-    this.topActiveEl.textContent = activeCritter ? activeCritter.name : "—";
+      this.topActiveEl.textContent = activeCritter ? activeCritter.name : "—";
 
-    const worldWindRad = Math.atan2(matchState.wind.x, -matchState.wind.z);
-    const camYawRad = frame.cameraYawRad ?? 0;
-    const screenWindDeg = ((worldWindRad - camYawRad) * 180) / Math.PI;
-    this.windArrowEl.style.transform = `rotate(${screenWindDeg.toFixed(1)}deg)`;
-    this.windArrowEl.style.opacity = windSpeed < 0.15 ? "0.35" : "1";
-    this.windSpeedEl.textContent = `${windSpeed.toFixed(1)}`;
-    this.windWidgetEl.dataset.strength =
-      windSpeed < 0.4 ? "calm" : windSpeed >= 3.2 ? "gale" : "breeze";
+      const worldWindRad = Math.atan2(matchState.wind.x, -matchState.wind.z);
+      const camYawRad = frame.cameraYawRad ?? 0;
+      const screenWindDeg = ((worldWindRad - camYawRad) * 180) / Math.PI;
+      this.windArrowEl.style.transform = `rotate(${screenWindDeg.toFixed(1)}deg)`;
+      this.windArrowEl.style.opacity = windSpeed < 0.15 ? "0.35" : "1";
+      this.windSpeedEl.textContent = `${windSpeed.toFixed(1)}`;
+      this.windWidgetEl.dataset.strength =
+        windSpeed < 0.4 ? "calm" : windSpeed >= 3.2 ? "gale" : "breeze";
 
-    // Non-blocking top-center Flood Alert overlay during Round 5 FINAL_FLOOD
-    this.floodAlertEl.classList.toggle("cs-hidden", !isFinalFlood);
-
+      // Non-blocking top-center Flood Alert overlay during FINAL_FLOOD
+      this.floodAlertEl.classList.toggle("cs-hidden", !isFinalFlood);
     }
 
     this.updateMuteIcon(frame.muted);
@@ -2796,7 +2850,6 @@ export class HudController {
     const isInstant =
       selectedGadget === "quake_club" ||
       selectedGadget === "vine_grapple" ||
-      selectedGadget === "prism_wall" ||
       selectedGadget === "mend_brew";
     const isSeekerSelected = selectedGadget === "seeker_firefly";
     const isSeekerLocked = isSeekerSelected && Boolean(frame.seekerHomingLocked);
@@ -2973,11 +3026,9 @@ export class HudController {
             ? "FIRE BLAST"
             : selectedGadget === "vine_grapple"
               ? "ZIP GRAPPLE"
-              : selectedGadget === "prism_wall"
-                ? "PLACE WALL"
-                : selectedGadget === "mend_brew"
-                  ? "HEAL +45 HP"
-                  : "HOLD TO FIRE";
+              : selectedGadget === "mend_brew"
+                ? "HEAL +45 HP"
+                : "HOLD TO FIRE";
       this.holdFireBtnEl.classList.toggle("cs-charging", isLmbCharging);
       this.holdFireBtnEl.classList.toggle("cs-overdrive-fire", isOverdriveSelected);
       if (fireLabel !== this.lastFireBtnSig) {
@@ -2998,7 +3049,7 @@ export class HudController {
         this.armoryOpen,
     );
 
-    // Minimal Bottom-Left Status Cluster with real 3D character portrait
+    // Minimal Bottom-Left Status Cluster with real 3D character portrait (uniform 150 HP, no defensive shield/guard)
     if (localCritter) {
       const hpCeil = Math.ceil(localCritter.hp);
       const hpPct = Math.max(
@@ -3015,8 +3066,7 @@ export class HudController {
         ? 1
         : Math.max(0, Math.min(1, localCritter.evoCharge / 100));
       const evoPctRound = Math.round(evoFrac * 100);
-      const showGuard = localCritter.alive && localCritter.actedThisRound === false;
-      const statusSig = `${localCritter.species}|${localCritter.color}|${matchState.mode}|${localCritter.team ?? ""}|${localCritter.roundShieldRemaining}|${showGuard ? 1 : 0}|${hpCeil}|${hpPctFixed}|${localCritter.alive ? 1 : 0}|${movePctFixed}|${localCritter.pendingEvoDraft ? 1 : 0}|${evoPctRound}`;
+      const statusSig = `${localCritter.species}|${localCritter.color}|${matchState.mode}|${localCritter.team ?? ""}|${hpCeil}|${hpPctFixed}|${localCritter.alive ? 1 : 0}|${movePctFixed}|${localCritter.pendingEvoDraft ? 1 : 0}|${evoPctRound}`;
 
       if (statusSig !== this.lastStatusSig) {
         this.lastStatusSig = statusSig;
@@ -3034,11 +3084,9 @@ export class HudController {
           this.blTeamEl.classList.add("cs-hidden");
         }
 
-        this.blShieldEl.classList.toggle(
-          "cs-hidden",
-          localCritter.roundShieldRemaining <= 0,
-        );
-        this.blGuardEl.classList.toggle("cs-hidden", !showGuard);
+        // All defensive shields and Opening Guard are permanently removed
+        this.blShieldEl.classList.add("cs-hidden");
+        this.blGuardEl.classList.add("cs-hidden");
 
         if (this.blHpGhostEl) {
           this.blHpGhostEl.classList.toggle(
@@ -3081,8 +3129,9 @@ export class HudController {
       const canNudge = localCritter
         ? !localCritter.droneNudgeUsedThisTurn
         : false;
+      const nudgeKey = formatKeyCodeLabel(this.keybinds.droneNudge);
       const nextBadgeText = canNudge
-        ? "SPECTATOR · [X] NUDGE WIND"
+        ? `SPECTATOR · [${nudgeKey}] NUDGE WIND`
         : "SPECTATOR · NUDGE USED";
       if (nextBadgeText !== this.lastDroneBadgeText) {
         this.lastDroneBadgeText = nextBadgeText;
@@ -3090,7 +3139,7 @@ export class HudController {
       }
     }
 
-    // Live Collapsible 5-Round Standings Panel
+    // Live Collapsible Match Standings Panel
     this.syncStandingsDom(matchState, localPlayerId);
 
     // Live Spectator badge & Replay Control Bar
@@ -3111,9 +3160,21 @@ export class HudController {
       }
       this.armoryBtnEl.classList.add("cs-hidden");
       this.hotbarListEl.classList.add("cs-hidden");
+      this.speciesSkillBtnEl.classList.add("cs-hidden");
     } else {
       this.armoryBtnEl.classList.remove("cs-hidden");
       this.hotbarListEl.classList.remove("cs-hidden");
+      if (localCritter) {
+        const canUseSpeciesSkill =
+          isMyTurn &&
+          localCritter.alive &&
+          matchState.phase === "ACTIVE" &&
+          !isSpectatorDrone &&
+          !isShotCam;
+        this.syncSpeciesSkillDom(localCritter, canUseSpeciesSkill);
+      } else {
+        this.speciesSkillBtnEl.classList.add("cs-hidden");
+      }
     }
     this.syncReplayBarDom(replayProgress);
 
@@ -3424,13 +3485,7 @@ export class HudController {
       this.cachedBannerRectDirty = true;
     }
 
-    const anyRivalGuarded = matchState.critters.some(
-      (c) =>
-        c.alive &&
-        c.id !== localCritter?.id &&
-        (localCritter?.team === null || c.team !== localCritter?.team) &&
-        c.actedThisRound === false,
-    );
+    const anyRivalGuarded = false;
 
     const cue = getCompactWeaponCue({
       gadgetId: frame.selectedGadget,
@@ -3850,7 +3905,6 @@ export class HudController {
           state.mode === "2v2" && c.team
             ? `<span class="cs-st-team">T${escapeHtml(c.team)}</span>`
             : "";
-        const isMatchPoint = c.kills >= KO_WIN_TARGET - 1;
         return `
           <div class="cs-standings-row ${isActive ? "cs-st-active" : ""} ${isLocal ? "cs-st-local" : ""} ${c.alive ? "" : "cs-st-ko"}">
             <span class="cs-st-pip" style="background:${sanitizeCssColor(c.color)}"></span>
@@ -3868,7 +3922,7 @@ export class HudController {
                 }
               </div>
             </div>
-            <span class="cs-st-kills ${isMatchPoint ? "cs-st-matchpoint" : ""}" title="KOs (${KO_WIN_TARGET} KOs = Auto Win)">${c.kills}/${KO_WIN_TARGET}K</span>
+            <span class="cs-st-kills" title="Total KOs this match">${c.kills}K</span>
             <strong class="cs-st-score" title="Match Points">${c.score}</strong>
           </div>
         `;
@@ -3985,9 +4039,9 @@ export class HudController {
     const activeMapScale: MapScaleChoice = onlineLobby
       ? (onlineLobby.mapScale ?? "auto")
       : (selection.mapScale ?? "auto");
-    const activeRoundClock: RoundClockChoice = onlineLobby
-      ? (onlineLobby.roundClock ?? "blitz")
-      : (selection.roundClock ?? "blitz");
+    const activeMaxRounds: RoundCountChoice = onlineLobby
+      ? (onlineLobby.maxRounds ?? 5)
+      : (selection.maxRounds ?? 5);
     const activeBots = onlineLobby ? onlineLobby.botCount : selection.botCount;
     const activeBotDifficulty: BotDifficulty = onlineLobby
       ? (onlineLobby.botDifficulty ?? "tactical")
@@ -4025,6 +4079,7 @@ export class HudController {
 
     const speciesTilesHtml = SPECIES_IDS.map((id) => {
       const def = SPECIES_CATALOG[id];
+      const skillDef = SPECIES_SKILL_CATALOG[def.skillId];
       const meta = SPECIES_BADGE_META[id];
       const unlocked = profile.unlockedSpecies.includes(id);
       const selected = profile.selectedSpecies === id;
@@ -4037,7 +4092,7 @@ export class HudController {
           tabindex="0"
           aria-pressed="${selected ? "true" : "false"}"
           style="--sp-accent:${meta.accent}"
-          title="${escapeHtml(def.name)} (${def.baseHp} HP)"
+          title="${escapeHtml(def.name)} (${def.baseHp} HP · Skill: ${escapeHtml(skillDef.name)})"
         >
           <div class="cs-sp-portrait">
             <img src="${getSpeciesPortraitUrl(id)}" alt="${escapeHtml(def.name)}" loading="eager" />
@@ -4068,9 +4123,9 @@ export class HudController {
       `,
     ).join("");
 
-    const roundClockPillsHtml = ROUND_CLOCK_META.map(
+    const roundCountPillsHtml = ROUND_COUNT_META.map(
       (rc) => `
-        <button type="button" class="cs-chip-btn ${activeRoundClock === rc.id ? "cs-active" : ""}" data-round-clock="${rc.id}" title="${escapeHtml(rc.title)}" ${isHost ? "" : "disabled"}>
+        <button type="button" class="cs-chip-btn ${activeMaxRounds === rc.id ? "cs-active" : ""}" data-max-rounds="${rc.id}" title="${escapeHtml(rc.title)}" ${isHost ? "" : "disabled"}>
           ${escapeHtml(rc.label)}
         </button>
       `,
@@ -4343,7 +4398,7 @@ export class HudController {
           </div>
           <div class="cs-shop-sub">Unlockable Critters</div>
           <div class="cs-shop-list">${unlockableSpeciesHtml}</div>
-          <div class="cs-shop-sub">Cosmetic Collar Accents</div>
+          <div class="cs-shop-sub">Cosmetic Aura Accents</div>
           <div class="cs-shop-list">${cosmeticCardsHtml}</div>
         </aside>
       `
@@ -4384,18 +4439,19 @@ export class HudController {
       : "";
 
     const activeSpecDef = SPECIES_CATALOG[profile.selectedSpecies];
+    const activeSkillDef = SPECIES_SKILL_CATALOG[activeSpecDef.skillId];
     const activeSpecMeta = SPECIES_BADGE_META[profile.selectedSpecies];
     const activeThemeMeta = THEME_META.find((t) => t.id === activeTheme) ?? THEME_META[0];
-    const activeClockMeta =
-      ROUND_CLOCK_META.find((c) => c.id === activeRoundClock) ?? ROUND_CLOCK_META[0];
+    const activeRoundsMeta =
+      ROUND_COUNT_META.find((c) => c.id === activeMaxRounds) ?? ROUND_COUNT_META[1];
     const activeDiffMeta =
       BOT_DIFFICULTY_META.find((d) => d.id === activeBotDifficulty) ??
       BOT_DIFFICULTY_META[1];
     const showRulesBody = this.rulesExpanded || isOnlineRoom;
     const modeLabel = (activeMode ?? "ffa").toUpperCase();
-    const rulesSummary = `${activeThemeMeta?.shortLabel ?? "Emerald"} · ${activeClockMeta?.label ?? "2:00 Blitz"} · ${modeLabel} · ${activeBots ?? 3} ${activeDiffMeta?.label ?? "Tactical"}`;
+    const rulesSummary = `${activeThemeMeta?.shortLabel ?? "Emerald"} · ${activeRoundsMeta?.label ?? "5 Rds"} · ${modeLabel} · ${activeBots ?? 3} ${activeDiffMeta?.label ?? "Tactical"}`;
 
-    const hpBarPct = Math.round(Math.min(100, Math.max(25, (activeSpecDef.baseHp / 185) * 100)));
+    const hpBarPct = Math.round(Math.min(100, Math.max(25, (activeSpecDef.baseHp / 150) * 100)));
     const spdBarPct = Math.round(Math.min(100, Math.max(25, (activeSpecDef.moveSpeed / 5.0) * 100)));
     const jmpBarPct = Math.round(Math.min(100, Math.max(25, (activeSpecDef.jumpImpulse / 12.2) * 100)));
 
@@ -4472,7 +4528,7 @@ export class HudController {
             isOnlineRoom
               ? ""
               : `
-            <button type="button" class="cs-daily-puzzle-btn" data-action="play-daily-puzzle" title="Play today's seeded 1-Round Blitz challenge (${escapeHtml(dailyPuzzle.dateKey)})">
+            <button type="button" class="cs-daily-puzzle-btn" data-action="play-daily-puzzle" title="Play today's seeded 1-Round challenge (${escapeHtml(dailyPuzzle.dateKey)})">
               <span class="cs-daily-left">
                 <span class="cs-daily-tag">★ Daily Siege · ${escapeHtml(dailyPuzzle.dateKey)}</span>
                 <span class="cs-daily-title">${escapeHtml(dailyPuzzle.title)}</span>
@@ -4492,7 +4548,7 @@ export class HudController {
               class="cs-rules-summary-btn"
               data-action="toggle-rules"
               aria-expanded="${showRulesBody ? "true" : "false"}"
-              title="Expand or collapse Island, Clock, Mode, Bots &amp; Tutorial rules"
+              title="Expand or collapse Island, Rounds, Mode, Bots &amp; Tutorial rules"
             >
               <span class="cs-rules-summary-text">${escapeHtml(rulesSummary)}</span>
               <span class="cs-rules-summary-chevron">Rules ${showRulesBody ? "▴" : "▾"}</span>
@@ -4507,8 +4563,8 @@ export class HudController {
                 <div class="cs-chip-group">${mapScalePillsHtml}</div>
               </div>
               <div class="cs-setting-line">
-                <span class="cs-set-label">Clock</span>
-                <div class="cs-chip-group">${roundClockPillsHtml}</div>
+                <span class="cs-set-label">Rounds</span>
+                <div class="cs-chip-group">${roundCountPillsHtml}</div>
               </div>
               <div class="cs-setting-line cs-setting-split">
                 <div class="cs-chip-group">
@@ -4543,7 +4599,7 @@ export class HudController {
               <span class="cs-loadout-coins">${getUiIcon("coin", 13)}<span>${remainingStartCoins} left</span></span>
             </div>
             <button type="button" class="cs-loadout-toggle ${this.loadoutOpen ? "cs-active" : ""}" data-action="toggle-loadout">
-              ${getUiIcon("armory", 15)}<span>Customize Abilities (10 Arsenal)</span>
+              ${getUiIcon("armory", 15)}<span>Customize Abilities (${STANDARD_GADGET_IDS.length} Arsenal)</span>
             </button>
           </div>
 
@@ -4577,7 +4633,7 @@ export class HudController {
           <div class="cs-hero-stage-head-copy">
             <span class="cs-hero-stage-role">${escapeHtml(activeSpecMeta.roleLabel)}</span>
             <span class="cs-hero-stage-name">${escapeHtml(activeSpecDef.name)}</span>
-            <span class="cs-hero-stage-chip">${getSpeciesTraitIcon(profile.selectedSpecies, 13)} ${escapeHtml(activeSpecMeta.traitLabel)}</span>
+            <span class="cs-hero-stage-chip">${getSpeciesSkillSvgIcon(activeSpecDef.skillId, 13)} ${escapeHtml(activeSkillDef.name)}</span>
           </div>
         </div>
         <div class="cs-hero-stage-desc">${escapeHtml(activeSpecDef.description)}</div>
@@ -4597,7 +4653,7 @@ export class HudController {
         </div>
         <div class="cs-hero-stage-foot">
           <span>${escapeHtml(activeThemeMeta?.label ?? "Emerald Spire")}</span>
-          <span>${modeLabel} · ${escapeHtml(activeClockMeta?.label ?? "2:00 Blitz")}</span>
+          <span>${modeLabel} · ${escapeHtml(activeRoundsMeta?.label ?? "5 Rds")}</span>
         </div>
       </div>
     `;
@@ -4703,11 +4759,18 @@ export class HudController {
       });
 
     this.lobbyLayer
-      .querySelectorAll<HTMLButtonElement>("[data-round-clock]")
+      .querySelectorAll<HTMLButtonElement>("[data-max-rounds]")
       .forEach((btn) => {
         btn.addEventListener("click", () => {
-          const clock = btn.dataset.roundClock as RoundClockChoice | undefined;
-          if (clock) this.callbacks.onRoundClockChange?.(clock);
+          const parsed = Number(btn.dataset.maxRounds);
+          if (
+            parsed === 3 ||
+            parsed === 5 ||
+            parsed === 7 ||
+            parsed === 10
+          ) {
+            this.callbacks.onMaxRoundsChange?.(parsed);
+          }
         });
       });
 
@@ -5083,6 +5146,41 @@ export class HudController {
     }
   }
 
+  private syncSpeciesSkillDom(
+    critter: CritterState,
+    canFireNow: boolean,
+  ): void {
+    const skillId =
+      critter.speciesSkillId ?? SPECIES_CATALOG[critter.species].skillId;
+    const skillDef = SPECIES_SKILL_CATALOG[skillId];
+    const used = (critter.speciesSkillCharges ?? 0) <= 0;
+    const ready = !used && canFireNow && critter.alive;
+    const keyLabel = formatKeyCodeLabel(this.keybinds.speciesSkill);
+    const sig = `${skillId}|${used ? 1 : 0}|${ready ? 1 : 0}|${keyLabel}|${critter.alive ? 1 : 0}`;
+    if (sig === this.lastSpeciesSkillSig) {
+      return;
+    }
+    this.lastSpeciesSkillSig = sig;
+    this.speciesSkillBtnEl.classList.remove("cs-hidden");
+    this.speciesSkillBtnEl.classList.toggle("cs-skill-used", used);
+    this.speciesSkillBtnEl.classList.toggle("cs-skill-ready", ready);
+    this.speciesSkillBtnEl.disabled = !ready;
+    this.speciesSkillBtnEl.style.setProperty(
+      "--slot-accent",
+      SPECIES_BADGE_META[critter.species].accent,
+    );
+    this.speciesSkillBtnEl.dataset.speciesSkill = skillId;
+    this.speciesSkillBtnEl.title = `${skillDef.name} (${keyLabel}) — ${skillDef.description}${used ? " [USED THIS ROUND]" : " [1×/round]"}`;
+    this.speciesSkillBtnEl.setAttribute(
+      "aria-label",
+      `${skillDef.name} (${used ? "Used" : "Ready"}, ${keyLabel})`,
+    );
+    this.speciesSkillKbdEl.textContent = keyLabel;
+    this.speciesSkillBadgeEl.textContent = used ? "USED" : "1×";
+    this.speciesSkillIconEl.innerHTML = getSpeciesSkillSvgIcon(skillId, 28);
+    this.speciesSkillLabelEl.textContent = skillDef.name;
+  }
+
   private syncHotbarDom(
     critter: CritterState,
     selectedGadget: GadgetId,
@@ -5104,7 +5202,16 @@ export class HudController {
       overdriveCharges > 0;
 
     const armoryKey = formatKeyCodeLabel(this.keybinds.openArmory);
-    let sig = `${selectedGadget}|${dronePingActive ? 1 : 0}|${armoryKey}|od:${overdriveId ?? ""}:${overdriveCharges}`;
+    const slotKeys = [
+      formatKeyCodeLabel(this.keybinds.slot1),
+      formatKeyCodeLabel(this.keybinds.slot2),
+      formatKeyCodeLabel(this.keybinds.slot3),
+      formatKeyCodeLabel(this.keybinds.slot4),
+      formatKeyCodeLabel(this.keybinds.slot5),
+      formatKeyCodeLabel(this.keybinds.slot6),
+      formatKeyCodeLabel(this.keybinds.slot7),
+    ] as const;
+    let sig = `${selectedGadget}|${dronePingActive ? 1 : 0}|${armoryKey}|${slotKeys.join(",")}|od:${overdriveId ?? ""}:${overdriveCharges}`;
     for (let i = 0; i < ownedLoadout.length; i++) {
       const gid = ownedLoadout[i];
       if (!gid) continue;
@@ -5124,6 +5231,7 @@ export class HudController {
         const selected = gid === selectedGadget;
         const homingLocked = Boolean(def.requiresDronePing) && dronePingActive;
         const badgeText = charges === null ? "∞" : String(charges);
+        const keyLabel = slotKeys[idx] ?? String(idx + 1);
         return `
           <button
             type="button"
@@ -5134,7 +5242,7 @@ export class HudController {
             aria-label="${escapeHtml(def.name)}"
             ${depleted ? "disabled" : ""}
           >
-            <span class="cs-slot-key">${idx + 1}</span>
+            <span class="cs-slot-key">${escapeHtml(keyLabel)}</span>
             <span class="cs-slot-charges ${homingLocked ? "cs-slot-ping" : ""}">${badgeText}</span>
             <span class="cs-slot-svg">${getGadgetSvgIcon(gid, 30)}</span>
             <span class="cs-slot-label">${escapeHtml(GADGET_SHORT_LABEL[gid])}</span>
@@ -5167,7 +5275,7 @@ export class HudController {
           data-tooltip="OVERDRIVE · ${escapeHtml(GADGET_SHORT_TOOLTIP[overdriveId])}"
           aria-label="OVERDRIVE: ${escapeHtml(GADGET_CATALOG[overdriveId].name)}"
         >
-          <span class="cs-slot-key cs-slot-key-od">7</span>
+          <span class="cs-slot-key cs-slot-key-od">${escapeHtml(slotKeys[6])}</span>
           <span class="cs-slot-charges cs-slot-charges-od">${overdriveCharges}×</span>
           <span class="cs-slot-svg">${getGadgetSvgIcon(overdriveId, 30)}</span>
           <span class="cs-slot-label cs-slot-label-od">${escapeHtml(GADGET_SHORT_LABEL[overdriveId])}</span>
@@ -5210,6 +5318,33 @@ export class HudController {
     }
   }
 
+  /** Immediately sync Armory modal & coin readout on authoritative state updates without waiting for the next rAF frame. */
+  public refreshArmoryAndCoinsImmediate(
+    state: MatchState,
+    localPlayerId: string | null,
+  ): void {
+    const localCritter =
+      state.critters.find((c) => c.id === localPlayerId) ??
+      state.critters[0] ??
+      null;
+    const coinCount = localCritter ? Math.floor(localCritter.coins) : 0;
+    if (coinCount !== this.lastArmoryBtnCoins) {
+      this.lastArmoryBtnCoins = coinCount;
+      this.armoryBtnCoinsEl.textContent = String(coinCount);
+    }
+    if (this.armoryOpen) {
+      this.syncArmoryModal(state, localCritter);
+    }
+    if (localCritter && !this.speciesSkillBtnEl.classList.contains("cs-hidden")) {
+      const canUseSkill =
+        localPlayerId !== null &&
+        state.activePlayerId === localPlayerId &&
+        localCritter.alive &&
+        state.phase === "ACTIVE";
+      this.syncSpeciesSkillDom(localCritter, canUseSkill);
+    }
+  }
+
   private syncArmoryModal(
     state: MatchState,
     localCritter: CritterState | null,
@@ -5227,6 +5362,8 @@ export class HudController {
       state.phase === "FINAL_FLOOD" || state.phase === "MATCH_OVER";
     const coins = Math.floor(localCritter.coins);
     const ownedCount = localCritter.loadout.length;
+    const mendBrewPurchased = localCritter.mendBrewPurchasedThisRound ?? 0;
+    const armoryKey = formatKeyCodeLabel(this.keybinds.openArmory);
 
     if (
       this.pendingSwapTarget !== null &&
@@ -5236,7 +5373,7 @@ export class HudController {
       this.pendingSwapTarget = null;
     }
 
-    let sig = `${state.phase}|${coins}|${this.pendingSwapTarget ?? ""}`;
+    let sig = `${state.phase}|${coins}|${mendBrewPurchased}|${armoryKey}|${this.pendingSwapTarget ?? ""}`;
     for (let i = 0; i < localCritter.loadout.length; i++) {
       const g = localCritter.loadout[i];
       if (!g) continue;
@@ -5304,8 +5441,12 @@ export class HudController {
       const def = GADGET_CATALOG[gid];
       const owned = localCritter.loadout.includes(gid);
       const curCharges = localCritter.gadgetCharges[gid];
-      const chargeMeta =
-        def.startingCharges === null
+      const isMendBrew = gid === "mend_brew";
+      const mendBrewMaxed =
+        isMendBrew && mendBrewPurchased >= MAX_MEND_BREW_PER_ROUND;
+      const chargeMeta = isMendBrew
+        ? `${mendBrewPurchased}/${MAX_MEND_BREW_PER_ROUND} Purchased This Round`
+        : def.startingCharges === null
           ? "Unlimited · ∞"
           : `×${def.startingCharges} charges / rd`;
 
@@ -5313,6 +5454,24 @@ export class HudController {
       if (owned) {
         if (def.startingCharges === null || def.refillCost <= 0) {
           footerHtml = `<span class="cs-armory-badge">EQUIPPED · ∞</span>`;
+        } else if (isMendBrew) {
+          const canBuyPotion =
+            !purchasingDisabled && !mendBrewMaxed && coins >= def.refillCost;
+          footerHtml = `
+            <span class="cs-armory-badge">In Bag: ${curCharges ?? 0} · ${mendBrewPurchased}/${MAX_MEND_BREW_PER_ROUND} rd</span>
+            <button
+              type="button"
+              class="cs-armory-action"
+              data-armory-buy="${gid}"
+              ${canBuyPotion ? "" : "disabled"}
+            >
+              ${
+                mendBrewMaxed
+                  ? `Max ${MAX_MEND_BREW_PER_ROUND}/${MAX_MEND_BREW_PER_ROUND} This Round`
+                  : `Buy +1 Potion (${def.refillCost} ${getUiIcon("coin", 12)})`
+              }
+            </button>
+          `;
         } else {
           const canRefill = !purchasingDisabled && coins >= def.refillCost;
           footerHtml = `
@@ -5328,7 +5487,8 @@ export class HudController {
           `;
         }
       } else if (ownedCount < MAX_LOADOUT_SLOTS) {
-        const canBuy = !purchasingDisabled && coins >= def.shopCost;
+        const canBuy =
+          !purchasingDisabled && !mendBrewMaxed && coins >= def.shopCost;
         footerHtml = `
           <button
             type="button"
@@ -5336,7 +5496,11 @@ export class HudController {
             data-armory-buy="${gid}"
             ${canBuy ? "" : "disabled"}
           >
-            Buy (${def.shopCost} ${getUiIcon("coin", 12)})
+            ${
+              mendBrewMaxed
+                ? `Max ${MAX_MEND_BREW_PER_ROUND}/${MAX_MEND_BREW_PER_ROUND} This Round`
+                : `Buy (${def.shopCost} ${getUiIcon("coin", 12)})`
+            }
           </button>
         `;
       } else {
@@ -5345,9 +5509,13 @@ export class HudController {
             type="button"
             class="cs-armory-action"
             data-armory-swap="${gid}"
-            ${purchasingDisabled ? "disabled" : ""}
+            ${purchasingDisabled || mendBrewMaxed ? "disabled" : ""}
           >
-            Swap In (${def.shopCost} ${getUiIcon("coin", 12)})
+            ${
+              mendBrewMaxed
+                ? `Max ${MAX_MEND_BREW_PER_ROUND}/${MAX_MEND_BREW_PER_ROUND} This Round`
+                : `Swap In (${def.shopCost} ${getUiIcon("coin", 12)})`
+            }
           </button>
         `;
       }
@@ -5377,7 +5545,7 @@ export class HudController {
           <div class="cs-armory-meta">
             <span class="cs-coin-badge">${getUiIcon("coin", 14)}<span>${coins}</span></span>
             <span class="cs-armory-slots">${ownedCount}/${MAX_LOADOUT_SLOTS} Slots</span>
-            <span class="cs-armory-hint">Press <kbd>B</kbd> or <kbd>ESC</kbd> to close</span>
+            <span class="cs-armory-hint">Press <kbd>${escapeHtml(armoryKey)}</kbd> or <kbd>ESC</kbd> to close</span>
             <button type="button" class="cs-close-btn" data-action="close-armory" aria-label="Close Armory">×</button>
           </div>
         </div>
@@ -5611,7 +5779,6 @@ export class HudController {
 
     const isFloodDraw = state.matchEndReason === "flood_draw";
     const isFloodKo = state.matchEndReason === "flood_ko";
-    const isKoLimit = state.matchEndReason === "ko_limit";
     const localCritter = state.critters.find((c) => c.id === localPlayerId);
     const localWon =
       !isFloodDraw &&
@@ -5623,29 +5790,23 @@ export class HudController {
 
     const winnerCritter = state.critters.find((c) => c.id === state.winnerId);
     const kicker = isFloodDraw
-      ? "ROUND 5 CATACLYSM"
-      : isKoLimit
-        ? `${KO_WIN_TARGET}-KO KNOCKOUT VICTORY`
-        : isFloodKo
-          ? "ISLAND ENGULFED · MOST KOs WIN"
-          : "SIEGE COMPLETE";
+      ? `ROUND ${state.maxRounds} CATACLYSM`
+      : isFloodKo
+        ? "ISLAND ENGULFED · MOST KOs WIN"
+        : `SIEGE COMPLETE · ${state.maxRounds} ROUNDS`;
     const headline = isFloodDraw
       ? "ISLAND ENGULFED — NO WINNER!"
       : localWon
-        ? isKoLimit
-          ? "AUTO VICTORY!"
-          : "VICTORY!"
+        ? "VICTORY!"
         : state.mode === "2v2" && state.winnerTeam
           ? `TEAM ${state.winnerTeam} WINS!`
           : winnerCritter
             ? `${winnerCritter.name} WINS!`
             : "MATCH COMPLETE";
 
-    const winnerTag = isKoLimit
-      ? `${KO_WIN_TARGET}-KO AUTOMATIC WIN`
-      : isFloodKo
-        ? "FLOOD CHAMPION · MOST KOs"
-        : "MATCH CHAMPION";
+    const winnerTag = isFloodKo
+      ? "FLOOD CHAMPION · MOST KOs"
+      : "MATCH CHAMPION";
     let winnerSpotlightHtml = "";
     if (!isFloodDraw) {
       if (state.mode === "2v2" && state.winnerTeam) {

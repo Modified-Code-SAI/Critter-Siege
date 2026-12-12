@@ -5,7 +5,6 @@ import {
   SDF_DIMS,
   type EvoPodState,
   type GadgetId,
-  type PrismWallState,
   type Vec3,
 } from "@critter/shared";
 import {
@@ -72,11 +71,9 @@ import {
 import {
   createEvoPodVisual,
   createGrappleTetherVisual,
-  createPrismWallVisual,
   type DroneBeaconVisual,
   type EvoPodVisual,
   type GrappleTetherVisual,
-  type PrismWallVisual,
 } from "./vfxWorldObjects.js";
 
 export interface ProjectileVisualOptions {
@@ -162,7 +159,6 @@ export class VfxSystem {
   private readonly poolGroup: THREE.Group;
   private readonly scorchDecalGroup: THREE.Group;
   private readonly evoPodGroup: THREE.Group;
-  private readonly prismWallGroup: THREE.Group;
   private readonly windGroup: THREE.Group;
   private readonly pollenPoints: THREE.Points;
   private readonly pollenPhases: Float32Array;
@@ -213,7 +209,6 @@ export class VfxSystem {
   private readonly particles: DynamicParticle[] = [];
   private readonly craterSmolders: CraterSmolder[] = [];
   private readonly evoPods = new Map<string, EvoPodVisual>();
-  private readonly prismWallVisuals = new Map<string, PrismWallVisual>();
   private readonly grappleTethers = new Map<string, GrappleTetherVisual>();
   private readonly windRibbons: WindRibbon[] = [];
 
@@ -303,10 +298,6 @@ export class VfxSystem {
     this.evoPodGroup = new THREE.Group();
     this.evoPodGroup.name = "vfx_evo_pods";
     this.group.add(this.evoPodGroup);
-
-    this.prismWallGroup = new THREE.Group();
-    this.prismWallGroup.name = "vfx_prism_walls";
-    this.group.add(this.prismWallGroup);
 
     this.windGroup = new THREE.Group();
     this.windGroup.name = "vfx_wind_ribbons";
@@ -3749,7 +3740,7 @@ export class VfxSystem {
     });
   }
 
-  /** Synchronize color-coded Evo DNA, Med-Berry, and Super Gadget air-drop crates & parachutes. */
+  /** Synchronize color-coded Evo DNA, Coin Cache, and Super Gadget air-drop crates & parachutes. */
   public syncEvoPods(pods: readonly EvoPodState[], elapsedSec: number): void {
     const activeIds = this.activeSyncIds;
     activeIds.clear();
@@ -3812,110 +3803,6 @@ export class VfxSystem {
         this.evoPods.delete(id);
       }
     }
-  }
-
-  /** Synchronize glowing 3D crystal Prism Wall barriers and dispose expired/shattered walls. */
-  public syncPrismWalls(walls: readonly PrismWallState[], elapsedSec: number): void {
-    const activeIds = this.activeSyncIds;
-    activeIds.clear();
-    const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
-
-    for (const wall of walls) {
-      if (
-        !wall.active ||
-        wall.turnsLeft <= 0 ||
-        !isFiniteVec3(wall.position) ||
-        !isFiniteVec3(wall.normal) ||
-        !Number.isFinite(wall.width) ||
-        !Number.isFinite(wall.height)
-      ) {
-        continue;
-      }
-      activeIds.add(wall.id);
-
-      let visual = this.prismWallVisuals.get(wall.id);
-      if (
-        !visual ||
-        visual.group.userData.wallWidth !== wall.width ||
-        visual.group.userData.wallHeight !== wall.height
-      ) {
-        if (visual) {
-          this.prismWallGroup.remove(visual.group);
-          disposeObjectTree(visual.group);
-        }
-        visual = createPrismWallVisual(wall);
-        this.prismWallVisuals.set(wall.id, visual);
-        this.prismWallGroup.add(visual.group);
-      }
-
-      visual.group.position.set(
-        wall.position.x,
-        wall.position.y + wall.height * 0.5,
-        wall.position.z,
-      );
-      visual.group.rotation.y = Math.atan2(wall.normal.x, wall.normal.z);
-
-      const shimmer = Math.sin(t * 4.2 + wall.position.x * 0.3);
-      visual.mat.emissiveIntensity = 0.7 + shimmer * 0.22;
-      visual.rimMat.opacity = 0.78 + shimmer * 0.16;
-    }
-
-    for (const [id, visual] of this.prismWallVisuals.entries()) {
-      if (!activeIds.has(id)) {
-        this.prismWallGroup.remove(visual.group);
-        disposeObjectTree(visual.group);
-        this.prismWallVisuals.delete(id);
-      }
-    }
-  }
-
-  /** Burst 16 shimmering cyan crystal shards and an expanding cyan shockwave ring. */
-  public spawnPrismShatter(position: Vec3): void {
-    if (!isFiniteVec3(position)) {
-      return;
-    }
-
-    spawnShockwaveRing(this.primCtx, {
-      x: position.x,
-      y: position.y + 0.4,
-      z: position.z,
-      color: 0x67e8f9,
-      opacity: 0.94,
-      additive: false,
-      vy: 0.25,
-      maxAge: 0.52,
-      startScale: 0.45,
-      endScale: 3.4,
-    });
-
-    spawnRadialShardBurst(this.primCtx, {
-      x: position.x,
-      y: position.y + 0.5,
-      z: position.z,
-      count: 16,
-      offsetR: 0.45,
-      yJitter: 1.1,
-      uniformTheta: true,
-      elevMin: 0.15,
-      elevRange: 0.95,
-      speedMin: 3.8,
-      speedRange: 4.8,
-      vyBoost: 2.2,
-      spinRange: 16,
-      gravity: 16.0,
-      maxAgeMin: 0.78,
-      maxAgeRange: 0.42,
-      startScale: 1.1,
-      endScale: 0.14,
-      sxMin: 0.55,
-      sxRange: 0.85,
-      syMin: 0.85,
-      syRange: 0.95,
-      szMin: 0.45,
-      szRange: 0.7,
-      poolAt: () => this.tetraShardPool,
-      colorAt: (i) => (i % 2 === 0 ? 0x67e8f9 : 0x22d3ee),
-    });
   }
 
   /** Resize atmospheric wind-ribbon and sunlit pollen bounds for Duel (60m) vs Grand (144m) worlds. */
@@ -4840,7 +4727,7 @@ export class VfxSystem {
     }
   }
 
-  /** Dispose all active particles, InstancedMeshes, pools, scorch decals, ribbon trail, textures, Evo Pods, Prism Walls, ribbons, markers, and shared geometries. */
+  /** Dispose all active particles, InstancedMeshes, pools, scorch decals, ribbon trail, textures, Evo Pods, ribbons, markers, and shared geometries. */
   public dispose(): void {
     for (const p of this.particles) {
       this.disposeParticle(p);
@@ -4880,12 +4767,6 @@ export class VfxSystem {
       disposeObjectTree(visual.group);
     }
     this.evoPods.clear();
-
-    for (const visual of this.prismWallVisuals.values()) {
-      this.prismWallGroup.remove(visual.group);
-      disposeObjectTree(visual.group);
-    }
-    this.prismWallVisuals.clear();
 
     // Dispose wind ribbon InstancedMesh instance buffer + material
     this.windRibbonInstanced.dispose();

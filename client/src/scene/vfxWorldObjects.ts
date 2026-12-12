@@ -1,12 +1,6 @@
 import * as THREE from "three";
-import type { EvoPodState, PrismWallState } from "@critter/shared";
+import type { EvoPodState } from "@critter/shared";
 import type { VfxSharedGeometries } from "./vfxPrimitives.js";
-
-export interface PrismWallVisual {
-  group: THREE.Group;
-  mat: THREE.MeshStandardMaterial;
-  rimMat: THREE.MeshBasicMaterial;
-}
 
 export interface EvoPodVisual {
   group: THREE.Group;
@@ -29,102 +23,6 @@ export interface DroneBeaconVisual {
   pillarMat: THREE.MeshBasicMaterial;
 }
 
-export function createPrismWallVisual(wall: PrismWallState): PrismWallVisual {
-  const group = new THREE.Group();
-  group.name = `prism_wall_${wall.id}`;
-  group.userData.wallWidth = wall.width;
-  group.userData.wallHeight = wall.height;
-
-  const hw = Math.max(0.6, wall.width * 0.5);
-  const hh = Math.max(0.6, wall.height * 0.5);
-  const bevel = 0.05;
-  const sx = Math.max(0.25, hw - bevel);
-  const sy = Math.max(0.25, hh - bevel);
-  const ch = Math.min(sx * 0.28, sy * 0.24, 0.36);
-
-  const shape = new THREE.Shape();
-  shape.moveTo(-sx + ch, -sy);
-  shape.lineTo(sx - ch, -sy);
-  shape.lineTo(sx, -sy + ch);
-  shape.lineTo(sx, sy - ch);
-  shape.lineTo(sx - ch, sy);
-  shape.lineTo(-sx + ch, sy);
-  shape.lineTo(-sx, sy - ch);
-  shape.lineTo(-sx, -sy + ch);
-  shape.closePath();
-
-  const slabGeo = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.14,
-    bevelEnabled: true,
-    bevelThickness: bevel,
-    bevelSize: bevel,
-    bevelSegments: 2,
-  });
-  slabGeo.translate(0, 0, -0.07);
-
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0x67e8f9,
-    emissive: 0x06b6d4,
-    emissiveIntensity: 0.72,
-    roughness: 0.16,
-    metalness: 0.22,
-    transparent: true,
-    opacity: 0.62,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
-  const slabMesh = new THREE.Mesh(slabGeo, mat);
-  slabMesh.name = "prism_wall_slab";
-  group.add(slabMesh);
-
-  const rimMat = new THREE.MeshBasicMaterial({
-    color: 0xa5f3fc,
-    transparent: true,
-    opacity: 0.88,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-
-  const rimCurve = new THREE.CatmullRomCurve3(
-    [
-      new THREE.Vector3(-hw + ch, -hh, 0),
-      new THREE.Vector3(hw - ch, -hh, 0),
-      new THREE.Vector3(hw, -hh + ch, 0),
-      new THREE.Vector3(hw, hh - ch, 0),
-      new THREE.Vector3(hw - ch, hh, 0),
-      new THREE.Vector3(-hw + ch, hh, 0),
-      new THREE.Vector3(-hw, hh - ch, 0),
-      new THREE.Vector3(-hw, -hh + ch, 0),
-    ],
-    true,
-    "catmullrom",
-    0.08,
-  );
-  const rimMesh = new THREE.Mesh(
-    new THREE.TubeGeometry(rimCurve, 32, 0.045, 6, true),
-    rimMat,
-  );
-  rimMesh.name = "prism_wall_rim";
-  group.add(rimMesh);
-
-  const innerHexRing = new THREE.Mesh(
-    new THREE.TorusGeometry(Math.min(hw, hh) * 0.54, 0.024, 6, 6),
-    rimMat,
-  );
-  innerHexRing.name = "prism_wall_emblem";
-  group.add(innerHexRing);
-
-  // Share one pillar geometry across both side pillars
-  const pillarGeo = new THREE.CylinderGeometry(0.085, 0.125, wall.height * 0.94, 6);
-  for (const side of [-1, 1] as const) {
-    const pillar = new THREE.Mesh(pillarGeo, mat);
-    pillar.position.set(side * (hw - 0.08), 0, 0);
-    group.add(pillar);
-  }
-
-  return { group, mat, rimMat };
-}
-
 export function createEvoPodVisual(
   id: string,
   kind: NonNullable<EvoPodState["kind"]>,
@@ -135,27 +33,27 @@ export function createEvoPodVisual(
   group.userData.podKind = kind;
 
   const palette =
-    kind === "med_berry"
+    kind === "coin_cache"
       ? {
-          core: 0x22c55e,
-          emissive: 0x10b981,
-          collar: 0xd1fae5,
-          collarEmissive: 0x34d399,
-          canopy: 0xecfdf5,
-          canopyEmissive: 0x22c55e,
-          cord: 0xa7f3d0,
-          beacon: 0x34d399,
+          core: 0xfacc15,
+          emissive: 0xeab308,
+          collar: 0xfef08a,
+          collarEmissive: 0xfacc15,
+          canopy: 0xfefce8,
+          canopyEmissive: 0xeab308,
+          cord: 0xfef08a,
+          beacon: 0xfde047,
         }
       : kind === "super_gadget"
         ? {
-            core: 0xfbbf24,
-            emissive: 0xf59e0b,
-            collar: 0xfef3c7,
-            collarEmissive: 0xf59e0b,
-            canopy: 0xfffbeb,
-            canopyEmissive: 0xfbbf24,
-            cord: 0xfde68a,
-            beacon: 0xfbbf24,
+            core: 0xf97316,
+            emissive: 0xea580c,
+            collar: 0xffedd5,
+            collarEmissive: 0xf97316,
+            canopy: 0xfff7ed,
+            canopyEmissive: 0xf97316,
+            cord: 0xfdba74,
+            beacon: 0xf59e0b,
           }
         : {
             core: 0x38f2ff,
@@ -169,8 +67,8 @@ export function createEvoPodVisual(
           };
 
   const coreGeo =
-    kind === "med_berry"
-      ? new THREE.CylinderGeometry(0.32, 0.34, 0.44, 10)
+    kind === "coin_cache"
+      ? new THREE.CylinderGeometry(0.32, 0.34, 0.42, 12)
       : kind === "super_gadget"
         ? new THREE.OctahedronGeometry(0.36, 0)
         : new THREE.IcosahedronGeometry(0.32, 0);
@@ -182,7 +80,7 @@ export function createEvoPodVisual(
       emissive: palette.emissive,
       emissiveIntensity: 0.95,
       roughness: 0.22,
-      metalness: kind === "super_gadget" ? 0.45 : 0.22,
+      metalness: kind === "coin_cache" ? 0.55 : kind === "super_gadget" ? 0.45 : 0.22,
     }),
   );
   podCore.castShadow = true;
@@ -205,25 +103,45 @@ export function createEvoPodVisual(
   }
   podCore.add(hexCollar);
 
-  if (kind === "med_berry") {
-    const crossGroup = new THREE.Group();
-    crossGroup.name = "med_berry_cross";
-    const crossMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      emissive: 0x6ee7b7,
-      emissiveIntensity: 1.15,
-      roughness: 0.2,
-      metalness: 0.05,
+  if (kind === "coin_cache") {
+    const coinsGroup = new THREE.Group();
+    coinsGroup.name = "coin_cache_coins";
+    const coinMat = new THREE.MeshStandardMaterial({
+      color: 0xffe066,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.85,
+      roughness: 0.18,
+      metalness: 0.78,
     });
-    const crossBarGeo = new THREE.CylinderGeometry(0.06, 0.06, 0.36, 8);
-    const barA = new THREE.Mesh(crossBarGeo, crossMat);
-    barA.position.y = 0.26;
-    barA.rotation.z = Math.PI * 0.5;
-    const barB = new THREE.Mesh(crossBarGeo, crossMat);
-    barB.position.y = 0.26;
-    barB.rotation.x = Math.PI * 0.5;
-    crossGroup.add(barA, barB);
-    podCore.add(crossGroup);
+    const coinRimMat = new THREE.MeshStandardMaterial({
+      color: 0xfef9c3,
+      emissive: 0xfacc15,
+      emissiveIntensity: 0.95,
+      roughness: 0.22,
+      metalness: 0.85,
+    });
+    const coinDiscGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.045, 14);
+    const coinRimGeo = new THREE.TorusGeometry(0.11, 0.012, 6, 16);
+    const placements: ReadonlyArray<{
+      pos: readonly [number, number, number];
+      rot: readonly [number, number, number];
+    }> = [
+      { pos: [-0.09, 0.24, -0.04], rot: [0.08, 0, -0.1] },
+      { pos: [0.09, 0.24, 0.04], rot: [-0.06, 0.2, 0.08] },
+      { pos: [-0.02, 0.29, 0.06], rot: [0.12, 0.4, -0.05] },
+      { pos: [0.04, 0.34, -0.02], rot: [-0.15, 0.1, 0.18] },
+      { pos: [0, 0.41, 0.02], rot: [Math.PI * 0.42, 0.35, 0.14] },
+    ];
+    for (const p of placements) {
+      const coin = new THREE.Mesh(coinDiscGeo, coinMat);
+      coin.position.set(p.pos[0], p.pos[1], p.pos[2]);
+      coin.rotation.set(p.rot[0], p.rot[1], p.rot[2]);
+      const rim = new THREE.Mesh(coinRimGeo, coinRimMat);
+      rim.rotation.x = Math.PI * 0.5;
+      coin.add(rim);
+      coinsGroup.add(coin);
+    }
+    podCore.add(coinsGroup);
   }
 
   group.add(podCore);

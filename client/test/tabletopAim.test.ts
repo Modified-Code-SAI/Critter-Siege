@@ -35,7 +35,6 @@ function makeCritter(
     burrow_bore: 2,
     seeker_firefly: 1,
     gravity_mine: 1,
-    prism_wall: 1,
     shock_magnet: 1,
     mend_brew: 1,
     napalm_bomb: 0,
@@ -56,8 +55,8 @@ function makeCritter(
     velocity: { x: 0, y: 0, z: 0 },
     yaw: 0,
     pitch: 0,
-    hp: 200,
-    maxHp: 200,
+    hp: 150,
+    maxHp: 150,
     moveStamina: 100,
     maxMoveDistance: 14,
     alive: true,
@@ -68,7 +67,9 @@ function makeCritter(
     coins: 0,
     loadout: ["gale_mortar", "quake_club", "vine_grapple"],
     gadgetCharges: defaultCharges,
-    roundShieldRemaining: 0,
+    speciesSkillId: "seismic_tunnel",
+    speciesSkillCharges: 1,
+    mendBrewPurchasedThisRound: 0,
     kills: 0,
     damageDealt: 0,
     podsCollected: 0,
@@ -252,6 +253,38 @@ describe("Tabletop SDF Cursor Aim & Camera-Relative Movement", () => {
       grappleReach: 18,
     });
     expect(podMortarHit?.hoveredPod).toBe(false);
+
+    // 5. Target Snap-Assist toggle: snapAssist: false disables the 2.2m rival ray snap cleanly
+    const snapOffTarget = resolveTabletopCursorTarget({
+      world,
+      rayOrigin: { x: 37.2, y: 30, z: 36 },
+      rayDir: { x: 0, y: -1, z: 0 },
+      fallbackPlaneY: 1.8,
+      critters,
+      localPlayerId: "me",
+      selectedGadget: "gale_mortar",
+      mode: "2v2",
+      snapAssist: false,
+    });
+    expect(snapOffTarget).not.toBeNull();
+    expect(snapOffTarget?.hoveredEnemyId).toBeNull();
+    expect(snapOffTarget?.hoveredEnemyName).toBeNull();
+    expect(snapOffTarget?.point.x).toBeCloseTo(37.2, 2);
+
+    // Explicit snapAssist: true behaves identically to omitted default (snaps onto rival)
+    const snapOnTarget = resolveTabletopCursorTarget({
+      world,
+      rayOrigin: { x: 37.2, y: 30, z: 36 },
+      rayDir: { x: 0, y: -1, z: 0 },
+      fallbackPlaneY: 1.8,
+      critters,
+      localPlayerId: "me",
+      selectedGadget: "gale_mortar",
+      mode: "2v2",
+      snapAssist: true,
+    });
+    expect(snapOnTarget?.hoveredEnemyId).toBe("rival");
+    expect(snapOnTarget?.point).toEqual({ x: 36, y: 10.4, z: 36 });
   });
 
   it("computeTabletopGadgetAim computes gadget-appropriate yaw and elevation pitch for grapple, scatter, bore, and ballistic arcs", () => {
@@ -320,8 +353,7 @@ describe("Tabletop SDF Cursor Aim & Camera-Relative Movement", () => {
       theme: "emerald_spire",
       mode: "ffa",
       mapScale: "duel",
-      maxRounds: 1,
-      roundDurationSec: 120,
+      maxRounds: 3,
       players: [
         { id: "p1", name: "Mole", species: "mole", color: "#f97316" },
         { id: "p2", name: "Rat", species: "norway_rat", color: "#38bdf8", isBot: true },

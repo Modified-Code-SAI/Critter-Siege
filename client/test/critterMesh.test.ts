@@ -38,9 +38,9 @@ function collectMeshes(root: THREE.Object3D): THREE.Mesh[] {
 }
 
 describe("CritterRig & TerrainRenderer", () => {
-  it("instantiates all 6 species cleanly in Node with non-empty smooth meshes and 4 named anchors", () => {
+  it("instantiates all 6 species cleanly in Node with non-empty smooth meshes, zero physical team collars, preserved overhead beacon, and 4 named anchors", () => {
     for (const species of ALL_SPECIES) {
-      const rig = new CritterRig(species, "#ff6b35", `Hero-${species}`);
+      const rig = new CritterRig(species, "#ff00ff", `Hero-${species}`, false);
 
       expect(rig.species).toBe(species);
       expect(rig.root).toBeInstanceOf(THREE.Group);
@@ -53,6 +53,29 @@ describe("CritterRig & TerrainRenderer", () => {
         expect(mesh.geometry.type).not.toBe("BoxGeometry");
       }
 
+      // Physical team collars & GLB badges must NOT exist; overhead beacon & ring must remain
+      expect(rig.root.getObjectByName("glb_team_badge")).toBeUndefined();
+      expect(rig.root.getObjectByName("team_collar")).toBeUndefined();
+      expect(rig.root.getObjectByName("active_turn_beacon")).toBeDefined();
+      expect(rig.root.getObjectByName("active_turn_ring")).toBeDefined();
+
+      const bodyGroup = rig.root.getObjectByName("body_group");
+      expect(bodyGroup).toBeDefined();
+      if (bodyGroup) {
+        for (const mesh of collectMeshes(bodyGroup)) {
+          if (mesh.geometry instanceof THREE.TorusGeometry) {
+            const mats = Array.isArray(mesh.material)
+              ? mesh.material
+              : [mesh.material];
+            for (const mat of mats) {
+              if ("color" in mat && mat.color instanceof THREE.Color) {
+                expect(mat.color.getHex()).not.toBe(0xff00ff);
+              }
+            }
+          }
+        }
+      }
+
       for (const slot of ALL_SLOTS) {
         const anchor = rig.anchors[slot];
         expect(anchor).toBeInstanceOf(THREE.Group);
@@ -60,7 +83,7 @@ describe("CritterRig & TerrainRenderer", () => {
         expect(anchor.children.length).toBe(0);
       }
 
-      rig.setHp(80, 100, true);
+      rig.setHp(120, 150, true);
       rig.updateAnimation(0.016, true, 0.5, true);
       rig.dispose();
     }
@@ -77,10 +100,10 @@ describe("CritterRig & TerrainRenderer", () => {
     };
 
     const setB: Partial<Record<HardpointSlot, MutationId>> = {
-      back: "bramble_shell",
-      legs: "anchor_talons",
+      back: "rocket_pack",
+      legs: "strider_spurs",
       offense: "burrow_claws",
-      crest: "aegis_crest",
+      crest: "predator_crest",
     };
 
     rig.applyMutations(setA, "sky_bomber");
@@ -101,7 +124,7 @@ describe("CritterRig & TerrainRenderer", () => {
       equipped: Partial<Record<HardpointSlot, MutationId>>;
       apex: ApexId | null;
     }> = [
-      { equipped: setB, apex: "bastion_tank" },
+      { equipped: setB, apex: "blitz_raider" },
       { equipped: setA, apex: "siege_sniper" },
       { equipped: setB, apex: null },
     ];
@@ -175,6 +198,10 @@ describe("CritterRig & TerrainRenderer", () => {
     expect(glbMesh.castShadow).toBe(true);
     expect(glbMesh.receiveShadow).toBe(true);
     expect(glbClone.rotation.y).toBe(0);
+    // Zero physical GLB team badge ring, while overhead identification beacon/ring remain
+    expect(rig.root.getObjectByName("glb_team_badge")).toBeUndefined();
+    expect(rig.root.getObjectByName("active_turn_beacon")).toBeDefined();
+    expect(rig.root.getObjectByName("active_turn_ring")).toBeDefined();
     // Calibrated for taller 1.48m sculpted badger GLB
     expect(rig.anchors.crest.position.y).toBeGreaterThan(1.0);
     expect(rig.anchors.back.position.z).toBeLessThan(0);
@@ -507,7 +534,7 @@ describe("CritterRig & TerrainRenderer", () => {
     vfx.dispose();
   });
 
-  it("color-codes evo_dna (cyan), med_berry (emerald + cross), and super_gadget (gold) crates and manages taut grapple tether cleanly", () => {
+  it("color-codes evo_dna (cyan), coin_cache (gold + coin cluster), and super_gadget (amber-orange) crates and manages taut grapple tether cleanly", () => {
     const vfx = new VfxSystem();
     vfx.syncEvoPods(
       [
@@ -520,12 +547,12 @@ describe("CritterRig & TerrainRenderer", () => {
           kind: "evo_dna",
         },
         {
-          id: "med-1",
+          id: "coin-1",
           position: { x: 18, y: 10, z: 10 },
           collected: false,
           spawnedAtTurn: 4,
           parachuting: true,
-          kind: "med_berry",
+          kind: "coin_cache",
         },
         {
           id: "sup-1",
@@ -543,22 +570,23 @@ describe("CritterRig & TerrainRenderer", () => {
     expect(podGroup?.children.length).toBe(3);
 
     const dnaObj = podGroup?.getObjectByName("evo_pod_dna-1");
-    const medObj = podGroup?.getObjectByName("evo_pod_med-1");
+    const coinObj = podGroup?.getObjectByName("evo_pod_coin-1");
     const supObj = podGroup?.getObjectByName("evo_pod_sup-1");
     expect(dnaObj).toBeDefined();
-    expect(medObj).toBeDefined();
+    expect(coinObj).toBeDefined();
     expect(supObj).toBeDefined();
 
-    // Med-Berry crate must include a sculpted non-box cross emblem
-    const crossObj = medObj?.getObjectByName("med_berry_cross");
-    expect(crossObj).toBeDefined();
+    // Coin Cache crate must include a sculpted non-box gold coin cluster emblem
+    const coinsObj = coinObj?.getObjectByName("coin_cache_coins");
+    expect(coinsObj).toBeDefined();
+    expect(coinObj?.getObjectByName("med_berry_cross")).toBeUndefined();
 
     // Verify strictly zero BoxGeometry across all 3 crate visuals
     for (const m of collectMeshes(vfx.group)) {
       expect(m.geometry.type).not.toBe("BoxGeometry");
     }
 
-    // Verify distinct crate beacon colors (Cyan, Emerald, Gold)
+    // Verify distinct crate beacon colors (Cyan, Gold, Amber-Orange)
     const getBeaconHex = (root: THREE.Object3D | undefined): number => {
       const b = root?.getObjectByName("evo_pod_beacon");
       if (b instanceof THREE.Mesh && b.material instanceof THREE.MeshBasicMaterial) {
@@ -567,12 +595,12 @@ describe("CritterRig & TerrainRenderer", () => {
       return -1;
     };
     const dnaHex = getBeaconHex(dnaObj);
-    const medHex = getBeaconHex(medObj);
+    const coinHex = getBeaconHex(coinObj);
     const supHex = getBeaconHex(supObj);
     expect(dnaHex).toBeGreaterThan(0);
-    expect(medHex).toBeGreaterThan(0);
+    expect(coinHex).toBeGreaterThan(0);
     expect(supHex).toBeGreaterThan(0);
-    expect(new Set([dnaHex, medHex, supHex]).size).toBe(3);
+    expect(new Set([dnaHex, coinHex, supHex]).size).toBe(3);
 
     // Live taut grapple tether updates and disposes cleanly
     vfx.setGrappleTether("p1", { x: 10, y: 8, z: 10 }, { x: 16, y: 14, z: 12 });
@@ -585,7 +613,7 @@ describe("CritterRig & TerrainRenderer", () => {
     vfx.dispose();
   });
 
-  it("syncs non-box 3D Prism Walls, bursts crystal shatter shards reusing shared materials, and reuses CritterRig materials cleanly", () => {
+  it("reuses CritterRig materials cleanly and bursts pooled explosion shards without prematurely disposing shared pooled materials", () => {
     // 1. Verify CritterRig material reuse & single-disposal
     const rig = new CritterRig("hedgehog", "#22d3ee", "QuillHero", false);
     const bodyObj = rig.root.getObjectByName("species_hedgehog");
@@ -608,39 +636,10 @@ describe("CritterRig & TerrainRenderer", () => {
       expect(spy).toHaveBeenCalledTimes(1);
     }
 
-    // 2. Verify VfxSystem Prism Wall rendering, shatter burst, and shared material safety
+    // 2. Verify VfxSystem pooled InstancedMesh shard burst & shared material disposal safety
     const vfx = new VfxSystem();
-    vfx.syncPrismWalls(
-      [
-        {
-          id: "wall-1",
-          ownerId: "p1",
-          position: { x: 14, y: 9, z: 18 },
-          normal: { x: 1, y: 0, z: 0 },
-          width: 3.6,
-          height: 2.8,
-          turnsLeft: 4,
-          active: true,
-        },
-      ],
-      0.5,
-    );
+    expect(vfx.group.getObjectByName("vfx_prism_walls")).toBeUndefined();
 
-    const wallGroup = vfx.group.getObjectByName("vfx_prism_walls");
-    expect(wallGroup?.children.length).toBe(1);
-    const wallObj = wallGroup?.getObjectByName("prism_wall_wall-1");
-    expect(wallObj).toBeDefined();
-    expect(wallObj?.position.y).toBeCloseTo(9 + 1.4, 2);
-    expect(wallObj?.rotation.y).toBeCloseTo(Math.PI * 0.5, 2);
-
-    const wallMeshes = wallObj ? collectMeshes(wallObj) : [];
-    expect(wallMeshes.length).toBeGreaterThan(0);
-    for (const m of wallMeshes) {
-      expect(m.geometry.type).not.toBe("BoxGeometry");
-    }
-
-    // Shatter burst & explosion emit shards through pooled InstancedMeshes (zero per-shard Mesh allocations in vfx_particles)
-    vfx.spawnPrismShatter({ x: 14, y: 9, z: 18 });
     vfx.spawnExplosion({ x: 20, y: 10, z: 20 }, 2.0, false);
 
     const particleGroup = vfx.group.getObjectByName("vfx_particles");
@@ -680,10 +679,6 @@ describe("CritterRig & TerrainRenderer", () => {
     for (const spy of sharedMatSpies) {
       expect(spy).not.toHaveBeenCalled();
     }
-
-    // Remove expired wall and dispose VfxSystem -> shared pooled material disposed cleanly once
-    vfx.syncPrismWalls([], 1.5);
-    expect(wallGroup?.children.length).toBe(0);
 
     vfx.dispose();
     for (const spy of sharedMatSpies) {

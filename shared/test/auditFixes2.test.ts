@@ -23,7 +23,6 @@ import {
   type CritterState,
   type GadgetId,
   type MatchState,
-  type PrismWallState,
   type Vec3,
 } from "../src/index.js";
 
@@ -50,8 +49,8 @@ function makeCritter(overrides: Partial<CritterState> = {}): CritterState {
     velocity: { x: 0, y: 0, z: 0 },
     yaw: 0,
     pitch: 0,
-    hp: 140,
-    maxHp: 140,
+    hp: 150,
+    maxHp: 150,
     moveStamina: 100,
     maxMoveDistance: 14,
     alive: true,
@@ -63,7 +62,9 @@ function makeCritter(overrides: Partial<CritterState> = {}): CritterState {
     loadout: ["gale_mortar", "quake_club", "vine_grapple"],
     gadgetCharges: makeCharges(),
     overdriveGadget: null,
-    roundShieldRemaining: 0,
+    speciesSkillId: "seismic_tunnel",
+    speciesSkillCharges: 1,
+    mendBrewPurchasedThisRound: 0,
     kills: 0,
     damageDealt: 0,
     podsCollected: 0,
@@ -72,7 +73,6 @@ function makeCritter(overrides: Partial<CritterState> = {}): CritterState {
     retreatBurrowUsedThisTurn: false,
     skyBomberDropUsedThisTurn: false,
     grappleUsedThisTurn: false,
-    actedThisRound: true,
     colorIndex: 0,
     color: "#f97316",
     ...overrides,
@@ -319,50 +319,40 @@ describe("Audit Fixes #2 — MatchEngine, Hazards & Protocol (Section A)", () =>
     expect(engine.getCritter("p2")?.hp ?? p2HpBefore).toBeLessThan(p2HpBefore);
   });
 
-  it("defers round time-up during RESOLVING, grants Overdrive on large dtSec, and enforces ko_limit on time-up", () => {
+  it("grants Overdrive strictly at Cycle 4 and never ends rounds on elapsed time or 3-KO cutoff", () => {
     const engine = new MatchEngine({
       seed: 404,
       theme: "emerald_spire",
       mode: "ffa",
       maxRounds: 3,
-      roundDurationSec: 40, // overdriveWindow = 20s
+      turnDurationMs: 10000,
       players: [
         { id: "p1", name: "Ace", species: "mole" },
         { id: "p2", name: "Rival", species: "badger" },
       ],
     });
 
-    // Fire mortar high into the air so RESOLVING lasts > 1.5s
-    engine.applyFire("p1", {
-      gadgetId: "gale_mortar",
-      direction: { x: 0.2, y: 0.98, z: 0 },
-      power: 0.9,
-    });
-    expect(engine.getPhase()).toBe("RESOLVING");
-
-    // Large tick crosses roundTimeRemainingSec from 40 -> 0 while RESOLVING still has time left!
-    // Wait: phaseTimeRemainingSec is ~4s, so let's advance roundTimeRemainingSec to 25 first via a small tick,
-    // actually let's test crossing overdriveWindow (20s) to 0 while phaseTimeRemainingSec stays > 0:
+    // Even with 3 kills, match must continue playing all chosen rounds (no ko_limit early cutoff!)
     const rawEngine = engine as unknown as {
-      roundTimeRemainingSec: number;
-      phaseTimeRemainingSec: number;
       critters: CritterState[];
     };
-    rawEngine.roundTimeRemainingSec = 25;
-    rawEngine.phaseTimeRemainingSec = 30;
-    const midEvs = engine.tick(26);
-    // RESOLVING is NOT cut off mid-flight!
-    expect(engine.getPhase()).toBe("RESOLVING");
-    // Overdrive was still granted despite jumping from 25 (> 20) directly to 0 while RESOLVING continued!
-    expect(midEvs.some((e) => e.type === "OVERDRIVE_GRANTED")).toBe(true);
-
-    // Now set p1 to 3 kills and let RESOLVING complete -> concludes by ko_limit instead of ROUND_DRAFT
     const p1 = rawEngine.critters.find((c) => c.id === "p1");
     if (p1) p1.kills = 3;
-    const doneEvs = engine.completeResolving();
-    expect(doneEvs.some((e) => e.type === "MATCH_ENDED")).toBe(true);
-    expect(engine.getPhase()).toBe("MATCH_OVER");
-    expect(engine.getSnapshot().matchEndReason).toBe("ko_limit");
+
+    // Advance turns 1->6 (Cycles 1..3): no Overdrive yet, no clock-based round end
+    for (let i = 0; i < 5; i++) {
+      const evs = engine.tick(10.5);
+      expect(evs.some((e) => e.type === "OVERDRIVE_GRANTED")).toBe(false);
+      expect(engine.getPhase()).toBe("ACTIVE");
+    }
+    expect(engine.getRoundCycle()).toBe(3);
+
+    // Turn 7 enters Cycle 4 -> Overdrive super-weapon automatically granted!
+    const cycle4Evs = engine.tick(10.5);
+    expect(engine.getRoundCycle()).toBe(4);
+    expect(cycle4Evs.some((e) => e.type === "OVERDRIVE_GRANTED")).toBe(true);
+    expect(engine.getPhase()).toBe("ACTIVE");
+    expect(engine.getSnapshot().round).toBe(1);
   });
 
   it("syncs SHOT_RESOLVED hits on Cycles 1-8 Water Rescue and clamps shop trade-in netCost to >= 0", () => {
@@ -379,7 +369,7 @@ describe("Audit Fixes #2 — MatchEngine, Hazards & Protocol (Section A)", () =>
 
     // Fill all 6 slots including expensive seeker_firefly (cost 70 -> 50% refund = 35)
     engine.applyBuyAbility("p1", "mend_brew");
-    engine.applyBuyAbility("p1", "prism_wall");
+    engine.applyBuyAbility("p1", "spore_burst");
     engine.applyBuyAbility("p1", "seeker_firefly");
     expect(engine.getCritter("p1")?.loadout).toHaveLength(6);
     const coinsBeforeSwap = engine.getCritter("p1")?.coins ?? 0;
@@ -412,7 +402,7 @@ describe("Audit Fixes #2 — MatchEngine, Hazards & Protocol (Section A)", () =>
     // Water Rescue Parachute sync on SHOT_RESOLVED: place p2 right over water edge and knock into water
     const p2 = rawCritters.find((c) => c.id === "p2");
     if (!p1 || !p2) return;
-    p1.position = { x: 4.5, y: 5.0, z: 4.5 };
+    p1.position = { x: 4.5, y: 2.0, z: 4.5 };
     p2.position = { x: 2.5, y: 2.0, z: 4.5 };
     p2.hp = 170;
     const fireEvs = engine.applyFire("p1", {
@@ -652,16 +642,12 @@ describe("Audit Fixes #2 — Physics, Ballistics & Apex Synergies (Section B)", 
       { gadgetId: "gale_mortar", origin, direction, power: 0.72, waterLevel: 1.5 },
       wind,
       false,
-      [],
-      "p1",
       1.5,
     );
     const fastEnd = simulateAimLandingPoint(
       world,
       { gadgetId: "gale_mortar", origin, direction, power: 0.72, waterLevel: 1.5 },
       wind,
-      [],
-      "p1",
       1.5,
     );
     const arcEnd = arc[arc.length - 1];
@@ -673,7 +659,7 @@ describe("Audit Fixes #2 — Physics, Ballistics & Apex Synergies (Section B)", 
     }
   });
 
-  it("blocks quake_club with Prism Walls, attributes melee-thorns KOs, and handles quake_club in ballisticSolver", () => {
+  it("handles quake_club in ballisticSolver and deals zero melee thorns reflection", () => {
     const world = new SdfWorld(909, "emerald_spire", "duel");
     const spawn = world.findSpawnPoints(1)[0] ?? {
       x: 15,
@@ -683,25 +669,22 @@ describe("Audit Fixes #2 — Physics, Ballistics & Apex Synergies (Section B)", 
 
     const defender = makeCritter({
       id: "p2",
-      species: "hedgehog", // 18 melee thorns
-      position: { x: spawn.x + 2.4, y: spawn.y, z: spawn.z },
+      species: "hedgehog",
+      position: { x: spawn.x + 1.8, y: spawn.y, z: spawn.z },
       hp: 150,
       maxHp: 150,
     });
-    const wall: PrismWallState = {
-      id: "wall-1",
-      ownerId: "p2",
-      position: { x: spawn.x + 1.2, y: spawn.y, z: spawn.z },
-      normal: { x: -1, y: 0, z: 0 },
-      width: 3.6,
-      height: 2.8,
-      turnsLeft: 4,
-      active: true,
-    };
+    const attacker = makeCritter({
+      id: "p1",
+      species: "mole",
+      position: { x: spawn.x, y: spawn.y, z: spawn.z },
+      hp: 150,
+      maxHp: 150,
+    });
 
-    const blockedSim = simulateShot(
+    const sim = simulateShot(
       world,
-      [defender],
+      [attacker, defender],
       {
         shooterId: "p1",
         gadgetId: "quake_club",
@@ -714,39 +697,10 @@ describe("Audit Fixes #2 — Physics, Ballistics & Apex Synergies (Section B)", 
       },
       { x: 0, y: 0, z: 0 },
       1.5,
-      [wall],
     );
-    expect(blockedSim.shatteredPrismWallIds).toContain("wall-1");
-    expect(blockedSim.hits.some((h) => h.critterId === "p2")).toBe(false);
-
-    // Melee-thorns KO attribution in MatchEngine
-    const engine = new MatchEngine({
-      seed: 909,
-      theme: "emerald_spire",
-      mode: "ffa",
-      players: [
-        { id: "p1", name: "Attacker", species: "mole" },
-        { id: "p2", name: "Spiky", species: "hedgehog" },
-      ],
-    });
-    const rawCritters = (
-      engine as unknown as { critters: CritterState[] }
-    ).critters;
-    const ep1 = rawCritters.find((c) => c.id === "p1");
-    const ep2 = rawCritters.find((c) => c.id === "p2");
-    expect(ep1 && ep2).toBeTruthy();
-    if (ep1 && ep2) {
-      ep1.position = { x: spawn.x, y: spawn.y, z: spawn.z };
-      ep1.hp = 10; // will die to hedgehog's 18 melee thorns
-      ep2.position = { x: spawn.x + 1.8, y: spawn.y, z: spawn.z };
-      engine.applyFire("p1", {
-        gadgetId: "quake_club",
-        direction: { x: 1, y: 0, z: 0 },
-        power: 0.85,
-      });
-      expect(engine.getCritter("p1")?.alive).toBe(false);
-      expect(engine.getCritter("p2")?.kills).toBe(1);
-    }
+    expect(sim.hits.some((h) => h.critterId === "p2" && h.damage > 0)).toBe(true);
+    // Zero melee thorns damage reflected back onto attacker
+    expect(sim.hits.some((h) => h.critterId === "p1")).toBe(false);
 
     // ballisticSolver direct-aim early return for quake_club
     const solved = solveBallisticAim(world, {
@@ -761,37 +715,29 @@ describe("Audit Fixes #2 — Physics, Ballistics & Apex Synergies (Section B)", 
     expect(solved.errorMeters).toBeLessThan(0.1);
   });
 
-  it("applies mechanical passives for bastion_tank (-10% incoming dmg), tunnel_sapper (+20% retreat), and siege_sniper (+10% dmg at >= 22m)", () => {
+  it("applies mechanical passives for blitz_raider (+15% KB), predator_crest (+14% dmg), tunnel_sapper (+20% retreat), and siege_sniper (+10% dmg at >= 22m)", () => {
     // 1. tunnel_sapper: +20% retreat move distance
     const baseRetreat = computeRetreatMoveDistance("duel", "mole", {
       offense: "burrow_claws",
     });
     const sapperRetreat = computeRetreatMoveDistance("duel", "mole", {
       offense: "burrow_claws",
-      crest: "aegis_crest",
+      crest: "predator_crest",
     });
     expect(sapperRetreat).toBeCloseTo(baseRetreat * 1.2, 4);
 
-    // 2. bastion_tank: -10% incoming damage
+    // 2. predator_crest (+14% dmg) and blitz_raider (+15% KB stacking with rocket_pack +15% KB)
     const world = new SdfWorld(1010, "emerald_spire", "duel");
     const sp = world.findSpawnPoints(1)[0] ?? { x: 14, y: 9, z: 14 };
-    const normalTarget = makeCritter({
-      id: "norm",
+    const target = makeCritter({
+      id: "victim",
       position: { ...sp },
-      hp: 200,
-      maxHp: 200,
-    });
-    const tankTarget = makeCritter({
-      id: "tank",
-      position: { ...sp },
-      hp: 200,
-      maxHp: 200,
-      equipped: { back: "bramble_shell", legs: "anchor_talons" },
-      apex: "bastion_tank",
+      hp: 150,
+      maxHp: 150,
     });
     const baseShot = simulateShot(
       world,
-      [normalTarget],
+      [target],
       {
         shooterId: "s",
         gadgetId: "gale_mortar",
@@ -805,9 +751,9 @@ describe("Audit Fixes #2 — Physics, Ballistics & Apex Synergies (Section B)", 
       { x: 0, y: 0, z: 0 },
       1.5,
     );
-    const tankShot = simulateShot(
+    const predatorShot = simulateShot(
       world,
-      [tankTarget],
+      [target],
       {
         shooterId: "s",
         gadgetId: "gale_mortar",
@@ -815,16 +761,44 @@ describe("Audit Fixes #2 — Physics, Ballistics & Apex Synergies (Section B)", 
         direction: { x: 0, y: -1, z: 0 },
         power: 0.2,
         species: "mole",
-        equipped: {},
+        equipped: { crest: "predator_crest" },
         apex: null,
+      },
+      { x: 0, y: 0, z: 0 },
+      1.5,
+    );
+    const blitzShot = simulateShot(
+      world,
+      [target],
+      {
+        shooterId: "s",
+        gadgetId: "gale_mortar",
+        origin: { x: sp.x, y: sp.y + 1.5, z: sp.z },
+        direction: { x: 0, y: -1, z: 0 },
+        power: 0.2,
+        species: "mole",
+        equipped: { back: "rocket_pack", legs: "strider_spurs" },
+        apex: "blitz_raider",
       },
       { x: 0, y: 0, z: 0 },
       1.5,
     );
     const normDmg = baseShot.hits[0]?.damage ?? 0;
-    const tankDmg = tankShot.hits[0]?.damage ?? 0;
+    const predDmg = predatorShot.hits[0]?.damage ?? 0;
     expect(normDmg).toBeGreaterThan(40);
-    expect(tankDmg).toBeLessThan(normDmg);
+    expect(predDmg).toBeGreaterThan(normDmg);
+
+    const baseKb = Math.hypot(
+      baseShot.hits[0]?.knockbackVelocity.x ?? 0,
+      baseShot.hits[0]?.knockbackVelocity.y ?? 0,
+      baseShot.hits[0]?.knockbackVelocity.z ?? 0,
+    );
+    const blitzKb = Math.hypot(
+      blitzShot.hits[0]?.knockbackVelocity.x ?? 0,
+      blitzShot.hits[0]?.knockbackVelocity.y ?? 0,
+      blitzShot.hits[0]?.knockbackVelocity.z ?? 0,
+    );
+    expect(blitzKb).toBeGreaterThan(baseKb * 1.25);
 
     // 3. siege_sniper: +10% damage on long-range hits (>= 22m)
     const spawns = world.findSpawnPoints(2);
@@ -833,8 +807,8 @@ describe("Audit Fixes #2 — Physics, Ballistics & Apex Synergies (Section B)", 
     const longTarget = makeCritter({
       id: "far",
       position: { ...s1 },
-      hp: 200,
-      maxHp: 200,
+      hp: 150,
+      maxHp: 150,
     });
     const longDist = Math.hypot(s1.x - s0.x, s1.y - s0.y, s1.z - s0.z);
     expect(longDist).toBeGreaterThanOrEqual(22);
@@ -914,18 +888,8 @@ describe("Audit Fixes #2 — SDF, Carve Compactor, Math & Bot AI (Sections C & D
     }
   });
 
-  it("enforces Bot AI weapon-specific self-blast safety, prism_wall dedup, Round-5 uphill retreat, and removes wasted vine_grapple from bot kits", () => {
-    // 1. No species bot loadout or shop purchase picks vine_grapple
-    for (const species of [
-      "mole",
-      "norway_rat",
-      "badger",
-      "glider_squirrel",
-      "hedgehog",
-      "armadillo",
-    ] as const) {
-      expect(chooseBotStartingLoadout(species)).not.toContain("vine_grapple");
-    }
+  it("enforces Bot AI weapon-specific self-blast safety, respects Mend Brew 2/round cap, and avoids prism_wall", () => {
+    // 1. Bot shop purchase respects mendBrewPurchasedThisRound === 2 cap
     const richBot = makeCritter({
       coins: 500,
       loadout: [
@@ -934,29 +898,22 @@ describe("Audit Fixes #2 — SDF, Carve Compactor, Math & Bot AI (Sections C & D
         "burrow_bore",
         "mend_brew",
         "seeker_firefly",
+        "quake_club",
       ],
+      gadgetCharges: makeCharges({ mend_brew: 0 }),
+      mendBrewPurchasedThisRound: 2,
     });
     const nextBuy = chooseBotShopPurchase(richBot);
-    expect(nextBuy?.gadgetId).not.toBe("vine_grapple");
+    expect(nextBuy?.gadgetId).not.toBe("mend_brew");
+    expect(chooseBotStartingLoadout("mole")).toContain("gale_mortar");
 
-    // 2. Self-blast safety: acorn_nuke avoided at 12m Duel (< 15m safe radius), prism_wall deduped
+    // 2. Self-blast safety: acorn_nuke avoided at 11.5m Duel (< 15m safe radius)
     const world = new SdfWorld(5150, "emerald_spire", "duel");
     const botX = world.centerX - 10;
     const botZ = world.centerZ;
     const botY = world.getSurfaceY(botX, botZ) ?? 10;
-    const midEnemyX = botX + 11.5; // < 15m nuke safe radius, < 12m singularity safe radius
+    const midEnemyX = botX + 11.5; // < 15m nuke safe radius
     const midEnemyY = world.getSurfaceY(midEnemyX, botZ) ?? botY;
-
-    const existingWall: PrismWallState = {
-      id: "wall-owned",
-      ownerId: "bot-1",
-      position: { x: botX + 2.4, y: botY, z: botZ },
-      normal: { x: 1, y: 0, z: 0 },
-      width: 3.6,
-      height: 2.8,
-      turnsLeft: 3,
-      active: true,
-    };
 
     const state: MatchState = {
       matchId: "bot-audit-2",
@@ -973,8 +930,6 @@ describe("Audit Fixes #2 — SDF, Carve Compactor, Math & Bot AI (Sections C & D
       activePlayerId: "bot-1",
       phaseTimerMs: 28000,
       phaseTimeRemainingSec: 28,
-      roundTimeRemainingSec: 30,
-      roundDurationSec: 120,
       waterLevel: 2.5,
       floodTargetWaterLevel: null,
       matchEndReason: null,
@@ -985,11 +940,11 @@ describe("Audit Fixes #2 — SDF, Carve Compactor, Math & Bot AI (Sections C & D
           isBot: true,
           position: { x: botX, y: botY, z: botZ },
           hp: 70,
-          maxHp: 140,
+          maxHp: 150,
           moveStamina: 0,
-          loadout: ["gale_mortar", "prism_wall", "mend_brew"],
+          loadout: ["gale_mortar", "mend_brew"],
           overdriveGadget: "acorn_nuke",
-          gadgetCharges: makeCharges({ acorn_nuke: 1, prism_wall: 2, mend_brew: 2 }),
+          gadgetCharges: makeCharges({ acorn_nuke: 1, mend_brew: 1 }),
         }),
         makeCritter({
           id: "p2",
@@ -999,7 +954,6 @@ describe("Audit Fixes #2 — SDF, Carve Compactor, Math & Bot AI (Sections C & D
       ],
       evoPods: [],
       hazards: [],
-      prismWalls: [existingWall],
       pendingDrafts: [],
       carveLog: [],
       scores: { "bot-1": 0, p2: 0 },
@@ -1012,10 +966,6 @@ describe("Audit Fixes #2 — SDF, Carve Compactor, Math & Bot AI (Sections C & D
     const plan = planBotTurn(state, world, "bot-1");
     // Must NOT nuke itself at 11.5m (< 15m safe Duel radius)
     expect(plan.gadgetId).not.toBe("acorn_nuke");
-    // Must NOT deploy a duplicate prism_wall when it already has an active nearby wall
-    expect(
-      plan.preUtilities?.some((u) => u.gadgetId === "prism_wall") ?? false,
-    ).toBe(false);
     // Still heals with mend_brew when <= 65% HP
     expect(
       plan.preUtilities?.some((u) => u.gadgetId === "mend_brew") ?? false,

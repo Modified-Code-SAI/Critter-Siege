@@ -1,9 +1,13 @@
 import {
   GADGET_CATALOG,
+  OVERDRIVE_TRIGGER_CYCLE,
   SPARK_MINE_DAMAGE,
+  SPECIES_SKILL_CATALOG,
   THORN_DAMAGE,
+  type CritterState,
   type EngineEvent,
   type GadgetId,
+  type KoScenarioId,
   type MatchState,
   type SdfWorld,
   type Vec3,
@@ -18,7 +22,10 @@ import {
 import type { InputController } from "./inputController.js";
 import type { LocalMovementController } from "./localMovementController.js";
 import type {
+  CombatCalloutTone,
   DeferredImpactEvent,
+  KoComedyTriggerParams,
+  KoComedyTriggerResult,
   ShotPlaybackController,
 } from "./shotPlaybackController.js";
 import type { CritterRigSync } from "../scene/critterRigSync.js";
@@ -89,6 +96,12 @@ export interface MatchEventStateRefs {
   onVisualSoundCue?: (label: string, worldPos?: Vec3) => void;
   onMicroSlowMo?: (durationSec: number, minTimeScale: number) => void;
   onImpactRumble?: (strong: number, weak: number, durationMs: number) => void;
+  onKoComedy?: (params: KoComedyTriggerParams) => KoComedyTriggerResult | null;
+  onCombatCallout?: (
+    title: string,
+    subtitle: string,
+    tone: CombatCalloutTone,
+  ) => void;
 }
 
 /**
@@ -98,19 +111,46 @@ export interface MatchEventStateRefs {
  */
 export class MatchEventDispatcher {
   private readonly ctx: MatchEventStateRefs;
+  private readonly koComedyTriggeredIds = new Set<string>();
+  private lastObservedRound: number | null = null;
 
   public constructor(ctx: MatchEventStateRefs) {
     this.ctx = ctx;
   }
 
+  public reset(): void {
+    this.koComedyTriggeredIds.clear();
+    this.lastObservedRound = null;
+  }
+
+  private syncKoComedyDedupWithState(state: MatchState | null): void {
+    if (!state) {
+      return;
+    }
+    if (
+      this.lastObservedRound !== null &&
+      state.round !== this.lastObservedRound
+    ) {
+      this.koComedyTriggeredIds.clear();
+    }
+    this.lastObservedRound = state.round;
+    if (this.koComedyTriggeredIds.size === 0) {
+      return;
+    }
+    for (const c of state.critters) {
+      if (c.alive) {
+        this.koComedyTriggeredIds.delete(c.id);
+      }
+    }
+  }
+
   public dispatchBatch(events: EngineEvent[]): void {
+    this.syncKoComedyDedupWithState(this.ctx.getMatchState());
     const localId = this.ctx.getLocalPlayerId();
-    const hasBatchPrismIntercept = events.some(
-      (e) =>
-        e.type === "SHOT_RESOLVED" &&
-        (e.simulation.shatteredPrismWallIds?.length ?? 0) > 0,
-    );
-    const hasBatchShot = events.some((e) => e.type === "SHOT_RESOLVED");
+    const isSimulatedShotEvent = (e: EngineEvent): boolean =>
+      e.type === "SHOT_RESOLVED" ||
+      (e.type === "SPECIES_SKILL_USED" && e.simulation !== undefined);
+    const hasBatchShot = events.some(isSimulatedShotEvent);
     const hasBatchRoundEnd = events.some(
       (e) => e.type === "ROUND_ENDED" || e.type === "MATCH_ENDED",
     );
@@ -121,12 +161,12 @@ export class MatchEventDispatcher {
         e.type === "HAZARD_TRIGGERED",
     );
 
-    // Ensure SHOT_RESOLVED in the batch initializes ShotPlayback BEFORE any
-    // HAZARD_TRIGGERED / WATER_RESCUED from the same batch so they defer cleanly to impact.
+    // Ensure SHOT_RESOLVED / simulated SPECIES_SKILL_USED in the batch initializes ShotPlayback
+    // BEFORE any HAZARD_TRIGGERED / WATER_RESCUED from the same batch so they defer cleanly to impact.
     const orderedEvents: EngineEvent[] = hasBatchShot
       ? [
-          ...events.filter((e) => e.type === "SHOT_RESOLVED"),
-          ...events.filter((e) => e.type !== "SHOT_RESOLVED"),
+          ...events.filter(isSimulatedShotEvent),
+          ...events.filter((e) => !isSimulatedShotEvent(e)),
         ]
       : events;
 
@@ -199,7 +239,7 @@ export class MatchEventDispatcher {
           }
           this.ctx.onVisualSoundCue?.("Overdrive Alarm");
           this.ctx.hud.showTurnBanner(
-            "FINAL MINUTE · OVERDRIVE!",
+            `CYCLE ${OVERDRIVE_TRIGGER_CYCLE} · OVERDRIVE!`,
             `${weapon} ready in Slot [7] — Aim & Launch!`,
             "retreat",
           );
@@ -212,6 +252,11 @@ export class MatchEventDispatcher {
         }
         case "SHOT_RESOLVED": {
           this.ctx.setShotFiredThisActiveTurn(true);
+          for (const h of ev.simulation.hits) {
+            if (h.knockedOut) {
+              this.koComedyTriggeredIds.add(h.critterId);
+            }
+          }
           this.ctx.shotController.beginShot({
             shooterId: ev.shooterId,
             gadgetId: ev.gadgetId,
@@ -219,6 +264,59 @@ export class MatchEventDispatcher {
             matchState: this.ctx.getMatchState(),
             hasBatchRoundEnd,
           });
+          break;
+        }
+        case "SPECIES_SKILL_USED": {
+          const skillDef = SPECIES_SKILL_CATALOG[ev.skillId];
+          const state = this.ctx.getMatchState();
+          const caster = state?.critters.find((c) => c.id === ev.playerId);
+          const casterName = caster?.name ?? "Contender";
+          if (skillDef.turnEnding) {
+            this.ctx.setShotFiredThisActiveTurn(true);
+          }
+          this.ctx.spawnWorldPopup(
+            { x: ev.origin.x, y: ev.origin.y + 1.4, z: ev.origin.z },
+            `${skillDef.name.toUpperCase()}!`,
+            "event",
+            "big",
+          );
+          this.ctx.hud.pushCombatFeed(
+            `${casterName} used ${skillDef.name}!`,
+            "evo",
+          );
+          if (ev.simulation) {
+            for (const h of ev.simulation.hits) {
+              if (h.knockedOut) {
+                this.koComedyTriggeredIds.add(h.critterId);
+              }
+            }
+            this.ctx.shotController.beginShot({
+              shooterId: ev.playerId,
+              gadgetId: "gale_mortar",
+              skillId: ev.skillId,
+              ...(skillDef.turnEnding && ev.destination
+                ? { casterDestination: ev.destination }
+                : {}),
+              simulation: ev.simulation,
+              matchState: state,
+              hasBatchRoundEnd,
+            });
+          } else {
+            this.ctx.audio.playSpeciesSkill?.(ev.skillId, ev.origin);
+            this.ctx.vfx.spawnExplosion(ev.origin, 1.2, false);
+          }
+          if (
+            !skillDef.turnEnding &&
+            ev.destination &&
+            ev.playerId === localId
+          ) {
+            this.ctx.movement.snapTo(ev.destination, true);
+            this.ctx.movement.lastSyncedPos.set(
+              ev.destination.x,
+              ev.destination.y,
+              ev.destination.z,
+            );
+          }
           break;
         }
         case "VINE_GRAPPLED": {
@@ -253,10 +351,10 @@ export class MatchEventDispatcher {
         }
         case "EVO_POD_SPAWNED": {
           const kind = ev.pod.kind ?? "evo_dna";
-          if (kind === "med_berry") {
+          if (kind === "coin_cache") {
             this.ctx.hud.showTurnBanner(
-              "MED-BERRY DROPPED!",
-              "Grab it for +55 HP!",
+              "COIN CACHE DROPPED!",
+              "Grab it for +45 Siege Coins!",
               "pod",
             );
           } else if (kind === "super_gadget") {
@@ -289,19 +387,14 @@ export class MatchEventDispatcher {
               y: collector.position.y + 1.65,
               z: collector.position.z,
             };
-            if (kind === "med_berry") {
-              const healed = Math.round(ev.healedHp ?? 55);
-              this.ctx.spawnWorldPopup(
-                popupPos,
-                healed > 0 ? `+${healed} HP!` : "MAX HP!",
-                "heal",
-              );
+            if (kind === "coin_cache") {
+              this.ctx.spawnWorldPopup(popupPos, "+45 COINS!", "event");
               this.ctx.hud.showToast(
-                `${collector.name} grabbed a Med-Berry Crate (+${healed} HP)!`,
+                `${collector.name} grabbed a Coin Cache (+45 Siege Coins)!`,
                 "success",
               );
               this.ctx.hud.pushCombatFeed(
-                `${collector.name} +${healed} HP Med-Berry`,
+                `${collector.name} +45 Coins Cache`,
                 "evo",
               );
             } else if (kind === "super_gadget") {
@@ -453,13 +546,13 @@ export class MatchEventDispatcher {
             this.ctx.grappleGlides.delete(ev.playerId);
             this.ctx.vfx.setGrappleTether(ev.playerId, null);
           }
-          this.ctx.vfx.spawnSplash({
+          const koPos: Vec3 = {
             x: ev.position.x,
             y: ev.waterLevel,
             z: ev.position.z,
-          });
-          this.ctx.audio.playSplash({ x: ev.position.x, y: ev.waterLevel, z: ev.position.z });
-          this.ctx.audio.playStinger("ko");
+          };
+          this.ctx.vfx.spawnSplash(koPos);
+          this.ctx.audio.playSplash(koPos);
           this.ctx.spawnWorldPopup(
             { x: ev.position.x, y: ev.waterLevel + 1.4, z: ev.position.z },
             "ENGULFED!",
@@ -472,16 +565,39 @@ export class MatchEventDispatcher {
             this.ctx.audio.playSpeciesBark?.(victim.species, "ko", ev.position);
           }
           const who = victim ? victim.name : "Critter";
+          if (!this.koComedyTriggeredIds.has(ev.playerId)) {
+            this.koComedyTriggeredIds.add(ev.playerId);
+            this.ctx.audio.playStinger("ko");
+            const comedy =
+              this.ctx.onKoComedy?.({
+                critterId: ev.playerId,
+                name: who,
+                position: koPos,
+                isWaterKo: true,
+                scenario: "rubber_ducky_float",
+              }) ?? null;
+            const resolvedScenario: KoScenarioId =
+              comedy?.scenario ?? "rubber_ducky_float";
+            this.ctx.audio.playKoComedySfx?.(resolvedScenario, koPos);
+            if (comedy) {
+              this.ctx.onCombatCallout?.(
+                comedy.title,
+                `${who} · ${comedy.subtitle}`,
+                "ko",
+              );
+            }
+            const stateForRound = this.ctx.getMatchState();
+            this.ctx.announcer.announce("drown_ko", {
+              actor: who,
+              target: who,
+              koScenario: resolvedScenario,
+              ...(stateForRound ? { round: stateForRound.round } : {}),
+            });
+          }
           this.ctx.hud.showToast(
             `${who} was engulfed by the rising ocean!`,
             "error",
           );
-          const stateForRound = this.ctx.getMatchState();
-          this.ctx.announcer.announce("drown_ko", {
-            actor: who,
-            target: who,
-            ...(stateForRound ? { round: stateForRound.round } : {}),
-          });
           break;
         }
         case "WATER_ROSE": {
@@ -499,6 +615,7 @@ export class MatchEventDispatcher {
           break;
         }
         case "ROUND_ENDED": {
+          this.koComedyTriggeredIds.clear();
           this.ctx.audio.playStinger("round_end");
           this.playVictoryBark(ev.winnerLabel);
           this.ctx.hud.showToast(
@@ -512,14 +629,10 @@ export class MatchEventDispatcher {
           break;
         }
         case "MATCH_ENDED": {
+          this.koComedyTriggeredIds.clear();
           this.playVictoryBark(ev.winnerLabel);
           const reason = this.ctx.getMatchState()?.matchEndReason;
-          if (reason === "ko_limit") {
-            this.ctx.hud.showToast(
-              `${ev.winnerLabel} reached 3 KOs — Automatic Victory!`,
-              "success",
-            );
-          } else if (reason === "flood_ko") {
+          if (reason === "flood_ko") {
             this.ctx.hud.showToast(
               `Island engulfed — ${ev.winnerLabel} wins with the most KOs!`,
               "success",
@@ -528,32 +641,6 @@ export class MatchEventDispatcher {
           this.ctx.announcer.announce("match_end", {
             winner: ev.winnerLabel,
           });
-          break;
-        }
-        case "PRISM_WALL_DEPLOYED": {
-          this.ctx.audio.playMutationChime();
-          this.ctx.hud.showToast(
-            "Prism Wall deployed — blocks incoming fire!",
-            "success",
-          );
-          break;
-        }
-        case "PRISM_WALL_SHATTERED": {
-          if (
-            hasBatchPrismIntercept ||
-            this.ctx.shotController.playback !== null
-          ) {
-            break;
-          }
-          this.ctx.vfx.spawnPrismShatter(ev.position);
-          this.ctx.audio.playMutationChime();
-          this.ctx.cameraRig.triggerShake(0.35, 0.22);
-          this.ctx.spawnWorldPopup(
-            { x: ev.position.x, y: ev.position.y + 1.8, z: ev.position.z },
-            "SHIELD BLOCKED!",
-            "shield",
-          );
-          this.ctx.hud.showToast("Prism Wall intercepted & shattered!", "info");
           break;
         }
         default:
@@ -565,6 +652,7 @@ export class MatchEventDispatcher {
   public executeImmediateImpactEvent(ev: DeferredImpactEvent): void {
     const localId = this.ctx.getLocalPlayerId();
     const state = this.ctx.getMatchState();
+    this.syncKoComedyDedupWithState(state);
 
     if (ev.type === "WATER_RESCUED") {
       if (this.ctx.grappleGlides.has(ev.playerId)) {
@@ -645,6 +733,9 @@ export class MatchEventDispatcher {
             affected.alive ? "hit" : "ko",
             ev.position,
           );
+          if (!affected.alive) {
+            this.handleHazardFatalKo(affected, "Blast Barrel", state);
+          }
         }
         if (localId && affectedId === localId) {
           this.ctx.hud.triggerDamageVignette(0.92);
@@ -681,6 +772,9 @@ export class MatchEventDispatcher {
             affected.alive ? "hit" : "ko",
             ev.position,
           );
+          if (!affected.alive) {
+            this.handleHazardFatalKo(affected, "Spark Mine", state);
+          }
         }
         if (localId && affectedId === localId) {
           this.ctx.hud.triggerDamageVignette(0.85);
@@ -724,11 +818,82 @@ export class MatchEventDispatcher {
             affected.alive ? "hit" : "ko",
             ev.position,
           );
+          if (!affected.alive) {
+            this.handleHazardFatalKo(affected, "Bramble Thorns", state);
+          }
         }
         if (localId && affectedId === localId) {
           this.ctx.hud.triggerDamageVignette(0.6);
         }
       }
+    }
+  }
+
+  private handleHazardFatalKo(
+    affected: CritterState,
+    hazardLabel: string,
+    state: MatchState | null,
+  ): void {
+    const alreadyKoByShot =
+      this.ctx.shotController.playback?.hits?.some(
+        (h) => h.critterId === affected.id && h.knockedOut,
+      ) ?? false;
+    if (alreadyKoByShot || this.koComedyTriggeredIds.has(affected.id)) {
+      return;
+    }
+    this.koComedyTriggeredIds.add(affected.id);
+
+    const waterLevel = state?.waterLevel ?? 1.8;
+    const isWaterKo = affected.position.y <= waterLevel + 0.2;
+    const comedy =
+      this.ctx.onKoComedy?.({
+        critterId: affected.id,
+        name: affected.name,
+        position: affected.position,
+        isWaterKo,
+      }) ?? null;
+    const scenario: KoScenarioId =
+      comedy?.scenario ?? (isWaterKo ? "rubber_ducky_float" : "anvil_pancake");
+
+    this.ctx.audio.playKoComedySfx?.(scenario, affected.position);
+    this.ctx.audio.playStinger("ko");
+    (this.ctx.vfx as unknown as ExtendedDispatcherVfx).spawnKoBurst?.(
+      affected.position,
+      parseColorHex(affected.color),
+    );
+    this.ctx.spawnWorldPopup(
+      {
+        x: affected.position.x,
+        y: affected.position.y + 1.5,
+        z: affected.position.z,
+      },
+      "KO!",
+      "damage",
+      "ko",
+    );
+    this.ctx.hud.pushCombatFeed(
+      `${affected.name} KO'd by ${hazardLabel}`,
+      "ko",
+    );
+    if (comedy) {
+      this.ctx.onCombatCallout?.(
+        comedy.title,
+        `${affected.name} · ${comedy.subtitle}`,
+        "ko",
+      );
+    }
+    this.ctx.announcer.announce(isWaterKo ? "drown_ko" : "ko", {
+      actor: hazardLabel,
+      target: affected.name,
+      weapon: hazardLabel,
+      koScenario: scenario,
+      ...(state ? { round: state.round } : {}),
+    });
+    if (this.ctx.shotController.playback) {
+      this.ctx.shotController.playback.holdAfterSec = Math.max(
+        this.ctx.shotController.playback.holdAfterSec,
+        Math.max(1.9, comedy?.durationSec ?? 1.9),
+      );
     }
   }
 

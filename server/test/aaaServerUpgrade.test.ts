@@ -44,8 +44,6 @@ describe("AAA Server RoomManager upgrades (PING/PONG, REMATCH_LOBBY, END_RETREAT
       botThinkDelayMs: 25,
       botAimDelayMs: 0,
       maxRounds: 1,
-      roundDurationSec: 30,
-      floodDurationSec: 0.6,
     });
     managers.push(m);
     return m;
@@ -175,8 +173,6 @@ describe("AAA Server RoomManager upgrades (PING/PONG, REMATCH_LOBBY, END_RETREAT
     const fastMgr = new RoomManager({
       tickIntervalMs: 25,
       maxRounds: 1,
-      roundDurationSec: 5,
-      floodDurationSec: 0.5,
     });
     managers.push(fastMgr);
     const h1 = new MockSocket();
@@ -206,7 +202,35 @@ describe("AAA Server RoomManager upgrades (PING/PONG, REMATCH_LOBBY, END_RETREAT
     fastMgr.handleMessage(h2, JSON.stringify({ type: "SET_READY", ready: true }));
     fastMgr.handleMessage(h1, JSON.stringify({ type: "START_MATCH" }));
 
-    const endDeadline = Date.now() + 8_500;
+    const fastInitSnap = h1.lastOf("STATE_SNAPSHOT")?.state;
+    expect(fastInitSnap).toBeDefined();
+    if (!fastInitSnap) return;
+    const koActorId = fastInitSnap.activePlayerId ?? "p1";
+    const koActorSock = koActorId === "p1" ? h1 : h2;
+    const koActorCritter = fastInitSnap.critters.find((c) => c.id === koActorId);
+    const roomsMap = (
+      fastMgr as unknown as {
+        rooms: Map<string, { engine: { critters: Array<{ id: string; hp: number }> } | null }>;
+      }
+    ).rooms;
+    const liveCritter = roomsMap
+      .get(fastCode)
+      ?.engine?.critters.find((c) => c.id === koActorId);
+    if (liveCritter) {
+      liveCritter.hp = 10;
+    }
+    fastMgr.handleMessage(
+      koActorSock,
+      JSON.stringify({
+        type: "FIRE_ACTION",
+        gadgetId: "gale_mortar",
+        origin: koActorCritter?.position ?? { x: 20, y: 10, z: 20 },
+        direction: { x: 0, y: -1, z: 0 },
+        power: 0.15,
+      }),
+    );
+
+    const endDeadline = Date.now() + 4_500;
     while (Date.now() < endDeadline) {
       if (h1.lastOf("STATE_SNAPSHOT")?.state.phase === "MATCH_OVER") break;
       await new Promise((r) => setTimeout(r, 30));

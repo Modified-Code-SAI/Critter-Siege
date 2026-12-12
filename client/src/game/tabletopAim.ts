@@ -34,6 +34,8 @@ export interface TabletopCursorTargetParams {
   readonly evoPods?: readonly EvoPodState[];
   readonly localOrigin?: Vec3;
   readonly grappleReach?: number;
+  /** Enable or disable 2.2m rival ray snap-assist (defaults to `true`). */
+  readonly snapAssist?: boolean;
 }
 
 /** Result of sphere-tracing a cursor ray against the island SDF or fallback horizontal plane. */
@@ -232,9 +234,9 @@ export function resolveTabletopCursorTarget(
       : "ffa");
 
   // 1. Living enemy critter ray snap (2.2m radius, excludes local & 2v2 allies).
-  // Skipped for vine_grapple (which latches only Evo Pods or solid terrain) so a rival
-  // behind a cliff never steals grapple aim away from the ledge/pod under the cursor.
-  if (params.selectedGadget !== "vine_grapple") {
+  // Skipped when snapAssist is disabled or for vine_grapple (which latches only Evo Pods
+  // or solid terrain) so a rival behind a cliff never steals grapple aim away from the ledge/pod.
+  if (params.snapAssist !== false && params.selectedGadget !== "vine_grapple") {
     let bestEnemy: { id: string; name: string; pos: Vec3 } | null = null;
     let bestEnemyPerp = Number.POSITIVE_INFINITY;
     let bestEnemyT = Number.POSITIVE_INFINITY;

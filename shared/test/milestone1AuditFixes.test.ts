@@ -55,7 +55,9 @@ function makeTestCritter(overrides: Partial<CritterState> = {}): CritterState {
     loadout: ["gale_mortar", "quake_club", "vine_grapple"],
     gadgetCharges: createDefaultGadgetCharges(),
     overdriveGadget: null,
-    roundShieldRemaining: 0,
+    speciesSkillId: "scrap_barrage",
+    speciesSkillCharges: 1,
+    mendBrewPurchasedThisRound: 0,
     kills: 0,
     damageDealt: 0,
     podsCollected: 0,
@@ -64,7 +66,6 @@ function makeTestCritter(overrides: Partial<CritterState> = {}): CritterState {
     retreatBurrowUsedThisTurn: false,
     skyBomberDropUsedThisTurn: false,
     grappleUsedThisTurn: false,
-    actedThisRound: true,
     colorIndex: 0,
     color: "#f97316",
     ...overrides,
@@ -114,7 +115,7 @@ describe("Milestone 1 Audit Fixes — SDF, Carve Compaction & Shared Exports", (
     expect(computeGrappleReach("grand", "glider_squirrel")).toBeGreaterThan(26.0);
 
     expect(isUtilityGadget("vine_grapple")).toBe(true);
-    expect(isUtilityGadget("prism_wall")).toBe(true);
+    expect(isUtilityGadget("prism_wall")).toBe(false);
     expect(isUtilityGadget("mend_brew")).toBe(true);
     expect(isUtilityGadget("gale_mortar")).toBe(false);
   });
@@ -379,30 +380,22 @@ describe("Milestone 1 Audit Fixes — Physics & Gadget Edge Cases", () => {
     expect(thunderSim.impacts[5]?.baseDamage).toBe(12);
   });
 
-  it("does not decay diminishing-returns subHitCount on Aegis Crest shield-absorbed hits and reports shieldHitsAbsorbed", () => {
+  it("deals full unmitigated multi-hit meteor_swarm damage with deterministic koScenario when lethal", () => {
     const world = new SdfWorld(707, "emerald_spire", "duel");
     const cx = world.centerX;
     const cz = world.centerZ;
     const cy = world.getSurfaceY(cx, cz) ?? 12;
 
-    const unshielded = makeTestCritter({
-      id: "u",
+    const target = makeTestCritter({
+      id: "t1",
       position: { x: cx, y: cy, z: cz },
-      hp: 300,
-      maxHp: 300,
-      roundShieldRemaining: 0,
-    });
-    const shielded = makeTestCritter({
-      id: "s",
-      position: { x: cx, y: cy, z: cz },
-      hp: 300,
-      maxHp: 300,
-      roundShieldRemaining: 2,
+      hp: 150,
+      maxHp: 150,
     });
 
     const sim = simulateShot(
       world,
-      [unshielded, shielded],
+      [target],
       {
         shooterId: "shooter",
         gadgetId: "meteor_swarm",
@@ -417,10 +410,12 @@ describe("Milestone 1 Audit Fixes — Physics & Gadget Edge Cases", () => {
       1.5,
     );
 
-    const sHit = sim.hits.find((h) => h.critterId === "s");
-    expect(sHit).toBeDefined();
-    expect(sHit?.shieldAbsorbed).toBe(true);
-    expect(sHit?.shieldHitsAbsorbed).toBe(2);
+    const hit = sim.hits.find((h) => h.critterId === "t1");
+    expect(hit).toBeDefined();
+    expect(hit?.damage ?? 0).toBeGreaterThan(50);
+    if (hit?.knockedOut) {
+      expect(hit.koScenario).toBeDefined();
+    }
   });
 
   it("stops burrow_bore tunnel extrusion on waterLevel and wall exit", () => {
@@ -545,26 +540,24 @@ describe("Milestone 1 Audit Fixes — Hazards, MatchEngine, Protocol & Bot AI", 
     }
   });
 
-  it("applies Turn-1 Opening Guard (0.65x) to Blast Barrels & Spark Mines and lets blasts detonate Spark Mines", () => {
+  it("lets blasts detonate Spark Mines and deals full unmitigated hazard damage (no Opening Guard)", () => {
     const world = new SdfWorld(42, "emerald_spire", "duel");
     const sp = world.findSpawnPoints(1)[0];
     expect(sp).toBeDefined();
     if (!sp) return;
 
     const shooter = makeTestCritter({ id: "shooter", position: { x: sp.x + 15, y: sp.y, z: sp.z } });
-    const unacted = makeTestCritter({
-      id: "unacted",
+    const victimA = makeTestCritter({
+      id: "victimA",
       position: { x: sp.x + 1.0, y: sp.y, z: sp.z },
-      actedThisRound: false,
-      hp: 200,
-      maxHp: 200,
+      hp: 150,
+      maxHp: 150,
     });
-    const acted = makeTestCritter({
-      id: "acted",
+    const victimB = makeTestCritter({
+      id: "victimB",
       position: { x: sp.x + 1.0, y: sp.y, z: sp.z },
-      actedThisRound: true,
-      hp: 200,
-      maxHp: 200,
+      hp: 150,
+      maxHp: 150,
     });
 
     const hazards: HazardState[] = [
@@ -582,7 +575,7 @@ describe("Milestone 1 Audit Fixes — Hazards, MatchEngine, Protocol & Bot AI", 
     const evs = resolveBarrelChainDetonations({
       world,
       hazards,
-      critters: [shooter, unacted, acted],
+      critters: [shooter, victimA, victimB],
       shooter,
       initialImpacts: [
         {
@@ -603,11 +596,11 @@ describe("Milestone 1 Audit Fixes — Hazards, MatchEngine, Protocol & Bot AI", 
       evs.some((e) => e.type === "HAZARD_TRIGGERED" && e.hazardType === "spark_mine"),
     ).toBe(true);
     expect(hazards[0]?.active).toBe(false);
-    // Unacted critter takes ~0.65x less blast damage than acted critter
-    const unactedDmg = 200 - unacted.hp;
-    const actedDmg = 200 - acted.hp;
-    expect(unactedDmg).toBeGreaterThan(0);
-    expect(unactedDmg).toBeLessThan(actedDmg);
+    // Both victims take identical full unmitigated Spark Mine damage
+    const dmgA = 150 - victimA.hp;
+    const dmgB = 150 - victimB.hp;
+    expect(dmgA).toBeGreaterThan(0);
+    expect(dmgA).toBe(dmgB);
   });
 
   it("prunes unsupported Story-1 hazards beneath arches via local !world.isSolid(y - 1.0)", () => {
@@ -691,13 +684,12 @@ describe("Milestone 1 Audit Fixes — Hazards, MatchEngine, Protocol & Bot AI", 
     }
   });
 
-  it("blocks grounded sky_bomber_drop, fixes round timeout double-turn, emits ROUND_ENDED on ko_limit, and clamps constructor timers", () => {
+  it("blocks grounded sky_bomber_drop, advances rounds strictly on KO without double-turn, and clamps constructor timers", () => {
     const engine = new MatchEngine({
       seed: 303,
       theme: "emerald_spire",
       mode: "ffa",
       maxRounds: 3,
-      roundDurationSec: 30,
       turnDurationMs: -500,
       retreatDurationMs: Number.NaN,
       players: [
@@ -721,13 +713,12 @@ describe("Milestone 1 Audit Fixes — Hazards, MatchEngine, Protocol & Bot AI", 
     });
     expect(groundedEvs).toHaveLength(0);
 
-    // Round expires during RETREAT (p1 already fired!) -> Round 2 must NOT give p1 a double turn!
+    // Round 1 ends cleanly via KO -> ROUND_DRAFT -> Round 2 starts on p2 (no double turn!)
     const engine2 = new MatchEngine({
       seed: 304,
       theme: "emerald_spire",
       mode: "ffa",
       maxRounds: 3,
-      roundDurationSec: 40,
       turnDurationMs: 25000,
       players: [
         { id: "p1", name: "One", species: "mole" },
@@ -735,33 +726,29 @@ describe("Milestone 1 Audit Fixes — Hazards, MatchEngine, Protocol & Bot AI", 
       ],
     });
     expect(engine2.getActivePlayerId()).toBe("p1");
+    const raw2 = (engine2 as unknown as { critters: CritterState[] }).critters;
+    const e2p1 = raw2.find((c) => c.id === "p1");
+    if (e2p1) e2p1.hp = 10;
     engine2.applyFire("p1", {
       gadgetId: "gale_mortar",
-      direction: { x: 0.4, y: 0.9, z: 0 },
-      power: 0.25,
+      direction: { x: 0, y: -1, z: 0 },
+      power: 0.15,
     });
     engine2.completeResolving();
-    expect(engine2.getPhase()).toBe("RETREAT");
-    // Expire round clock while p1 is in RETREAT
-    engine2.tick(45);
     expect(engine2.getPhase()).toBe("ROUND_DRAFT");
     for (const d of engine2.getSnapshot().pendingDrafts) {
       if (d.options[0]) engine2.applyMutationPick(d.playerId, d.options[0]);
     }
     expect(engine2.getSnapshot().round).toBe(2);
-    // p1 already took their turn in Round 1 -> Round 2 must advance to p2 (no double turn!)
     expect(engine2.getActivePlayerId()).toBe("p2");
 
-    // concludeMatchByKoLimit emits ROUND_ENDED before MATCH_ENDED
-    const raw2 = (engine2 as unknown as { critters: CritterState[] }).critters;
+    // Reaching 3 kills does NOT prematurely cut off Round 2 of a 3-round match!
     const p2Critter = raw2.find((c) => c.id === "p2");
     if (p2Critter) {
       p2Critter.kills = 3;
-      const evs = engine2.tick(45);
-      const roundIdx = evs.findIndex((e) => e.type === "ROUND_ENDED");
-      const matchIdx = evs.findIndex((e) => e.type === "MATCH_ENDED");
-      expect(roundIdx).toBeGreaterThanOrEqual(0);
-      expect(matchIdx).toBeGreaterThan(roundIdx);
+      engine2.tick(10);
+      expect(engine2.getPhase()).toBe("ACTIVE");
+      expect(engine2.getSnapshot().round).toBe(2);
     }
   });
 
@@ -832,8 +819,6 @@ describe("Milestone 1 Audit Fixes — Hazards, MatchEngine, Protocol & Bot AI", 
       activePlayerId: "botA",
       phaseTimerMs: 28000,
       phaseTimeRemainingSec: 28,
-      roundTimeRemainingSec: 45,
-      roundDurationSec: 180,
       waterLevel: 1.5,
       floodTargetWaterLevel: null,
       matchEndReason: null,
@@ -868,7 +853,6 @@ describe("Milestone 1 Audit Fixes — Hazards, MatchEngine, Protocol & Bot AI", 
       ],
       evoPods: [],
       hazards: [],
-      prismWalls: [],
       pendingDrafts: [],
       carveLog: [],
       scores: { botA: 0, allyA: 0, enemyB: 0 },

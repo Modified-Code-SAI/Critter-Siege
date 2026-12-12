@@ -1,7 +1,7 @@
 import {
   GADGET_CATALOG,
-  OPENING_GUARD_DAMAGE_MULT,
-  OPENING_GUARD_KNOCKBACK_MULT,
+  KO_SCENARIO_IDS,
+  SPECIES_SKILL_CATALOG,
   computeCritterStats,
 } from "./catalog.js";
 import { distToSegment3DScalars, isFiniteVec3 } from "./math.js";
@@ -15,11 +15,12 @@ import type {
   GadgetId,
   HardpointSlot,
   ImpactEvent,
+  KoScenarioId,
   MapScale,
   MutationId,
-  PrismWallState,
   ShotSimulationResult,
   SpeciesId,
+  SpeciesSkillId,
   TrickshotTag,
   Vec3,
 } from "./types.js";
@@ -27,7 +28,6 @@ import type {
 export type {
   CritterHitResult,
   ImpactEvent,
-  PrismWallState,
   ShotSimulationResult,
 };
 
@@ -127,26 +127,34 @@ function clampPower(power: number): number {
   return Math.max(0.1, Math.min(1.0, power));
 }
 
-/** Return deterministic [minSpeed, maxSpeed] bounds in m/s for a gadget and mapScale. */
+/** Return deterministic [minSpeed, maxSpeed] bounds in m/s for a gadget, mapScale, and optional speedMultiplier. */
 export function getLaunchSpeedBounds(
   gadgetId: GadgetId,
   mapScale: MapScale = "duel",
+  speedMultiplier = 1.0,
 ): { min: number; max: number } {
+  const safeMult =
+    Number.isFinite(speedMultiplier) && speedMultiplier > 0
+      ? speedMultiplier
+      : 1.0;
   const isGrand = mapScale === "grand";
+  let raw: { min: number; max: number };
   if (gadgetId === "burrow_bore") {
-    return isGrand ? { min: 20.0, max: 40.0 } : { min: 15.0, max: 29.0 };
-  }
-  if (gadgetId === "seeker_firefly") {
+    raw = isGrand ? { min: 20.0, max: 40.0 } : { min: 15.0, max: 29.0 };
+  } else if (gadgetId === "seeker_firefly") {
     const spd = isGrand ? 32.0 : 22.0;
-    return { min: spd, max: spd };
+    raw = { min: spd, max: spd };
+  } else {
+    raw = isGrand
+      ? { min: GRAND_MIN_LAUNCH_SPEED, max: GRAND_MAX_LAUNCH_SPEED }
+      : { min: DUEL_MIN_LAUNCH_SPEED, max: DUEL_MAX_LAUNCH_SPEED };
   }
-  return isGrand
-    ? { min: GRAND_MIN_LAUNCH_SPEED, max: GRAND_MAX_LAUNCH_SPEED }
-    : { min: DUEL_MIN_LAUNCH_SPEED, max: DUEL_MAX_LAUNCH_SPEED };
+  return { min: raw.min * safeMult, max: raw.max * safeMult };
 }
 
 /**
- * Compute deterministic projectile launch speed in m/s for a gadget, power [0.1..1.0], and mapScale.
+ * Compute deterministic projectile launch speed in m/s for a gadget, power [0.1..1.0], mapScale,
+ * and optional speedMultiplier (e.g. 1.12 for Quill Hedgehog).
  * Uses kinetic-energy / linear-range interpolation (`sqrt(min^2 + p * (max^2 - min^2))`) so every
  * power % step yields uniform horizontal range progression across the bar.
  */
@@ -154,9 +162,10 @@ export function computeLaunchSpeed(
   gadgetId: GadgetId,
   power: number,
   mapScale: MapScale = "duel",
+  speedMultiplier = 1.0,
 ): number {
   const p = clampPower(power);
-  const { min, max } = getLaunchSpeedBounds(gadgetId, mapScale);
+  const { min, max } = getLaunchSpeedBounds(gadgetId, mapScale, speedMultiplier);
   if (max <= min) {
     return min;
   }
@@ -174,14 +183,41 @@ export function powerFromLaunchSpeed(
   gadgetId: GadgetId,
   speed: number,
   mapScale: MapScale = "duel",
+  speedMultiplier = 1.0,
 ): number {
-  const { min, max } = getLaunchSpeedBounds(gadgetId, mapScale);
+  const { min, max } = getLaunchSpeedBounds(gadgetId, mapScale, speedMultiplier);
   if (!Number.isFinite(speed) || max <= min + 1e-4) {
     return 0.5;
   }
   const minSq = min * min;
   const maxSq = max * max;
   return (speed * speed - minSq) / Math.max(1e-4, maxSq - minSq);
+}
+
+const LAND_KO_SCENARIOS: readonly KoScenarioId[] = KO_SCENARIO_IDS.filter(
+  (id) => id !== "rubber_ducky_float",
+);
+
+/** Deterministically pick a synchronized 3D KO comedy gag (water KOs always get `rubber_ducky_float`). */
+export function pickDeterministicKoScenario(
+  drowned: boolean,
+  critterId: string,
+  pos: Readonly<Vec3>,
+): KoScenarioId {
+  if (drowned) {
+    return "rubber_ducky_float";
+  }
+  let hash = 2166136261 >>> 0;
+  for (let i = 0; i < critterId.length; i++) {
+    hash = Math.imul(hash ^ critterId.charCodeAt(i), 16777619) >>> 0;
+  }
+  hash = Math.imul(hash ^ Math.round(pos.x * 10), 16777619) >>> 0;
+  hash = Math.imul(hash ^ Math.round(pos.y * 10), 16777619) >>> 0;
+  hash = Math.imul(hash ^ Math.round(pos.z * 10), 16777619) >>> 0;
+  return (
+    LAND_KO_SCENARIOS[hash % Math.max(1, LAND_KO_SCENARIOS.length)] ??
+    "stratosphere_yeet"
+  );
 }
 
 function isOutOfBounds(world: SdfWorld, p: Vec3): boolean {
@@ -574,72 +610,6 @@ function steerSeekerFirefly(
   }
 }
 
-interface PrismWallHit {
-  wall: PrismWallState;
-  hitPos: Vec3;
-}
-
-function findPrismWallCollision(
-  prismWalls: readonly PrismWallState[] | undefined,
-  prevPos: Vec3,
-  pos: Vec3,
-  shooterId?: string,
-): PrismWallHit | null {
-  if (!prismWalls || prismWalls.length === 0) {
-    return null;
-  }
-  const SLAB_HALF = 0.45;
-  let bestHit: PrismWallHit | null = null;
-  let bestT = Infinity;
-
-  for (const wall of prismWalls) {
-    if (!wall.active) continue;
-    if (shooterId !== undefined && wall.ownerId === shooterId) {
-      continue;
-    }
-
-    const nLen = Math.hypot(wall.normal.x, wall.normal.z);
-    const nx = nLen > 1e-6 ? wall.normal.x / nLen : 0;
-    const nz = nLen > 1e-6 ? wall.normal.z / nLen : 1;
-
-    const d0 =
-      (prevPos.x - wall.position.x) * nx + (prevPos.z - wall.position.z) * nz;
-    const d1 =
-      (pos.x - wall.position.x) * nx + (pos.z - wall.position.z) * nz;
-
-    const touchesSlab =
-      (d0 >= -SLAB_HALF && d1 <= SLAB_HALF) ||
-      (d0 <= SLAB_HALF && d1 >= -SLAB_HALF);
-    if (!touchesSlab) {
-      continue;
-    }
-
-    const denom = d1 - d0;
-    const rawT = Math.abs(denom) > 1e-6 ? -d0 / denom : 1;
-    const t = Math.max(0, Math.min(1, rawT));
-
-    const hx = prevPos.x + (pos.x - prevPos.x) * t;
-    const hy = prevPos.y + (pos.y - prevPos.y) * t;
-    const hz = prevPos.z + (pos.z - prevPos.z) * t;
-
-    if (hy < wall.position.y - 0.25 || hy > wall.position.y + wall.height + 0.25) {
-      continue;
-    }
-
-    const relX = hx - wall.position.x;
-    const relZ = hz - wall.position.z;
-    const tangentDist = Math.abs(relX * -nz + relZ * nx);
-    if (tangentDist <= wall.width * 0.5 + 0.2 && t < bestT) {
-      bestT = t;
-      bestHit = {
-        wall,
-        hitPos: { x: hx, y: hy, z: hz },
-      };
-    }
-  }
-  return bestHit;
-}
-
 /** Return gravity multiplier for a given gadget (e.g. 0.25 for Burrow Bore). */
 export function getGravityScale(gadgetId: GadgetId): number {
   switch (gadgetId) {
@@ -818,17 +788,22 @@ function traceBurrowBoreTunnel(
   return { entryPos, endPos, actualTunnelDist, extraDurationSec };
 }
 
+/** Input parameters for deterministic aim arc & landing-point sampling. */
+export type AimArcParams = Pick<
+  ShotParams,
+  "gadgetId" | "origin" | "direction" | "power" | "droneTarget"
+> & {
+  waterLevel?: number;
+  speedMultiplier?: number;
+};
+
 function sampleAimArcInternal(
   world: SdfWorld,
-  params: Pick<
-    ShotParams,
-    "gadgetId" | "origin" | "direction" | "power" | "droneTarget"
-  > & { waterLevel?: number },
+  params: AimArcParams,
   wind: Vec3,
   extended: boolean,
-  prismWalls?: readonly PrismWallState[],
-  shooterId?: string,
   waterLevel?: number,
+  speedMultiplier?: number,
 ): CalmAimArcResult {
   if (!isFiniteVec3(params.origin)) {
     return { points: [{ x: 0, y: 0, z: 0 }], flightTimeSec: 0 };
@@ -861,12 +836,24 @@ function sampleAimArcInternal(
         ? params.waterLevel
         : 1.5;
 
+  const effectiveSpeedMult =
+    speedMultiplier !== undefined &&
+    Number.isFinite(speedMultiplier) &&
+    speedMultiplier > 0
+      ? speedMultiplier
+      : params.speedMultiplier !== undefined &&
+          Number.isFinite(params.speedMultiplier) &&
+          params.speedMultiplier > 0
+        ? params.speedMultiplier
+        : 1.0;
+
   const gadget = GADGET_CATALOG[params.gadgetId];
   const safeWind = isFiniteVec3(wind) ? wind : ZERO_WIND;
   const speed = computeLaunchSpeed(
     params.gadgetId,
     params.power,
     world.mapScale,
+    effectiveSpeedMult,
   );
   const dt = SIM_DT;
   const maxSimSteps = world.mapScale === "grand" ? 340 : 220;
@@ -901,12 +888,6 @@ function sampleAimArcInternal(
     pos.x += vel.x * dt;
     pos.y += vel.y * dt;
     pos.z += vel.z * dt;
-
-    const wallHit = findPrismWallCollision(prismWalls, prevPos, pos, shooterId);
-    if (wallHit !== null) {
-      rawPoints.push({ ...wallHit.hitPos });
-      break;
-    }
 
     const hitSolid = world.isSolid(pos.x, pos.y, pos.z);
     if (params.gadgetId === "spore_burst" && hitSolid && !bounced) {
@@ -1005,57 +986,47 @@ function sampleAimArcInternal(
 }
 
 /**
- * Sample deterministic full-flight arc points all the way to ground, water, or wall impact
+ * Sample deterministic full-flight arc points all the way to ground or water impact
  * for live 3D trajectory & ground-target bullseye preview.
  * Returns up to 44 evenly-spaced points normally, or 56 points when Optic Visor (`extended`) is equipped,
  * always preserving the exact muzzle start `[0]` and exact impact point `[last]`.
  */
 export function sampleAimArc(
   world: SdfWorld,
-  params: Pick<
-    ShotParams,
-    "gadgetId" | "origin" | "direction" | "power" | "droneTarget"
-  > & { waterLevel?: number },
+  params: AimArcParams,
   wind: Vec3,
   extended: boolean,
-  prismWalls?: readonly PrismWallState[],
-  shooterId?: string,
   waterLevel?: number,
+  speedMultiplier?: number,
 ): Vec3[] {
   return sampleAimArcInternal(
     world,
     params,
     wind,
     extended,
-    prismWalls,
-    shooterId,
     waterLevel,
+    speedMultiplier,
   ).points;
 }
 
 /**
  * Sample deterministic calm-air (zero-wind) trajectory points plus exact simulated flight duration
- * (`flightTimeSec`) before terrain, water, wall, or OOB termination.
+ * (`flightTimeSec`) before terrain, water, or OOB termination.
  */
 export function sampleCalmAimArc(
   world: SdfWorld,
-  params: Pick<
-    ShotParams,
-    "gadgetId" | "origin" | "direction" | "power" | "droneTarget"
-  > & { waterLevel?: number },
+  params: AimArcParams,
   extended: boolean,
-  prismWalls?: readonly PrismWallState[],
-  shooterId?: string,
   waterLevel?: number,
+  speedMultiplier?: number,
 ): CalmAimArcResult {
   return sampleAimArcInternal(
     world,
     params,
     ZERO_WIND,
     extended,
-    prismWalls,
-    shooterId,
     waterLevel,
+    speedMultiplier,
   );
 }
 
@@ -1065,14 +1036,10 @@ export function sampleCalmAimArc(
  */
 export function simulateAimLandingPoint(
   world: SdfWorld,
-  params: Pick<
-    ShotParams,
-    "gadgetId" | "origin" | "direction" | "power" | "droneTarget"
-  > & { waterLevel?: number },
+  params: AimArcParams,
   wind: Vec3,
-  prismWalls?: readonly PrismWallState[],
-  shooterId?: string,
   waterLevel?: number,
+  speedMultiplier?: number,
 ): Vec3 {
   if (!isFiniteVec3(params.origin)) {
     return { x: 0, y: 0, z: 0 };
@@ -1097,12 +1064,24 @@ export function simulateAimLandingPoint(
         ? params.waterLevel
         : 1.5;
 
+  const effectiveSpeedMult =
+    speedMultiplier !== undefined &&
+    Number.isFinite(speedMultiplier) &&
+    speedMultiplier > 0
+      ? speedMultiplier
+      : params.speedMultiplier !== undefined &&
+          Number.isFinite(params.speedMultiplier) &&
+          params.speedMultiplier > 0
+        ? params.speedMultiplier
+        : 1.0;
+
   const gadget = GADGET_CATALOG[params.gadgetId];
   const safeWind = isFiniteVec3(wind) ? wind : { x: 0, y: 0, z: 0 };
   const speed = computeLaunchSpeed(
     params.gadgetId,
     params.power,
     world.mapScale,
+    effectiveSpeedMult,
   );
   const dt = SIM_DT;
   const maxSimSteps = world.mapScale === "grand" ? 340 : 220;
@@ -1138,11 +1117,6 @@ export function simulateAimLandingPoint(
     pos.x += vel.x * dt;
     pos.y += vel.y * dt;
     pos.z += vel.z * dt;
-
-    const wallHit = findPrismWallCollision(prismWalls, prevPos, pos, shooterId);
-    if (wallHit !== null) {
-      return { ...wallHit.hitPos };
-    }
 
     const hitSolid = world.isSolid(pos.x, pos.y, pos.z);
     if (params.gadgetId === "spore_burst" && hitSolid && !bounced) {
@@ -1351,8 +1325,8 @@ export function settleCritterPosition(
 
 /**
  * Deterministically simulate any Critter Siege weapon or bonus gadget shot,
- * computing flight path, terrain carve ops, blast/melee damage, shield absorption,
- * thorns reflection, knockback trajectories, fall damage, and drowning outcomes.
+ * computing flight path, terrain carve ops, blast/melee damage,
+ * knockback trajectories, fall damage, and drowning outcomes.
  */
 export function simulateShot(
   world: SdfWorld,
@@ -1360,7 +1334,7 @@ export function simulateShot(
   params: ShotParams,
   wind: Vec3,
   waterLevel: number,
-  prismWalls?: readonly PrismWallState[],
+  cushionedCritterIds?: ReadonlySet<string>,
 ): ShotSimulationResult {
   if (!isFiniteVec3(params.origin)) {
     return { path: [], durationSec: 0, impacts: [], carveOps: [], hits: [] };
@@ -1383,7 +1357,9 @@ export function simulateShot(
   const mapCarveScale =
     world.mapScale === "grand" ? GRAND_CARVE_MULTIPLIER : 1.0;
   const carveMult = shooterStats.carveMultiplier * mapCarveScale;
-  const damageMult = shooterApex === "apex_hybrid" ? 1.1 : 1.0;
+  const damageMult =
+    (shooterApex === "apex_hybrid" ? 1.1 : 1.0) * (1 + shooterStats.damageBonus);
+  const kbBonusMult = 1 + shooterStats.knockbackBonus;
   const safeWind = isFiniteVec3(wind) ? wind : { x: 0, y: 0, z: 0 };
 
   if (!gadget.turnEnding) {
@@ -1412,29 +1388,16 @@ export function simulateShot(
     };
     path.push(strikeCenter);
 
-    const shatteredWallSet = new Set<string>();
-    const strikeWallHit = findPrismWallCollision(
-      prismWalls,
-      params.origin,
-      strikeCenter,
-      params.shooterId,
-    );
-    if (strikeWallHit !== null) {
-      shatteredWallSet.add(strikeWallHit.wall.id);
-    }
-
     const carveOp: CarveOp = {
       center: strikeCenter,
       radius: Number((gadget.carveRadius * carveMult).toFixed(4)),
       shape: "sphere",
     };
-    if (strikeWallHit === null) {
-      carveOps.push(carveOp);
-    }
+    carveOps.push(carveOp);
     impacts.push({
       time: durationSec,
-      position: strikeWallHit ? { ...strikeWallHit.hitPos } : strikeCenter,
-      carveOp: strikeWallHit === null ? carveOp : null,
+      position: strikeCenter,
+      carveOp,
       damageRadius: reach,
       baseDamage: gadget.baseDamage,
       knockback: gadget.knockback,
@@ -1442,9 +1405,6 @@ export function simulateShot(
 
     const hits: CritterHitResult[] = [];
     const hitCritterIds = new Set<string>();
-    let totalThornsOnAttacker = 0;
-    let primaryThornsDefenderId: string | null = null;
-    let maxSingleThorns = 0;
 
     for (const target of critters) {
       if (!target.alive || target.id === params.shooterId) continue;
@@ -1467,18 +1427,6 @@ export function simulateShot(
         : 1;
       if (dist > 1.6 && dot < GALE_SCATTER_CONE_MIN_DOT) continue;
 
-      // Enemy Prism Walls block the Gale Scatter cone and shatter on impact
-      const wallBlockingTarget = findPrismWallCollision(
-        prismWalls,
-        params.origin,
-        targetCenter,
-        params.shooterId,
-      );
-      if (wallBlockingTarget !== null) {
-        shatteredWallSet.add(wallBlockingTarget.wall.id);
-        continue;
-      }
-
       // Solid terrain walls block the wind shotgun beyond 2.0m
       if (dist > 2.0 && toDir) {
         let occluded = false;
@@ -1500,26 +1448,25 @@ export function simulateShot(
           ? 1.0
           : 1.0 - 0.35 * ((dist - 2.8) / (GALE_SCATTER_REACH - 2.8));
 
-      const targetStats = computeCritterStats(target.species, target.equipped);
-      const targetApex = target.apex ?? targetStats.apex;
-      const bastionMult = targetApex === "bastion_tank" ? 0.9 : 1.0;
-      const openingGuarded = target.actedThisRound === false;
-      const guardDmgMult = openingGuarded ? OPENING_GUARD_DAMAGE_MULT : 1.0;
-      const guardKbMult = openingGuarded ? OPENING_GUARD_KNOCKBACK_MULT : 1.0;
-      let damage = Math.round(
-        gadget.baseDamage * damageMult * falloff * guardDmgMult * bastionMult,
+      const isDirect = dist <= 2.0;
+      const closeRangeMult =
+        shooterStats.closeRangeDamageBonus > 0 &&
+        dist <= shooterStats.closeRangeMaxDistM
+          ? 1 + shooterStats.closeRangeDamageBonus
+          : 1.0;
+      const directHitMult =
+        isDirect && shooterStats.directHitBonus > 0
+          ? 1 + shooterStats.directHitBonus
+          : 1.0;
+      const damage = Math.round(
+        gadget.baseDamage *
+          damageMult *
+          closeRangeMult *
+          directHitMult *
+          falloff,
       );
-      let shieldAbsorbed = false;
-      if (target.roundShieldRemaining > 0 && damage > 0) {
-        shieldAbsorbed = true;
-        damage = 0;
-      }
 
-      const kbScale =
-        gadget.knockback *
-        falloff *
-        (1 - targetStats.knockbackResist) *
-        guardKbMult;
+      const kbScale = gadget.knockback * falloff * kbBonusMult;
       const kbDir = safeNormalizeVec3({
         x: normDir.x,
         y: Math.max(0.35, normDir.y + 0.45),
@@ -1537,116 +1484,53 @@ export function simulateShot(
         knockbackVelocity,
         waterLevel,
       );
-      const fallDmg = computeFallDamage(
-        settled.fallDrop,
-        targetStats.fallDamageResist,
-      );
+      const fallDmg = computeFallDamage(settled.fallDrop);
       const combinedDamage = damage + fallDmg;
       const newHp = settled.drowned
         ? 0
         : Math.max(0, target.hp - combinedDamage);
+      const knockedOut = newHp <= 0 || settled.drowned;
       hitCritterIds.add(target.id);
       hits.push({
         critterId: target.id,
         damage: combinedDamage,
-        shieldAbsorbed,
-        ...(shieldAbsorbed ? { shieldHitsAbsorbed: 1 } : {}),
-        ...(openingGuarded ? { openingGuarded: true } : {}),
-        ...(dist <= 2.0 ? { directHit: true } : {}),
+        ...(isDirect ? { directHit: true } : {}),
         knockbackVelocity,
         newPosition: settled.position,
         newHp,
         drowned: settled.drowned,
-        knockedOut: newHp <= 0 || settled.drowned,
+        knockedOut,
+        ...(knockedOut
+          ? {
+              koScenario: pickDeterministicKoScenario(
+                settled.drowned,
+                target.id,
+                settled.position,
+              ),
+            }
+          : {}),
       });
-
-      if (dist <= 2.8 && targetStats.meleeThorns > 0) {
-        totalThornsOnAttacker += targetStats.meleeThorns;
-        if (targetStats.meleeThorns > maxSingleThorns) {
-          maxSingleThorns = targetStats.meleeThorns;
-          primaryThornsDefenderId = target.id;
-        }
-      }
-    }
-
-    if (totalThornsOnAttacker > 0) {
-      const attacker = critters.find(
-        (c) => c.id === params.shooterId && c.alive,
-      );
-      if (attacker) {
-        const attackerStats = computeCritterStats(
-          attacker.species,
-          attacker.equipped,
-        );
-        const attackerApex = attacker.apex ?? attackerStats.apex;
-        const attackerBastionMult = attackerApex === "bastion_tank" ? 0.9 : 1.0;
-        let thornsDmg = Math.round(totalThornsOnAttacker * attackerBastionMult);
-        let shieldAbsorbed = false;
-        if (attacker.roundShieldRemaining > 0 && thornsDmg > 0) {
-          shieldAbsorbed = true;
-          thornsDmg = 0;
-        }
-        const floorCarved =
-          carveOps.length > 0 &&
-          !isSolidAfterCarves(
-            world,
-            carveOps,
-            attacker.position.x,
-            attacker.position.y - 0.35,
-            attacker.position.z,
-          );
-        const settled = floorCarved
-          ? settleCritterPosition(
-              world,
-              carveOps,
-              attacker.position,
-              { x: 0, y: 0, z: 0 },
-              waterLevel,
-            )
-          : {
-              position: { ...attacker.position },
-              drowned: false,
-              fallDrop: 0,
-            };
-        const fallDmg = computeFallDamage(
-          settled.fallDrop,
-          attackerStats.fallDamageResist,
-        );
-        const combinedDamage = thornsDmg + fallDmg;
-        const newHp = settled.drowned
-          ? 0
-          : Math.max(0, attacker.hp - combinedDamage);
-        hitCritterIds.add(attacker.id);
-        hits.push({
-          critterId: attacker.id,
-          damage: combinedDamage,
-          shieldAbsorbed,
-          ...(shieldAbsorbed ? { shieldHitsAbsorbed: 1 } : {}),
-          ...(primaryThornsDefenderId
-            ? { thornsSourceId: primaryThornsDefenderId }
-            : {}),
-          knockbackVelocity: { x: 0, y: 0, z: 0 },
-          newPosition: settled.position,
-          newHp,
-          drowned: settled.drowned,
-          knockedOut: newHp <= 0 || settled.drowned,
-        });
-      }
     }
 
     // Post-carve floor settling for surviving critters whose footing was carved away by quake_club
     if (carveOps.length > 0) {
       for (const c of critters) {
         if (!c.alive || hitCritterIds.has(c.id)) continue;
-        const floorCarved = !isSolidAfterCarves(
-          world,
-          carveOps,
+        const wasGrounded = world.isSolid(
           c.position.x,
           c.position.y - 0.35,
           c.position.z,
         );
+        const floorCarved =
+          wasGrounded &&
+          !isSolidAfterCarves(
+            world,
+            carveOps,
+            c.position.x,
+            c.position.y - 0.35,
+            c.position.z,
+          );
         if (!floorCarved) continue;
-        const cStats = computeCritterStats(c.species, c.equipped);
         const settled = settleCritterPosition(
           world,
           carveOps,
@@ -1654,26 +1538,34 @@ export function simulateShot(
           { x: 0, y: 0, z: 0 },
           waterLevel,
         );
-        const fallDmg = computeFallDamage(
-          settled.fallDrop,
-          cStats.fallDamageResist,
-        );
+        const fallDmg = cushionedCritterIds?.has(c.id)
+          ? 0
+          : computeFallDamage(settled.fallDrop);
         const newHp = settled.drowned ? 0 : Math.max(0, c.hp - fallDmg);
+        const knockedOut = newHp <= 0 || settled.drowned;
         hits.push({
           critterId: c.id,
           damage: fallDmg,
-          shieldAbsorbed: false,
           knockbackVelocity: { x: 0, y: 0, z: 0 },
           newPosition: settled.position,
           newHp,
           drowned: settled.drowned,
-          knockedOut: newHp <= 0 || settled.drowned,
+          knockedOut,
+          ...(knockedOut
+            ? {
+                koScenario: pickDeterministicKoScenario(
+                  settled.drowned,
+                  c.id,
+                  settled.position,
+                ),
+              }
+            : {}),
         });
       }
     }
 
     const enemyHits = hits.filter(
-      (h) => h.critterId !== params.shooterId && (h.damage > 0 || h.drowned || h.shieldAbsorbed),
+      (h) => h.critterId !== params.shooterId && (h.damage > 0 || h.drowned),
     );
     const scatterTags: TrickshotTag[] = [];
     if (enemyHits.length >= 2) {
@@ -1697,9 +1589,6 @@ export function simulateShot(
         ).toFixed(2),
       ),
       ...(scatterTags.length > 0 ? { trickshotTags: scatterTags } : {}),
-      ...(shatteredWallSet.size > 0
-        ? { shatteredPrismWallIds: Array.from(shatteredWallSet) }
-        : {}),
     };
   }
 
@@ -1708,6 +1597,7 @@ export function simulateShot(
     params.gadgetId,
     params.power,
     world.mapScale,
+    shooterStats.projectileSpeedMultiplier,
   );
   const maxSimSteps = world.mapScale === "grand" ? 340 : 220;
   const pos: Vec3 = { ...params.origin };
@@ -1748,34 +1638,6 @@ export function simulateShot(
     pos.x += vel.x * SIM_DT;
     pos.y += vel.y * SIM_DT;
     pos.z += vel.z * SIM_DT;
-
-    const hitPrismWall = findPrismWallCollision(
-      prismWalls,
-      prevPos,
-      pos,
-      params.shooterId,
-    );
-    if (hitPrismWall !== null) {
-      const impactPoint: Vec3 = { ...hitPrismWall.hitPos };
-      path.push(impactPoint);
-      return {
-        path,
-        durationSec,
-        impacts: [
-          {
-            time: durationSec,
-            position: impactPoint,
-            carveOp: null,
-            damageRadius: 0,
-            baseDamage: 0,
-            knockback: 0,
-          },
-        ],
-        carveOps: [],
-        hits: [],
-        shatteredPrismWallIds: [hitPrismWall.wall.id],
-      };
-    }
 
     const hitCritter = findCritterCollision(
       critters,
@@ -2306,7 +2168,7 @@ export function simulateShot(
     }
   }
 
-  // --- 5. Resolve damage, Aegis Crest shield, knockback, fall damage & post-carve settling ---
+  // --- 5. Resolve damage, knockback, fall damage & post-carve settling ---
   const hits: CritterHitResult[] = [];
   const hasPullThenBlast =
     impacts.length >= 2 &&
@@ -2326,18 +2188,8 @@ export function simulateShot(
 
   for (const critter of critters) {
     if (!critter.alive) continue;
-    const targetStats = computeCritterStats(critter.species, critter.equipped);
-    const targetApex = critter.apex ?? targetStats.apex;
-    const bastionMult = targetApex === "bastion_tank" ? 0.9 : 1.0;
-    const openingGuarded =
-      critter.actedThisRound === false && critter.id !== params.shooterId;
-    const guardDmgMult = openingGuarded ? OPENING_GUARD_DAMAGE_MULT : 1.0;
-    const guardKbMult = openingGuarded ? OPENING_GUARD_KNOCKBACK_MULT : 1.0;
     const perfectMult = params.perfectLaunch ? PERFECT_LAUNCH_DAMAGE_MULT : 1.0;
-    let remainingShield = critter.roundShieldRemaining;
     let totalDamage = 0;
-    let shieldAbsorbed = false;
-    let shieldHitsAbsorbed = 0;
     let affected = false;
     let critterDirectHit = false;
     let subHitCount = 0;
@@ -2358,8 +2210,9 @@ export function simulateShot(
 
         stageAffected = true;
         affected = true;
+        const isDirect = dist <= DIRECT_HIT_RADIUS_M;
         let falloff: number;
-        if (dist <= DIRECT_HIT_RADIUS_M) {
+        if (isDirect) {
           falloff = 1.0;
           critterDirectHit = true;
         } else {
@@ -2385,32 +2238,32 @@ export function simulateShot(
           shotDist >= SIEGE_SNIPER_MIN_RANGE_M
             ? 1.1
             : 1.0;
-        let dmg = Math.round(
+        const closeRangeMult =
+          shooterStats.closeRangeDamageBonus > 0 &&
+          shotDist <= shooterStats.closeRangeMaxDistM
+            ? 1 + shooterStats.closeRangeDamageBonus
+            : 1.0;
+        const directHitMult =
+          isDirect && shooterStats.directHitBonus > 0
+            ? 1 + shooterStats.directHitBonus
+            : 1.0;
+        const dmg = Math.round(
           imp.baseDamage *
             falloff *
             overlapMult *
             damageMult *
             sniperMult *
-            perfectMult *
-            guardDmgMult *
-            bastionMult,
+            closeRangeMult *
+            directHitMult *
+            perfectMult,
         );
 
-        if (remainingShield > 0 && dmg > 0) {
-          remainingShield -= 1;
-          shieldAbsorbed = true;
-          shieldHitsAbsorbed += 1;
-          dmg = 0;
-        } else if (isMultiHitSub && dmg > 0) {
+        if (isMultiHitSub && dmg > 0) {
           subHitCount += 1;
         }
         totalDamage += dmg;
 
-        const kbMag =
-          Math.abs(imp.knockback) *
-          falloff *
-          (1 - targetStats.knockbackResist) *
-          guardKbMult;
+        const kbMag = Math.abs(imp.knockback) * falloff * kbBonusMult;
         if (kbMag > 0.01) {
           const rawDir: Vec3 = imp.isPull
             ? { x: -dx, y: Math.max(0.35, -dy + 0.4), z: -dz }
@@ -2446,10 +2299,7 @@ export function simulateShot(
         workingPos = pullSettled.position;
         drownedInPull = pullSettled.drowned;
         if (!drownedInPull) {
-          totalDamage += computeFallDamage(
-            pullSettled.fallDrop,
-            targetStats.fallDamageResist,
-          );
+          totalDamage += computeFallDamage(pullSettled.fallDrop);
         }
       }
 
@@ -2460,9 +2310,6 @@ export function simulateShot(
         hits.push({
           critterId: critter.id,
           damage: totalDamage,
-          shieldAbsorbed,
-          ...(shieldHitsAbsorbed > 0 ? { shieldHitsAbsorbed } : {}),
-          ...(openingGuarded && affected ? { openingGuarded: true } : {}),
           ...(critterDirectHit ? { directHit: true } : {}),
           ...(params.perfectLaunch && affected ? { perfectLaunch: true } : {}),
           knockbackVelocity: pullVel,
@@ -2470,19 +2317,28 @@ export function simulateShot(
           newHp: 0,
           drowned: true,
           knockedOut: true,
+          koScenario: pickDeterministicKoScenario(true, critter.id, workingPos),
         });
         continue;
       }
 
       const blastVel: Vec3 = { x: 0, y: 0, z: 0 };
       const blasted = evalImpactsAt(workingPos, blastImpacts, blastVel);
-      const floorCarved = !isSolidAfterCarves(
-        world,
-        carveOps,
+      const wasGrounded = world.isSolid(
         workingPos.x,
         workingPos.y - 0.35,
         workingPos.z,
       );
+      const floorCarved =
+        carveOps.length > 0 &&
+        wasGrounded &&
+        !isSolidAfterCarves(
+          world,
+          carveOps,
+          workingPos.x,
+          workingPos.y - 0.35,
+          workingPos.z,
+        );
 
       if (!affected && !floorCarved) {
         continue;
@@ -2496,24 +2352,32 @@ export function simulateShot(
         blastVel,
         waterLevel,
       );
-      totalDamage += computeFallDamage(
-        settled.fallDrop,
-        targetStats.fallDamageResist,
-      );
+      const fallDmg =
+        !affected && cushionedCritterIds?.has(critter.id)
+          ? 0
+          : computeFallDamage(settled.fallDrop);
+      totalDamage += fallDmg;
       const newHp = settled.drowned ? 0 : Math.max(0, critter.hp - totalDamage);
+      const knockedOut = newHp <= 0 || settled.drowned;
       hits.push({
         critterId: critter.id,
         damage: totalDamage,
-        shieldAbsorbed,
-        ...(shieldHitsAbsorbed > 0 ? { shieldHitsAbsorbed } : {}),
-        ...(openingGuarded && affected ? { openingGuarded: true } : {}),
         ...(critterDirectHit ? { directHit: true } : {}),
         ...(params.perfectLaunch && affected ? { perfectLaunch: true } : {}),
         knockbackVelocity: blasted ? blastVel : pullVel,
         newPosition: settled.position,
         newHp,
         drowned: settled.drowned,
-        knockedOut: newHp <= 0 || settled.drowned,
+        knockedOut,
+        ...(knockedOut
+          ? {
+              koScenario: pickDeterministicKoScenario(
+                settled.drowned,
+                critter.id,
+                settled.position,
+              ),
+            }
+          : {}),
       });
       continue;
     }
@@ -2522,13 +2386,21 @@ export function simulateShot(
     evalImpactsAt(critter.position, impacts, kbVel);
 
     // Even if outside damageRadius, check if terrain directly underfoot was carved out
-    const floorCarved = !isSolidAfterCarves(
-      world,
-      carveOps,
+    const wasGrounded = world.isSolid(
       critter.position.x,
       critter.position.y - 0.35,
       critter.position.z,
     );
+    const floorCarved =
+      carveOps.length > 0 &&
+      wasGrounded &&
+      !isSolidAfterCarves(
+        world,
+        carveOps,
+        critter.position.x,
+        critter.position.y - 0.35,
+        critter.position.z,
+      );
 
     if (!affected && !floorCarved) {
       continue;
@@ -2542,25 +2414,32 @@ export function simulateShot(
       kbVel,
       waterLevel,
     );
-    const fallDmg = computeFallDamage(
-      settled.fallDrop,
-      targetStats.fallDamageResist,
-    );
+    const fallDmg =
+      !affected && cushionedCritterIds?.has(critter.id)
+        ? 0
+        : computeFallDamage(settled.fallDrop);
     totalDamage += fallDmg;
     const newHp = settled.drowned ? 0 : Math.max(0, critter.hp - totalDamage);
+    const knockedOut = newHp <= 0 || settled.drowned;
     hits.push({
       critterId: critter.id,
       damage: totalDamage,
-      shieldAbsorbed,
-      ...(shieldHitsAbsorbed > 0 ? { shieldHitsAbsorbed } : {}),
-      ...(openingGuarded && affected ? { openingGuarded: true } : {}),
       ...(critterDirectHit ? { directHit: true } : {}),
       ...(params.perfectLaunch && affected ? { perfectLaunch: true } : {}),
       knockbackVelocity: kbVel,
       newPosition: settled.position,
       newHp,
       drowned: settled.drowned,
-      knockedOut: newHp <= 0 || settled.drowned,
+      knockedOut,
+      ...(knockedOut
+        ? {
+            koScenario: pickDeterministicKoScenario(
+              settled.drowned,
+              critter.id,
+              settled.position,
+            ),
+          }
+        : {}),
     });
   }
 
@@ -2573,9 +2452,7 @@ export function simulateShot(
     ).toFixed(2),
   );
   const nonShooterHits = hits.filter(
-    (h) =>
-      h.critterId !== params.shooterId &&
-      (h.damage > 0 || h.drowned || h.shieldAbsorbed),
+    (h) => h.critterId !== params.shooterId && (h.damage > 0 || h.drowned),
   );
   const trickshotTags: TrickshotTag[] = [];
   if (nonShooterHits.length > 0) {
@@ -2616,6 +2493,1296 @@ export function simulateShot(
     hits,
     shotDistanceM,
     ...(trickshotTags.length > 0 ? { trickshotTags } : {}),
+  };
+}
+
+/** Input parameters for simulating a species' unique active Signature Skill. */
+export interface SpeciesSkillParams {
+  shooterId: string;
+  skillId: SpeciesSkillId;
+  origin: Vec3;
+  direction: Vec3;
+  power?: number;
+  target?: Vec3;
+  species: SpeciesId;
+  equipped: Partial<Record<HardpointSlot, MutationId>>;
+  apex: ApexId | null;
+}
+
+/** Complete deterministic simulation output for a species Signature Skill. */
+export interface SpeciesSkillSimulationResult extends ShotSimulationResult {
+  skillId: SpeciesSkillId;
+  casterDestination?: Vec3;
+  casterDrowned?: boolean;
+  casterFallDrop?: number;
+  casterFallCushioned?: boolean;
+}
+
+interface SkillRadialResolveOptions {
+  shooterId: string;
+  origin: Vec3;
+  damageMult: number;
+  kbBonusMult: number;
+  shooterApex: ApexId | null;
+  closeRangeDamageBonus: number;
+  closeRangeMaxDistM: number;
+  directHitBonus: number;
+  excludeShooter?: boolean;
+  allowFullOverlap?: boolean;
+  cushionedCritterIds?: ReadonlySet<string>;
+}
+
+function resolveRadialSkillHits(
+  world: SdfWorld,
+  critters: readonly CritterState[],
+  impacts: readonly ImpactEvent[],
+  carveOps: readonly CarveOp[],
+  waterLevel: number,
+  opts: SkillRadialResolveOptions,
+): CritterHitResult[] {
+  const hits: CritterHitResult[] = [];
+  const clampKbVel = (vel: Vec3): void => {
+    const spd = Math.hypot(vel.x, vel.y, vel.z);
+    if (spd > MAX_KB_SPEED) {
+      const s = MAX_KB_SPEED / spd;
+      vel.x *= s;
+      vel.y *= s;
+      vel.z *= s;
+    }
+  };
+
+  for (const critter of critters) {
+    if (!critter.alive) continue;
+    if (opts.excludeShooter && critter.id === opts.shooterId) continue;
+
+    let totalDamage = 0;
+    let affected = false;
+    let critterDirectHit = false;
+    let subHitCount = 0;
+    const kbVel: Vec3 = { x: 0, y: 0, z: 0 };
+    const centerY = critter.position.y + CRITTER_HEIGHT_CENTER;
+
+    for (const imp of impacts) {
+      const dx = critter.position.x - imp.position.x;
+      const dy = centerY - imp.position.y;
+      const dz = critter.position.z - imp.position.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > imp.damageRadius) continue;
+
+      affected = true;
+      const isDirect = dist <= DIRECT_HIT_RADIUS_M;
+      let falloff: number;
+      if (isDirect) {
+        falloff = 1.0;
+        critterDirectHit = true;
+      } else {
+        const span = Math.max(0.01, imp.damageRadius - DIRECT_HIT_RADIUS_M);
+        const t = Math.max(
+          0,
+          Math.min(1, (dist - DIRECT_HIT_RADIUS_M) / span),
+        );
+        falloff = 0.22 + 0.68 * (1 - t) * (1 - t);
+      }
+
+      const overlapMult =
+        !opts.allowFullOverlap && imp.isSubSpore === true
+          ? Math.pow(0.65, subHitCount)
+          : 1.0;
+      const shotDist = Math.hypot(
+        imp.position.x - opts.origin.x,
+        imp.position.y - opts.origin.y,
+        imp.position.z - opts.origin.z,
+      );
+      const sniperMult =
+        opts.shooterApex === "siege_sniper" &&
+        shotDist >= SIEGE_SNIPER_MIN_RANGE_M
+          ? 1.1
+          : 1.0;
+      const closeRangeMult =
+        opts.closeRangeDamageBonus > 0 && shotDist <= opts.closeRangeMaxDistM
+          ? 1 + opts.closeRangeDamageBonus
+          : 1.0;
+      const directHitMult =
+        isDirect && opts.directHitBonus > 0 ? 1 + opts.directHitBonus : 1.0;
+
+      const dmg = Math.round(
+        imp.baseDamage *
+          falloff *
+          overlapMult *
+          opts.damageMult *
+          sniperMult *
+          closeRangeMult *
+          directHitMult,
+      );
+      if (imp.isSubSpore === true && dmg > 0) {
+        subHitCount += 1;
+      }
+      totalDamage += dmg;
+
+      const kbMag = Math.abs(imp.knockback) * falloff * opts.kbBonusMult;
+      if (kbMag > 0.01) {
+        const rawDir: Vec3 =
+          dist < 0.05
+            ? { x: 0, y: 1, z: 0 }
+            : { x: dx, y: Math.max(0.35, dy + 0.45), z: dz };
+        const kbDir = safeNormalizeVec3(rawDir) ?? { x: 0, y: 1, z: 0 };
+        kbVel.x += kbDir.x * kbMag;
+        kbVel.y += kbDir.y * kbMag;
+        kbVel.z += kbDir.z * kbMag;
+      }
+    }
+
+    const wasGrounded = world.isSolid(
+      critter.position.x,
+      critter.position.y - 0.35,
+      critter.position.z,
+    );
+    const floorCarved =
+      carveOps.length > 0 &&
+      wasGrounded &&
+      !isSolidAfterCarves(
+        world,
+        carveOps,
+        critter.position.x,
+        critter.position.y - 0.35,
+        critter.position.z,
+      );
+
+    if (!affected && !floorCarved) {
+      continue;
+    }
+
+    clampKbVel(kbVel);
+    const settled = settleCritterPosition(
+      world,
+      carveOps,
+      critter.position,
+      kbVel,
+      waterLevel,
+    );
+    const fallDmg =
+      !affected && opts.cushionedCritterIds?.has(critter.id)
+        ? 0
+        : computeFallDamage(settled.fallDrop);
+    totalDamage += fallDmg;
+    const newHp = settled.drowned ? 0 : Math.max(0, critter.hp - totalDamage);
+    const knockedOut = newHp <= 0 || settled.drowned;
+    hits.push({
+      critterId: critter.id,
+      damage: totalDamage,
+      ...(critterDirectHit ? { directHit: true } : {}),
+      knockbackVelocity: kbVel,
+      newPosition: settled.position,
+      newHp,
+      drowned: settled.drowned,
+      knockedOut,
+      ...(knockedOut
+        ? {
+            koScenario: pickDeterministicKoScenario(
+              settled.drowned,
+              critter.id,
+              settled.position,
+            ),
+          }
+        : {}),
+    });
+  }
+
+  return hits;
+}
+
+function rotateDirYaw(dir: Vec3, yawDelta: number): Vec3 {
+  const c = Math.cos(yawDelta);
+  const s = Math.sin(yawDelta);
+  return {
+    x: dir.x * c + dir.z * s,
+    y: dir.y,
+    z: -dir.x * s + dir.z * c,
+  };
+}
+
+/**
+ * Deterministically simulate any of the 6 unique active Species Signature Skills:
+ * - `seismic_tunnel` (Mole): up to 14m subterranean tunnel carve + rival upward pop-up + caster relocation
+ * - `scrap_barrage` (Norway Rat): 3-bomblet bouncing wind-ignoring cluster (20 dmg each)
+ * - `boulder_hurl` (Ridge Badger): heavy wind-affected siege boulder (56 dmg, 4.2m crater, 20 KB)
+ * - `updraft_dive` (Glider Squirrel): non-turn-ending +10m boost + downward pinecone blast (34 dmg)
+ * - `quill_volley` (Quill Hedgehog): 3-quill wind-ignoring flat fan spread (24 dmg each)
+ * - `cannonball_roll` (Plated Armadillo): up to 16m terrain-following roll carving rock & punting rivals
+ */
+export function simulateSpeciesSkill(
+  world: SdfWorld,
+  critters: readonly CritterState[],
+  params: SpeciesSkillParams,
+  wind: Vec3,
+  waterLevel: number,
+  cushionedCritterIds?: ReadonlySet<string>,
+): SpeciesSkillSimulationResult {
+  const emptyResult: SpeciesSkillSimulationResult = {
+    skillId: params.skillId,
+    path: [],
+    durationSec: 0,
+    impacts: [],
+    carveOps: [],
+    hits: [],
+  };
+  if (!isFiniteVec3(params.origin)) {
+    return emptyResult;
+  }
+  const normDir = safeNormalizeVec3(params.direction);
+  if (!normDir) {
+    return {
+      ...emptyResult,
+      path: [{ ...params.origin }],
+    };
+  }
+
+  const skill = SPECIES_SKILL_CATALOG[params.skillId];
+  const caster = critters.find((c) => c.id === params.shooterId);
+  const startFeet: Vec3 = caster
+    ? { ...caster.position }
+    : { x: params.origin.x, y: Math.max(waterLevel + 0.2, params.origin.y - 0.6), z: params.origin.z };
+
+  const shooterStats = computeCritterStats(params.species, params.equipped);
+  const shooterApex = params.apex ?? shooterStats.apex;
+  const mapCarveScale =
+    world.mapScale === "grand" ? GRAND_CARVE_MULTIPLIER : 1.0;
+  const carveMult = shooterStats.carveMultiplier * mapCarveScale;
+  const damageMult =
+    (shooterApex === "apex_hybrid" ? 1.1 : 1.0) * (1 + shooterStats.damageBonus);
+  const kbBonusMult = 1 + shooterStats.knockbackBonus;
+  const power = clampPower(params.power ?? 0.72);
+  const safeWind = isFiniteVec3(wind) ? wind : ZERO_WIND;
+
+  const radialOpts: SkillRadialResolveOptions = {
+    shooterId: params.shooterId,
+    origin: params.origin,
+    damageMult,
+    kbBonusMult,
+    shooterApex,
+    closeRangeDamageBonus: shooterStats.closeRangeDamageBonus,
+    closeRangeMaxDistM: shooterStats.closeRangeMaxDistM,
+    directHitBonus: shooterStats.directHitBonus,
+    ...(cushionedCritterIds ? { cushionedCritterIds } : {}),
+  };
+
+  // --- 1. Tunnel Mole: Seismic Tunnel ---
+  if (params.skillId === "seismic_tunnel") {
+    const clampedY = Math.max(-0.45, Math.min(0.55, normDir.y));
+    const drillDir = safeNormalizeVec3({
+      x: normDir.x,
+      y: clampedY,
+      z: normDir.z,
+    }) ?? { x: 1, y: 0, z: 0 };
+
+    const minY = Math.max(1.0, waterLevel + 0.35);
+    const clampX = (x: number): number =>
+      Math.max(1.5, Math.min(world.worldWidth - 1.5, x));
+    const clampY = (y: number): number =>
+      Math.max(minY, Math.min(world.worldHeight - 1.5, y));
+    const clampZ = (z: number): number =>
+      Math.max(1.5, Math.min(world.worldDepth - 1.5, z));
+
+    const entryCenter: Vec3 = {
+      x: clampX(startFeet.x),
+      y: clampY(startFeet.y + 0.55),
+      z: clampZ(startFeet.z),
+    };
+    let endCenter: Vec3 = { ...entryCenter };
+    const path: Vec3[] = [{ ...entryCenter }];
+    const maxDist = 14.0;
+    const step = 0.4;
+    let lastSampleDist = 0;
+
+    for (let d = step; d <= maxDist + 1e-4; d += step) {
+      const clampedD = Math.min(d, maxDist);
+      const nx = entryCenter.x + drillDir.x * clampedD;
+      const ny = entryCenter.y + drillDir.y * clampedD;
+      const nz = entryCenter.z + drillDir.z * clampedD;
+      if (
+        nx < 1.5 ||
+        nx > world.worldWidth - 1.5 ||
+        nz < 1.5 ||
+        nz > world.worldDepth - 1.5 ||
+        ny > world.worldHeight - 1.5 ||
+        ny < minY
+      ) {
+        break;
+      }
+      endCenter = { x: nx, y: ny, z: nz };
+      if (clampedD - lastSampleDist >= 1.2) {
+        path.push({ ...endCenter });
+        lastSampleDist = clampedD;
+      }
+    }
+    const lastPt = path[path.length - 1];
+    if (
+      !lastPt ||
+      Math.hypot(
+        lastPt.x - endCenter.x,
+        lastPt.y - endCenter.y,
+        lastPt.z - endCenter.z,
+      ) > 0.1
+    ) {
+      path.push({ ...endCenter });
+    }
+
+    const actualDist = Math.hypot(
+      endCenter.x - entryCenter.x,
+      endCenter.y - entryCenter.y,
+      endCenter.z - entryCenter.z,
+    );
+    const durationSec = Number((0.35 + actualDist / 24).toFixed(4));
+    const tunnelR = Number((skill.carveRadius * carveMult).toFixed(4));
+    const exitR = Number((tunnelR * 1.15).toFixed(4));
+
+    const capsuleOp: CarveOp = {
+      shape: "capsule",
+      center: entryCenter,
+      end: endCenter,
+      radius: tunnelR,
+    };
+    const exitOp: CarveOp = {
+      shape: "sphere",
+      center: endCenter,
+      radius: exitR,
+    };
+    const carveOps: CarveOp[] = [capsuleOp, exitOp];
+    const midCenter: Vec3 = {
+      x: (entryCenter.x + endCenter.x) * 0.5,
+      y: (entryCenter.y + endCenter.y) * 0.5,
+      z: (entryCenter.z + endCenter.z) * 0.5,
+    };
+    const impactRadius = Math.max(3.0, tunnelR + 1.4);
+    const impacts: ImpactEvent[] = [
+      {
+        time: Number((durationSec * 0.5).toFixed(4)),
+        position: midCenter,
+        carveOp: capsuleOp,
+        damageRadius: impactRadius,
+        baseDamage: skill.baseDamage,
+        knockback: skill.knockback,
+      },
+      {
+        time: durationSec,
+        position: endCenter,
+        carveOp: exitOp,
+        damageRadius: impactRadius,
+        baseDamage: skill.baseDamage,
+        knockback: skill.knockback,
+      },
+    ];
+
+    const hits: CritterHitResult[] = [];
+    const hitIds = new Set<string>();
+    const hitRadius = Math.max(2.6, tunnelR + 1.1);
+
+    for (const target of critters) {
+      if (!target.alive || target.id === params.shooterId) continue;
+      const cx = target.position.x;
+      const cy = target.position.y + CRITTER_HEIGHT_CENTER;
+      const cz = target.position.z;
+      const segDist = distToSegment3DScalars(
+        cx,
+        cy,
+        cz,
+        entryCenter.x,
+        entryCenter.y,
+        entryCenter.z,
+        endCenter.x,
+        endCenter.y,
+        endCenter.z,
+      );
+      if (segDist <= hitRadius) {
+        hitIds.add(target.id);
+        const falloff =
+          segDist <= tunnelR + 0.5
+            ? 1.0
+            : Math.max(
+                0.65,
+                1.0 -
+                  0.35 *
+                    ((segDist - (tunnelR + 0.5)) /
+                      Math.max(0.25, hitRadius - (tunnelR + 0.5))),
+              );
+        const shotDist = Math.hypot(
+          cx - entryCenter.x,
+          cy - entryCenter.y,
+          cz - entryCenter.z,
+        );
+        const closeRangeMult =
+          shooterStats.closeRangeDamageBonus > 0 &&
+          shotDist <= shooterStats.closeRangeMaxDistM
+            ? 1 + shooterStats.closeRangeDamageBonus
+            : 1.0;
+        const dmg = Math.round(
+          skill.baseDamage * falloff * damageMult * closeRangeMult,
+        );
+        const awayX = cx - midCenter.x;
+        const awayZ = cz - midCenter.z;
+        const awayLen = Math.hypot(awayX, awayZ);
+        const ax = awayLen > 1e-4 ? awayX / awayLen : drillDir.x;
+        const az = awayLen > 1e-4 ? awayZ / awayLen : drillDir.z;
+        const kbDir = safeNormalizeVec3({
+          x: ax * 0.45,
+          y: 0.9,
+          z: az * 0.45,
+        }) ?? { x: 0, y: 1, z: 0 };
+        const kbMag = Math.min(MAX_KB_SPEED, skill.knockback * kbBonusMult);
+        const kbVel: Vec3 = {
+          x: kbDir.x * kbMag,
+          y: kbDir.y * kbMag,
+          z: kbDir.z * kbMag,
+        };
+        const settled = settleCritterPosition(
+          world,
+          carveOps,
+          target.position,
+          kbVel,
+          waterLevel,
+        );
+        const totalDamage = dmg + computeFallDamage(settled.fallDrop);
+        const newHp = settled.drowned
+          ? 0
+          : Math.max(0, target.hp - totalDamage);
+        const knockedOut = newHp <= 0 || settled.drowned;
+        hits.push({
+          critterId: target.id,
+          damage: totalDamage,
+          ...(segDist <= DIRECT_HIT_RADIUS_M ? { directHit: true } : {}),
+          knockbackVelocity: kbVel,
+          newPosition: settled.position,
+          newHp,
+          drowned: settled.drowned,
+          knockedOut,
+          ...(knockedOut
+            ? {
+                koScenario: pickDeterministicKoScenario(
+                  settled.drowned,
+                  target.id,
+                  settled.position,
+                ),
+              }
+            : {}),
+        });
+      }
+    }
+
+    // Settle any un-hit rivals whose footing was carved away
+    for (const target of critters) {
+      if (!target.alive || target.id === params.shooterId || hitIds.has(target.id)) {
+        continue;
+      }
+      if (
+        !world.isSolid(
+          target.position.x,
+          target.position.y - 0.35,
+          target.position.z,
+        ) ||
+        isSolidAfterCarves(
+          world,
+          carveOps,
+          target.position.x,
+          target.position.y - 0.35,
+          target.position.z,
+        )
+      ) {
+        continue;
+      }
+      const settled = settleCritterPosition(
+        world,
+        carveOps,
+        target.position,
+        { x: 0, y: 0, z: 0 },
+        waterLevel,
+      );
+      const fallDmg = cushionedCritterIds?.has(target.id)
+        ? 0
+        : computeFallDamage(settled.fallDrop);
+      const newHp = settled.drowned ? 0 : Math.max(0, target.hp - fallDmg);
+      const knockedOut = newHp <= 0 || settled.drowned;
+      hits.push({
+        critterId: target.id,
+        damage: fallDmg,
+        knockbackVelocity: { x: 0, y: 0, z: 0 },
+        newPosition: settled.position,
+        newHp,
+        drowned: settled.drowned,
+        knockedOut,
+        ...(knockedOut
+          ? {
+              koScenario: pickDeterministicKoScenario(
+                settled.drowned,
+                target.id,
+                settled.position,
+              ),
+            }
+          : {}),
+      });
+    }
+
+    const casterSettled = settleCritterPosition(
+      world,
+      carveOps,
+      {
+        x: endCenter.x,
+        y: Math.max(waterLevel + 0.3, endCenter.y - 0.25),
+        z: endCenter.z,
+      },
+      { x: 0, y: 0, z: 0 },
+      waterLevel,
+    );
+
+    return {
+      skillId: params.skillId,
+      path,
+      durationSec,
+      impacts,
+      carveOps,
+      hits,
+      shotDistanceM: Number(actualDist.toFixed(2)),
+      casterDestination: casterSettled.position,
+      casterDrowned: casterSettled.drowned,
+      casterFallDrop: casterSettled.fallDrop,
+    };
+  }
+
+  // --- 2. Norway Rat: Scrap Barrage (3 bouncing wind-ignoring bomblets) ---
+  if (params.skillId === "scrap_barrage") {
+    const yawOffsets = [-0.11, 0, 0.11];
+    const baseSpeed =
+      computeLaunchSpeed(
+        "gale_mortar",
+        power,
+        world.mapScale,
+        shooterStats.projectileSpeedMultiplier,
+      ) * 1.15;
+    const maxSimSteps = world.mapScale === "grand" ? 280 : 190;
+    const carveR = Number((skill.carveRadius * carveMult).toFixed(4));
+    const dmgR = Math.max(2.6, carveR * 1.65);
+
+    const impacts: ImpactEvent[] = [];
+    const carveOps: CarveOp[] = [];
+    let mainPath: Vec3[] = [{ ...params.origin }];
+    let maxDuration = 0.2;
+
+    for (let i = 0; i < yawOffsets.length; i++) {
+      const subDir =
+        safeNormalizeVec3(rotateDirYaw(normDir, yawOffsets[i] ?? 0)) ?? normDir;
+      const pos: Vec3 = { ...params.origin };
+      const vel: Vec3 = {
+        x: subDir.x * baseSpeed,
+        y: subDir.y * baseSpeed,
+        z: subDir.z * baseSpeed,
+      };
+      const subPath: Vec3[] = [{ ...pos }];
+      let bounced = false;
+      let postBounceTime = 0;
+      let impactPt: Vec3 | null = null;
+      let impactTime = 0;
+
+      for (let step = 1; step <= maxSimSteps; step++) {
+        const t = step * SIM_DT;
+        const prevPos: Vec3 = { ...pos };
+        vel.y -= GRAVITY * SIM_DT;
+        pos.x += vel.x * SIM_DT;
+        pos.y += vel.y * SIM_DT;
+        pos.z += vel.z * SIM_DT;
+
+        const critHit = findCritterCollision(
+          critters,
+          prevPos,
+          pos,
+          params.shooterId,
+          t,
+        );
+        if (critHit !== null) {
+          impactPt = { ...critHit.hitPos };
+          impactTime = Number(t.toFixed(4));
+          subPath.push(impactPt);
+          break;
+        }
+
+        const hitSolid = world.isSolid(pos.x, pos.y, pos.z);
+        if (hitSolid && !bounced) {
+          const surfPt = bisectSolidImpact(world, prevPos, pos);
+          bounced = true;
+          const normal = world.sampleNormal(surfPt.x, surfPt.y, surfPt.z);
+          const dot = vel.x * normal.x + vel.y * normal.y + vel.z * normal.z;
+          vel.x = (vel.x - 2 * dot * normal.x) * 0.52;
+          vel.y = (vel.y - 2 * dot * normal.y) * 0.52;
+          vel.z = (vel.z - 2 * dot * normal.z) * 0.52;
+          pos.x = surfPt.x + normal.x * 0.25;
+          pos.y = surfPt.y + normal.y * 0.25;
+          pos.z = surfPt.z + normal.z * 0.25;
+          subPath.push({ ...pos });
+          continue;
+        }
+
+        if (bounced) {
+          postBounceTime += SIM_DT;
+        }
+
+        if (hitSolid || (bounced && postBounceTime >= 0.45)) {
+          impactPt = hitSolid
+            ? bisectSolidImpact(world, prevPos, pos)
+            : { ...pos };
+          impactTime = Number(t.toFixed(4));
+          subPath.push(impactPt);
+          break;
+        }
+
+        if (pos.y <= waterLevel || isOutOfBounds(world, pos)) {
+          subPath.push({ ...pos });
+          break;
+        }
+
+        if (step % 2 === 0) {
+          subPath.push({ ...pos });
+        }
+      }
+
+      if (i === 1) {
+        mainPath = subPath;
+      }
+      if (impactPt !== null) {
+        maxDuration = Math.max(maxDuration, impactTime);
+        const carveOp: CarveOp = {
+          shape: "sphere",
+          center: impactPt,
+          radius: carveR,
+        };
+        carveOps.push(carveOp);
+        impacts.push({
+          time: impactTime,
+          position: impactPt,
+          carveOp,
+          damageRadius: dmgR,
+          baseDamage: skill.baseDamage,
+          knockback: skill.knockback,
+          ...(i !== 1 ? { isSubSpore: true } : {}),
+        });
+      }
+    }
+
+    const hits = resolveRadialSkillHits(
+      world,
+      critters,
+      impacts,
+      carveOps,
+      waterLevel,
+      { ...radialOpts, allowFullOverlap: true },
+    );
+    const primaryImpact = impacts[0]?.position ?? mainPath[mainPath.length - 1] ?? params.origin;
+
+    return {
+      skillId: params.skillId,
+      path: mainPath,
+      durationSec: Number(maxDuration.toFixed(4)),
+      impacts,
+      carveOps,
+      hits,
+      shotDistanceM: Number(
+        Math.hypot(
+          primaryImpact.x - params.origin.x,
+          primaryImpact.y - params.origin.y,
+          primaryImpact.z - params.origin.z,
+        ).toFixed(2),
+      ),
+    };
+  }
+
+  // --- 3. Ridge Badger: Boulder Hurl ---
+  if (params.skillId === "boulder_hurl") {
+    const speed =
+      computeLaunchSpeed(
+        "gale_mortar",
+        power,
+        world.mapScale,
+        shooterStats.projectileSpeedMultiplier,
+      ) * 0.92;
+    const gravScale = 1.12;
+    const maxSimSteps = world.mapScale === "grand" ? 320 : 220;
+    const pos: Vec3 = { ...params.origin };
+    const vel: Vec3 = {
+      x: normDir.x * speed,
+      y: normDir.y * speed,
+      z: normDir.z * speed,
+    };
+    const path: Vec3[] = [{ ...pos }];
+    let impacted = false;
+    let impactPos: Vec3 = { ...pos };
+    let durationSec = 0;
+
+    for (let step = 1; step <= maxSimSteps; step++) {
+      const t = step * SIM_DT;
+      durationSec = Number(t.toFixed(4));
+      const prevPos: Vec3 = { ...pos };
+      vel.x += safeWind.x * SIM_DT;
+      vel.y += (-GRAVITY * gravScale + safeWind.y) * SIM_DT;
+      vel.z += safeWind.z * SIM_DT;
+      pos.x += vel.x * SIM_DT;
+      pos.y += vel.y * SIM_DT;
+      pos.z += vel.z * SIM_DT;
+
+      const critHit = findCritterCollision(
+        critters,
+        prevPos,
+        pos,
+        params.shooterId,
+        t,
+      );
+      if (critHit !== null) {
+        impactPos = { ...critHit.hitPos };
+        impacted = true;
+        path.push(impactPos);
+        break;
+      }
+      if (world.isSolid(pos.x, pos.y, pos.z)) {
+        impactPos = bisectSolidImpact(world, prevPos, pos);
+        impacted = true;
+        path.push(impactPos);
+        break;
+      }
+      if (pos.y <= waterLevel || isOutOfBounds(world, pos)) {
+        path.push({ ...pos });
+        break;
+      }
+      if (step % 2 === 0) {
+        path.push({ ...pos });
+      }
+    }
+
+    if (!impacted) {
+      return {
+        skillId: params.skillId,
+        path,
+        durationSec,
+        impacts: [],
+        carveOps: [],
+        hits: [],
+      };
+    }
+
+    const carveR = Number((skill.carveRadius * carveMult).toFixed(4));
+    const carveOp: CarveOp = {
+      shape: "sphere",
+      center: impactPos,
+      radius: carveR,
+    };
+    const carveOps: CarveOp[] = [carveOp];
+    const impacts: ImpactEvent[] = [
+      {
+        time: durationSec,
+        position: impactPos,
+        carveOp,
+        damageRadius: Math.max(5.0, carveR * 1.35),
+        baseDamage: skill.baseDamage,
+        knockback: skill.knockback,
+      },
+    ];
+    const hits = resolveRadialSkillHits(
+      world,
+      critters,
+      impacts,
+      carveOps,
+      waterLevel,
+      radialOpts,
+    );
+
+    return {
+      skillId: params.skillId,
+      path,
+      durationSec,
+      impacts,
+      carveOps,
+      hits,
+      shotDistanceM: Number(
+        Math.hypot(
+          impactPos.x - params.origin.x,
+          impactPos.y - params.origin.y,
+          impactPos.z - params.origin.z,
+        ).toFixed(2),
+      ),
+    };
+  }
+
+  // --- 4. Glider Squirrel: Updraft Dive-Bomb (non-turn-ending) ---
+  if (params.skillId === "updraft_dive") {
+    const maxBoostY = Math.min(world.worldHeight - 2.0, startFeet.y + 10.0);
+    let boostY = startFeet.y;
+    for (let y = startFeet.y + 0.5; y <= maxBoostY + 1e-4; y += 0.5) {
+      const probeY = Math.min(y, maxBoostY);
+      if (world.isSolid(startFeet.x, probeY + 0.8, startFeet.z)) {
+        break;
+      }
+      boostY = probeY;
+    }
+    const casterDestination: Vec3 = {
+      x: startFeet.x,
+      y: Number(boostY.toFixed(4)),
+      z: startFeet.z,
+    };
+
+    const dropY = resolveLocalScatterSurfaceY(
+      world,
+      startFeet.x,
+      startFeet.z,
+      startFeet.y + 0.5,
+      waterLevel,
+      14.0,
+    );
+    const dropPos: Vec3 | null =
+      dropY !== null
+        ? { x: startFeet.x, y: dropY + 0.1, z: startFeet.z }
+        : startFeet.y > waterLevel
+          ? { ...startFeet }
+          : null;
+
+    const carveOps: CarveOp[] = [];
+    const impacts: ImpactEvent[] = [];
+    if (dropPos && dropPos.y > waterLevel) {
+      const carveR = Number((skill.carveRadius * carveMult).toFixed(4));
+      const carveOp: CarveOp = {
+        shape: "sphere",
+        center: dropPos,
+        radius: carveR,
+      };
+      carveOps.push(carveOp);
+      impacts.push({
+        time: 0.35,
+        position: dropPos,
+        carveOp,
+        damageRadius: Math.max(3.6, carveR * 1.45),
+        baseDamage: skill.baseDamage,
+        knockback: skill.knockback,
+      });
+    }
+
+    const hits = resolveRadialSkillHits(
+      world,
+      critters,
+      impacts,
+      carveOps,
+      waterLevel,
+      { ...radialOpts, excludeShooter: true },
+    );
+
+    return {
+      skillId: params.skillId,
+      path: [{ ...startFeet }, { ...casterDestination }],
+      durationSec: 0.4,
+      impacts,
+      carveOps,
+      hits,
+      shotDistanceM: Number((casterDestination.y - startFeet.y).toFixed(2)),
+      casterDestination,
+      casterDrowned: false,
+      casterFallCushioned: true,
+    };
+  }
+
+  // --- 5. Quill Hedgehog: Quill Volley (3-quill wind-ignoring flat fan) ---
+  if (params.skillId === "quill_volley") {
+    const yawOffsets = [-0.09, 0, 0.09];
+    const speed = computeLaunchSpeed(
+      "burrow_bore",
+      Math.max(0.65, power),
+      world.mapScale,
+      shooterStats.projectileSpeedMultiplier,
+    );
+    const gravScale = 0.28;
+    const maxSimSteps = world.mapScale === "grand" ? 220 : 150;
+    const carveR = Number((skill.carveRadius * carveMult).toFixed(4));
+    const dmgR = Math.max(2.2, carveR * 1.7);
+
+    const impacts: ImpactEvent[] = [];
+    const carveOps: CarveOp[] = [];
+    let mainPath: Vec3[] = [{ ...params.origin }];
+    let maxDuration = 0.15;
+
+    for (let i = 0; i < yawOffsets.length; i++) {
+      const subDir =
+        safeNormalizeVec3(rotateDirYaw(normDir, yawOffsets[i] ?? 0)) ?? normDir;
+      const pos: Vec3 = { ...params.origin };
+      const vel: Vec3 = {
+        x: subDir.x * speed,
+        y: subDir.y * speed,
+        z: subDir.z * speed,
+      };
+      const subPath: Vec3[] = [{ ...pos }];
+      let impactPt: Vec3 | null = null;
+      let impactTime = 0;
+
+      for (let step = 1; step <= maxSimSteps; step++) {
+        const t = step * SIM_DT;
+        const prevPos: Vec3 = { ...pos };
+        vel.y -= GRAVITY * gravScale * SIM_DT;
+        pos.x += vel.x * SIM_DT;
+        pos.y += vel.y * SIM_DT;
+        pos.z += vel.z * SIM_DT;
+
+        const critHit = findCritterCollision(
+          critters,
+          prevPos,
+          pos,
+          params.shooterId,
+          t,
+        );
+        if (critHit !== null) {
+          impactPt = { ...critHit.hitPos };
+          impactTime = Number(t.toFixed(4));
+          subPath.push(impactPt);
+          break;
+        }
+        if (world.isSolid(pos.x, pos.y, pos.z)) {
+          impactPt = bisectSolidImpact(world, prevPos, pos);
+          impactTime = Number(t.toFixed(4));
+          subPath.push(impactPt);
+          break;
+        }
+        if (pos.y <= waterLevel || isOutOfBounds(world, pos)) {
+          subPath.push({ ...pos });
+          break;
+        }
+        if (step % 2 === 0) {
+          subPath.push({ ...pos });
+        }
+      }
+
+      if (i === 1) {
+        mainPath = subPath;
+      }
+      if (impactPt !== null) {
+        maxDuration = Math.max(maxDuration, impactTime);
+        const carveOp: CarveOp = {
+          shape: "sphere",
+          center: impactPt,
+          radius: carveR,
+        };
+        carveOps.push(carveOp);
+        impacts.push({
+          time: impactTime,
+          position: impactPt,
+          carveOp,
+          damageRadius: dmgR,
+          baseDamage: skill.baseDamage,
+          knockback: skill.knockback,
+          ...(i !== 1 ? { isSubSpore: true } : {}),
+        });
+      }
+    }
+
+    const hits = resolveRadialSkillHits(
+      world,
+      critters,
+      impacts,
+      carveOps,
+      waterLevel,
+      { ...radialOpts, allowFullOverlap: true },
+    );
+    const primaryImpact =
+      impacts[0]?.position ?? mainPath[mainPath.length - 1] ?? params.origin;
+
+    return {
+      skillId: params.skillId,
+      path: mainPath,
+      durationSec: Number(maxDuration.toFixed(4)),
+      impacts,
+      carveOps,
+      hits,
+      shotDistanceM: Number(
+        Math.hypot(
+          primaryImpact.x - params.origin.x,
+          primaryImpact.y - params.origin.y,
+          primaryImpact.z - params.origin.z,
+        ).toFixed(2),
+      ),
+    };
+  }
+
+  // --- 6. Plated Armadillo: Cannonball Roll ---
+  const hLen = Math.hypot(normDir.x, normDir.z);
+  const hx = hLen > 1e-5 ? normDir.x / hLen : 0;
+  const hz = hLen > 1e-5 ? normDir.z / hLen : 1;
+  const maxDist = 16.0;
+  const stepDist = 0.5;
+  const rollR = Number((skill.carveRadius * carveMult).toFixed(4));
+
+  let curPos: Vec3 = { ...startFeet };
+  let segStart: Vec3 = { ...startFeet };
+  let segDist = 0;
+  let rolledDist = 0;
+  let lastImpactDist = 0;
+  let residualVel: Vec3 = { x: 0, y: 0, z: 0 };
+
+  const path: Vec3[] = [{ ...curPos }];
+  const carveOps: CarveOp[] = [];
+  const impacts: ImpactEvent[] = [];
+  const hitSet = new Set<string>();
+  const pendingHits: Array<{
+    target: CritterState;
+    kbVel: Vec3;
+    damage: number;
+    directHit: boolean;
+  }> = [];
+
+  for (let d = stepDist; d <= maxDist + 1e-4; d += stepDist) {
+    const nx = curPos.x + hx * stepDist;
+    const nz = curPos.z + hz * stepDist;
+    if (
+      nx < 1.5 ||
+      nx > world.worldWidth - 1.5 ||
+      nz < 1.5 ||
+      nz > world.worldDepth - 1.5
+    ) {
+      break;
+    }
+
+    const localY = resolveLocalScatterSurfaceY(
+      world,
+      nx,
+      nz,
+      curPos.y + 1.8,
+      waterLevel,
+      4.0,
+    );
+    let nextPos: Vec3;
+    if (localY !== null) {
+      nextPos = { x: nx, y: localY + 0.15, z: nz };
+    } else if (world.isSolid(nx, curPos.y + 0.5, nz)) {
+      nextPos = { x: nx, y: curPos.y, z: nz };
+    } else {
+      residualVel = { x: hx * 6.0, y: 1.5, z: hz * 6.0 };
+      break;
+    }
+
+    const delta = Math.hypot(
+      nextPos.x - curPos.x,
+      nextPos.y - curPos.y,
+      nextPos.z - curPos.z,
+    );
+    rolledDist += delta;
+    segDist += delta;
+
+    for (const target of critters) {
+      if (!target.alive || target.id === params.shooterId || hitSet.has(target.id)) {
+        continue;
+      }
+      const dist = distToSegment3DScalars(
+        target.position.x,
+        target.position.y + CRITTER_HEIGHT_CENTER,
+        target.position.z,
+        curPos.x,
+        curPos.y + CRITTER_HEIGHT_CENTER,
+        curPos.z,
+        nextPos.x,
+        nextPos.y + CRITTER_HEIGHT_CENTER,
+        nextPos.z,
+      );
+      if (dist <= 2.0) {
+        hitSet.add(target.id);
+        const shotDist = Math.hypot(
+          target.position.x - startFeet.x,
+          target.position.y - startFeet.y,
+          target.position.z - startFeet.z,
+        );
+        const closeRangeMult =
+          shooterStats.closeRangeDamageBonus > 0 &&
+          shotDist <= shooterStats.closeRangeMaxDistM
+            ? 1 + shooterStats.closeRangeDamageBonus
+            : 1.0;
+        const dmg = Math.round(skill.baseDamage * damageMult * closeRangeMult);
+        const outX = target.position.x - nextPos.x;
+        const outZ = target.position.z - nextPos.z;
+        const outLen = Math.hypot(outX, outZ);
+        const ox = outLen > 1e-4 ? outX / outLen : 0;
+        const oz = outLen > 1e-4 ? outZ / outLen : 0;
+        const puntDir = safeNormalizeVec3({
+          x: hx * 0.75 + ox * 0.35,
+          y: 0.55,
+          z: hz * 0.75 + oz * 0.35,
+        }) ?? { x: hx, y: 0.55, z: hz };
+        const kbMag = Math.min(MAX_KB_SPEED, skill.knockback * kbBonusMult);
+        pendingHits.push({
+          target,
+          kbVel: {
+            x: puntDir.x * kbMag,
+            y: puntDir.y * kbMag,
+            z: puntDir.z * kbMag,
+          },
+          damage: dmg,
+          directHit: dist <= DIRECT_HIT_RADIUS_M,
+        });
+        impacts.push({
+          time: Number((0.4 + rolledDist / 20).toFixed(4)),
+          position: { ...target.position },
+          carveOp: null,
+          damageRadius: 2.6,
+          baseDamage: skill.baseDamage,
+          knockback: skill.knockback,
+        });
+      }
+    }
+
+    if (rolledDist - lastImpactDist >= 3.5) {
+      impacts.push({
+        time: Number((0.4 + rolledDist / 20).toFixed(4)),
+        position: { x: nextPos.x, y: nextPos.y + 0.5, z: nextPos.z },
+        carveOp: null,
+        damageRadius: 2.6,
+        baseDamage: skill.baseDamage,
+        knockback: skill.knockback,
+      });
+      lastImpactDist = rolledDist;
+    }
+
+    if (segDist >= 4.0) {
+      carveOps.push({
+        shape: "capsule",
+        center: { x: segStart.x, y: segStart.y + 0.65, z: segStart.z },
+        end: { x: nextPos.x, y: nextPos.y + 0.65, z: nextPos.z },
+        radius: rollR,
+      });
+      segStart = { ...nextPos };
+      segDist = 0;
+      path.push({ ...nextPos });
+    }
+
+    curPos = nextPos;
+  }
+
+  if (segDist > 0.25 || carveOps.length === 0) {
+    carveOps.push({
+      shape: "capsule",
+      center: { x: segStart.x, y: segStart.y + 0.65, z: segStart.z },
+      end: { x: curPos.x, y: curPos.y + 0.65, z: curPos.z },
+      radius: rollR,
+    });
+  }
+  const endPt = path[path.length - 1];
+  if (
+    !endPt ||
+    Math.hypot(endPt.x - curPos.x, endPt.y - curPos.y, endPt.z - curPos.z) > 0.1
+  ) {
+    path.push({ ...curPos });
+  }
+  const durationSec = Number((0.4 + rolledDist / 20).toFixed(4));
+  impacts.push({
+    time: durationSec,
+    position: { x: curPos.x, y: curPos.y + 0.5, z: curPos.z },
+    carveOp: carveOps[carveOps.length - 1] ?? null,
+    damageRadius: 2.6,
+    baseDamage: skill.baseDamage,
+    knockback: skill.knockback,
+  });
+
+  const hits: CritterHitResult[] = [];
+  for (const ph of pendingHits) {
+    const settled = settleCritterPosition(
+      world,
+      carveOps,
+      ph.target.position,
+      ph.kbVel,
+      waterLevel,
+    );
+    const totalDamage = ph.damage + computeFallDamage(settled.fallDrop);
+    const newHp = settled.drowned
+      ? 0
+      : Math.max(0, ph.target.hp - totalDamage);
+    const knockedOut = newHp <= 0 || settled.drowned;
+    hits.push({
+      critterId: ph.target.id,
+      damage: totalDamage,
+      ...(ph.directHit ? { directHit: true } : {}),
+      knockbackVelocity: ph.kbVel,
+      newPosition: settled.position,
+      newHp,
+      drowned: settled.drowned,
+      knockedOut,
+      ...(knockedOut
+        ? {
+            koScenario: pickDeterministicKoScenario(
+              settled.drowned,
+              ph.target.id,
+              settled.position,
+            ),
+          }
+        : {}),
+    });
+  }
+
+  for (const target of critters) {
+    if (!target.alive || target.id === params.shooterId || hitSet.has(target.id)) {
+      continue;
+    }
+    if (
+      !world.isSolid(
+        target.position.x,
+        target.position.y - 0.35,
+        target.position.z,
+      ) ||
+      isSolidAfterCarves(
+        world,
+        carveOps,
+        target.position.x,
+        target.position.y - 0.35,
+        target.position.z,
+      )
+    ) {
+      continue;
+    }
+    const settled = settleCritterPosition(
+      world,
+      carveOps,
+      target.position,
+      { x: 0, y: 0, z: 0 },
+      waterLevel,
+    );
+    const fallDmg = cushionedCritterIds?.has(target.id)
+      ? 0
+      : computeFallDamage(settled.fallDrop);
+    const newHp = settled.drowned ? 0 : Math.max(0, target.hp - fallDmg);
+    const knockedOut = newHp <= 0 || settled.drowned;
+    hits.push({
+      critterId: target.id,
+      damage: fallDmg,
+      knockbackVelocity: { x: 0, y: 0, z: 0 },
+      newPosition: settled.position,
+      newHp,
+      drowned: settled.drowned,
+      knockedOut,
+      ...(knockedOut
+        ? {
+            koScenario: pickDeterministicKoScenario(
+              settled.drowned,
+              target.id,
+              settled.position,
+            ),
+          }
+        : {}),
+    });
+  }
+
+  const casterSettled = settleCritterPosition(
+    world,
+    carveOps,
+    curPos,
+    residualVel,
+    waterLevel,
+  );
+
+  return {
+    skillId: params.skillId,
+    path,
+    durationSec,
+    impacts,
+    carveOps,
+    hits,
+    shotDistanceM: Number(rolledDist.toFixed(2)),
+    casterDestination: casterSettled.position,
+    casterDrowned: casterSettled.drowned,
+    casterFallDrop: casterSettled.fallDrop,
   };
 }
 

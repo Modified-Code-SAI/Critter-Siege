@@ -2,7 +2,9 @@ import { clamp } from "@critter/shared";
 import type {
   GadgetId,
   ImpactKind,
+  KoScenarioId,
   SpeciesId,
+  SpeciesSkillId,
   ThemeId,
   Vec3,
 } from "@critter/shared";
@@ -1331,12 +1333,70 @@ export class SynthAudio {
       return;
     }
 
-    // Bonus gadgets: gravity_mine, prism_wall, shock_magnet
+    // Bonus gadgets: gravity_mine, shock_magnet
     this.playTone(ctx, master, "sine", 420, 740, 0.18, 0.2, now);
     this.playTone(ctx, master, "triangle", 210, 380, 0.2, 0.14, now + 0.04);
   }
 
-  /** Dramatic bespoke impact synthesis for all 5 Final-Minute Overdrive super-weapons (optionally 3D spatialized). */
+  /** Tailored WebAudio signature cues for each species' unique active Signature Skill. */
+  public playSpeciesSkill(skillId: SpeciesSkillId, worldPos?: Vec3): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx } = ready;
+    const master = this.createSpatialOutput(worldPos, 1.4);
+    const now = getSafeCurrentTime(ctx);
+
+    switch (skillId) {
+      case "seismic_tunnel": {
+        // Subterranean drill whine + rumbling earth heave
+        this.playFilteredTone(ctx, master, "sawtooth", 140, 420, 0.34, 0.24, "bandpass", 460, 1280, 2.2, now);
+        this.playTone(ctx, master, "sine", 95, 42, 0.42, 0.36, now + 0.04);
+        this.playFilteredNoise(ctx, master, "lowpass", 760, 220, 0.4, 0.26, 1.0, now + 0.02);
+        return;
+      }
+      case "scrap_barrage": {
+        // Rapid 3-pop metallic scrap canister scatter
+        for (let i = 0; i < 3; i++) {
+          const t = now + i * 0.065;
+          this.playTone(ctx, master, "square", 520 + i * 95, 210, 0.1, 0.16, t);
+          this.playFilteredNoise(ctx, master, "bandpass", 2200 + i * 350, 900, 0.09, 0.16, 2.4, t);
+        }
+        return;
+      }
+      case "boulder_hurl": {
+        // Heavy siege stone heave + deep bass punch
+        this.playTone(ctx, master, "sine", 132, 46, 0.36, 0.42, now);
+        this.playTone(ctx, master, "triangle", 220, 88, 0.26, 0.24, now + 0.02);
+        this.playFilteredNoise(ctx, master, "lowpass", 880, 240, 0.32, 0.28, 0.9, now);
+        return;
+      }
+      case "updraft_dive": {
+        // Buoyant upward wind gust + whistling pinecone drop
+        this.playFilteredNoise(ctx, master, "bandpass", 650, 2400, 0.32, 0.26, 1.6, now);
+        this.playTone(ctx, master, "sine", 340, 1080, 0.24, 0.22, now);
+        this.playTone(ctx, master, "triangle", 980, 460, 0.2, 0.15, now + 0.16);
+        return;
+      }
+      case "quill_volley": {
+        // Crisp 3-quill staccato high-velocity fan zip
+        for (let i = 0; i < 3; i++) {
+          const t = now + i * 0.045;
+          this.playTone(ctx, master, "triangle", 1350 + i * 160, 620, 0.09, 0.17, t);
+          this.playFilteredNoise(ctx, master, "highpass", 2800, 1400, 0.08, 0.14, 1.4, t);
+        }
+        return;
+      }
+      case "cannonball_roll": {
+        // Revving armored spin + rocky kinetic rush
+        this.playFilteredTone(ctx, master, "sawtooth", 180, 480, 0.26, 0.22, "lowpass", 620, 1650, 1.5, now);
+        this.playTone(ctx, master, "sine", 110, 58, 0.38, 0.38, now + 0.05);
+        this.playFilteredNoise(ctx, master, "bandpass", 920, 380, 0.38, 0.24, 1.2, now + 0.06);
+        return;
+      }
+    }
+  }
+
+  /** Dramatic bespoke impact synthesis for all 5 Cycle-4 Overdrive super-weapons (optionally 3D spatialized). */
   public playSuperImpact(kind: ImpactKind, radius: number, worldPos?: Vec3): void {
     const ready = this.ensureReady();
     if (!ready) return;
@@ -2186,7 +2246,174 @@ export class SynthAudio {
   }
 
   /**
-   * Sweeping dramatic red-alert warning siren klaxon for Acorn Nuke & Round 5 Overdrive.
+   * Synthesized cartoon slapstick knockout sound effects for all 6 rotating 3D KO scenarios.
+   * Fully headless-safe when WebAudio is unavailable.
+   */
+  public playKoComedySfx(scenario: KoScenarioId, worldPos?: Vec3): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx } = ready;
+    const master = this.createSpatialOutput(worldPos, 2.1);
+    const now = getSafeCurrentTime(ctx);
+
+    this.duckMusic(0.28, 1.4, "sting");
+
+    switch (scenario) {
+      case "stratosphere_yeet": {
+        // Rising cartoon slide-whistle + wind whoosh + sky-star DING!
+        this.playTone(ctx, master, "sine", 320, 2400, 0.92, 0.26, now);
+        this.playTone(ctx, master, "triangle", 640, 3600, 0.85, 0.12, now + 0.02);
+        this.playFilteredNoise(ctx, master, "bandpass", 700, 2600, 0.86, 0.18, 1.8, now);
+        // Crisp 4-point cartoon twinkle star chime
+        this.playTone(ctx, master, "sine", 2093, 2093, 0.42, 0.26, now + 0.98);
+        this.playTone(ctx, master, "sine", 3136, 3136, 0.36, 0.18, now + 1.0);
+        this.playTone(ctx, master, "sine", 4186, 4186, 0.32, 0.12, now + 1.02);
+        return;
+      }
+      case "anvil_pancake": {
+        // Falling cartoon whistle + heavy metallic iron anvil clang + 3 dizzy-star twitters
+        this.playTone(ctx, master, "sine", 1650, 260, 0.4, 0.24, now);
+        // Impact clang
+        this.playTone(ctx, master, "sine", 130, 36, 0.34, 0.42, now + 0.42);
+        this.playFilteredTone(ctx, master, "square", 620, 595, 0.42, 0.18, "bandpass", 620, 600, 4.0, now + 0.42);
+        this.playFilteredTone(ctx, master, "triangle", 985, 960, 0.38, 0.16, "bandpass", 985, 950, 5.0, now + 0.42);
+        this.playFilteredTone(ctx, master, "square", 1490, 1460, 0.32, 0.12, "bandpass", 1490, 1440, 5.5, now + 0.42);
+        this.playTone(ctx, master, "sine", 2310, 2240, 0.26, 0.1, now + 0.43);
+        this.playFilteredNoise(ctx, master, "bandpass", 1800, 540, 0.22, 0.24, 1.5, now + 0.42);
+        // Orbiting dizzy-star chirps
+        this.playTone(ctx, master, "sine", 1280, 1760, 0.11, 0.14, now + 0.68);
+        this.playTone(ctx, master, "sine", 1420, 1920, 0.11, 0.13, now + 0.86);
+        this.playTone(ctx, master, "sine", 1560, 2080, 0.12, 0.13, now + 1.04);
+        return;
+      }
+      case "ufo_abduction": {
+        // Sci-fi UFO theremin wobble + tractor hum + warp-out zip
+        const wobbleOsc = ctx.createOscillator();
+        const wobbleGain = ctx.createGain();
+        wobbleOsc.type = "sine";
+        wobbleOsc.frequency.setValueAtTime(520, now);
+        wobbleOsc.frequency.linearRampToValueAtTime(860, now + 0.16);
+        wobbleOsc.frequency.linearRampToValueAtTime(560, now + 0.32);
+        wobbleOsc.frequency.linearRampToValueAtTime(920, now + 0.5);
+        wobbleOsc.frequency.linearRampToValueAtTime(610, now + 0.68);
+        wobbleOsc.frequency.linearRampToValueAtTime(980, now + 0.88);
+        wobbleOsc.frequency.linearRampToValueAtTime(660, now + 1.05);
+        wobbleGain.gain.setValueAtTime(0.001, now);
+        wobbleGain.gain.linearRampToValueAtTime(0.22, now + 0.08);
+        wobbleGain.gain.exponentialRampToValueAtTime(0.001, now + 1.08);
+        wobbleOsc.connect(wobbleGain);
+        wobbleGain.connect(master);
+        wobbleOsc.onended = () => {
+          try {
+            wobbleOsc.disconnect();
+            wobbleGain.disconnect();
+          } catch {
+            // Safe cleanup
+          }
+        };
+        wobbleOsc.start(now);
+        wobbleOsc.stop(now + 1.1);
+
+        // Eerie low tractor beam hum
+        this.playFilteredTone(ctx, master, "sawtooth", 160, 280, 1.0, 0.16, "lowpass", 320, 680, 3.0, now + 0.04);
+        // Warp-out zip!
+        this.playTone(ctx, master, "sine", 420, 2800, 0.26, 0.24, now + 1.08);
+        this.playFilteredNoise(ctx, master, "highpass", 1800, 4200, 0.24, 0.18, 1.4, now + 1.08);
+        return;
+      }
+      case "balloon_deflate": {
+        // Rubbery inflation squeak + chaotic raspberry deflate sputters + tiny pop
+        this.playTone(ctx, master, "sine", 240, 520, 0.2, 0.18, now);
+        const sputters: ReadonlyArray<readonly [number, number, number, number]> = [
+          [0.24, 380, 95, 0.14],
+          [0.4, 460, 110, 0.15],
+          [0.57, 340, 82, 0.14],
+          [0.73, 510, 130, 0.15],
+          [0.9, 320, 80, 0.16],
+        ];
+        for (const [offset, startHz, endHz, dur] of sputters) {
+          this.playFilteredTone(
+            ctx,
+            master,
+            "sawtooth",
+            startHz,
+            endHz,
+            dur,
+            0.2,
+            "lowpass",
+            980,
+            260,
+            2.4,
+            now + offset,
+          );
+          this.playFilteredNoise(
+            ctx,
+            master,
+            "bandpass",
+            1450,
+            520,
+            dur * 0.85,
+            0.14,
+            2.2,
+            now + offset,
+          );
+        }
+        this.playTone(ctx, master, "sine", 680, 180, 0.09, 0.22, now + 1.14);
+        return;
+      }
+      case "spring_ejector": {
+        // Giant coiled brass spring boing + surrender flag piccolo flourish
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(125, now);
+        osc.frequency.exponentialRampToValueAtTime(640, now + 0.08);
+        osc.frequency.exponentialRampToValueAtTime(205, now + 0.17);
+        osc.frequency.exponentialRampToValueAtTime(580, now + 0.26);
+        osc.frequency.exponentialRampToValueAtTime(255, now + 0.36);
+        osc.frequency.exponentialRampToValueAtTime(490, now + 0.45);
+        osc.frequency.exponentialRampToValueAtTime(310, now + 0.56);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.32, now + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.58);
+        osc.connect(gain);
+        gain.connect(master);
+        osc.onended = () => {
+          try {
+            osc.disconnect();
+            gain.disconnect();
+          } catch {
+            // Safe cleanup
+          }
+        };
+        osc.start(now);
+        osc.stop(now + 0.6);
+
+        this.playFilteredTone(ctx, master, "sawtooth", 520, 1180, 0.34, 0.14, "bandpass", 780, 1620, 3.0, now + 0.02);
+        // Cheeky white surrender flag pop + piccolo trill
+        this.playTone(ctx, master, "sine", 420, 880, 0.08, 0.18, now + 0.86);
+        this.playTone(ctx, master, "sine", 880, 1320, 0.18, 0.16, now + 0.94);
+        return;
+      }
+      case "rubber_ducky_float": {
+        // Splash + playful rubber-ducky double-squeak + cheerful water bubbles
+        this.playFilteredNoise(ctx, master, "bandpass", 1550, 440, 0.28, 0.24, 1.3, now);
+        // First squeak
+        this.playFilteredTone(ctx, master, "sawtooth", 760, 1480, 0.12, 0.22, "bandpass", 1200, 2100, 4.5, now + 0.14);
+        this.playFilteredTone(ctx, master, "triangle", 1480, 940, 0.11, 0.18, "bandpass", 1900, 1250, 4.2, now + 0.24);
+        // Second squeak
+        this.playFilteredTone(ctx, master, "sawtooth", 820, 1560, 0.12, 0.22, "bandpass", 1280, 2240, 4.5, now + 0.42);
+        this.playFilteredTone(ctx, master, "triangle", 1560, 980, 0.11, 0.18, "bandpass", 2000, 1300, 4.2, now + 0.52);
+        // Water bubble plops
+        this.playTone(ctx, master, "sine", 360, 720, 0.09, 0.16, now + 0.68);
+        this.playTone(ctx, master, "sine", 460, 920, 0.09, 0.15, now + 0.82);
+        return;
+      }
+    }
+  }
+
+  /**
+   * Sweeping dramatic red-alert warning siren klaxon for Acorn Nuke & Final-Round Overdrive.
    */
   public playNukeKlaxon(): void {
     const ready = this.ensureReady();
@@ -2235,7 +2462,7 @@ export class SynthAudio {
   }
 
   /**
-   * Rising hyped stadium power-up fanfare scaled in intensity with round (1..5).
+   * Rising hyped stadium power-up fanfare scaled in intensity with round (1..10).
    */
   public playOverdriveAlert(round: number): void {
     const ready = this.ensureReady();

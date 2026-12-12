@@ -90,9 +90,7 @@ export function buildDailySiegePuzzle(
     theme,
     mode: "ffa",
     mapScale: "duel",
-    roundClock: "blitz",
     maxRounds: 1,
-    roundDurationSec: 120,
     players: [
       {
         id: "p1",

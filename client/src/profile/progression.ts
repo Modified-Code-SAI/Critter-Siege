@@ -15,7 +15,7 @@ import {
 /** LocalStorage key for persisting the player's Critter Siege Essence profile. */
 export const PROFILE_STORAGE_KEY = "critter_siege_profile_v1";
 
-/** Unlockable Siege Essence cosmetic collar & aura accent definition. */
+/** Unlockable Siege Essence cosmetic beacon & aura accent definition. */
 export interface CosmeticAccentDefinition {
   id: string;
   name: string;
@@ -24,14 +24,14 @@ export interface CosmeticAccentDefinition {
   description: string;
 }
 
-/** Catalog of Siege Essence cosmetic collar & aura accents. */
+/** Catalog of Siege Essence cosmetic beacon & aura accents. */
 export const COSMETIC_ACCENT_CATALOG: readonly CosmeticAccentDefinition[] = [
   {
     id: "neon_cyan",
     name: "Glacier Glow",
     hex: "#22d3ee",
     cost: 40,
-    description: "Luminous arctic teal collar & aura accent.",
+    description: "Luminous arctic teal beacon & aura accent.",
   },
   {
     id: "solar_gold",

@@ -1,7 +1,6 @@
 import {
   BOT_DIFFICULTIES,
   GADGET_CATALOG,
-  KO_WIN_TARGET,
   MAX_LOADOUT_SLOTS,
   MatchEngine,
   SPECIES_CATALOG,
@@ -18,7 +17,6 @@ import {
   type MatchConfig,
   type MatchPlayerSeed,
   type MatchState,
-  type RoundClockChoice,
   type SpeciesId,
   type ThemeId,
 } from "@critter/shared";
@@ -32,11 +30,11 @@ export const MAX_REPLAY_STEPS = 2000;
 const VALID_THEME_SET = new Set<string>(THEME_IDS);
 const VALID_BOT_DIFF_SET = new Set<string>(BOT_DIFFICULTIES);
 const VALID_MAP_SCALE_SET = new Set<string>(["auto", "duel", "grand"]);
-const VALID_ROUND_CLOCK_SET = new Set<string>(["blitz", "standard", "classic"]);
 const REPLAYABLE_ACTION_TYPES = new Set<ClientMessage["type"]>([
   "MOVE_STATE",
   "FIRE_ACTION",
   "UTILITY_ACTION",
+  "SPECIES_SKILL",
   "BUY_ABILITY",
   "RETREAT_BURROW",
   "DRONE_NUDGE",
@@ -197,15 +195,6 @@ function validateReplayMatchConfig(raw: unknown): MatchConfig | null {
     }
     config.mapScale = raw.mapScale as MapScaleChoice;
   }
-  if (raw.roundClock !== undefined) {
-    if (
-      typeof raw.roundClock !== "string" ||
-      !VALID_ROUND_CLOCK_SET.has(raw.roundClock)
-    ) {
-      return null;
-    }
-    config.roundClock = raw.roundClock as RoundClockChoice;
-  }
   if (raw.botDifficulty !== undefined) {
     if (
       typeof raw.botDifficulty !== "string" ||
@@ -236,16 +225,6 @@ function validateReplayMatchConfig(raw: unknown): MatchConfig | null {
       return null;
     }
     config.roundCount = raw.roundCount;
-  }
-  if (raw.roundDurationSec !== undefined) {
-    if (
-      !isFiniteNum(raw.roundDurationSec) ||
-      raw.roundDurationSec < 15 ||
-      raw.roundDurationSec > 600
-    ) {
-      return null;
-    }
-    config.roundDurationSec = raw.roundDurationSec;
   }
   if (raw.startingCoins !== undefined) {
     if (
@@ -710,7 +689,6 @@ export class ReplayPlaybackController {
       case "UTILITY_ACTION":
         if (
           action.gadgetId !== "vine_grapple" &&
-          action.gadgetId !== "prism_wall" &&
           action.gadgetId !== "mend_brew" &&
           action.gadgetId !== "sky_bomber_drop"
         ) {
@@ -719,6 +697,12 @@ export class ReplayPlaybackController {
         return this.engine.applyUtility(actorId, {
           gadgetId: action.gadgetId,
           direction: action.direction,
+          ...(action.target ? { target: action.target } : {}),
+        });
+      case "SPECIES_SKILL":
+        return this.engine.applySpeciesSkill(actorId, {
+          direction: action.direction,
+          ...(action.power !== undefined ? { power: action.power } : {}),
           ...(action.target ? { target: action.target } : {}),
         });
       case "BUY_ABILITY":
@@ -869,13 +853,6 @@ export function isFinalKoShot(params: {
   }
 
   if (params.hasBatchRoundOrMatchEnd) {
-    return true;
-  }
-
-  // `this.matchState` is often the pre-shot snapshot when SHOT_RESOLVED arrives,
-  // so include incoming rival KOs from this shot when checking the KO win threshold.
-  const preShotKills = shooter?.kills ?? 0;
-  if (preShotKills + rivalKoIds.size >= KO_WIN_TARGET) {
     return true;
   }
 
