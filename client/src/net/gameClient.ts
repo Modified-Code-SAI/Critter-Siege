@@ -127,6 +127,7 @@ export interface GameClientCallbacks {
   onError: (msg: string) => void;
   onConnectionStatus?: (status: ConnectionStatusEvent) => void;
   onPublicRooms?: (rooms: PublicRoomSummary[]) => void;
+  onPublicRoomsError?: (msg: string | null) => void;
   onEmoteEvent?: (event: EmoteEventPayload) => void;
   onTeamPingEvent?: (event: TeamPingEventPayload) => void;
   onSpectatorJoined?: (info: {
@@ -404,6 +405,11 @@ export class GameClient {
   /** Return the most recent LobbyViewState. */
   public getLobbyState(): LobbyViewState | null {
     return this.lobbyView;
+  }
+
+  /** Return the currently targeted online WebSocket URL, if any. */
+  public getOnlineWsUrl(): string | null {
+    return this.onlineWsUrl;
   }
 
   /** Pause or resume local sandbox simulation & bot AI timers cleanly without time jumps. */
@@ -811,15 +817,21 @@ export class GameClient {
     this.sendWsMessage({ type: "LIST_PUBLIC_ROOMS" });
   }
 
-  /** Fetch public rooms over HTTP `GET /api/rooms` derived from `wsUrl`, notifying `onPublicRooms`. */
+  /** Fetch public rooms over HTTP `GET /api/rooms` derived from `wsUrl`, notifying `onPublicRooms` / `onPublicRoomsError`. */
   public async fetchPublicRooms(wsUrl: string): Promise<PublicRoomSummary[]> {
     const apiUrl = deriveRoomsApiUrlFromWs(wsUrl);
     if (!apiUrl || typeof fetch !== "function") {
+      this.callbacks.onPublicRoomsError?.(
+        "No multiplayer room server configured.",
+      );
       return [];
     }
     try {
       const res = await fetch(apiUrl, { method: "GET", cache: "no-store" });
       if (!res.ok) {
+        this.callbacks.onPublicRoomsError?.(
+          `Could not load open lobbies (HTTP ${res.status}).`,
+        );
         return [];
       }
       const data = (await res.json()) as { ok?: unknown; rooms?: unknown };
@@ -828,11 +840,17 @@ export class GameClient {
         rooms: data.rooms,
       });
       if (parsed && parsed.type === "PUBLIC_ROOMS") {
+        this.callbacks.onPublicRoomsError?.(null);
         this.callbacks.onPublicRooms?.(parsed.rooms);
         return parsed.rooms;
       }
+      this.callbacks.onPublicRoomsError?.(
+        "Open lobbies response was invalid (check /api/rooms proxy or server).",
+      );
     } catch {
-      // Ignore network errors while browsing public rooms
+      this.callbacks.onPublicRoomsError?.(
+        "Unable to reach room server for open lobbies.",
+      );
     }
     return [];
   }

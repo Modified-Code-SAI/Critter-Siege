@@ -27,8 +27,11 @@ Requires Node.js 22+ and npm 11+.
 
 ```bash
 npm install
-npm run dev:server   # Starts authoritative WebSocket room server on :3001 (/ws, /health)
-npm run dev:client   # Starts Vite Three.js dev server on :5173 (proxies /ws -> :3001)
+npm run dev          # Unified dev server on :3000 (Vite + /ws, /health, /api/rooms)
+
+# Or run server and client separately:
+npm run dev:server   # Starts authoritative WebSocket room server on :3001 (/ws, /health, /api/rooms)
+npm run dev:client   # Starts Vite Three.js dev server on :3000 (proxies /ws, /health, /api/rooms -> :3001)
 ```
 
 Run the full verification suite (typecheck, lint, Vitest unit tests, production build):
