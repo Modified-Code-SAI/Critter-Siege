@@ -553,9 +553,11 @@ export class MatchEventDispatcher {
           };
           this.ctx.vfx.spawnSplash(koPos);
           this.ctx.audio.playSplash(koPos);
+          const isFinalFlood =
+            this.ctx.getMatchState()?.phase === "FINAL_FLOOD";
           this.ctx.spawnWorldPopup(
             { x: ev.position.x, y: ev.waterLevel + 1.4, z: ev.position.z },
-            "ENGULFED!",
+            isFinalFlood ? "ENGULFED!" : "SPLASH KO!",
             "damage",
           );
           const victim = this.ctx
@@ -595,7 +597,9 @@ export class MatchEventDispatcher {
             });
           }
           this.ctx.hud.showToast(
-            `${who} was engulfed by the rising ocean!`,
+            isFinalFlood
+              ? `${who} was engulfed by the rising ocean!`
+              : `${who} splashed into the ocean! (Ring-Out KO)`,
             "error",
           );
           break;

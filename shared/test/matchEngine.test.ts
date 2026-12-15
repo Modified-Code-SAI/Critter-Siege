@@ -12,7 +12,6 @@ import {
   SCATTER_BOMB_SPLIT_STAGGER_SEC,
   SDF_DIMS,
   SdfWorld,
-  SUDDEN_DEATH_CYCLE,
   UNIFORM_CRITTER_MAX_HP,
   computeBotAimDispersion,
   computeFallDamage,
@@ -1370,41 +1369,24 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     expect(sawTrailingReroll).toBe(true);
   });
 
-  it("guarantees 8 turns per player (Water Rescue Parachute -35 HP in Cycles 1-8), raises water +0.65m/turn from Cycle 9+ Sudden Death, drowns lethally in Cycle 9+, enforces 1-per-turn drone wind nudge, and plans valid bot aim", () => {
-    // 2p Duel: Cycles 1-8 = Turns 1..16 (water stays calm + water contact rescues for -35 HP!); Cycle 9 = Turn 17
+  it("keeps water flat across 10+ cycles (no Sudden Death rising tide), makes ocean contact an instant ring-out KO from Cycle 1, enforces 1-per-turn drone wind nudge, and plans valid bot aim", () => {
+    // 2p Duel: advancing well past Cycle 9 keeps water constant and never ends the round without a KO!
     const duelEngine = new MatchEngine(makeBaseConfig());
     const duelStartWater = duelEngine.getSnapshot().waterLevel;
-    const duelP1Init = duelEngine.getSnapshot().critters.find((c) => c.id === "p1");
-    expect(duelP1Init).toBeDefined();
-    if (!duelP1Init) return;
 
-    // Cycle 1 early water plunge -> Parachute Rescue (-35 HP, survives on dry ground!)
-    const rescueEvs = duelEngine.applyMove(
-      "p1",
-      { x: duelP1Init.position.x, y: duelStartWater - 0.3, z: duelP1Init.position.z },
-      0,
-      0,
-    );
-    expect(rescueEvs.some((e) => e.type === "WATER_RESCUED")).toBe(true);
-    const afterRescue = duelEngine.getSnapshot().critters.find((c) => c.id === "p1");
-    expect(afterRescue?.alive).toBe(true);
-    expect(afterRescue?.hp).toBe(duelP1Init.hp - 35);
-    expect((afterRescue?.position.y ?? 0)).toBeGreaterThan(duelStartWater + 1.0);
-
-    for (let t = 2; t <= 16; t++) {
-      duelEngine.tick(36);
+    for (let t = 2; t <= 22; t++) {
+      const evs = duelEngine.tick(36);
       expect(duelEngine.getSnapshot().turnNumber).toBe(t);
       expect(duelEngine.getSnapshot().waterLevel).toBe(duelStartWater);
+      expect(evs.some((e) => e.type === "WATER_ROSE")).toBe(false);
+      expect(duelEngine.getSnapshot().round).toBe(1);
+      expect(duelEngine.getSnapshot().phase).toBe("ACTIVE");
     }
-    const duelCycle9Events = duelEngine.tick(36);
-    expect(duelEngine.getSnapshot().turnNumber).toBe(17);
-    expect(duelEngine.getSnapshot().waterLevel).toBeCloseTo(duelStartWater + 0.65, 4);
-    expect(duelCycle9Events.some((e) => e.type === "WATER_ROSE")).toBe(true);
 
-    // 3p Grand: Cycles 1-8 = Turns 1..24; Sudden Death begins at Cycle 9 (Turn 25)
+    // 3p Grand: Turn 1 ocean plunge is immediately lethal (instant ring-out KO, zero WATER_RESCUED!)
     const engine = new MatchEngine(
       makeBaseConfig({
-          players: [
+        players: [
           { id: "p1", name: "Milo", species: "mole", team: 0, isBot: false, color: "#e67e22" },
           { id: "p2", name: "Remy", species: "norway_rat", team: 1, isBot: true, color: "#3498db" },
           { id: "p3", name: "Bram", species: "badger", team: 0, isBot: true, color: "#2ecc71" },
@@ -1414,20 +1396,15 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
 
     expect(engine.getSnapshot().mapScale).toBe("grand");
     const startWater = engine.getSnapshot().waterLevel;
-    // Turns 1 -> 24 (Cycles 1..8): water stays constant on 3p Grand
-    for (let t = 2; t <= 24; t++) {
-      engine.tick(43);
+    // Turns 1 -> 28 (Cycles 1..10): water stays constant on 3p Grand with zero WATER_ROSE events
+    for (let t = 2; t <= 28; t++) {
+      const evs = engine.tick(43);
       expect(engine.getSnapshot().turnNumber).toBe(t);
       expect(engine.getSnapshot().waterLevel).toBe(startWater);
+      expect(evs.some((e) => e.type === "WATER_ROSE")).toBe(false);
     }
 
-    // Turn 24 -> 25 (Cycle 9): water rises +0.65m and emits WATER_ROSE
-    const cycle9Events = engine.tick(43);
-    expect(engine.getSnapshot().turnNumber).toBe(25);
-    expect(engine.getSnapshot().waterLevel).toBeCloseTo(startWater + 0.65, 4);
-    expect(cycle9Events.some((e) => e.type === "WATER_ROSE")).toBe(true);
-
-    // Advance to p1's turn in Cycle 9+ and drown p1 lethally by plunging straight below waterLevel
+    // Advance to p1's turn and drown p1 lethally by plunging straight below waterLevel
     for (let i = 0; i < 3 && engine.getSnapshot().activePlayerId !== "p1"; i++) {
       engine.tick(43);
     }
@@ -1436,14 +1413,20 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     const p1Pos = snapP1.critters.find((c) => c.id === "p1")?.position;
     expect(p1Pos).toBeDefined();
     if (!p1Pos) return;
-    engine.applyMove(
+    const drownEvs = engine.applyMove(
       "p1",
       { x: p1Pos.x, y: snapP1.waterLevel - 0.2, z: p1Pos.z },
       0,
       0,
     );
+    expect(drownEvs.some((e) => e.type === "WATER_RESCUED")).toBe(false);
+    expect(drownEvs.some((e) => e.type === "CRITTER_ENGULFED")).toBe(true);
     const afterDrown = engine.getSnapshot();
     expect(afterDrown.critters.find((c) => c.id === "p1")?.alive).toBe(false);
+    expect(afterDrown.critters.find((c) => c.id === "p1")?.hp).toBe(0);
+    // 2 players still alive in 3p FFA -> round continues!
+    expect(afterDrown.round).toBe(1);
+    expect(afterDrown.phase).toBe("ACTIVE");
 
     // KO'd critter (p1) gets exactly 1 Spectator Drone wind nudge per turn
     const windBefore = { ...afterDrown.wind };
@@ -1562,7 +1545,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     }
   });
 
-  it("preserves outer-edge cliffs in Rounds 1-4 (no automatic crumbleOuterRing) while Cycle 9+ vine_grapple water plunge still drowns lethally", () => {
+  it("preserves outer-edge cliffs in Rounds 1-4 (no automatic crumbleOuterRing or Cycle 9 rising water) while vine_grapple water plunge drowns lethally", () => {
     const engine = new MatchEngine(
       makeBaseConfig({
           players: [
@@ -1575,23 +1558,41 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
 
     expect(engine.getSnapshot().mapScale).toBe("grand");
 
-    // Walk p1 outward onto the far rim (radius > 66m from center 72,72) across turns respecting stamina
-    const rimGoal = { x: 141.5, y: 12.0, z: engine.world.centerZ };
-    advanceAndWalkTo(engine, "p1", rimGoal, 20);
+    // Pick a real dry outer-rim foothold on the Grand island (never walking across open ocean)
+    const dryPts = engine.world.findDrySurfacePoints(24, 1.5, 4.0, 77);
+    const outerPt = dryPts
+      .slice()
+      .sort(
+        (a, b) =>
+          Math.hypot(b.x - engine.world.centerX, b.z - engine.world.centerZ) -
+          Math.hypot(a.x - engine.world.centerX, a.z - engine.world.centerZ),
+      )[0];
+    expect(outerPt).toBeDefined();
+    if (!outerPt) return;
+
+    const rawCritters = (
+      engine as unknown as {
+        critters: Array<{ id: string; position: { x: number; y: number; z: number } }>;
+      }
+    ).critters;
+    const rawP1 = rawCritters.find((c) => c.id === "p1");
+    if (rawP1) {
+      rawP1.position = { ...outerPt };
+    }
     expect(engine.getSnapshot().critters.find((c) => c.id === "p1")?.alive).toBe(true);
 
-    // Advance to Cycle 9 (Turn 25 in 3p Grand): outer-ring crumble is disabled in R1-4 to preserve persistent island
+    // Advance to Cycle 9 (Turn 25 in 3p Grand): outer cliffs stay intact and water stays flat at 1.5m
     for (let guard = 0; guard < 40 && engine.getSnapshot().turnNumber < 25; guard++) {
       engine.tick(43);
     }
 
     const snap25 = engine.getSnapshot();
     expect(snap25.turnNumber).toBe(25);
-    expect(snap25.waterLevel).toBeGreaterThan(1.5);
+    expect(snap25.waterLevel).toBe(1.5);
     const p1AtCycle9 = snap25.critters.find((c) => c.id === "p1");
     expect(p1AtCycle9?.alive).toBe(true);
 
-    // Verify vine_grapple targeting below waterLevel during Cycle 9+ Sudden Death drowns lethally
+    // Verify vine_grapple targeting below waterLevel drowns lethally (instant ring-out KO)
     const activeId = snap25.activePlayerId;
     expect(activeId).not.toBeNull();
     if (!activeId) return;
@@ -1599,7 +1600,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     expect(activeCritter).toBeDefined();
     if (!activeCritter) return;
 
-    engine.applyUtility(activeId, {
+    const grappleEvs = engine.applyUtility(activeId, {
       gadgetId: "vine_grapple",
       direction: { x: 0, y: -1, z: 0 },
       target: {
@@ -1608,6 +1609,8 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
         z: activeCritter.position.z,
       },
     });
+    expect(grappleEvs.some((e) => e.type === "WATER_RESCUED")).toBe(false);
+    expect(grappleEvs.some((e) => e.type === "CRITTER_ENGULFED")).toBe(true);
     const afterPlunge = engine.getSnapshot();
     expect(afterPlunge.critters.find((c) => c.id === activeId)?.alive).toBe(false);
   });
@@ -2321,7 +2324,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     );
   });
 
-  it("routes Spark Mine water plunges during Cycle 1 through Water Rescue (-35 HP) instead of instant KO", () => {
+  it("resolves Spark Mine ocean plunges as instant ring-out KOs from Cycle 1 (no Water Rescue)", () => {
     const engine = new MatchEngine(
       makeBaseConfig({
         seed: 2027,
@@ -2334,8 +2337,8 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     expect(mine).toBeDefined();
     if (!mine) return;
 
-    // Carve a deep ocean channel directly on the +X side of the Spark Mine so its knockback plunges p1 into water
-    for (let dx = 2; dx <= 16; dx += 4) {
+    // Carve a deep ocean channel on the +X side of the Spark Mine so its knockback plunges p1 into water
+    for (let dx = 4; dx <= 18; dx += 4) {
       for (let y = mine.position.y + 1; y >= 0; y -= 4) {
         engine.world.applyCarve({
           shape: "sphere",
@@ -2345,43 +2348,44 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       }
     }
 
-    // Approach from the +X side so knockback launches p1 straight into the carved ocean pit
+    // Place p1 on dry ground right next to the mine's +X edge, then step into trigger radius
+    const rawCritters = (
+      engine as unknown as {
+        critters: Array<{ id: string; position: { x: number; y: number; z: number } }>;
+      }
+    ).critters;
+    const rawP1 = rawCritters.find((c) => c.id === "p1");
+    if (rawP1) {
+      rawP1.position = {
+        x: mine.position.x + 1.8,
+        y: mine.position.y,
+        z: mine.position.z,
+      };
+    }
+
     const triggerPos = {
-      x: mine.position.x + 1.2,
+      x: mine.position.x + 1.1,
       y: mine.position.y,
       z: mine.position.z,
     };
-    const evs = advanceAndWalkTo(
-      engine,
-      "p1",
-      triggerPos,
-      16,
-      (stepEvs) =>
-        stepEvs.some(
-          (e) => e.type === "HAZARD_TRIGGERED" && e.hazardType === "spark_mine",
-        ),
-    );
+    const evs = engine.applyMove("p1", triggerPos, 0, 0);
 
     expect(
       evs.some(
         (e) => e.type === "HAZARD_TRIGGERED" && e.hazardType === "spark_mine",
       ),
     ).toBe(true);
-    const rescueEv = evs.find(
-      (e) => e.type === "WATER_RESCUED" && e.playerId === "p1",
-    );
-    expect(rescueEv).toBeDefined();
-    if (rescueEv && rescueEv.type === "WATER_RESCUED") {
-      expect(rescueEv.damage).toBe(35);
-    }
+    expect(evs.some((e) => e.type === "WATER_RESCUED")).toBe(false);
+    expect(
+      evs.some((e) => e.type === "CRITTER_ENGULFED" && e.playerId === "p1"),
+    ).toBe(true);
 
     const afterSnap = engine.getSnapshot();
     const p1After = afterSnap.critters.find((c) => c.id === "p1");
     expect(p1After).toBeDefined();
     if (p1After) {
-      expect(p1After.alive).toBe(true);
-      expect(p1After.hp).toBeGreaterThan(0);
-      expect(p1After.position.y).toBeGreaterThan(afterSnap.waterLevel + 1.0);
+      expect(p1After.alive).toBe(false);
+      expect(p1After.hp).toBe(0);
     }
   });
 });
@@ -2808,8 +2812,8 @@ describe("Phase 1 Overhaul: KO-Only Multi-Round Persistent Map, Sudden Death Tid
     }
   });
 
-  it("activates Cycle 9+ Sudden Death rising water (+0.65m/turn, lethal water plunges) and concludes final-round simultaneous KO directly in MATCH_OVER", () => {
-    // Part A: Cycle 1-8 stays at 1.5m water; Cycle 9+ rises +0.65m/turn and makes water lethal
+  it("keeps water flat past Cycle 9 (no Sudden Death rising tide, instant-KO water plunges) and concludes final-round simultaneous KO directly in MATCH_OVER", () => {
+    // Part A: Water stays flat at 1.5m across all cycles while ocean plunges are instant ring-out KOs
     const engine = new MatchEngine({
       roomCode: "TIDE",
       mode: "ffa",
@@ -2822,8 +2826,7 @@ describe("Phase 1 Overhaul: KO-Only Multi-Round Persistent Map, Sudden Death Tid
       ],
     });
 
-    expect(SUDDEN_DEATH_CYCLE).toBe(9);
-    // Advance 15 turns (Turns 1..16 = Cycles 1..8) -> water stays at 1.5m
+    // Advance 15 turns (Turns 1..16 = Cycles 1..8) -> water stays flat at 1.5m
     for (let i = 0; i < 15; i++) {
       engine.tick(36);
     }
@@ -2831,14 +2834,14 @@ describe("Phase 1 Overhaul: KO-Only Multi-Round Persistent Map, Sudden Death Tid
     expect(engine.isSuddenDeath()).toBe(false);
     expect(engine.getSnapshot().waterLevel).toBe(1.5);
 
-    // Turn 17 enters Cycle 9 -> water rises +0.65m to 2.15m & emits WATER_ROSE
-    const riseEvs = engine.tick(36);
+    // Turn 17 enters Cycle 9 -> water STILL stays flat at 1.5m (no Sudden Death rising tide!)
+    const cycle9Evs = engine.tick(36);
     expect(engine.getRoundCycle()).toBe(9);
-    expect(engine.isSuddenDeath()).toBe(true);
-    expect(riseEvs.some((e) => e.type === "WATER_ROSE")).toBe(true);
-    expect(engine.getSnapshot().waterLevel).toBeCloseTo(2.15, 2);
+    expect(engine.isSuddenDeath()).toBe(false);
+    expect(cycle9Evs.some((e) => e.type === "WATER_ROSE")).toBe(false);
+    expect(engine.getSnapshot().waterLevel).toBe(1.5);
 
-    // Water plunge during Cycle 9+ Sudden Death is instantly lethal (no WATER_RESCUED!)
+    // Water plunge is always an instant ring-out KO (no WATER_RESCUED!)
     const activeLethal = engine.getSnapshot().activePlayerId;
     expect(activeLethal).not.toBeNull();
     if (activeLethal) {

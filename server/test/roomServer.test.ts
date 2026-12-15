@@ -873,7 +873,7 @@ describe("authoritative WebSocket room server", () => {
   );
 
   it(
-    "broadcasts strictly increasing waterLevel during online Cycle 9+ Sudden Death rising tide and concludes strictly on KO",
+    "keeps waterLevel flat at 1.5m past Cycle 9 online (no turn-based rising tide) and concludes strictly on KO",
     async () => {
       server = await startServer(0, {
         tickIntervalMs: 30,
@@ -972,9 +972,9 @@ describe("authoritative WebSocket room server", () => {
       };
 
       const waterAfterT17 = await playSafeTurn(17);
-      expect(waterAfterT17).toBeGreaterThan(1.5);
+      expect(waterAfterT17).toBe(1.5);
       const waterAfterT18 = await playSafeTurn(18);
-      expect(waterAfterT18).toBeGreaterThan(waterAfterT17);
+      expect(waterAfterT18).toBe(1.5);
 
       // Now conclude the final round strictly via genuine KO
       const preKoSnap = [...host.messages]

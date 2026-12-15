@@ -1604,8 +1604,10 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       expect(lobbyLayer.innerHTML).not.toContain("data-kick-player");
       expect(lobbyLayer.innerHTML).not.toContain("data-transfer-host");
       expect(lobbyLayer.innerHTML).not.toContain('data-action="toggle-visibility"');
+      expect(lobbyLayer.innerHTML).toMatch(/data-max-rounds="3"[^>]*disabled/);
+      expect(lobbyLayer.innerHTML).toMatch(/data-max-rounds="10"[^>]*disabled/);
       expect(lobbyLayer.innerHTML).toContain(
-        "Legacy server — Ready Up unavailable (host can launch directly).",
+        "Legacy server — redeploy for KO-only rounds, flat 150 HP &amp; Ready Up (host can launch directly; Play vs Bots uses latest rules).",
       );
 
       // Non-host in legacy room sees legacy wait note without Ready Up button
@@ -1650,8 +1652,25 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       });
       expect(lobbyLayer.innerHTML).not.toContain('data-action="toggle-ready"');
       expect(lobbyLayer.innerHTML).toContain(
-        "Legacy server — waiting for host to launch...",
+        "Legacy server — redeploy for KO-only rounds &amp; flat 150 HP (waiting for host to launch...).",
       );
+
+      // Top telemetry pill on Cycle 9+ stays OVERDRIVE! (never RISING TIDE)
+      hud.updateGameHud({
+        matchState: {
+          ...round2State,
+          turnNumber: 17, // Cycle 9 in a 2p match
+          overdriveGrantedRound: round2State.round,
+        },
+        localPlayerId: "p1",
+        selectedGadget: "gale_mortar",
+        cameraMode: "tabletop",
+        aimPower: 0.5,
+        isCharging: false,
+        muted: false,
+      });
+      expect(hudAny.topRoundCycleEl.textContent).toBe("OVERDRIVE!");
+      expect(hudAny.topRoundCycleEl.classList.contains("cs-rt-urgent")).toBe(false);
 
       // 6. Active match HUD with retired legacy gadget, mutation, and apex IDs must render without throwing
       const legacyCritter = makeCritter({

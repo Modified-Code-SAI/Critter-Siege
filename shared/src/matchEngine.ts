@@ -12,7 +12,6 @@ import {
   PLAYER_COLOR_PALETTE,
   SPECIES_CATALOG,
   SPECIES_SKILL_CATALOG,
-  SUDDEN_DEATH_CYCLE,
   UNIFORM_CRITTER_MAX_HP,
   computeApexSynergy,
   computeCritterStats,
@@ -173,10 +172,10 @@ function cloneDraft(d: PendingDraftState): PendingDraftState {
 
 /**
  * Authoritative deterministic PvP match state machine for Critter Siege.
- * Drives KO-only persistent-island FFA and 2v2 matches across selectable round counts (3/5/7/10),
+ * Drives pure KO-only persistent-island FFA and 2v2 matches across selectable round counts (3/5/7/10),
  * Siege Coins & Anytime Armory, dynamic 60m Duel vs 144m Grand SDF maps, terrain carving,
- * Spark Mines & interactive hazards, fall damage, Evo Pod deferred drafting, Cycle 4 Overdrive,
- * Cycle 9+ Sudden Death rising tide, active species signature skills, and Apex evolution.
+ * Spark Mines & interactive hazards, fall damage, instant-KO ocean ring-outs, Evo Pod deferred drafting,
+ * Cycle 4 Overdrive, active species signature skills, and Apex evolution.
  */
 export class MatchEngine {
   private readonly config: MatchConfig;
@@ -299,19 +298,14 @@ export class MatchEngine {
     );
   }
 
-  /** Returns true once Cycle 9+ Sudden Death rising water is active for the current round. */
+  /** Always false: Cycle 9+ Sudden Death rising water has been removed; rounds end strictly on KO. */
   public isSuddenDeath(): boolean {
-    return this.getRoundCycle() >= SUDDEN_DEATH_CYCLE;
+    return false;
   }
 
-  /** Fast O(1) read of whether Cycle 9+ Sudden Death rising tide is active without cloning match state. */
+  /** Always false: rising warning tide has been removed; rounds end strictly on KO. */
   public isWarningTideActive(): boolean {
-    return (
-      this.getRoundCycle() >= SUDDEN_DEATH_CYCLE &&
-      this.phase !== "MATCH_OVER" &&
-      this.phase !== "ROUND_DRAFT" &&
-      this.phase !== "LOBBY"
-    );
+    return false;
   }
 
   /** Fast O(1) cloned read of a single critter by player ID without cloning carveLog/hazards/pods. */
@@ -541,7 +535,7 @@ export class MatchEngine {
       }
     }
 
-    // Check water contact (Cycle 1-8 Rescue Parachute -35 HP vs Cycle 9+ Sudden Death Lethal)
+    // Check water contact (instant ring-out KO)
     if (critter.alive && critter.position.y <= this.waterLevel) {
       events.push(...this.resolveWaterContact(critter, null, true));
     }
@@ -1843,32 +1837,6 @@ export class MatchEngine {
     return chosen;
   }
 
-  private findRescuePosition(critter: CritterState): Vec3 {
-    const candidates = this._world.findDrySurfacePoints(
-      Math.max(4, this.critters.length),
-      this.waterLevel,
-      this.mapScale === "grand" ? 10.0 : 5.0,
-      this.round * 131 + this.turnNumber * 17 + critter.seatIndex,
-    );
-    const dry = candidates.filter((pt) => pt.y > this.waterLevel + 1.0);
-    const chosen =
-      dry[critter.seatIndex % Math.max(1, dry.length)] ??
-      dry[0] ??
-      candidates[0];
-    if (chosen) {
-      return { ...chosen };
-    }
-    const centerSurf = this._world.getSurfaceY(
-      this._world.centerX,
-      this._world.centerZ,
-    );
-    return {
-      x: this._world.centerX,
-      y: Math.max(this.waterLevel + 2.0, centerSurf ?? 10.0),
-      z: this._world.centerZ,
-    };
-  }
-
   private resolveWaterContact(
     critter: CritterState,
     attacker?: CritterState | null,
@@ -1878,44 +1846,6 @@ export class MatchEngine {
       return [];
     }
     this.geyserCushioned.delete(critter.id);
-    if (!this.isSuddenDeath()) {
-      const splashDamage = 35;
-      critter.hp = Math.max(0, critter.hp - splashDamage);
-      if (critter.hp <= 0) {
-        critter.alive = false;
-        critter.hp = 0;
-        const out: EngineEvent[] = [];
-        if (emitEngulfedEvent) {
-          out.push({
-            type: "CRITTER_ENGULFED",
-            playerId: critter.id,
-            position: { ...critter.position },
-            waterLevel: this.waterLevel,
-          });
-        }
-        if (
-          attacker &&
-          attacker.id !== critter.id &&
-          !this.areTeammates(attacker, critter)
-        ) {
-          out.push(...this.awardEnemyKo(attacker));
-        }
-        return out;
-      }
-      const safePos = this.findRescuePosition(critter);
-      critter.position = { ...safePos };
-      critter.velocity = { x: 0, y: 0, z: 0 };
-      this.fallPeakY.set(critter.id, safePos.y);
-      return [
-        {
-          type: "WATER_RESCUED",
-          playerId: critter.id,
-          position: safePos,
-          damage: splashDamage,
-        },
-      ];
-    }
-
     critter.alive = false;
     critter.hp = 0;
     const out: EngineEvent[] = [];
@@ -2333,7 +2263,6 @@ export class MatchEngine {
       const target = this.findCritter(hit.critterId);
       if (!target) continue;
 
-      const prevHp = target.hp;
       target.position = { ...hit.newPosition };
       this.geyserCushioned.delete(target.id);
 
@@ -2341,55 +2270,23 @@ export class MatchEngine {
       const isFriendly = !isSelf && this.areTeammates(shooter, target);
       const creditAttacker = !isSelf && !isFriendly ? shooter : null;
 
-      let totalCreditDamage = hit.damage;
+      const totalCreditDamage = hit.damage;
       const deferredWaterEvents: EngineEvent[] = [];
 
-      if (hit.drowned && !this.isSuddenDeath() && target.alive) {
-        // Cycles 1-8 Water Rescue Parachute: blast damage + 35 splash damage, rescue if still > 0 HP
-        target.hp = Math.max(0, prevHp - hit.damage);
-        if (target.hp <= 0) {
-          target.alive = false;
-          if (creditAttacker) {
-            deferredWaterEvents.push(...this.awardEnemyKo(creditAttacker));
-          }
-          resolvedHit.newHp = 0;
-          resolvedHit.knockedOut = true;
-          resolvedHit.koScenario = this.pickKoScenario(true);
-        } else {
-          target.position = {
-            ...target.position,
-            y: Math.min(target.position.y, this.waterLevel),
-          };
-          deferredWaterEvents.push(
-            ...this.resolveWaterContact(target, creditAttacker, false),
-          );
-          const actualDealt = Math.max(hit.damage, prevHp - target.hp);
-          totalCreditDamage = actualDealt;
-          resolvedHit.damage = actualDealt;
-          if (target.alive) {
-            // Sync hit entry so rescued critters don't report stale drowned/0 HP state
-            resolvedHit.newPosition = { ...target.position };
-            resolvedHit.newHp = target.hp;
-            resolvedHit.drowned = false;
-            resolvedHit.knockedOut = false;
-            delete resolvedHit.koScenario;
-          } else {
-            resolvedHit.newHp = 0;
-            resolvedHit.knockedOut = true;
-            resolvedHit.koScenario = this.pickKoScenario(true);
-          }
+      target.hp = hit.drowned ? 0 : hit.newHp;
+      const isKo = hit.knockedOut || hit.drowned;
+      if (hit.drowned) {
+        resolvedHit.newHp = 0;
+        resolvedHit.knockedOut = true;
+      }
+      if (isKo && target.alive) {
+        target.alive = false;
+        resolvedHit.koScenario = this.pickKoScenario(resolvedHit.drowned);
+        if (creditAttacker) {
+          deferredWaterEvents.push(...this.awardEnemyKo(creditAttacker));
         }
-      } else {
-        target.hp = hit.newHp;
-        if (hit.knockedOut && target.alive) {
-          target.alive = false;
-          resolvedHit.koScenario = this.pickKoScenario(resolvedHit.drowned);
-          if (creditAttacker) {
-            deferredWaterEvents.push(...this.awardEnemyKo(creditAttacker));
-          }
-        } else if (!resolvedHit.knockedOut) {
-          delete resolvedHit.koScenario;
-        }
+      } else if (!resolvedHit.knockedOut) {
+        delete resolvedHit.koScenario;
       }
 
       if (creditAttacker) {
@@ -2654,7 +2551,7 @@ export class MatchEngine {
                   this.awardHazardEnemyDamageCoins(attacker, damage, source),
                 onEnemyKo: (attacker) => this.awardEnemyKo(attacker),
                 onWaterContact: (target, attacker) =>
-                  this.resolveWaterContact(target, attacker),
+                  this.resolveWaterContact(target, attacker, true),
                 settleGeyserLanding: true,
                 cushionedCritterIds: this.geyserCushioned,
               },
@@ -2728,36 +2625,6 @@ export class MatchEngine {
     }
 
     this.shiftWindSlightly();
-
-    // Sudden Death rising water begins at Cycle 9 (+0.65m/turn) as an anti-stalemate safety net
-    if (this.getRoundCycle() >= SUDDEN_DEATH_CYCLE) {
-      this.waterLevel = Number((this.waterLevel + 0.65).toFixed(2));
-      Hazards.pruneSubmergedHazards(this._world, this.hazards, this.waterLevel);
-      events.push({ type: "WATER_ROSE", waterLevel: this.waterLevel });
-
-      for (const c of this.critters) {
-        if (!c.alive) continue;
-        if (c.position.y <= this.waterLevel) {
-          c.position = {
-            ...c.position,
-            y: Math.min(c.position.y, this.waterLevel),
-          };
-          c.alive = false;
-          c.hp = 0;
-          events.push({
-            type: "CRITTER_ENGULFED",
-            playerId: c.id,
-            position: { ...c.position },
-            waterLevel: this.waterLevel,
-          });
-        }
-      }
-
-      if (this.checkRoundEnded()) {
-        events.push(...this.finishRound());
-        return events;
-      }
-    }
 
     // Cycle 4 automatic Overdrive super-weapon grant (escalates/cycles across rounds, Acorn Nuke on final round)
     if (

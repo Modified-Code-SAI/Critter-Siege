@@ -11,7 +11,6 @@ import {
   SPECIES_CATALOG,
   SPECIES_IDS,
   SPECIES_SKILL_CATALOG,
-  SUDDEN_DEATH_CYCLE,
   UNIFORM_CRITTER_MAX_HP,
   SdfWorld,
   chooseBotShopPurchase,
@@ -826,7 +825,6 @@ describe("M1 Gameplay Overhaul — Uniform 150 HP, Offensive Mutations, Mend Bre
   it("supports Overdrive round cycling across 3/5/7/10-round matches with Acorn Nuke on final round and opportunistic Bot species skill planning", () => {
     expect(ROUND_COUNT_CHOICES).toEqual([3, 5, 7, 10]);
     expect(OVERDRIVE_TRIGGER_CYCLE).toBe(4);
-    expect(SUDDEN_DEATH_CYCLE).toBe(9);
     for (const total of ROUND_COUNT_CHOICES) {
       expect(getOverdriveGadgetForRound(total, total)).toBe("acorn_nuke");
     }
@@ -1318,5 +1316,134 @@ describe("M1 Gameplay Overhaul — Uniform 150 HP, Offensive Mutations, Mend Bre
       ),
     ).toBe(true);
     expect(landedP1.hp).toBeLessThan(150);
+  });
+
+  it("never ends rounds on turns or elapsed time (15+ cycles keep water flat at 1.5m while granting Cycle 4 Overdrive), makes Turn 1 ocean falls an instant ring-out KO, and enforces flat 150 HP across all rounds", () => {
+    // 1. 2p match across 3 rounds: 15+ turn cycles (30+ turns) never raise water or end Round 1
+    const duel = new MatchEngine({
+      seed: 1214,
+      theme: "emerald_spire",
+      mode: "ffa",
+      maxRounds: 3,
+      turnDurationMs: 10_000,
+      players: [
+        { id: "p1", name: "Alice", species: "mole" },
+        { id: "p2", name: "Bob", species: "badger" },
+      ],
+    });
+    const initialWater = duel.getSnapshot().waterLevel;
+    let sawOverdrive = false;
+    for (let t = 0; t < 32; t++) {
+      const evs = duel.tick(10.5);
+      expect(evs.some((e) => e.type === "WATER_ROSE")).toBe(false);
+      expect(evs.some((e) => e.type === "ROUND_ENDED")).toBe(false);
+      if (evs.some((e) => e.type === "OVERDRIVE_GRANTED")) {
+        sawOverdrive = true;
+      }
+      const snap = duel.getSnapshot();
+      expect(snap.round).toBe(1);
+      expect(snap.phase).toBe("ACTIVE");
+      expect(snap.waterLevel).toBe(initialWater);
+      expect(duel.isSuddenDeath()).toBe(false);
+      expect(duel.isWarningTideActive()).toBe(false);
+    }
+    expect(duel.getRoundCycle()).toBeGreaterThanOrEqual(16);
+    expect(sawOverdrive).toBe(true);
+
+    // 2. Round 1 ends strictly on KO (instant ocean ring-out at full 150 HP -> no WATER_RESCUED!)
+    const activeId = duel.getActivePlayerId();
+    expect(activeId).not.toBeNull();
+    if (!activeId) return;
+    const activeCritter = duel.getCritter(activeId);
+    expect(activeCritter?.hp).toBe(150);
+    expect(activeCritter?.maxHp).toBe(150);
+    if (!activeCritter) return;
+
+    const ringOutEvs = duel.applyMove(
+      activeId,
+      { x: activeCritter.position.x, y: initialWater - 0.5, z: activeCritter.position.z },
+      0,
+      0,
+    );
+    expect(ringOutEvs.some((e) => e.type === "WATER_RESCUED")).toBe(false);
+    expect(ringOutEvs.some((e) => e.type === "CRITTER_ENGULFED")).toBe(true);
+    expect(ringOutEvs.some((e) => e.type === "ROUND_ENDED")).toBe(true);
+    expect(duel.getPhase()).toBe("ROUND_DRAFT");
+
+    // 3. Draft mutations across Rounds 2 & 3 -> health pool NEVER increases above 150, always starts at 150/150
+    for (let expectedRound = 2; expectedRound <= 3; expectedRound++) {
+      const draftSnap = duel.getSnapshot();
+      for (const d of draftSnap.pendingDrafts) {
+        const pick = d.options[0];
+        if (pick) duel.applyMutationPick(d.playerId, pick);
+      }
+      const nextSnap = duel.getSnapshot();
+      expect(nextSnap.round).toBe(expectedRound);
+      expect(nextSnap.phase).toBe("ACTIVE");
+      expect(nextSnap.waterLevel).toBe(initialWater);
+      for (const c of nextSnap.critters) {
+        expect(c.alive).toBe(true);
+        expect(c.maxHp).toBe(UNIFORM_CRITTER_MAX_HP);
+        expect(c.hp).toBe(UNIFORM_CRITTER_MAX_HP);
+      }
+
+      // KO active critter by Turn 1 ocean plunge to advance round
+      const turnActor = nextSnap.activePlayerId;
+      expect(turnActor).not.toBeNull();
+      const actorState = turnActor ? duel.getCritter(turnActor) : null;
+      if (turnActor && actorState) {
+        duel.applyMove(
+          turnActor,
+          { x: actorState.position.x, y: initialWater - 0.5, z: actorState.position.z },
+          0,
+          0,
+        );
+      }
+    }
+    expect(duel.getPhase()).toBe("MATCH_OVER");
+
+    // 4. 2v2 mode: a single KO does NOT end the round; round ends only when an entire team is eliminated
+    const teamMatch = new MatchEngine({
+      seed: 1215,
+      theme: "canyon_arch",
+      mode: "2v2",
+      maxRounds: 3,
+      players: [
+        { id: "a1", name: "A1", species: "mole", team: "A" },
+        { id: "b1", name: "B1", species: "badger", team: "B" },
+        { id: "a2", name: "A2", species: "norway_rat", team: "A" },
+        { id: "b2", name: "B2", species: "hedgehog", team: "B" },
+      ],
+    });
+    const firstActor = teamMatch.getActivePlayerId();
+    expect(firstActor).toBe("a1");
+    const a1 = teamMatch.getCritter("a1");
+    expect(a1).not.toBeNull();
+    if (a1) {
+      const ev1 = teamMatch.applyMove(
+        "a1",
+        { x: a1.position.x, y: 1.0, z: a1.position.z },
+        0,
+        0,
+      );
+      expect(ev1.some((e) => e.type === "ROUND_ENDED")).toBe(false);
+      expect(teamMatch.getPhase()).toBe("ACTIVE");
+      expect(teamMatch.getCritter("a1")?.alive).toBe(false);
+    }
+    // Pass B1's turn, then KO A2 -> entire Team A eliminated -> Round 1 ends!
+    teamMatch.tick(45);
+    expect(teamMatch.getActivePlayerId()).toBe("a2");
+    const a2 = teamMatch.getCritter("a2");
+    expect(a2).not.toBeNull();
+    if (a2) {
+      const ev2 = teamMatch.applyMove(
+        "a2",
+        { x: a2.position.x, y: 1.0, z: a2.position.z },
+        0,
+        0,
+      );
+      expect(ev2.some((e) => e.type === "ROUND_ENDED")).toBe(true);
+      expect(teamMatch.getPhase()).toBe("ROUND_DRAFT");
+    }
   });
 });
