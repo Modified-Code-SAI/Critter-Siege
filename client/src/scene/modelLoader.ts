@@ -144,7 +144,7 @@ function normalizeGlbAsset(
     if (obj instanceof THREE.Mesh) {
       obj.castShadow = true;
       obj.receiveShadow = true;
-      obj.frustumCulled = true;
+      obj.frustumCulled = !(obj instanceof THREE.SkinnedMesh);
       if (Array.isArray(obj.material)) {
         for (const mat of obj.material) {
           tuneGlbMaterial(mat, isCritter, tunedMats);

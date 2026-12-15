@@ -3,14 +3,12 @@
  * Deterministic 6-Species Rigged GLB + Textured Landmark Prop Asset Pipeline
  *
  * Upgrades:
- *  - 4 existing sculpted hero GLBs (mole, norway_rat, badger, glider_squirrel):
+ *  - All 6 sculpted hero GLBs (mole, norway_rat, badger, glider_squirrel, hedgehog, armadillo):
  *    preserves original sculpted geometry, UVs/normals, and embedded painted albedo
- *    textures; attaches a 7-bone hierarchical armature (root -> pelvis -> spine -> head,
- *    left_limb, right_limb, tail), smooth normalized JOINTS_0/WEIGHTS_0 skinning,
- *    column-major inverseBindMatrices, and 7 baked glTF 2.0 skeletal AnimationClips.
- *  - 2 unlockable hero GLBs (hedgehog, armadillo):
- *    generates smooth multi-part sculpted geometry with UVs, procedural painted 256x256
- *    PNG albedo atlas textures, identical 7-bone armature, and all 7 AnimationClips.
+ *    (and optional normal map) textures; attaches a 7-bone hierarchical armature
+ *    (root -> pelvis -> spine -> head, left_limb, right_limb, tail), smooth normalized
+ *    JOINTS_0/WEIGHTS_0 skinning, column-major inverseBindMatrices, and 7 baked
+ *    glTF 2.0 skeletal AnimationClips.
  *  - 3 Blender landmark prop GLBs (watchtower, ruin_arch, gnarled_pine):
  *    preserves existing multi-mesh Blender geometry and embeds procedural painted PNG
  *    PBR albedo textures (with box-projected UV fallback if TEXCOORD_0 is absent).
@@ -1096,6 +1094,9 @@ function buildRiggedHeroGlb({
   indices,
   imageBytes,
   imageMimeType,
+  normalImageBytes = null,
+  normalImageMimeType = "image/jpeg",
+  normalScale = 0.65,
   roughnessFactor = 0.78,
   metallicFactor = 0.04,
   materialName = "CritterMaterial",
@@ -1117,6 +1118,7 @@ function buildRiggedHeroGlb({
 
   const ibmAcc = builder.appendAccessor(ibm, "MAT4", COMP_FLOAT, undefined, false);
   const imgBv = builder.appendRaw(imageBytes, undefined);
+  const normalImgBv = normalImageBytes ? builder.appendRaw(normalImageBytes, undefined) : null;
 
   const pelvisBaseT = boneNodes[1].translation;
   const animations = buildAll7Animations(builder, pelvisBaseT);
@@ -1132,6 +1134,43 @@ function buildRiggedHeroGlb({
       skin: 0,
     },
   ];
+
+  const images = [
+    {
+      bufferView: imgBv,
+      mimeType: imageMimeType,
+      name: `${speciesName}_albedo`,
+    },
+  ];
+  const textures = [
+    {
+      sampler: 0,
+      source: 0,
+    },
+  ];
+  const material = {
+    name: materialName,
+    pbrMetallicRoughness: {
+      baseColorTexture: { index: 0 },
+      metallicFactor,
+      roughnessFactor,
+    },
+  };
+  if (normalImgBv !== null) {
+    images.push({
+      bufferView: normalImgBv,
+      mimeType: normalImageMimeType,
+      name: `${speciesName}_normal`,
+    });
+    textures.push({
+      sampler: 0,
+      source: 1,
+    });
+    material.normalTexture = {
+      index: 1,
+      scale: normalScale,
+    };
+  }
 
   const gltf = {
     asset: {
@@ -1173,29 +1212,9 @@ function buildRiggedHeroGlb({
       },
     ],
     animations,
-    materials: [
-      {
-        name: materialName,
-        pbrMetallicRoughness: {
-          baseColorTexture: { index: 0 },
-          metallicFactor,
-          roughnessFactor,
-        },
-      },
-    ],
-    textures: [
-      {
-        sampler: 0,
-        source: 0,
-      },
-    ],
-    images: [
-      {
-        bufferView: imgBv,
-        mimeType: imageMimeType,
-        name: `${speciesName}_albedo`,
-      },
-    ],
+    materials: [material],
+    textures,
+    images,
     samplers: [
       {
         magFilter: 9729,
@@ -1216,7 +1235,7 @@ function buildRiggedHeroGlb({
   return { gltf, binBuf };
 }
 
-// ── Upgrade Existing 4 Sculpted Hero GLBs (Idempotent) ───────────────────────
+// ── Upgrade Existing 6 Sculpted Hero GLBs (Idempotent) ───────────────────────
 
 function upgradeExistingHeroGlb(speciesName) {
   const filePath = path.join(MODELS_DIR, `${speciesName}.glb`);
@@ -1246,6 +1265,22 @@ function upgradeExistingHeroGlb(speciesName) {
   const metallicFactor = mat?.pbrMetallicRoughness?.metallicFactor ?? 0.0;
   const materialName = mat?.name ?? "Material_0";
 
+  let normalImageBytes = null;
+  let normalImageMimeType = "image/jpeg";
+  let normalScale = 0.65;
+  const normTexInfo = mat?.normalTexture;
+  if (normTexInfo && normTexInfo.index !== undefined) {
+    const normTex = json.textures?.[normTexInfo.index];
+    const normImgDef = normTex ? json.images?.[normTex.source] : undefined;
+    if (normImgDef && normImgDef.bufferView !== undefined) {
+      const nBv = json.bufferViews[normImgDef.bufferView];
+      const nOff = nBv.byteOffset ?? 0;
+      normalImageBytes = Buffer.from(bin.subarray(nOff, nOff + nBv.byteLength));
+      normalImageMimeType = normImgDef.mimeType ?? "image/jpeg";
+      normalScale = normTexInfo.scale ?? 0.65;
+    }
+  }
+
   const { gltf, binBuf } = buildRiggedHeroGlb({
     speciesName,
     meshName: `${speciesName}_body`,
@@ -1255,6 +1290,9 @@ function upgradeExistingHeroGlb(speciesName) {
     indices,
     imageBytes,
     imageMimeType,
+    normalImageBytes,
+    normalImageMimeType,
+    normalScale,
     roughnessFactor,
     metallicFactor,
     materialName,
@@ -1262,594 +1300,7 @@ function upgradeExistingHeroGlb(speciesName) {
 
   const outBytes = writeGlb(filePath, gltf, binBuf);
   console.log(
-    `[hero-upgrade] ${speciesName}.glb -> ${outBytes} bytes (${positions.length / 3} verts, 7 bones, 7 clips)`,
-  );
-}
-
-// ── Smooth Sculpted Geometry Builder for Hedgehog & Armadillo ────────────────
-
-class SculptMeshBuilder {
-  constructor() {
-    this.positions = [];
-    this.normals = [];
-    this.uvs = [];
-    this.indices = [];
-  }
-
-  _rotateVec(x, y, z, rx, ry, rz) {
-    // Rotate X -> Y -> Z
-    let y1 = y * Math.cos(rx) - z * Math.sin(rx);
-    let z1 = y * Math.sin(rx) + z * Math.cos(rx);
-    let x1 = x;
-
-    let x2 = x1 * Math.cos(ry) + z1 * Math.sin(ry);
-    let z2 = -x1 * Math.sin(ry) + z1 * Math.cos(ry);
-    let y2 = y1;
-
-    let x3 = x2 * Math.cos(rz) - y2 * Math.sin(rz);
-    let y3 = x2 * Math.sin(rz) + y2 * Math.cos(rz);
-    let z3 = z2;
-    return [x3, y3, z3];
-  }
-
-  _alignUpToDir(x, y, z, dir) {
-    // Rotate (0, 1, 0) onto unit vector dir
-    const ux = dir[0], uy = dir[1], uz = dir[2];
-    if (uy > 0.9999) return [x, y, z];
-    if (uy < -0.9999) return [x, -y, -z];
-    // axis = up x dir = (uz, 0, -ux)
-    const ax = uz;
-    const az = -ux;
-    const aLen = Math.hypot(ax, az) || 1;
-    const kx = ax / aLen;
-    const kz = az / aLen;
-    const angle = Math.acos(clamp(uy, -1, 1));
-    const c = Math.cos(angle);
-    const s = Math.sin(angle);
-    // Rodrigues formula with ky = 0
-    const dot = kx * x + kz * z;
-    const cx = -kz * y;
-    const cy = kz * x - kx * z;
-    const cz = kx * y;
-    return [
-      x * c + cx * s + kx * dot * (1 - c),
-      y * c + cy * s,
-      z * c + cz * s + kz * dot * (1 - c),
-    ];
-  }
-
-  addEllipsoid(cx, cy, cz, rx, ry, rz, segU, segV, uvRect, rot = [0, 0, 0], deform = null) {
-    const baseVertex = this.positions.length / 3;
-    const [u0, v0, u1, v1] = uvRect;
-
-    for (let iv = 0; iv <= segV; iv++) {
-      const fv = iv / segV;
-      const phi = fv * Math.PI;
-      const sinP = Math.sin(phi);
-      const cosP = Math.cos(phi);
-
-      for (let iu = 0; iu <= segU; iu++) {
-        const fu = iu / segU;
-        const theta = fu * Math.PI * 2;
-        const sinT = Math.sin(theta);
-        const cosT = Math.cos(theta);
-
-        let lx = sinP * cosT * rx;
-        let ly = cosP * ry;
-        let lz = sinP * sinT * rz;
-
-        if (deform) {
-          [lx, ly, lz] = deform(lx, ly, lz, fu, fv);
-        }
-
-        const [px, py, pz] = this._rotateVec(lx, ly, lz, rot[0], rot[1], rot[2]);
-        const nx0 = (sinP * cosT) / Math.max(0.01, rx);
-        const ny0 = cosP / Math.max(0.01, ry);
-        const nz0 = (sinP * sinT) / Math.max(0.01, rz);
-        const [rnx, rny, rnz] = this._rotateVec(nx0, ny0, nz0, rot[0], rot[1], rot[2]);
-        const nLen = Math.hypot(rnx, rny, rnz) || 1;
-
-        this.positions.push(cx + px, cy + py, cz + pz);
-        this.normals.push(rnx / nLen, rny / nLen, rnz / nLen);
-        this.uvs.push(u0 + fu * (u1 - u0), v0 + fv * (v1 - v0));
-      }
-    }
-
-    const row = segU + 1;
-    for (let iv = 0; iv < segV; iv++) {
-      for (let iu = 0; iu < segU; iu++) {
-        const a = baseVertex + iv * row + iu;
-        const b = a + 1;
-        const c = a + row;
-        const d = c + 1;
-        // Outward CCW winding
-        this.indices.push(a, b, c);
-        this.indices.push(b, d, c);
-      }
-    }
-  }
-
-  addOrientedCone(baseX, baseY, baseZ, rBot, rTop, height, segU, segV, uvRect, dir) {
-    const baseVertex = this.positions.length / 3;
-    const [u0, v0, u1, v1] = uvRect;
-    const dLen = Math.hypot(dir[0], dir[1], dir[2]) || 1;
-    const uDir = [dir[0] / dLen, dir[1] / dLen, dir[2] / dLen];
-
-    for (let iv = 0; iv <= segV; iv++) {
-      const fv = iv / segV;
-      // Smooth rounded tip at top
-      const r = rBot * (1 - fv) + rTop * fv;
-      const ly = fv * height;
-      const slope = (rBot - rTop) / Math.max(0.01, height);
-
-      for (let iu = 0; iu <= segU; iu++) {
-        const fu = iu / segU;
-        const theta = fu * Math.PI * 2;
-        const cosT = Math.cos(theta);
-        const sinT = Math.sin(theta);
-
-        const lx = cosT * r;
-        const lz = sinT * r;
-        const [px, py, pz] = this._alignUpToDir(lx, ly, lz, uDir);
-
-        const [nx, ny, nz] = this._alignUpToDir(cosT, slope, sinT, uDir);
-        const nLen = Math.hypot(nx, ny, nz) || 1;
-
-        this.positions.push(baseX + px, baseY + py, baseZ + pz);
-        this.normals.push(nx / nLen, ny / nLen, nz / nLen);
-        this.uvs.push(u0 + fu * (u1 - u0), v0 + fv * (v1 - v0));
-      }
-    }
-
-    const row = segU + 1;
-    for (let iv = 0; iv < segV; iv++) {
-      for (let iu = 0; iu < segU; iu++) {
-        const a = baseVertex + iv * row + iu;
-        const b = a + 1;
-        const c = a + row;
-        const d = c + 1;
-        this.indices.push(a, c, b);
-        this.indices.push(b, c, d);
-      }
-    }
-  }
-
-  addCarapaceBand(cx, cy, cz, majorRx, majorRy, tubeRz, tubeThick, arcStart, arcEnd, segArc, segTube, uvRect) {
-    const baseVertex = this.positions.length / 3;
-    const [u0, v0, u1, v1] = uvRect;
-
-    for (let ia = 0; ia <= segArc; ia++) {
-      const fa = ia / segArc;
-      const ang = arcStart + fa * (arcEnd - arcStart);
-      // Centerline along arch in XY plane
-      const ax = Math.cos(ang) * majorRx;
-      const ay = Math.sin(ang) * majorRy;
-      // Outward radial normal in XY plane
-      const ox0 = Math.cos(ang) / Math.max(0.01, majorRx);
-      const oy0 = Math.sin(ang) / Math.max(0.01, majorRy);
-      const oLen = Math.hypot(ox0, oy0) || 1;
-      const ox = ox0 / oLen;
-      const oy = oy0 / oLen;
-
-      // Taper thickness gently at lower flank edges
-      const edgeTaper = 0.65 + 0.35 * Math.sin(fa * Math.PI);
-
-      for (let it = 0; it <= segTube; it++) {
-        const ft = it / segTube;
-        const tAng = ft * Math.PI * 2;
-        const cosT = Math.cos(tAng);
-        const sinT = Math.sin(tAng);
-
-        const radialOff = cosT * tubeThick * edgeTaper;
-        const zOff = sinT * tubeRz * edgeTaper;
-
-        const px = cx + ax + ox * radialOff;
-        const py = cy + ay + oy * radialOff;
-        const pz = cz + zOff;
-
-        const nx = ox * cosT;
-        const ny = oy * cosT;
-        const nz = sinT;
-        const nLen = Math.hypot(nx, ny, nz) || 1;
-
-        this.positions.push(px, py, pz);
-        this.normals.push(nx / nLen, ny / nLen, nz / nLen);
-        this.uvs.push(u0 + fa * (u1 - u0), v0 + ft * (v1 - v0));
-      }
-    }
-
-    const row = segTube + 1;
-    for (let ia = 0; ia < segArc; ia++) {
-      for (let it = 0; it < segTube; it++) {
-        const a = baseVertex + ia * row + it;
-        const b = a + 1;
-        const c = a + row;
-        const d = c + 1;
-        this.indices.push(a, b, c);
-        this.indices.push(b, d, c);
-      }
-    }
-  }
-
-  addSweptTail(points, radii, segRing, uvRect) {
-    const baseVertex = this.positions.length / 3;
-    const [u0, v0, u1, v1] = uvRect;
-    const nPts = points.length;
-
-    for (let i = 0; i < nPts; i++) {
-      const fv = i / (nPts - 1);
-      const p = points[i];
-      const prev = points[Math.max(0, i - 1)];
-      const next = points[Math.min(nPts - 1, i + 1)];
-      const tx = next[0] - prev[0];
-      const ty = next[1] - prev[1];
-      const tz = next[2] - prev[2];
-      const tLen = Math.hypot(tx, ty, tz) || 1;
-      const utx = tx / tLen, uty = ty / tLen, utz = tz / tLen;
-
-      // Right vector = cross(tangent, up)
-      let rx = uty * 0 - utz * 1;
-      let ry = utz * 0 - utx * 0;
-      let rz = utx * 1 - uty * 0;
-      // Simplify: cross(t, (0,1,0)) = (-tz, 0, tx)
-      rx = -utz;
-      ry = 0;
-      rz = utx;
-      let rLen = Math.hypot(rx, ry, rz);
-      if (rLen < 1e-4) {
-        rx = 1; ry = 0; rz = 0; rLen = 1;
-      }
-      rx /= rLen; ry /= rLen; rz /= rLen;
-
-      // Local up = cross(right, tangent)
-      const ux = ry * utz - rz * uty;
-      const uy = rz * utx - rx * utz;
-      const uz = rx * uty - ry * utx;
-
-      const rad = radii[i];
-      for (let j = 0; j <= segRing; j++) {
-        const fu = j / segRing;
-        const ang = fu * Math.PI * 2;
-        const c = Math.cos(ang);
-        const s = Math.sin(ang);
-        const nx = rx * c + ux * s;
-        const ny = ry * c + uy * s;
-        const nz = rz * c + uz * s;
-        const nLen = Math.hypot(nx, ny, nz) || 1;
-
-        this.positions.push(p[0] + nx * rad, p[1] + ny * rad, p[2] + nz * rad);
-        this.normals.push(nx / nLen, ny / nLen, nz / nLen);
-        this.uvs.push(u0 + fu * (u1 - u0), v0 + fv * (v1 - v0));
-      }
-    }
-
-    const row = segRing + 1;
-    for (let i = 0; i < nPts - 1; i++) {
-      for (let j = 0; j < segRing; j++) {
-        const a = baseVertex + i * row + j;
-        const b = a + 1;
-        const c = a + row;
-        const d = c + 1;
-        this.indices.push(a, b, c);
-        this.indices.push(b, d, c);
-      }
-    }
-  }
-
-  finalizeNormalized(targetHeight) {
-    const pos = new Float32Array(this.positions);
-    const norm = new Float32Array(this.normals);
-    const uv = new Float32Array(this.uvs);
-
-    const bbox = computeBoundingBox(pos);
-    const scale = targetHeight / Math.max(0.01, bbox.h);
-    for (let i = 0; i < pos.length; i += 3) {
-      pos[i] = (pos[i] - bbox.cx) * scale;
-      pos[i + 1] = (pos[i + 1] - bbox.minY) * scale;
-      pos[i + 2] = (pos[i + 2] - bbox.cz) * scale;
-    }
-
-    const vCount = pos.length / 3;
-    const indices =
-      vCount <= 65535 ? new Uint16Array(this.indices) : new Uint32Array(this.indices);
-    return { positions: pos, normals: norm, uvs: uv, indices };
-  }
-}
-
-// ── Build Quill Hedgehog (hedgehog.glb) ──────────────────────────────────────
-
-function paintHedgehogAtlas() {
-  // 256x256 2x2 UV atlas:
-  // Top-left  [0..0.5, 0..0.5]: Warm chestnut/sandy-cream belly & face fur
-  // Top-right [0.5..1, 0..0.5]: Charcoal/amber/cream banded dorsal quills
-  // Bot-left  [0..0.5, 0.5..1]: Warm chestnut paws, ears, & soft snout
-  // Bot-right [0.5..1, 0.5..1]: Glossy dark espresso eyes/nose + highlight sheen
-  return paintTexture(256, 256, (u, v) => {
-    const grain = fbmTile(u, v, 16, 16, 101, 3);
-    const fine = fbmTile(u, v, 32, 32, 202, 2);
-
-    if (u < 0.5 && v < 0.5) {
-      // Face & warm cream belly
-      const lu = u * 2;
-      const lv = v * 2;
-      const furStripe = Math.sin(lu * Math.PI * 18 + grain * 4) * 0.04;
-      const shade = 0.88 + 0.16 * grain + furStripe - lv * 0.08;
-      return [232 * shade, 202 * shade, 164 * shade, 255];
-    }
-    if (u >= 0.5 && v < 0.5) {
-      // Banded dorsal quills: v runs base (0) -> tip (1)
-      const lv = v * 2;
-      const lu = (u - 0.5) * 2;
-      const ridge = Math.sin(lu * Math.PI * 16) * 0.06;
-      let r, g, b;
-      if (lv < 0.28) {
-        // Dark chestnut base
-        r = 78; g = 52; b = 36;
-      } else if (lv < 0.54) {
-        // Rich charcoal band
-        r = 46; g = 34; b = 28;
-      } else if (lv < 0.78) {
-        // Warm golden-amber band
-        r = 186; g = 132; b = 68;
-      } else {
-        // Pale cream sharp quill tip
-        r = 236; g = 218; b = 184;
-      }
-      const mod = 0.9 + grain * 0.18 + ridge;
-      return [r * mod, g * mod, b * mod, 255];
-    }
-    if (u < 0.5 && v >= 0.5) {
-      // Paws, ears & warm russet body flanks
-      const mod = 0.86 + grain * 0.2 + fine * 0.06;
-      return [142 * mod, 96 * mod, 66 * mod, 255];
-    }
-    // Glossy obsidian eyes & nose button
-    const lu = (u - 0.5) * 2;
-    const lv = (v - 0.5) * 2;
-    const specDist = Math.hypot(lu - 0.34, lv - 0.32);
-    if (specDist < 0.16) {
-      return [245, 248, 255, 255];
-    }
-    const sheen = 0.85 + fine * 0.2;
-    return [30 * sheen, 24 * sheen, 26 * sheen, 255];
-  });
-}
-
-function createHedgehogGlb() {
-  const UV_FACE = [0.02, 0.02, 0.48, 0.48];
-  const UV_QUILL = [0.52, 0.02, 0.98, 0.48];
-  const UV_BODY = [0.02, 0.52, 0.48, 0.98];
-  const UV_EYE = [0.52, 0.52, 0.98, 0.98];
-
-  const b = new SculptMeshBuilder();
-
-  // Main plump woodland back & torso shell
-  b.addEllipsoid(0, 0.46, -0.05, 0.38, 0.36, 0.42, 22, 16, UV_BODY);
-  // Warm sandy-cream tummy & chest
-  b.addEllipsoid(0, 0.42, 0.14, 0.29, 0.28, 0.28, 18, 14, UV_FACE);
-  // Expressive rounded face dome
-  b.addEllipsoid(0, 0.64, 0.22, 0.25, 0.23, 0.26, 18, 14, UV_FACE);
-  // Tapered snout pointing +Z
-  b.addOrientedCone(0, 0.62, 0.36, 0.13, 0.032, 0.26, 16, 6, UV_FACE, [0, -0.08, 1]);
-  // Glossy dark button nose
-  b.addEllipsoid(0, 0.60, 0.62, 0.048, 0.042, 0.046, 12, 10, UV_EYE);
-
-  // Expressive eyes
-  for (const side of [-1, 1]) {
-    b.addEllipsoid(side * 0.135, 0.71, 0.41, 0.052, 0.056, 0.046, 12, 10, UV_EYE);
-    // Cute rounded woodland ears
-    b.addEllipsoid(side * 0.22, 0.82, 0.20, 0.075, 0.085, 0.038, 12, 10, UV_BODY, [0.1, side * 0.25, side * -0.18]);
-    b.addEllipsoid(side * 0.22, 0.82, 0.22, 0.048, 0.058, 0.024, 10, 8, UV_FACE, [0.1, side * 0.25, side * -0.18]);
-    // Tucked rounded forepaws
-    b.addEllipsoid(side * 0.29, 0.36, 0.24, 0.095, 0.082, 0.115, 12, 10, UV_BODY, [0.25, side * -0.2, 0]);
-    // Sturdy rounded hind feet (grounded at y=0)
-    b.addEllipsoid(side * 0.21, 0.08, 0.04, 0.115, 0.08, 0.165, 14, 10, UV_BODY);
-  }
-
-  // Tiny stubby tail at -Z
-  b.addEllipsoid(0, 0.24, -0.46, 0.075, 0.068, 0.095, 10, 8, UV_BODY);
-
-  // Rich multi-tier fanned sculpted dorsal quill crest (35 smooth tapered quills)
-  const quillRings = [
-    { elev: 0.26, count: 7, len: 0.29, baseR: 0.056, yOff: 0.56 },
-    { elev: 0.64, count: 10, len: 0.33, baseR: 0.058, yOff: 0.54 },
-    { elev: 1.04, count: 10, len: 0.31, baseR: 0.056, yOff: 0.50 },
-    { elev: 1.42, count: 8, len: 0.27, baseR: 0.052, yOff: 0.44 },
-  ];
-  for (const ring of quillRings) {
-    for (let i = 0; i < ring.count; i++) {
-      const frac = ring.count > 1 ? i / (ring.count - 1) - 0.5 : 0;
-      const az = frac * 2.25;
-      const dx = Math.sin(az) * Math.sin(ring.elev);
-      const dy = Math.cos(ring.elev) * 0.92 + 0.14;
-      const dz = -Math.cos(az) * Math.sin(ring.elev) - 0.32;
-      const len = Math.hypot(dx, dy, dz) || 1;
-      const dir = [dx / len, dy / len, dz / len];
-      const bx = dir[0] * 0.30;
-      const by = ring.yOff + dir[1] * 0.28;
-      const bz = -0.08 + dir[2] * 0.30;
-      b.addOrientedCone(bx, by, bz, ring.baseR, 0.008, ring.len, 10, 4, UV_QUILL, dir);
-    }
-  }
-
-  const meshData = b.finalizeNormalized(1.12);
-  const png = paintHedgehogAtlas();
-  const { gltf, binBuf } = buildRiggedHeroGlb({
-    speciesName: "hedgehog",
-    meshName: "hedgehog_body",
-    ...meshData,
-    imageBytes: png,
-    imageMimeType: "image/png",
-    roughnessFactor: 0.76,
-    metallicFactor: 0.04,
-    materialName: "HedgehogMaterial",
-  });
-  const filePath = path.join(MODELS_DIR, "hedgehog.glb");
-  const outBytes = writeGlb(filePath, gltf, binBuf);
-  console.log(
-    `[hero-create] hedgehog.glb -> ${outBytes} bytes (${meshData.positions.length / 3} verts, 7 bones, 7 clips)`,
-  );
-}
-
-// ── Build Plated Armadillo (armadillo.glb) ───────────────────────────────────
-
-function paintArmadilloAtlas() {
-  // 256x256 2x2 UV atlas:
-  // Top-left  [0..0.5, 0..0.5]: Terracotta/ochre scalloped dorsal carapace plates
-  // Top-right [0.5..1, 0..0.5]: Warm sand/buff underbelly & snout skin
-  // Bot-left  [0..0.5, 0.5..1]: Banded armored tail & pale ivory digging claws
-  // Bot-right [0.5..1, 0.5..1]: Glossy obsidian eyes & nose tip
-  return paintTexture(256, 256, (u, v) => {
-    const grain = fbmTile(u, v, 16, 16, 303, 3);
-    const fine = fbmTile(u, v, 32, 32, 404, 2);
-
-    if (u < 0.5 && v < 0.5) {
-      // Terracotta/ochre scalloped carapace armor with carved horizontal scale cells
-      const lu = u * 2;
-      const lv = v * 2;
-      const cellU = (lu * 10) % 1;
-      const cellV = (lv * 4) % 1;
-      const seam =
-        cellU < 0.09 || cellU > 0.91 || cellV < 0.1 || cellV > 0.9 ? 0.72 : 1.0;
-      const bandTint = Math.floor(lv * 4) % 2 === 0 ? 1.0 : 0.88;
-      const mod = (0.86 + grain * 0.22 + fine * 0.06) * seam * bandTint;
-      return [204 * mod, 126 * mod, 78 * mod, 255];
-    }
-    if (u >= 0.5 && v < 0.5) {
-      // Warm sandy underbelly & ears
-      const mod = 0.88 + grain * 0.18;
-      return [222 * mod, 186 * mod, 146 * mod, 255];
-    }
-    if (u < 0.5 && v >= 0.5) {
-      // Banded armored tail / claws (v switches between banded ochre and ivory claw band)
-      const lv = (v - 0.5) * 2;
-      if (lv > 0.72) {
-        // Pale ivory claws
-        const mod = 0.92 + fine * 0.1;
-        return [240 * mod, 228 * mod, 202 * mod, 255];
-      }
-      const ringBand = Math.sin(lv * Math.PI * 14) > 0 ? 1.0 : 0.78;
-      const mod = (0.88 + grain * 0.18) * ringBand;
-      return [186 * mod, 118 * mod, 74 * mod, 255];
-    }
-    // Eyes & nose
-    const lu = (u - 0.5) * 2;
-    const lv = (v - 0.5) * 2;
-    if (Math.hypot(lu - 0.34, lv - 0.32) < 0.16) {
-      return [246, 248, 255, 255];
-    }
-    return [28, 22, 20, 255];
-  });
-}
-
-function createArmadilloGlb() {
-  const UV_PLATE = [0.02, 0.02, 0.48, 0.48];
-  const UV_BELLY = [0.52, 0.02, 0.98, 0.48];
-  const UV_TAIL = [0.02, 0.52, 0.48, 0.84];
-  const UV_CLAW = [0.02, 0.88, 0.48, 0.98];
-  const UV_EYE = [0.52, 0.52, 0.98, 0.98];
-
-  const b = new SculptMeshBuilder();
-
-  // Warm sand underbody
-  b.addEllipsoid(0, 0.36, 0.0, 0.35, 0.28, 0.42, 20, 14, UV_BELLY);
-
-  // Scapular front dome + pelvic rear dome armor shields
-  b.addEllipsoid(0, 0.48, 0.22, 0.35, 0.28, 0.22, 18, 12, UV_PLATE);
-  b.addEllipsoid(0, 0.47, -0.25, 0.36, 0.30, 0.24, 18, 12, UV_PLATE);
-
-  // 5 overlapping scalloped curved dorsal carapace armor bands
-  const bandZs = [-0.20, -0.10, 0.0, 0.10, 0.20];
-  for (let i = 0; i < bandZs.length; i++) {
-    const zOff = bandZs[i];
-    const archFactor = 1.0 - Math.abs(zOff) * 0.45;
-    b.addCarapaceBand(
-      0,
-      0.43,
-      zOff,
-      0.38 * archFactor,
-      0.36 * archFactor,
-      0.072,
-      0.068,
-      -0.14,
-      Math.PI + 0.14,
-      20,
-      10,
-      UV_PLATE,
-    );
-  }
-
-  // Armored head shield + tapered snout pointing +Z
-  b.addEllipsoid(0, 0.58, 0.38, 0.22, 0.19, 0.24, 16, 12, UV_PLATE);
-  b.addOrientedCone(0, 0.54, 0.50, 0.125, 0.038, 0.28, 14, 6, UV_BELLY, [0, -0.16, 1]);
-  // Snout nose tip
-  b.addEllipsoid(0, 0.50, 0.78, 0.042, 0.036, 0.04, 10, 8, UV_EYE);
-
-  // Eyes + tall alert pointed armadillo ears
-  for (const side of [-1, 1]) {
-    b.addEllipsoid(side * 0.125, 0.62, 0.54, 0.044, 0.048, 0.04, 10, 8, UV_EYE);
-    b.addOrientedCone(
-      side * 0.16,
-      0.70,
-      0.34,
-      0.068,
-      0.014,
-      0.28,
-      12,
-      5,
-      UV_BELLY,
-      [side * 0.32, 0.92, -0.12],
-    );
-    // Stout digging forelimbs + 3 curved ivory claws
-    b.addEllipsoid(side * 0.32, 0.28, 0.22, 0.105, 0.135, 0.12, 12, 10, UV_BELLY, [0.22, 0, side * -0.15]);
-    for (let c = -1; c <= 1; c++) {
-      b.addOrientedCone(
-        side * (0.31 + c * 0.036),
-        0.18,
-        0.31,
-        0.022,
-        0.005,
-        0.13,
-        8,
-        3,
-        UV_CLAW,
-        [side * 0.06, -0.35, 0.93],
-      );
-    }
-    // Sturdy hind legs & feet grounded at y=0
-    b.addEllipsoid(side * 0.24, 0.10, -0.14, 0.125, 0.10, 0.17, 14, 10, UV_BELLY);
-  }
-
-  // Tapered curved banded armored tail extending -Z
-  b.addSweptTail(
-    [
-      [0, 0.30, -0.40],
-      [0, 0.26, -0.58],
-      [0, 0.28, -0.76],
-      [0, 0.36, -0.92],
-      [0, 0.45, -1.03],
-    ],
-    [0.105, 0.088, 0.068, 0.044, 0.016],
-    12,
-    UV_TAIL,
-  );
-
-  const meshData = b.finalizeNormalized(1.08);
-  const png = paintArmadilloAtlas();
-  const { gltf, binBuf } = buildRiggedHeroGlb({
-    speciesName: "armadillo",
-    meshName: "armadillo_body",
-    ...meshData,
-    imageBytes: png,
-    imageMimeType: "image/png",
-    roughnessFactor: 0.62,
-    metallicFactor: 0.12,
-    materialName: "ArmadilloMaterial",
-  });
-  const filePath = path.join(MODELS_DIR, "armadillo.glb");
-  const outBytes = writeGlb(filePath, gltf, binBuf);
-  console.log(
-    `[hero-create] armadillo.glb -> ${outBytes} bytes (${meshData.positions.length / 3} verts, 7 bones, 7 clips)`,
+    `[hero-upgrade] ${speciesName}.glb -> ${outBytes} bytes (${positions.length / 3} verts, 7 bones, 7 clips${normalImageBytes ? ", +normal" : ""})`,
   );
 }
 
@@ -2084,14 +1535,17 @@ function upgradePropGlb(propName, materialTextureMap) {
 function main() {
   console.log("Building Critter Siege Milestone 4 Rigged Hero & Textured Prop GLBs...");
 
-  // 1. Upgrade 4 existing sculpted hero GLBs with 7-bone rig + skinning + 7 AnimationClips
-  for (const species of ["mole", "norway_rat", "badger", "glider_squirrel"]) {
+  // 1. Upgrade all 6 sculpted hero GLBs with 7-bone rig + skinning + 7 AnimationClips
+  for (const species of [
+    "mole",
+    "norway_rat",
+    "badger",
+    "glider_squirrel",
+    "hedgehog",
+    "armadillo",
+  ]) {
     upgradeExistingHeroGlb(species);
   }
-
-  // 2. Create sculpted, textured, rigged GLBs for the 2 unlockable species
-  createHedgehogGlb();
-  createArmadilloGlb();
 
   // 3. Upgrade 3 Blender landmark prop GLBs with embedded painted procedural PNG textures
   upgradePropGlb("watchtower", {
