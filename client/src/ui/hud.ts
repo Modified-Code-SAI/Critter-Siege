@@ -4274,11 +4274,14 @@ export class HudController {
     const localLobbyPlayer = isOnlineRoom
       ? onlineLobby.players.find((p) => p.id === onlineLobby.playerId)
       : undefined;
+    const supportsReadyCheck = onlineLobby?.supportsReadyCheck !== false;
     const localReady = Boolean(localLobbyPlayer?.ready);
     const connectedHumans = isOnlineRoom
       ? onlineLobby.players.filter((p) => !p.isBot && p.connected)
       : [];
-    const unreadyHumans = connectedHumans.filter((p) => !p.ready);
+    const unreadyHumans = supportsReadyCheck
+      ? connectedHumans.filter((p) => !p.ready)
+      : [];
     const readyHumanCount = connectedHumans.length - unreadyHumans.length;
     const allHumansReady =
       connectedHumans.length > 0 && unreadyHumans.length === 0;
@@ -4286,7 +4289,7 @@ export class HudController {
       isOnlineRoom &&
       onlineLobby.connected &&
       onlineLobby.players.length >= 2 &&
-      allHumansReady;
+      (!supportsReadyCheck || allHumansReady);
     const waitingOnLabels = unreadyHumans.map((p) =>
       p.id === onlineLobby?.playerId ? "You" : p.name,
     );
@@ -4352,7 +4355,7 @@ export class HudController {
             <div class="cs-room-actions">
               ${spectatorChipHtml}
               ${
-                isHost
+                isHost && supportsReadyCheck
                   ? `<button type="button" class="cs-mini-pill-btn ${activeIsPublic ? "cs-vis-public" : ""}" data-action="toggle-visibility" title="Toggle Public Room Browser Visibility">${activeIsPublic ? "Public" : "Private"}</button>`
                   : `<span class="cs-team-chip">${activeIsPublic ? "PUBLIC" : "PRIVATE"}</span>`
               }
@@ -4373,10 +4376,15 @@ export class HudController {
                 ${
                   p.isBot
                     ? `<span class="cs-ready-chip cs-ready-bot">BOT</span>`
-                    : `<span class="cs-ready-chip ${p.ready ? "cs-ready-yes" : ""}">${p.ready ? "READY" : "WAIT"}</span>`
+                    : supportsReadyCheck
+                      ? `<span class="cs-ready-chip ${p.ready ? "cs-ready-yes" : ""}">${p.ready ? "READY" : "WAIT"}</span>`
+                      : ""
                 }
                 ${
-                  isHost && !p.isBot && p.id !== onlineLobby.hostId
+                  isHost &&
+                  supportsReadyCheck &&
+                  !p.isBot &&
+                  p.id !== onlineLobby.hostId
                     ? `<button type="button" class="cs-host-act-btn" data-transfer-host="${escapeHtml(p.id)}" title="Promote to Host">★</button>
                        <button type="button" class="cs-host-act-btn cs-danger-pill" data-kick-player="${escapeHtml(p.id)}" title="Kick Player">✕</button>`
                     : ""
@@ -4388,7 +4396,7 @@ export class HudController {
           </div>
           <div class="cs-room-bottom-actions">
             ${
-              !isSpectator
+              !isSpectator && supportsReadyCheck
                 ? `<button type="button" class="cs-btn cs-btn-secondary ${localReady ? "cs-btn-open" : ""}" data-action="toggle-ready" ${onlineLobby.connected ? "" : "disabled"}>${localReady ? "✓ Ready" : "Ready Up"}</button>`
                 : ""
             }
@@ -4397,19 +4405,23 @@ export class HudController {
                 ? `<button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-action="start-online" ${canLaunchOnline ? "" : "disabled"}>${
                     onlineLobby.players.length < 2
                       ? `Need 2+ Players (${onlineLobby.players.length})`
-                      : !allHumansReady
+                      : supportsReadyCheck && !allHumansReady
                         ? `Waiting on Ready (${readyHumanCount}/${connectedHumans.length})`
                         : `Launch Match (${onlineLobby.players.length})`
                   }</button>${
-                    waitingOnLabels.length > 0
+                    supportsReadyCheck && waitingOnLabels.length > 0
                       ? `<div class="cs-wait-note" data-ref="ready-wait-note">Waiting on: ${escapeHtml(waitingOnLabels.join(", "))}</div>`
-                      : ""
+                      : !supportsReadyCheck
+                        ? `<div class="cs-wait-note" data-ref="ready-wait-note">Legacy server — Ready Up unavailable (host can launch directly).</div>`
+                        : ""
                   }`
                 : !isSpectator
                   ? `<div class="cs-wait-note" data-ref="ready-wait-note">${
-                      waitingOnLabels.length > 0
-                        ? `Waiting on: ${escapeHtml(waitingOnLabels.join(", "))}`
-                        : "All ready — waiting for host to launch..."
+                      !supportsReadyCheck
+                        ? "Legacy server — waiting for host to launch..."
+                        : waitingOnLabels.length > 0
+                          ? `Waiting on: ${escapeHtml(waitingOnLabels.join(", "))}`
+                          : "All ready — waiting for host to launch..."
                     }</div>`
                   : ""
             }
@@ -5229,20 +5241,32 @@ export class HudController {
 
     this.blHardpointsEl.innerHTML = HARDPOINT_SLOTS.map((slot) => {
       const mutId = critter.equipped[slot];
-      const mutDef = mutId ? MUTATION_CATALOG[mutId] : null;
+      const mutDef =
+        mutId && Object.prototype.hasOwnProperty.call(MUTATION_CATALOG, mutId)
+          ? MUTATION_CATALOG[mutId]
+          : null;
       const tip = mutDef
         ? `${SLOT_LABELS[slot]}: ${mutDef.name}`
-        : `${SLOT_LABELS[slot]} hardpoint`;
+        : mutId
+          ? `${SLOT_LABELS[slot]}: ${String(mutId).replace(/_/g, " ")}`
+          : `${SLOT_LABELS[slot]} hardpoint`;
       return `
         <div class="cs-hp-icon-slot cs-glass ${mutId ? "cs-hp-filled" : ""}" title="${escapeHtml(tip)}">
-          ${mutId ? getMutationSvgIcon(mutId, 20) : getSlotSvgIcon(slot, 17)}
+          ${mutId ? (mutDef ? getMutationSvgIcon(mutId, 20) : getUiIcon("essence", 18)) : getSlotSvgIcon(slot, 17)}
         </div>
       `;
     }).join("");
 
     if (critter.apex) {
-      const apexDef = APEX_CATALOG[critter.apex];
-      this.blApexEl.innerHTML = `${getUiIcon("essence", 13)}<span>${escapeHtml(apexDef.name.toUpperCase())}</span>`;
+      const apexDef = Object.prototype.hasOwnProperty.call(
+        APEX_CATALOG,
+        critter.apex,
+      )
+        ? APEX_CATALOG[critter.apex]
+        : undefined;
+      const apexName =
+        apexDef?.name ?? String(critter.apex).replace(/_/g, " ");
+      this.blApexEl.innerHTML = `${getUiIcon("essence", 13)}<span>${escapeHtml(apexName.toUpperCase())}</span>`;
       this.blApexEl.classList.remove("cs-hidden");
     } else {
       this.blApexEl.classList.add("cs-hidden");
@@ -5291,11 +5315,22 @@ export class HudController {
   ): void {
     const regularLoadout: GadgetId[] = (
       critter.loadout.length > 0 ? critter.loadout : (["gale_mortar"] as GadgetId[])
-    ).filter((gid) => !GADGET_CATALOG[gid]?.isOverdrive);
+    ).filter(
+      (gid) =>
+        Object.prototype.hasOwnProperty.call(GADGET_CATALOG, gid) &&
+        !GADGET_CATALOG[gid]?.isOverdrive,
+    );
     const ownedLoadout: GadgetId[] =
       regularLoadout.length > 0 ? regularLoadout : ["gale_mortar"];
 
-    const overdriveId: OverdriveGadgetId | null = critter.overdriveGadget ?? null;
+    const overdriveId: OverdriveGadgetId | null =
+      critter.overdriveGadget &&
+      Object.prototype.hasOwnProperty.call(
+        GADGET_CATALOG,
+        critter.overdriveGadget,
+      )
+        ? critter.overdriveGadget
+        : null;
     const overdriveCharges = overdriveId
       ? (critter.gadgetCharges[overdriveId] ?? 0)
       : 0;

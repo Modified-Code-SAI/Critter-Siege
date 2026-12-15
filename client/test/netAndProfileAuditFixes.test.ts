@@ -3,8 +3,11 @@ import { PROTOCOL_VERSION, type MatchState } from "@critter/shared";
 import {
   GameClient,
   MAX_AUTO_RECONNECT_ATTEMPTS,
+  PING_HEARTBEAT_INTERVAL_MS,
+  PING_HEARTBEAT_TIMEOUT_MS,
   RECONNECT_STORAGE_KEY,
   type ConnectionStatusEvent,
+  type LobbyViewState,
 } from "../src/net/gameClient.js";
 import {
   WS_SERVER_STORAGE_KEY,
@@ -801,5 +804,241 @@ describe("Milestone 2 client networking & profile security audit fixes", () => {
     expect(client.getOnlineWsUrl()).toBe("ws://localhost:3000/ws");
     client.disconnect();
     expect(client.getOnlineWsUrl()).toBeNull();
+  });
+
+  it("detects pre-PR #7 legacy servers lacking ready fields, suppresses PING disconnect loops & SET_READY/CHARGE_START, and unlocks START_MATCH", () => {
+    vi.useFakeTimers();
+    installFakeBrowserSocket();
+    const lobbies: LobbyViewState[] = [];
+    const errors: string[] = [];
+    const client = new GameClient({
+      onLobbyUpdate: (lobby) => lobbies.push(lobby),
+      onStateSnapshot: () => {},
+      onEngineEvents: () => {},
+      onError: (msg) => errors.push(msg),
+    });
+
+    client.connectAndCreateRoom("wss://legacy.example.com/ws", "ModCode", "glider_squirrel");
+    const ws = FakeWebSocket.instances[0];
+    expect(ws).toBeDefined();
+    ws?.emitOpen();
+    ws?.emitMessage({
+      type: "ROOM_JOINED",
+      roomCode: "SKTR",
+      playerId: "p1",
+      reconnectToken: "tok-legacy",
+      hostId: "p1",
+      lobby: {
+        roomCode: "SKTR",
+        hostId: "p1",
+        theme: "emerald_spire",
+        mode: "ffa",
+        botCount: 0,
+        started: false,
+        // Legacy pre-PR #7 server omits `ready` on every player
+        players: [
+          {
+            id: "p1",
+            name: "ModCode",
+            species: "glider_squirrel",
+            team: "A",
+            isBot: false,
+            connected: true,
+          },
+          {
+            id: "p2",
+            name: "Billybob",
+            species: "armadillo",
+            team: "B",
+            isBot: false,
+            connected: true,
+          },
+        ],
+      },
+    });
+
+    const latestLobby = lobbies.at(-1);
+    expect(latestLobby?.supportsReadyCheck).toBe(false);
+
+    // Advance well past PING interval + timeout -> no PING sent and socket remains open!
+    vi.advanceTimersByTime(
+      PING_HEARTBEAT_INTERVAL_MS + PING_HEARTBEAT_TIMEOUT_MS + 5_000,
+    );
+    expect(ws?.closed).toBe(false);
+    expect(
+      ws?.sent.some((raw) => (JSON.parse(raw) as { type: string }).type === "PING"),
+    ).toBe(false);
+
+    // SET_READY, CHARGE_START, and END_RETREAT are suppressed so no INVALID_MESSAGE spam occurs
+    const sentBefore = ws?.sent.length ?? 0;
+    client.sendSetReady(true);
+    client.sendChargeStart("gale_mortar");
+    client.sendEndRetreat();
+    expect(ws?.sent.length).toBe(sentBefore);
+
+    // Host can still launch directly with START_MATCH
+    client.startOnlineMatch();
+    expect(
+      ws?.sent.some(
+        (raw) => (JSON.parse(raw) as { type: string }).type === "START_MATCH",
+      ),
+    ).toBe(true);
+
+    // Disconnecting on a pre-PR #7 legacy server closes cleanly without sending unsupported LEAVE_ROOM
+    client.disconnect(false);
+    expect(
+      ws?.sent.some(
+        (raw) => (JSON.parse(raw) as { type: string }).type === "LEAVE_ROOM",
+      ),
+    ).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  it("handles mid-gen PING rejection silently, falls back reactively on SET_READY INVALID_MESSAGE, and keeps v2 Ready Up & PING/PONG active", () => {
+    vi.useFakeTimers();
+    installFakeBrowserSocket();
+
+    // 1. Mid-generation server (PR #7–#10): sends boolean `ready` (supportsReadyCheck=true) but rejects PING
+    const midLobbies: LobbyViewState[] = [];
+    const midErrors: string[] = [];
+    const midClient = new GameClient({
+      onLobbyUpdate: (lobby) => midLobbies.push(lobby),
+      onStateSnapshot: () => {},
+      onEngineEvents: () => {},
+      onError: (msg) => midErrors.push(msg),
+    });
+
+    midClient.connectAndCreateRoom("wss://midgen.example.com/ws", "Host", "mole");
+    const wsMid = FakeWebSocket.instances[0];
+    expect(wsMid).toBeDefined();
+    wsMid?.emitOpen();
+    wsMid?.emitMessage({
+      type: "ROOM_JOINED",
+      roomCode: "MIDG",
+      playerId: "p1",
+      reconnectToken: "tok-mid",
+      hostId: "p1",
+      lobby: {
+        roomCode: "MIDG",
+        hostId: "p1",
+        theme: "emerald_spire",
+        mode: "ffa",
+        botCount: 0,
+        started: false,
+        players: [
+          {
+            id: "p1",
+            name: "Host",
+            species: "mole",
+            team: "A",
+            isBot: false,
+            connected: true,
+            ready: false,
+          },
+        ],
+      },
+    });
+    expect(midLobbies.at(-1)?.supportsReadyCheck).toBe(true);
+
+    // First PING fires after interval -> server replies with legacy INVALID_MESSAGE
+    vi.advanceTimersByTime(PING_HEARTBEAT_INTERVAL_MS);
+    expect(
+      wsMid?.sent.filter((raw) => (JSON.parse(raw) as { type: string }).type === "PING"),
+    ).toHaveLength(1);
+    wsMid?.emitMessage({
+      type: "ERROR",
+      code: "INVALID_MESSAGE",
+      message: "Message failed protocol validation.",
+    });
+
+    // No error toast/banner surfaced, no further PINGs sent, socket stays open past timeout!
+    expect(midErrors).toEqual([]);
+    vi.advanceTimersByTime(
+      PING_HEARTBEAT_INTERVAL_MS * 2 + PING_HEARTBEAT_TIMEOUT_MS,
+    );
+    expect(wsMid?.closed).toBe(false);
+    expect(
+      wsMid?.sent.filter((raw) => (JSON.parse(raw) as { type: string }).type === "PING"),
+    ).toHaveLength(1);
+
+    // Reactive SET_READY fallback: if SET_READY is rejected with INVALID_MESSAGE, unlock Launch Match & emit clear error
+    midClient.sendSetReady(true);
+    expect(
+      wsMid?.sent.some(
+        (raw) => (JSON.parse(raw) as { type: string }).type === "SET_READY",
+      ),
+    ).toBe(true);
+    wsMid?.emitMessage({
+      type: "ERROR",
+      code: "INVALID_MESSAGE",
+      message: "Message failed protocol validation.",
+    });
+    expect(midLobbies.at(-1)?.supportsReadyCheck).toBe(false);
+    expect(midErrors.at(-1)).toContain("does not support Ready Up");
+    midClient.disconnect();
+
+    // 2. Modern v2 server: Ready Up + PING/PONG RTT heartbeat continue working normally
+    const v2Lobbies: LobbyViewState[] = [];
+    const v2Statuses: ConnectionStatusEvent[] = [];
+    const v2Client = new GameClient({
+      onLobbyUpdate: (lobby) => v2Lobbies.push(lobby),
+      onStateSnapshot: () => {},
+      onEngineEvents: () => {},
+      onError: () => {},
+      onConnectionStatus: (s) => v2Statuses.push(s),
+    });
+
+    v2Client.connectAndCreateRoom("wss://v2.example.com/ws", "Host", "mole");
+    const wsV2 = FakeWebSocket.instances[1];
+    expect(wsV2).toBeDefined();
+    wsV2?.emitOpen();
+    wsV2?.emitMessage({
+      type: "ROOM_JOINED",
+      roomCode: "VTWQ",
+      playerId: "p1",
+      reconnectToken: "tok-v2",
+      hostId: "p1",
+      lobby: {
+        roomCode: "VTWQ",
+        hostId: "p1",
+        theme: "emerald_spire",
+        mode: "ffa",
+        botCount: 0,
+        started: false,
+        players: [
+          {
+            id: "p1",
+            name: "Host",
+            species: "mole",
+            team: "A",
+            isBot: false,
+            connected: true,
+            ready: false,
+          },
+        ],
+      },
+    });
+    expect(v2Lobbies.at(-1)?.supportsReadyCheck).toBe(true);
+
+    v2Client.sendSetReady(true);
+    expect(
+      wsV2?.sent.some((raw) => {
+        const parsed = JSON.parse(raw) as { type: string; ready?: boolean };
+        return parsed.type === "SET_READY" && parsed.ready === true;
+      }),
+    ).toBe(true);
+
+    vi.advanceTimersByTime(PING_HEARTBEAT_INTERVAL_MS);
+    const pingFrame = wsV2?.sent
+      .map((raw) => JSON.parse(raw) as { type: string; clientTimeMs?: number })
+      .find((m) => m.type === "PING");
+    expect(pingFrame).toBeDefined();
+    wsV2?.emitMessage({
+      type: "PONG",
+      clientTimeMs: pingFrame?.clientTimeMs ?? Date.now(),
+      serverTimeMs: Date.now(),
+    });
+    expect(v2Statuses.some((s) => s.state === "connected" && s.rttMs !== undefined)).toBe(true);
+    v2Client.disconnect();
   });
 });

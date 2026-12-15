@@ -94,6 +94,7 @@ export interface LobbyViewState {
   isPublic?: boolean;
   isSpectator?: boolean;
   spectatorCount?: number;
+  supportsReadyCheck?: boolean;
   players: Array<{
     id: string;
     name: string;
@@ -275,12 +276,23 @@ export function deriveRoomsApiUrlFromWs(wsUrl: string): string | null {
   }
 }
 
+function detectReadyCheckSupport(
+  lobby: LobbyState,
+  fallback: boolean,
+): boolean {
+  if (lobby.players.length === 0) {
+    return fallback;
+  }
+  return lobby.players.some((p) => typeof p.ready === "boolean");
+}
+
 function mapLobbyToView(
   lobby: LobbyState,
   playerId: string | null,
   connected: boolean,
   error: string | null,
   isSpectator = false,
+  supportsReadyCheck = true,
 ): LobbyViewState {
   const localPlayer = lobby.players.find((p) => p.id === playerId);
   return {
@@ -296,6 +308,7 @@ function mapLobbyToView(
     botDifficulty: lobby.botDifficulty ?? "tactical",
     isPublic: lobby.isPublic ?? false,
     isSpectator,
+    supportsReadyCheck,
     ...(lobby.spectatorCount !== undefined
       ? { spectatorCount: lobby.spectatorCount }
       : {}),
@@ -372,6 +385,11 @@ export class GameClient {
   private pingTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
   private lastRttMs: number | null = null;
   private pendingOpenMessages: ClientMessage[] = [];
+  private serverSupportsReadyCheck = true;
+  private serverSupportsPing = true;
+  private receivedPongOnSocket = false;
+  private pingInFlight = false;
+  private awaitingReadyAck = false;
 
   public constructor(callbacks: GameClientCallbacks) {
     this.callbacks = callbacks;
@@ -923,6 +941,10 @@ export class GameClient {
     if (this.mode !== "online" || this.spectatorMode) {
       return;
     }
+    if (!this.serverSupportsReadyCheck) {
+      return;
+    }
+    this.awaitingReadyAck = true;
     this.sendWsMessage({ type: "SET_READY", ready });
   }
 
@@ -931,12 +953,24 @@ export class GameClient {
     if (this.mode !== "online" || this.spectatorMode) {
       return;
     }
+    if (!this.serverSupportsReadyCheck) {
+      this.callbacks.onError(
+        "Kick Player requires the updated v2 multiplayer server.",
+      );
+      return;
+    }
     this.sendWsMessage({ type: "KICK_PLAYER", targetPlayerId });
   }
 
   /** Transfer host privileges to another connected lobby player (host only). */
   public sendTransferHost(targetPlayerId: string): void {
     if (this.mode !== "online" || this.spectatorMode) {
+      return;
+    }
+    if (!this.serverSupportsReadyCheck) {
+      this.callbacks.onError(
+        "Transfer Host requires the updated v2 multiplayer server.",
+      );
       return;
     }
     this.sendWsMessage({ type: "TRANSFER_HOST", targetPlayerId });
@@ -948,6 +982,12 @@ export class GameClient {
       return;
     }
     if (this.mode === "online") {
+      if (!this.serverSupportsReadyCheck) {
+        this.callbacks.onError(
+          "Quick emotes require the updated v2 multiplayer server.",
+        );
+        return;
+      }
       this.sendWsMessage({ type: "SEND_EMOTE", emoteId });
       return;
     }
@@ -972,6 +1012,12 @@ export class GameClient {
     const cleanPos = { x: position.x, y: position.y, z: position.z };
     const cleanLabel = label?.trim().slice(0, 24);
     if (this.mode === "online") {
+      if (!this.serverSupportsReadyCheck) {
+        this.callbacks.onError(
+          "Team pings require the updated v2 multiplayer server.",
+        );
+        return;
+      }
       this.sendWsMessage({
         type: "TEAM_PING",
         position: cleanPos,
@@ -1004,6 +1050,12 @@ export class GameClient {
   /** Reset a finished online room back to its pre-match lobby so players can rematch (host only). */
   public sendRematchLobby(): void {
     if (this.mode !== "online" || this.spectatorMode) {
+      return;
+    }
+    if (!this.serverSupportsReadyCheck) {
+      this.callbacks.onError(
+        "Rematch in Lobby requires the updated v2 multiplayer server.",
+      );
       return;
     }
     this.sendWsMessage({ type: "REMATCH_LOBBY" });
@@ -1112,6 +1164,12 @@ export class GameClient {
       return;
     }
     if (this.mode === "online") {
+      if (!this.serverSupportsReadyCheck) {
+        this.callbacks.onError(
+          "Signature Skills require the updated v2 multiplayer server.",
+        );
+        return;
+      }
       this.recordLocalPositionBeforeAction();
       this.emitRecordedAction(this.playerId, recordMsg);
       this.sendWsMessage(recordMsg);
@@ -1148,7 +1206,11 @@ export class GameClient {
 
   /** Notify the authoritative room server when a player begins holding fire charge. */
   public sendChargeStart(gadgetId?: GadgetId): void {
-    if (this.mode !== "online" || this.spectatorMode) {
+    if (
+      this.mode !== "online" ||
+      this.spectatorMode ||
+      !this.serverSupportsReadyCheck
+    ) {
       return;
     }
     this.sendWsMessage({
@@ -1247,6 +1309,9 @@ export class GameClient {
       return;
     }
     if (this.mode === "online") {
+      if (!this.serverSupportsReadyCheck) {
+        return;
+      }
       this.emitRecordedAction(this.playerId, recordMsg);
       this.sendWsMessage(recordMsg);
     }
@@ -1365,6 +1430,7 @@ export class GameClient {
     if (
       !preserveReconnect &&
       this.mode === "online" &&
+      this.serverSupportsReadyCheck &&
       this.ws &&
       this.ws.readyState === WebSocket.OPEN
     ) {
@@ -1412,7 +1478,11 @@ export class GameClient {
     } else {
       this.clearReconnectTimer();
       this.clearConnectTimer();
+      this.stopPingHeartbeat();
       this.closeActiveSocketOnly();
+      this.receivedPongOnSocket = false;
+      this.pingInFlight = false;
+      this.awaitingReadyAck = false;
     }
 
     if (isMixedContentWsUrl(wsUrl)) {
@@ -1645,12 +1715,16 @@ export class GameClient {
 
   private startPingHeartbeat(): void {
     this.stopPingHeartbeat();
+    if (!this.serverSupportsPing) {
+      return;
+    }
     const activeSocket = this.ws;
     if (!activeSocket || activeSocket.readyState !== WebSocket.OPEN) {
       return;
     }
     this.pingIntervalTimer = setInterval(() => {
       if (
+        !this.serverSupportsPing ||
         this.mode !== "online" ||
         !this.ws ||
         this.ws !== activeSocket ||
@@ -1671,6 +1745,7 @@ export class GameClient {
           }
         }, PING_HEARTBEAT_TIMEOUT_MS);
       }
+      this.pingInFlight = true;
       this.sendWsMessage({ type: "PING", clientTimeMs: Date.now() });
     }, PING_HEARTBEAT_INTERVAL_MS);
   }
@@ -1684,6 +1759,7 @@ export class GameClient {
       clearTimeout(this.pingTimeoutTimer);
       this.pingTimeoutTimer = null;
     }
+    this.pingInFlight = false;
   }
 
   private sendWsMessage(msg: ClientMessage): void {
@@ -1725,25 +1801,37 @@ export class GameClient {
         this.hasJoinedCurrentSession = true;
         this.isReconnectAttempt = false;
         this.reconnectAttempts = 0;
+        this.awaitingReadyAck = false;
         this.clearReconnectTimer();
         saveReconnectSession({
           roomCode: msg.roomCode,
           playerId: msg.playerId,
           reconnectToken: msg.reconnectToken,
         });
+        this.serverSupportsReadyCheck = detectReadyCheckSupport(
+          msg.lobby,
+          this.serverSupportsReadyCheck,
+        );
+        if (!this.serverSupportsReadyCheck) {
+          this.serverSupportsPing = false;
+          this.stopPingHeartbeat();
+        }
         this.lobbyView = mapLobbyToView(
           msg.lobby,
           this.playerId,
           true,
           null,
           false,
+          this.serverSupportsReadyCheck,
         );
         this.callbacks.onLobbyUpdate(this.lobbyView);
         this.callbacks.onConnectionStatus?.({
           state: "connected",
           ...(this.lastRttMs !== null ? { rttMs: this.lastRttMs } : {}),
         });
-        this.startPingHeartbeat();
+        if (this.serverSupportsPing) {
+          this.startPingHeartbeat();
+        }
         return;
       }
       case "SPECTATOR_JOINED": {
@@ -1752,8 +1840,24 @@ export class GameClient {
         this.hasJoinedCurrentSession = true;
         this.isReconnectAttempt = false;
         this.reconnectAttempts = 0;
+        this.awaitingReadyAck = false;
         this.clearReconnectTimer();
-        this.lobbyView = mapLobbyToView(msg.lobby, null, true, null, true);
+        this.serverSupportsReadyCheck = detectReadyCheckSupport(
+          msg.lobby,
+          this.serverSupportsReadyCheck,
+        );
+        if (!this.serverSupportsReadyCheck) {
+          this.serverSupportsPing = false;
+          this.stopPingHeartbeat();
+        }
+        this.lobbyView = mapLobbyToView(
+          msg.lobby,
+          null,
+          true,
+          null,
+          true,
+          this.serverSupportsReadyCheck,
+        );
         this.callbacks.onLobbyUpdate(this.lobbyView);
         this.callbacks.onSpectatorJoined?.({
           roomCode: msg.roomCode,
@@ -1764,7 +1868,9 @@ export class GameClient {
           state: "connected",
           ...(this.lastRttMs !== null ? { rttMs: this.lastRttMs } : {}),
         });
-        this.startPingHeartbeat();
+        if (this.serverSupportsPing) {
+          this.startPingHeartbeat();
+        }
         if (msg.state) {
           this.lastState = msg.state;
           this.callbacks.onStateSnapshot(msg.state);
@@ -1772,6 +1878,8 @@ export class GameClient {
         return;
       }
       case "PONG": {
+        this.receivedPongOnSocket = true;
+        this.pingInFlight = false;
         if (this.pingTimeoutTimer !== null) {
           clearTimeout(this.pingTimeoutTimer);
           this.pingTimeoutTimer = null;
@@ -1798,12 +1906,22 @@ export class GameClient {
         return;
       }
       case "LOBBY_UPDATED": {
+        this.awaitingReadyAck = false;
+        this.serverSupportsReadyCheck = detectReadyCheckSupport(
+          msg.lobby,
+          this.serverSupportsReadyCheck,
+        );
+        if (!this.serverSupportsReadyCheck) {
+          this.serverSupportsPing = false;
+          this.stopPingHeartbeat();
+        }
         this.lobbyView = mapLobbyToView(
           msg.lobby,
           this.playerId,
           this.wsConnected,
           null,
           this.spectatorMode,
+          this.serverSupportsReadyCheck,
         );
         if (!msg.lobby.started && this.lastState?.phase === "MATCH_OVER") {
           this.lastState = null;
@@ -1844,6 +1962,7 @@ export class GameClient {
           this.spectatorSession = null;
           this.isReconnectAttempt = false;
           this.reconnectAttempts = 0;
+          this.awaitingReadyAck = false;
           this.clearReconnectTimer();
           this.clearConnectTimer();
           this.stopPingHeartbeat();
@@ -1863,6 +1982,40 @@ export class GameClient {
             message: msg.message,
           });
           this.callbacks.onError(msg.message);
+          return;
+        }
+        const isLegacyGenericInvalid =
+          msg.message === "Message failed protocol validation.";
+        if (
+          msg.code === "INVALID_MESSAGE" &&
+          this.awaitingReadyAck &&
+          (isLegacyGenericInvalid || msg.message.includes('"SET_READY"'))
+        ) {
+          this.awaitingReadyAck = false;
+          this.serverSupportsReadyCheck = false;
+          this.serverSupportsPing = false;
+          this.stopPingHeartbeat();
+          const friendlyMsg =
+            "This server build does not support Ready Up — host can launch directly, or redeploy the server for v2 features.";
+          if (this.lobbyView) {
+            this.lobbyView = {
+              ...this.lobbyView,
+              supportsReadyCheck: false,
+              error: friendlyMsg,
+            };
+            this.callbacks.onLobbyUpdate(this.lobbyView);
+          }
+          this.callbacks.onError(friendlyMsg);
+          return;
+        }
+        if (
+          msg.code === "INVALID_MESSAGE" &&
+          this.pingInFlight &&
+          !this.receivedPongOnSocket &&
+          (isLegacyGenericInvalid || msg.message.includes('"PING"'))
+        ) {
+          this.serverSupportsPing = false;
+          this.stopPingHeartbeat();
           return;
         }
         if (this.lobbyView) {
@@ -2471,6 +2624,11 @@ export class GameClient {
     this.isReconnectAttempt = false;
     this.reconnectAttempts = 0;
     this.pendingOpenMessages = [];
+    this.serverSupportsReadyCheck = true;
+    this.serverSupportsPing = true;
+    this.receivedPongOnSocket = false;
+    this.pingInFlight = false;
+    this.awaitingReadyAck = false;
 
     if (clearReconnect) {
       clearReconnectSession();

@@ -1550,6 +1550,134 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
       });
       expect(hudAny.draftModal.classList.contains("cs-hidden")).toBe(false);
 
+      // 5. Legacy server mode (supportsReadyCheck: false) hides Ready Up / WAIT / kick / transfer and unlocks Launch Match (2) for host
+      hud.setWarmupStatus(
+        "mismatch",
+        "Server outdated (legacy) — redeploy multiplayer server",
+      );
+      hud.showLobby(baseProfile, baseSelection, {
+        mode: "online",
+        roomCode: "SKTR",
+        playerId: "p1",
+        hostId: "p1",
+        gameMode: "ffa",
+        theme: "emerald_spire",
+        mapScale: "auto",
+        maxRounds: 5,
+        botCount: 0,
+        botDifficulty: "tactical",
+        isPublic: false,
+        supportsReadyCheck: false,
+        connected: true,
+        error: null,
+        bonusGadget: null,
+        players: [
+          {
+            id: "p1",
+            name: "ModCode",
+            species: "glider_squirrel",
+            team: 0,
+            color: "#f97316",
+            isBot: false,
+            connected: true,
+            ready: false,
+          },
+          {
+            id: "p2",
+            name: "Billybob",
+            species: "armadillo",
+            team: 1,
+            color: "#38bdf8",
+            isBot: false,
+            connected: true,
+            ready: false,
+          },
+        ],
+      });
+      expect(lobbyLayer.innerHTML).toContain('data-state="mismatch"');
+      expect(lobbyLayer.innerHTML).toContain("Launch Match (2)");
+      expect(lobbyLayer.innerHTML).not.toMatch(
+        /data-action="start-online"[^>]*disabled/,
+      );
+      expect(lobbyLayer.innerHTML).not.toContain('data-action="toggle-ready"');
+      expect(lobbyLayer.innerHTML).not.toContain(">WAIT<");
+      expect(lobbyLayer.innerHTML).not.toContain("data-kick-player");
+      expect(lobbyLayer.innerHTML).not.toContain("data-transfer-host");
+      expect(lobbyLayer.innerHTML).not.toContain('data-action="toggle-visibility"');
+      expect(lobbyLayer.innerHTML).toContain(
+        "Legacy server — Ready Up unavailable (host can launch directly).",
+      );
+
+      // Non-host in legacy room sees legacy wait note without Ready Up button
+      hud.showLobby(baseProfile, baseSelection, {
+        mode: "online",
+        roomCode: "SKTR",
+        playerId: "p2",
+        hostId: "p1",
+        gameMode: "ffa",
+        theme: "emerald_spire",
+        mapScale: "auto",
+        maxRounds: 5,
+        botCount: 0,
+        botDifficulty: "tactical",
+        isPublic: false,
+        supportsReadyCheck: false,
+        connected: true,
+        error: null,
+        bonusGadget: null,
+        players: [
+          {
+            id: "p1",
+            name: "ModCode",
+            species: "glider_squirrel",
+            team: 0,
+            color: "#f97316",
+            isBot: false,
+            connected: true,
+            ready: false,
+          },
+          {
+            id: "p2",
+            name: "Billybob",
+            species: "armadillo",
+            team: 1,
+            color: "#38bdf8",
+            isBot: false,
+            connected: true,
+            ready: false,
+          },
+        ],
+      });
+      expect(lobbyLayer.innerHTML).not.toContain('data-action="toggle-ready"');
+      expect(lobbyLayer.innerHTML).toContain(
+        "Legacy server — waiting for host to launch...",
+      );
+
+      // 6. Active match HUD with retired legacy gadget, mutation, and apex IDs must render without throwing
+      const legacyCritter = makeCritter({
+        id: "p1",
+        name: "ModCode",
+        loadout: [
+          "gale_mortar",
+          "prism_wall" as unknown as StandardGadgetId,
+        ],
+        equipped: {
+          back: "bramble_shell" as unknown as "rocket_pack",
+        },
+        apex: "bastion_tank" as unknown as "blitz_raider",
+      });
+      const legacyActiveState: MatchState = {
+        ...round2State,
+        critters: [legacyCritter, c2],
+      };
+      expect(() =>
+        hud.updateGameHud({
+          ...baseFrame,
+          matchState: legacyActiveState,
+          armoryOpen: false,
+        }),
+      ).not.toThrow();
+
       hud.dispose();
     } finally {
       (globalThis as Record<string, unknown>).window = prevWin;
