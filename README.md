@@ -70,3 +70,23 @@ This repo includes a [`render.yaml`](./render.yaml) blueprint for Render's free 
 2. Once deployed (e.g. `https://critter-siege-server.onrender.com`), open:
    `https://modified-code-sai.github.io/Critter-Siege/?server=wss://critter-siege-server.onrender.com/ws`
 3. Optionally set the GitHub Actions repository variable `VITE_WS_URL` to your `wss://.../ws` endpoint so GitHub Pages builds connect automatically without `?server=`.
+
+### Option 3: Google Cloud Run (Docker)
+
+This repo includes a production [`Dockerfile`](./Dockerfile) and [`.gcloudignore`](./.gcloudignore) for deploying `@critter/server` on Google Cloud Run:
+
+```bash
+gcloud run deploy critter-siege-server \
+  --source . \
+  --region us-east1 \
+  --allow-unauthenticated
+```
+
+After deploying, verify the server's wire protocol version matches the client (`/health` should include `"protocolVersion":2`):
+
+```bash
+curl -s https://<your-cloud-run-service>.run.app/health
+```
+
+> **Keeping client & server in sync:** GitHub Pages redeploys the static client automatically on every push to `main`, while Cloud Run must be redeployed whenever server or `shared` protocol changes land. If the lobby displays `Server outdated (legacy)`, re-run the `gcloud run deploy` command above to restore full v2 features (Ready Up, Signature Skills, Public Room Browser, Emotes, Team Pings, and Rematch).
+
