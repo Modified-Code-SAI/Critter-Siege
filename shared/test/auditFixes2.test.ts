@@ -399,12 +399,12 @@ describe("Audit Fixes #2 — MatchEngine, Hazards & Protocol (Section A)", () =>
       expect(purchaseEv.newBalance).toBe(coinsBeforeSwap);
     }
 
-    // Water Rescue Parachute sync on SHOT_RESOLVED: place p2 right over water edge and knock into water
+    // Instant-KO ocean ring-out sync on SHOT_RESOLVED: place p2 right over water edge and knock into water
     const p2 = rawCritters.find((c) => c.id === "p2");
     if (!p1 || !p2) return;
     p1.position = { x: 4.5, y: 2.0, z: 4.5 };
     p2.position = { x: 2.5, y: 2.0, z: 4.5 };
-    p2.hp = 170;
+    p2.hp = 150;
     const fireEvs = engine.applyFire("p1", {
       gadgetId: "quake_club",
       direction: { x: -1, y: 0, z: 0 },
@@ -412,16 +412,18 @@ describe("Audit Fixes #2 — MatchEngine, Hazards & Protocol (Section A)", () =>
     });
     const rescued = fireEvs.find((e) => e.type === "WATER_RESCUED");
     const shotEv = fireEvs.find((e) => e.type === "SHOT_RESOLVED");
-    expect(rescued).toBeDefined();
+    expect(rescued).toBeUndefined();
     expect(shotEv).toBeDefined();
     if (shotEv && shotEv.type === "SHOT_RESOLVED") {
       const p2Hit = shotEv.simulation.hits.find((h) => h.critterId === "p2");
       expect(p2Hit).toBeDefined();
-      expect(p2Hit?.drowned).toBe(false);
-      expect(p2Hit?.knockedOut).toBe(false);
-      expect(p2Hit?.newHp).toBeGreaterThan(0);
-      expect(p2Hit?.newPosition.y).toBeGreaterThan(1.5);
+      expect(p2Hit?.drowned).toBe(true);
+      expect(p2Hit?.knockedOut).toBe(true);
+      expect(p2Hit?.newHp).toBe(0);
+      expect(p2Hit?.koScenario).toBe("rubber_ducky_float");
     }
+    expect(engine.getCritter("p2")?.alive).toBe(false);
+    expect(engine.getCritter("p2")?.hp).toBe(0);
   });
 
   it("safely settles Thorn Patch cliff nudges and validates protocol gadget subsets & zero vectors", () => {

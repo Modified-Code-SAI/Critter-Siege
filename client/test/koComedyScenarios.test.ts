@@ -1162,6 +1162,11 @@ describe("KO Comedy Scenarios, Character Rings Removal & Playback Integration", 
         "+45 COINS!",
         "event",
       );
+      expect(spawnWorldPopup).toHaveBeenCalledWith(
+        expect.any(Object),
+        "SPLASH KO!",
+        "damage",
+      );
       expect(playSpeciesSkill).toHaveBeenCalledWith(
         "updraft_dive",
         expect.any(Object),

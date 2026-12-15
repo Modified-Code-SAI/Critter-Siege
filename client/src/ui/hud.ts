@@ -16,7 +16,6 @@ import {
   SPECIES_CATALOG,
   SPECIES_IDS,
   SPECIES_SKILL_CATALOG,
-  SUDDEN_DEATH_CYCLE,
   validateAndBuildStartingLoadout,
   type BallisticArcMode,
   type BotDifficulty,
@@ -2724,10 +2723,8 @@ export class HudController {
           Math.max(1, matchState.critters.length),
       ) + 1;
     const isFinalFlood = matchState.phase === "FINAL_FLOOD";
-    const isRisingTide = !isFinalFlood && turnCycle >= SUDDEN_DEATH_CYCLE;
     const isOverdriveCycle =
       !isFinalFlood &&
-      !isRisingTide &&
       ((matchState.overdriveGrantedRound !== undefined &&
         matchState.overdriveGrantedRound >= matchState.round) ||
         turnCycle >= OVERDRIVE_TRIGGER_CYCLE);
@@ -2736,7 +2733,7 @@ export class HudController {
     const qWindZ = Math.round(matchState.wind.z * 20);
     const qCamYaw = Math.round(((frame.cameraYawRad ?? 0) * 180) / Math.PI);
     const clockFrozen = Boolean(frame.tutorialClockFrozen);
-    const topSig = `${matchState.round}/${matchState.maxRounds}|${matchState.phase}|${turnCycle}|${isRisingTide ? 1 : 0}|${isOverdriveCycle ? 1 : 0}|${topPhaseSec}|${matchState.activePlayerId ?? ""}|${localPlayerId ?? ""}|${qWindX},${qWindZ}|${qCamYaw}|${clockFrozen ? 1 : 0}`;
+    const topSig = `${matchState.round}/${matchState.maxRounds}|${matchState.phase}|${turnCycle}|${isOverdriveCycle ? 1 : 0}|${topPhaseSec}|${matchState.activePlayerId ?? ""}|${localPlayerId ?? ""}|${qWindX},${qWindZ}|${qCamYaw}|${clockFrozen ? 1 : 0}`;
     const windSpeed = Math.hypot(matchState.wind.x, matchState.wind.z);
     const isMyTurn =
       localPlayerId !== null && matchState.activePlayerId === localPlayerId;
@@ -2745,13 +2742,11 @@ export class HudController {
       this.topRoundEl.textContent = `R${matchState.round}/${matchState.maxRounds}`;
       this.topRoundCycleEl.textContent = isFinalFlood
         ? "FLOOD!"
-        : isRisingTide
-          ? "RISING TIDE"
-          : isOverdriveCycle
-            ? "OVERDRIVE!"
-            : `CYCLE ${turnCycle}`;
+        : isOverdriveCycle
+          ? "OVERDRIVE!"
+          : `CYCLE ${turnCycle}`;
       this.topRoundCycleEl.classList.toggle("cs-rt-flood", isFinalFlood);
-      this.topRoundCycleEl.classList.toggle("cs-rt-urgent", isRisingTide);
+      this.topRoundCycleEl.classList.toggle("cs-rt-urgent", false);
       this.topRoundCycleEl.classList.toggle("cs-rt-warn", isOverdriveCycle);
 
       const phaseLabel =
@@ -4090,9 +4085,8 @@ export class HudController {
     const activeMapScale: MapScaleChoice = onlineLobby
       ? (onlineLobby.mapScale ?? "auto")
       : (selection.mapScale ?? "auto");
-    const activeMaxRounds: RoundCountChoice = onlineLobby
-      ? (onlineLobby.maxRounds ?? 5)
-      : (selection.maxRounds ?? 5);
+    const activeMaxRounds: RoundCountChoice =
+      onlineLobby?.maxRounds ?? selection.maxRounds ?? 5;
     const activeBots = onlineLobby ? onlineLobby.botCount : selection.botCount;
     const activeBotDifficulty: BotDifficulty = onlineLobby
       ? (onlineLobby.botDifficulty ?? "tactical")
@@ -4104,6 +4098,8 @@ export class HudController {
       onlineLobby !== null &&
       onlineLobby.mode === "online" &&
       onlineLobby.roomCode !== null;
+    const isLegacyOnlineRoom =
+      isOnlineRoom && onlineLobby.supportsReadyCheck === false;
     const isSpectator = Boolean(onlineLobby?.isSpectator);
     const isHost =
       !isOnlineRoom ||
@@ -4176,7 +4172,7 @@ export class HudController {
 
     const roundCountPillsHtml = ROUND_COUNT_META.map(
       (rc) => `
-        <button type="button" class="cs-chip-btn ${activeMaxRounds === rc.id ? "cs-active" : ""}" data-max-rounds="${rc.id}" title="${escapeHtml(rc.title)}" ${isHost ? "" : "disabled"}>
+        <button type="button" class="cs-chip-btn ${activeMaxRounds === rc.id ? "cs-active" : ""}" data-max-rounds="${rc.id}" title="${escapeHtml(isLegacyOnlineRoom ? "Outdated server ignores round count — redeploy server for 3/5/7/10 KO-only rounds" : rc.title)}" ${isHost && !isLegacyOnlineRoom ? "" : "disabled"}>
           ${escapeHtml(rc.label)}
         </button>
       `,
@@ -4412,13 +4408,13 @@ export class HudController {
                     supportsReadyCheck && waitingOnLabels.length > 0
                       ? `<div class="cs-wait-note" data-ref="ready-wait-note">Waiting on: ${escapeHtml(waitingOnLabels.join(", "))}</div>`
                       : !supportsReadyCheck
-                        ? `<div class="cs-wait-note" data-ref="ready-wait-note">Legacy server — Ready Up unavailable (host can launch directly).</div>`
+                        ? `<div class="cs-wait-note" data-ref="ready-wait-note">Legacy server — redeploy for KO-only rounds, flat 150 HP &amp; Ready Up (host can launch directly; Play vs Bots uses latest rules).</div>`
                         : ""
                   }`
                 : !isSpectator
                   ? `<div class="cs-wait-note" data-ref="ready-wait-note">${
                       !supportsReadyCheck
-                        ? "Legacy server — waiting for host to launch..."
+                        ? "Legacy server — redeploy for KO-only rounds &amp; flat 150 HP (waiting for host to launch...)."
                         : waitingOnLabels.length > 0
                           ? `Waiting on: ${escapeHtml(waitingOnLabels.join(", "))}`
                           : "All ready — waiting for host to launch..."

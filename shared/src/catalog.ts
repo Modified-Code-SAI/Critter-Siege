@@ -41,9 +41,6 @@ export const MAX_MEND_BREW_PER_ROUND = 2;
 /** Turn cycle at which Overdrive super-weapons are automatically granted each round. */
 export const OVERDRIVE_TRIGGER_CYCLE = 4;
 
-/** Turn cycle at which Sudden Death rising water activates (+0.65m/turn) to prevent stalemates. */
-export const SUDDEN_DEATH_CYCLE = 9;
-
 /** Ordered list of all 6 synchronized 3D slapstick KO comedy scenarios. */
 export const KO_SCENARIO_IDS: readonly KoScenarioId[] = [
   "stratosphere_yeet",

@@ -369,7 +369,7 @@ describe("Review fixes — shared bot AI, physics, and MatchEngine accessors", (
     expect(creditedKo).toBe(1);
   });
 
-  it("reports isWarningTideActive() in O(1) strictly once Cycle 9+ Sudden Death activates", () => {
+  it("keeps isWarningTideActive() and isSuddenDeath() false and water flat even at Cycle 9+ (pure KO-only rounds)", () => {
     const engine = new MatchEngine({
       matchId: "vitest-warning-tide",
       seed: 91,
@@ -382,17 +382,22 @@ describe("Review fixes — shared bot AI, physics, and MatchEngine accessors", (
         { id: "p2", name: "Two", species: "badger", isBot: true },
       ],
     });
+    const startWater = engine.getSnapshot().waterLevel;
     expect(engine.isWarningTideActive()).toBe(false);
-    // Advance 15 turns (Turns 1..16 = Cycles 1..8) -> warning tide stays false
+    expect(engine.isSuddenDeath()).toBe(false);
+    // Advance 15 turns (Turns 1..16 = Cycles 1..8) -> water stays flat and warning tide stays false
     for (let i = 0; i < 15; i++) {
       engine.tick(10.5);
     }
     expect(engine.getRoundCycle()).toBe(8);
     expect(engine.isWarningTideActive()).toBe(false);
-    // Advance to Turn 17 (Cycle 9) -> Sudden Death warning tide activates!
-    engine.tick(10.5);
+    // Advance past Turn 17 (Cycle 9+) -> NO rising water, NO Sudden Death!
+    const cycle9Evs = engine.tick(10.5);
     expect(engine.getRoundCycle()).toBe(9);
-    expect(engine.isWarningTideActive()).toBe(true);
+    expect(engine.isWarningTideActive()).toBe(false);
+    expect(engine.isSuddenDeath()).toBe(false);
+    expect(engine.getSnapshot().waterLevel).toBe(startWater);
+    expect(cycle9Evs.some((e) => e.type === "WATER_ROSE")).toBe(false);
   });
 });
 

@@ -10,7 +10,6 @@ import {
   SDF_DIMS,
   SPECIES_CATALOG,
   SPECIES_SKILL_CATALOG,
-  SUDDEN_DEATH_CYCLE,
   SdfWorld,
   clamp,
   computeCritterStats,
@@ -2085,7 +2084,7 @@ class CritterSiegeApp {
       this.hud.showToast(`Returned to Room ${lobby.roomCode} for rematch!`, "info");
     }
     if (!this.inMatch) {
-      if (lobby.maxRounds !== undefined) {
+      if (lobby.maxRounds !== undefined && lobby.supportsReadyCheck !== false) {
         this.lobbySelection.maxRounds = lobby.maxRounds;
       }
       if (lobby.mapScale) {
@@ -2266,8 +2265,8 @@ class CritterSiegeApp {
           this.hud.showTurnBanner(
             `ROUND ${state.round} / ${state.maxRounds}`,
             starterName
-              ? `${starterName} opens first · Full HP restored — KO ends the round!`
-              : "Battle scars remain — Fight to the knockout!",
+              ? `${starterName} opens first · Standard 150 HP — KO ends the round!`
+              : "Battle scars remain · Standard 150 HP — Fight to the knockout!",
             "pod",
           );
         }
@@ -2298,14 +2297,6 @@ class CritterSiegeApp {
         Math.min(1, (state.waterLevel - 4.0) / Math.max(1, targetY - 4.0)),
       );
       floodIntensity = 0.5 + 0.5 * frac;
-    } else {
-      const turnCycle =
-        Math.floor(
-          Math.max(0, state.turnNumber - 1) / Math.max(1, state.critters.length),
-        ) + 1;
-      if (turnCycle >= SUDDEN_DEATH_CYCLE) {
-        floodIntensity = 0.35;
-      }
     }
     this.worldScene.setFloodIntensity(floodIntensity);
     this.rigSync.syncFromState(state, this.shotController.playback);

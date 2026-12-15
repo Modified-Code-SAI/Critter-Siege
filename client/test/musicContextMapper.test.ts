@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   OVERDRIVE_TRIGGER_CYCLE,
-  SUDDEN_DEATH_CYCLE,
   type CritterState,
   type MatchState,
   type OverdriveGadgetId,
@@ -386,31 +385,20 @@ describe("deriveMusicGameplayContext", () => {
       expect(cycle4.floodIntensity).toBeGreaterThanOrEqual(0.2);
       expect(cycle4.floodIntensity).toBeLessThanOrEqual(0.45);
 
-      // Cycle 9+ triggers Sudden Death rising tide (4 players -> turn 33 = Cycle 9)
-      const sdTurn = (SUDDEN_DEATH_CYCLE - 1) * 4 + 1;
-      const suddenDeathLowWater = deriveMusicGameplayContext(
+      // High turn cycles (e.g., Cycle 9+) stay in Overdrive intense mood — no Sudden Death flood mood!
+      const lateCycleTurn = 8 * 4 + 1; // Cycle 9 in a 4p match
+      const lateCycle = deriveMusicGameplayContext(
         makeInput({
           matchState: makeMatchState({
             round: 2,
-            turnNumber: sdTurn,
-            waterLevel: 2.5,
+            turnNumber: lateCycleTurn,
+            waterLevel: 1.5,
           }),
         }),
       );
-      expect(suddenDeathLowWater.mood).toBe("intense");
-      expect(suddenDeathLowWater.floodIntensity).toBeGreaterThanOrEqual(0.45);
-
-      const suddenDeathHighWater = deriveMusicGameplayContext(
-        makeInput({
-          matchState: makeMatchState({
-            round: 2,
-            turnNumber: sdTurn + 4,
-            waterLevel: 5.0,
-          }),
-        }),
-      );
-      expect(suddenDeathHighWater.mood).toBe("flood");
-      expect(suddenDeathHighWater.floodIntensity).toBeGreaterThan(0.5);
+      expect(lateCycle.overdriveActive).toBe(true);
+      expect(lateCycle.mood).toBe("intense");
+      expect(lateCycle.floodIntensity).toBeLessThanOrEqual(0.45);
     });
   });
 

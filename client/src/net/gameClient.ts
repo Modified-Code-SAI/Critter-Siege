@@ -303,7 +303,11 @@ function mapLobbyToView(
     gameMode: lobby.mode,
     theme: lobby.theme,
     mapScale: lobby.mapScale ?? "auto",
-    maxRounds: lobby.maxRounds ?? 5,
+    ...(lobby.maxRounds !== undefined
+      ? { maxRounds: lobby.maxRounds }
+      : supportsReadyCheck
+        ? { maxRounds: 5 }
+        : {}),
     botCount: lobby.botCount,
     botDifficulty: lobby.botDifficulty ?? "tactical",
     isPublic: lobby.isPublic ?? false,

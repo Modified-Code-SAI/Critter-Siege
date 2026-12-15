@@ -859,6 +859,7 @@ describe("Milestone 2 client networking & profile security audit fixes", () => {
 
     const latestLobby = lobbies.at(-1);
     expect(latestLobby?.supportsReadyCheck).toBe(false);
+    expect(latestLobby?.maxRounds).toBeUndefined();
 
     // Advance well past PING interval + timeout -> no PING sent and socket remains open!
     vi.advanceTimersByTime(

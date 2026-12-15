@@ -1,8 +1,4 @@
-import {
-  OVERDRIVE_TRIGGER_CYCLE,
-  SUDDEN_DEATH_CYCLE,
-  clamp,
-} from "@critter/shared";
+import { OVERDRIVE_TRIGGER_CYCLE, clamp } from "@critter/shared";
 import type { CritterState, MatchState, ThemeId } from "@critter/shared";
 import type { CameraMode } from "../game/cameraRig.js";
 import type { MusicGameplayContext, MusicMood } from "./musicTypes.js";
@@ -141,23 +137,10 @@ export function deriveMusicGameplayContext(
         : 16;
     const frac = clamp((waterLevel - 4.0) / Math.max(1, targetY - 4.0), 0, 1);
     floodIntensity = 0.5 + 0.5 * frac;
-  } else if (roundCycle >= SUDDEN_DEATH_CYCLE) {
-    const sdRamp = clamp((roundCycle - SUDDEN_DEATH_CYCLE) / 4, 0, 1);
-    const waterRamp = clamp((waterLevel - 1.8) / 8.0, 0, 1);
-    floodIntensity = clamp(
-      0.45 + 0.45 * Math.max(sdRamp, waterRamp),
-      0.45,
-      0.9,
-    );
   } else if (overdriveActive || round >= 4) {
     const cycleRamp =
       roundCycle >= OVERDRIVE_TRIGGER_CYCLE
-        ? clamp(
-            (roundCycle - OVERDRIVE_TRIGGER_CYCLE) /
-              Math.max(1, SUDDEN_DEATH_CYCLE - OVERDRIVE_TRIGGER_CYCLE),
-            0,
-            1,
-          )
+        ? clamp((roundCycle - OVERDRIVE_TRIGGER_CYCLE) / 5, 0, 1)
         : 0;
     const roundFloor = round >= maxRounds && round >= 4 ? 0.25 : 0.2;
     floodIntensity = clamp(
@@ -178,10 +161,7 @@ export function deriveMusicGameplayContext(
           localCritter !== null &&
           state.winnerId === localCritter.id));
     mood = localWon ? "victory" : "defeat";
-  } else if (
-    state.phase === "FINAL_FLOOD" ||
-    (roundCycle >= SUDDEN_DEATH_CYCLE && waterLevel >= 4.0)
-  ) {
+  } else if (state.phase === "FINAL_FLOOD") {
     mood = "flood";
   } else if (
     input.armoryOpen ||
@@ -196,7 +176,6 @@ export function deriveMusicGameplayContext(
         : round >= Math.max(4, maxRounds - 1);
     const urgent =
       overdriveActive ||
-      roundCycle >= SUDDEN_DEATH_CYCLE ||
       (isMyTurn && state.phaseTimeRemainingSec <= 6) ||
       (Boolean(localCritter?.alive) && hpRatio < 0.35) ||
       isLateRound ||

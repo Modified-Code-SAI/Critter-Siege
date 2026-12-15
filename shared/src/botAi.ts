@@ -6,7 +6,6 @@ import {
   MAX_MEND_BREW_PER_ROUND,
   MUTATION_CATALOG,
   SPECIES_SKILL_CATALOG,
-  SUDDEN_DEATH_CYCLE,
   computeApexSynergy,
   computeCritterStats,
   computeGrappleReach,
@@ -878,15 +877,8 @@ function chooseMoveTarget(
     }
   }
 
-  // 2. Climb to high elevation (y > waterLevel + 5m) during Cycle 9+ Sudden Death rising tide or low shoreline
-  const suddenDeathWarnTurn =
-    Math.max(1, state.critters.length) * (SUDDEN_DEATH_CYCLE - 1);
-  const floodUrgent = state.turnNumber >= suddenDeathWarnTurn;
-
-  if (
-    (floodUrgent && bot.position.y <= state.waterLevel + 5.0) ||
-    bot.position.y < state.waterLevel + 2.2
-  ) {
+  // 2. Climb away from dangerous low shoreline (ocean contact is an instant ring-out KO)
+  if (bot.position.y < state.waterLevel + 2.2) {
     let bestHighPos: Vec3 = { ...bot.position };
     const inwardCandidate = findSafeWalkStep(
       world,
@@ -1413,10 +1405,7 @@ export function planBotTurn(
         }
       }
 
-      const floodDanger =
-        state.turnNumber >=
-        Math.max(1, state.critters.length) * (SUDDEN_DEATH_CYCLE - 1);
-      if (!grappledPod && floodDanger && moveTarget.y <= state.waterLevel + 2.5) {
+      if (!grappledPod && moveTarget.y <= state.waterLevel + 2.2) {
         for (let i = 0; i < 6; i++) {
           const ang = (i * Math.PI) / 3;
           const probeDir = safeNormalizeVec3({
@@ -2350,9 +2339,6 @@ export function planBotRetreat(
     (c) => c.alive && isEnemyCritter(bot, c, state.mode),
   );
   const archetype = BOT_SPECIES_ARCHETYPES[bot.species];
-  const floodUrgent =
-    state.turnNumber >=
-    Math.max(1, state.critters.length) * (SUDDEN_DEATH_CYCLE - 1);
 
   const scoreCandidate = (pos: Vec3): number => {
     let score = 0;
@@ -2367,13 +2353,12 @@ export function planBotRetreat(
       score += (hiddenCount / enemies.length) * 18.0 * archetype.coverWeight;
     }
 
-    // Height safety bonus (strongly amplified during rising tide)
-    const heightWeight = floodUrgent ? 3.2 : 1.0 * archetype.highGroundWeight;
-    score += (pos.y - bot.position.y) * heightWeight;
+    // Height safety bonus
+    score += (pos.y - bot.position.y) * archetype.highGroundWeight;
 
-    // Penalize ending retreat right on a cliff edge
+    // Penalize ending retreat right on a cliff edge (instant ring-out KO if knocked into ocean)
     if (isTargetNearDropoff(world, pos, state.waterLevel)) {
-      score -= 6.0;
+      score -= 8.5;
     }
 
     // Gentle inward stability bias

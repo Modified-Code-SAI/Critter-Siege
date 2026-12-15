@@ -17,7 +17,6 @@ import {
   SPECIES_SKILL_CATALOG,
   SPECIES_SKILL_IDS,
   STANDARD_GADGET_IDS,
-  SUDDEN_DEATH_CYCLE,
   UNIFORM_CRITTER_MAX_HP,
   computeApexSynergy,
   computeCritterStats,
@@ -306,7 +305,6 @@ describe("Critter Siege catalogs & stats", () => {
     expect(UNIFORM_CRITTER_MAX_HP).toBe(150);
     expect(MAX_MEND_BREW_PER_ROUND).toBe(2);
     expect(OVERDRIVE_TRIGGER_CYCLE).toBe(4);
-    expect(SUDDEN_DEATH_CYCLE).toBe(9);
     expect(KO_SCENARIO_IDS).toHaveLength(6);
     expect(DEFAULT_STARTING_COINS).toBe(100);
     expect(MAX_LOADOUT_SLOTS).toBe(6);
