@@ -164,12 +164,21 @@ const QUALITY_LABELS: Readonly<Record<GraphicsQuality, string>> = {
 };
 
 /**
- * Synchronize colorblind palette, high-contrast HUD flag, reduced-FX flag, and HUD UI scale
- * custom property onto `doc.documentElement` safely (no-op in headless environments without a document).
+ * Synchronize colorblind palette, high-contrast HUD flag, reduced-FX flag, comfort flags
+ * (diorama blur, fog relief, shape-coded markers), and HUD UI scale custom property onto
+ * `doc.documentElement` safely (no-op in headless environments without a document).
  */
 export function applyAccessibilitySettingsToDom(
   settings: Pick<UserSettings, "colorblindMode" | "highContrastHud" | "uiScale"> &
-    Partial<Pick<UserSettings, "reducedEffects">>,
+    Partial<
+      Pick<
+        UserSettings,
+        | "reducedEffects"
+        | "dioramaBlurEnabled"
+        | "fogReliefEnabled"
+        | "shapeCodedMarkers"
+      >
+    >,
   doc?: Document | null,
 ): void {
   const targetDoc =
@@ -189,6 +198,24 @@ export function applyAccessibilitySettingsToDom(
   );
   if (settings.reducedEffects !== undefined) {
     rootEl.setAttribute("data-reduced-fx", settings.reducedEffects ? "1" : "0");
+  }
+  if (settings.dioramaBlurEnabled !== undefined) {
+    rootEl.setAttribute(
+      "data-diorama-blur",
+      settings.dioramaBlurEnabled ? "1" : "0",
+    );
+  }
+  if (settings.fogReliefEnabled !== undefined) {
+    rootEl.setAttribute(
+      "data-fog-relief",
+      settings.fogReliefEnabled ? "1" : "0",
+    );
+  }
+  if (settings.shapeCodedMarkers !== undefined) {
+    rootEl.setAttribute(
+      "data-shape-markers",
+      settings.shapeCodedMarkers ? "1" : "0",
+    );
   }
   rootEl.style.setProperty("--cs-ui-scale", settings.uiScale.toFixed(2));
 }
@@ -251,6 +278,8 @@ export class SettingsModal {
   private readonly shakeSlider: HTMLInputElement;
   private readonly shakeValEl: HTMLSpanElement;
   private readonly reducedFxCheck: HTMLInputElement;
+  private readonly dioramaBlurCheck: HTMLInputElement;
+  private readonly fogReliefCheck: HTMLInputElement;
 
   private readonly masterSlider: HTMLInputElement;
   private readonly masterValEl: HTMLSpanElement;
@@ -275,6 +304,7 @@ export class SettingsModal {
   private readonly uiScaleValEl: HTMLSpanElement;
   private readonly highContrastCheck: HTMLInputElement;
   private readonly visualCuesCheck: HTMLInputElement;
+  private readonly shapeMarkersCheck: HTMLInputElement;
 
   private readonly onCaptureKeyDownBound: EventListener;
   private readonly onCaptureMouseDownBound: EventListener;
@@ -380,6 +410,14 @@ export class SettingsModal {
                 <label class="cs-setting-label" for="cs-set-reduced-fx">Reduced Particle &amp; Flash Effects</label>
                 <input type="checkbox" id="cs-set-reduced-fx" class="cs-settings-check" data-ref="set-reduced-fx" />
               </div>
+              <div class="cs-setting-row cs-setting-toggle-row">
+                <label class="cs-setting-label" for="cs-set-diorama-blur">Diorama Tilt-Shift &amp; Motion Blur</label>
+                <input type="checkbox" id="cs-set-diorama-blur" class="cs-settings-check" data-ref="set-diorama-blur" />
+              </div>
+              <div class="cs-setting-row cs-setting-toggle-row">
+                <label class="cs-setting-label" for="cs-set-fog-relief">Fog &amp; Shadow Relief (Clearer Valley Mist)</label>
+                <input type="checkbox" id="cs-set-fog-relief" class="cs-settings-check" data-ref="set-fog-relief" />
+              </div>
             </div>
           </div>
 
@@ -476,6 +514,10 @@ export class SettingsModal {
                 <label class="cs-setting-label" for="cs-set-visual-cues">Visual Sound Cues (Directional Audio Captions)</label>
                 <input type="checkbox" id="cs-set-visual-cues" class="cs-settings-check" data-ref="set-visual-cues" />
               </div>
+              <div class="cs-setting-row cs-setting-toggle-row">
+                <label class="cs-setting-label" for="cs-set-shape-markers">Shape-Coded Team, Enemy &amp; Boss Markers</label>
+                <input type="checkbox" id="cs-set-shape-markers" class="cs-settings-check" data-ref="set-shape-markers" />
+              </div>
             </div>
           </div>
         </div>
@@ -513,6 +555,8 @@ export class SettingsModal {
     this.shakeSlider = this.dialog.querySelector('[data-ref="set-shake"]') as HTMLInputElement;
     this.shakeValEl = this.dialog.querySelector('[data-ref="val-shake"]') as HTMLSpanElement;
     this.reducedFxCheck = this.dialog.querySelector('[data-ref="set-reduced-fx"]') as HTMLInputElement;
+    this.dioramaBlurCheck = this.dialog.querySelector('[data-ref="set-diorama-blur"]') as HTMLInputElement;
+    this.fogReliefCheck = this.dialog.querySelector('[data-ref="set-fog-relief"]') as HTMLInputElement;
 
     this.masterSlider = this.dialog.querySelector('[data-ref="set-master-vol"]') as HTMLInputElement;
     this.masterValEl = this.dialog.querySelector('[data-ref="val-master-vol"]') as HTMLSpanElement;
@@ -537,6 +581,7 @@ export class SettingsModal {
     this.uiScaleValEl = this.dialog.querySelector('[data-ref="val-ui-scale"]') as HTMLSpanElement;
     this.highContrastCheck = this.dialog.querySelector('[data-ref="set-high-contrast"]') as HTMLInputElement;
     this.visualCuesCheck = this.dialog.querySelector('[data-ref="set-visual-cues"]') as HTMLInputElement;
+    this.shapeMarkersCheck = this.dialog.querySelector('[data-ref="set-shape-markers"]') as HTMLInputElement;
 
     this.onCaptureKeyDownBound = (event) => this.handleKeybindCapture(event);
     this.onCaptureMouseDownBound = (event) => this.handleMouseBindCapture(event);
@@ -659,6 +704,8 @@ export class SettingsModal {
     syncSliderCssProps(this.shakeSlider, shakeText);
 
     this.reducedFxCheck.checked = settings.reducedEffects;
+    this.dioramaBlurCheck.checked = settings.dioramaBlurEnabled;
+    this.fogReliefCheck.checked = settings.fogReliefEnabled;
 
     const masterPct = Math.round(settings.masterVolume * 100);
     this.masterSlider.value = String(masterPct);
@@ -720,6 +767,7 @@ export class SettingsModal {
 
     this.highContrastCheck.checked = settings.highContrastHud;
     this.visualCuesCheck.checked = settings.visualSoundCues;
+    this.shapeMarkersCheck.checked = settings.shapeCodedMarkers;
 
     applyAccessibilitySettingsToDom(settings, this.dialog.ownerDocument);
   }
@@ -910,6 +958,12 @@ export class SettingsModal {
     this.listen(this.reducedFxCheck, "change", () => {
       this.store.update({ reducedEffects: this.reducedFxCheck.checked });
     });
+    this.listen(this.dioramaBlurCheck, "change", () => {
+      this.store.update({ dioramaBlurEnabled: this.dioramaBlurCheck.checked });
+    });
+    this.listen(this.fogReliefCheck, "change", () => {
+      this.store.update({ fogReliefEnabled: this.fogReliefCheck.checked });
+    });
 
     // Audio controls
     this.listen(this.masterSlider, "input", () => {
@@ -987,6 +1041,9 @@ export class SettingsModal {
     });
     this.listen(this.visualCuesCheck, "change", () => {
       this.store.update({ visualSoundCues: this.visualCuesCheck.checked });
+    });
+    this.listen(this.shapeMarkersCheck, "change", () => {
+      this.store.update({ shapeCodedMarkers: this.shapeMarkersCheck.checked });
     });
   }
 

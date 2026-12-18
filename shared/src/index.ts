@@ -14,6 +14,8 @@ export {
   BARREL_DAMAGE,
   SPARK_MINE_DAMAGE,
   THORN_DAMAGE,
+  resolveBridgeCollapseFromImpacts,
+  type BridgeCollapseParams,
 } from "./hazards.js";
 export * from "./matchEngine.js";
 export * from "./botAi.js";

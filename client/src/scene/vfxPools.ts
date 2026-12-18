@@ -172,7 +172,7 @@ export function emitInstanceFromPool(
       SCRATCH_VEL_DIR.copy(slot.velocity).divideScalar(spd);
       SCRATCH_QUAT.setFromUnitVectors(UP_Y, SCRATCH_VEL_DIR);
       dummyObj.quaternion.copy(SCRATCH_QUAT);
-      stretchY = Math.min(3.4, 1.0 + spd * 0.14);
+      stretchY = Math.min(5.5, 1.15 + spd * 0.22);
     } else {
       dummyObj.rotation.copy(slot.rotation);
     }
@@ -235,7 +235,7 @@ export function updateInstancedPool(
         SCRATCH_VEL_DIR.copy(slot.velocity).divideScalar(spd);
         SCRATCH_QUAT.setFromUnitVectors(UP_Y, SCRATCH_VEL_DIR);
         dummyObj.quaternion.copy(SCRATCH_QUAT);
-        stretchY = Math.min(3.4, 1.0 + spd * 0.14);
+        stretchY = Math.min(5.5, 1.15 + spd * 0.22);
       } else {
         dummyObj.rotation.copy(slot.rotation);
       }
@@ -285,6 +285,16 @@ export function clearInstancedPool(pool: InstancedParticlePool): void {
   if (dirty) {
     pool.mesh.instanceMatrix.needsUpdate = true;
   }
+}
+
+export function countActivePoolSlots(pool: InstancedParticlePool): number {
+  let count = 0;
+  for (let i = 0; i < pool.slots.length; i++) {
+    if (pool.slots[i]?.active) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 export function createSpritePool(

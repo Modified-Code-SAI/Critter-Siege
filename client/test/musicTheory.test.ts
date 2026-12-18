@@ -26,6 +26,9 @@ const ALL_MOODS: readonly MusicMood[] = [
   "flood",
   "victory",
   "defeat",
+  "boss_p1",
+  "boss_p2",
+  "boss_p3",
 ];
 
 describe("musicTheory", () => {
@@ -38,6 +41,9 @@ describe("musicTheory", () => {
       flood: 114,
       victory: 80,
       defeat: 68,
+      boss_p1: 106,
+      boss_p2: 116,
+      boss_p3: 126,
     });
   });
 
@@ -68,6 +74,7 @@ describe("musicTheory", () => {
         palette.battleChords,
         palette.intenseChords,
         palette.floodChords,
+        palette.bossChords,
         palette.victoryChords,
         palette.defeatChords,
       ];

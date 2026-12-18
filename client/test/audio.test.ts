@@ -740,8 +740,8 @@ describe("MusicEngine & SynthAudio atmospheric adaptive soundtrack and SFX", () 
     expect(audio.getMusicMood()).toBe("battle");
 
     audio.setMusicTheme("mountain_spine");
-    // Reverb wet gain reflects Shot Cam expansion forwarded via setMusicContext
-    const reverbWetGain = harness.gains[5];
+    // Reverb wet gain (StudioAudioBus gain #4 after 5 StudioMixGraph gains = index 9) reflects Shot Cam expansion
+    const reverbWetGain = harness.gains[9];
     expect(reverbWetGain?.gain.value ?? 0).toBeGreaterThan(0.4);
 
     // playStinger forwards apexBonus cleanly to MusicEngine
@@ -785,7 +785,7 @@ describe("MusicEngine & SynthAudio atmospheric adaptive soundtrack and SFX", () 
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("routes both SFX masterGain and MusicEngine output through a shared safety limiter when supported", () => {
+  it("routes worldBus, uiBus, announcerBus, and MusicEngine (via musicBus -> musicDuckGain) through a shared safety limiter when supported", () => {
     vi.useFakeTimers();
     const harness = createMockAudioContext({ minimal: false });
     stubGlobalAudioContext(harness.ctx);
@@ -800,6 +800,7 @@ describe("MusicEngine & SynthAudio atmospheric adaptive soundtrack and SFX", () 
     const sharedLimiter = harness.compressors[0];
     const musicGlueCompressor = harness.compressors[1];
     const sfxMasterGain = harness.gains[0];
+    const mixGraph = audio.getMixGraph();
 
     expect(sharedLimiter).toBeDefined();
     expect(sharedLimiter?.threshold.value).toBe(-2);
@@ -810,7 +811,10 @@ describe("MusicEngine & SynthAudio atmospheric adaptive soundtrack and SFX", () 
     expect(sharedLimiter?.connect).toHaveBeenCalledWith(harness.ctx.destination);
 
     expect(sfxMasterGain?.connect).toHaveBeenCalledWith(sharedLimiter);
-    expect(musicGlueCompressor?.connect).toHaveBeenCalledWith(sharedLimiter);
+    expect(musicGlueCompressor?.connect).toHaveBeenCalledWith(mixGraph?.musicBus);
+    expect(
+      (mixGraph?.musicDuckGain as unknown as MockGainNode)?.connect,
+    ).toHaveBeenCalledWith(sharedLimiter);
 
     // Ambience loop sources start even when musicMuted === true
     const ambienceSources = harness.bufferSources.filter((src) => src.loop);
@@ -1070,9 +1074,9 @@ describe("MusicEngine & SynthAudio atmospheric adaptive soundtrack and SFX", () 
       expect(harness.bufferSources.length - bufBefore).toBeGreaterThanOrEqual(1);
     }
 
-    // All 5 playSuperImpact branches synthesize distinct dramatic audio + nuke ducks music
-    const duckGain = harness.gains[6];
-    expect(duckGain).toBeDefined();
+    // All 5 playSuperImpact branches synthesize distinct dramatic audio + nuke sidechain-ducks music -6.0 dB (~0.501)
+    const musicDuckGain = audio.getMixGraph()?.musicDuckGain as unknown as MockGainNode | undefined;
+    expect(musicDuckGain).toBeDefined();
     for (const kind of impactKinds) {
       const oscBefore = harness.oscillators.length;
       const bufBefore = harness.bufferSources.length;
@@ -1080,9 +1084,12 @@ describe("MusicEngine & SynthAudio atmospheric adaptive soundtrack and SFX", () 
       expect(harness.oscillators.length - oscBefore).toBeGreaterThanOrEqual(2);
       expect(harness.bufferSources.length - bufBefore).toBeGreaterThanOrEqual(2);
     }
-    expect(duckGain?.gain.setTargetAtTime).toHaveBeenCalledWith(
-      expect.closeTo(0.35, 2),
+    expect(musicDuckGain?.gain.exponentialRampToValueAtTime).toHaveBeenCalledWith(
+      expect.closeTo(0.501, 2),
       expect.any(Number),
+    );
+    expect(musicDuckGain?.gain.exponentialRampToValueAtTime).toHaveBeenCalledWith(
+      1.0,
       expect.any(Number),
     );
 

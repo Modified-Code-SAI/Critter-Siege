@@ -73,7 +73,8 @@ export interface BotWorkerPoolOptions {
  */
 export function syncCachedWorkerWorld(
   cache: CachedWorkerWorldState,
-  match: Pick<MatchState, "matchId" | "seed" | "theme" | "mapScale" | "carveLog">,
+  match: Pick<MatchState, "matchId" | "seed" | "theme" | "mapScale" | "carveLog"> &
+    Partial<Pick<MatchState, "mode" | "gauntlet">>,
   carveRev?: number,
 ): SdfWorld {
   const maxEntries = Math.max(
@@ -81,7 +82,13 @@ export function syncCachedWorkerWorld(
     cache.maxEntries ?? DEFAULT_WORKER_WORLD_CACHE_SIZE,
   );
   const entries = cache.entries ?? (cache.entries = new Map());
-  const nextKey = `${match.matchId}:${match.seed}:${match.theme}:${match.mapScale}`;
+  const gauntletStage =
+    match.mode === "gauntlet" && match.gauntlet ? match.gauntlet.stageIndex : 1;
+  const effectiveSeed =
+    match.mode === "gauntlet" && gauntletStage > 1
+      ? match.seed + gauntletStage * 7919
+      : match.seed;
+  const nextKey = `${match.matchId}:${effectiveSeed}:${match.theme}:${match.mapScale}`;
 
   const existing = entries.get(nextKey);
   const canApplyIncrementally = (() => {
@@ -125,7 +132,7 @@ export function syncCachedWorkerWorld(
     return existing.world;
   }
 
-  const freshWorld = new SdfWorld(match.seed, match.theme, match.mapScale);
+  const freshWorld = new SdfWorld(effectiveSeed, match.theme, match.mapScale);
   for (const op of match.carveLog) {
     freshWorld.applyCarve(op);
   }

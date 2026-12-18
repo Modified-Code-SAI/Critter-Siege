@@ -214,14 +214,52 @@ export class ShotPlaybackController {
   public lastLocalShotRecord: LastLocalShotRecord | null = null;
 
   private readonly svc: ShotPlaybackServices;
+  private standaloneHitStopSec = 0;
 
   public constructor(services: ShotPlaybackServices) {
     this.svc = services;
   }
 
+  /**
+   * Trigger a deterministic 45–90 ms hit-stop freeze-frame (for direct hits, sweet-spot
+   * launches, bridge collapses, boss turret breaks, and KOs). Clamps positive durations to [45, 90] ms.
+   */
+  public triggerHitStop(durationMs: number): void {
+    if (!Number.isFinite(durationMs) || durationMs <= 0) {
+      return;
+    }
+    const clampedSec = Math.max(45, Math.min(90, durationMs)) / 1000;
+    this.standaloneHitStopSec = Math.max(this.standaloneHitStopSec, clampedSec);
+    if (this.playback) {
+      this.playback.hitStopSec = Math.max(
+        this.playback.hitStopSec ?? 0,
+        clampedSec,
+      );
+    }
+  }
+
+  /** Return remaining hit-stop freeze duration in milliseconds (0 when inactive). */
+  public getHitStopRemainingMs(): number {
+    const sec = Math.max(
+      this.standaloneHitStopSec,
+      this.playback?.hitStopSec ?? 0,
+    );
+    return Math.round(sec * 1000);
+  }
+
+  /** Advance standalone hit-stop timer when no projectile flight is active; returns true while frozen. */
+  public tickHitStop(rawDtSec: number): boolean {
+    if (Number.isFinite(rawDtSec) && rawDtSec > 0 && this.standaloneHitStopSec > 0) {
+      this.standaloneHitStopSec = Math.max(0, this.standaloneHitStopSec - rawDtSec);
+    }
+    return this.isHitStopActive();
+  }
+
   /** Return true while a crisp impact freeze-frame (hitstop) is holding combat simulation. */
   public isHitStopActive(): boolean {
-    return (this.playback?.hitStopSec ?? 0) > 0;
+    return (
+      this.standaloneHitStopSec > 0 || (this.playback?.hitStopSec ?? 0) > 0
+    );
   }
 
   /** Return 0 during active hitstop freeze-frames and 1.0 otherwise (for gating VFX/rig simulation). */
@@ -234,6 +272,7 @@ export class ShotPlaybackController {
       this.stopFlightAudio(this.playback);
     }
     this.playback = null;
+    this.standaloneHitStopSec = 0;
     this.pendingLocalShotMeta = null;
     this.lastLocalShotRecord = null;
   }
@@ -323,6 +362,11 @@ export class ShotPlaybackController {
     this.svc.rigSync
       .get(shooterId)
       ?.triggerFireRecoil(isOverdrive ? 1.45 : skillId ? 1.2 : 1.0);
+
+    const isSweetSpotLaunch =
+      localId !== null &&
+      shooterId === localId &&
+      this.pendingLocalShotMeta?.perfectLaunch === true;
 
     if (
       localId !== null &&
@@ -509,6 +553,9 @@ export class ShotPlaybackController {
     const gadgetColor = this.svc.getGadgetColor(gadgetId);
     const extVfx = this.svc.vfx as unknown as ExtendedVfxHooks;
     extVfx.spawnMuzzleFlash?.(origin, aimDir, gadgetColor, isOverdrive);
+    if (isSweetSpotLaunch) {
+      this.triggerHitStop(48);
+    }
 
     if (gadgetId === "quake_club") {
       this.svc.vfx.spawnWindShotgunBlast(origin, aimDir, GALE_SCATTER_REACH);
@@ -555,14 +602,23 @@ export class ShotPlaybackController {
     rawDtSec: number,
     state: MatchState,
   ): Vec3 | null {
+    const safeRawDt = Number.isFinite(rawDtSec) ? Math.max(0, rawDtSec) : 0;
+    const standaloneFrozen = this.standaloneHitStopSec > 0;
+    if (standaloneFrozen) {
+      this.standaloneHitStopSec = Math.max(
+        0,
+        this.standaloneHitStopSec - safeRawDt,
+      );
+    }
+
     const pb = this.playback;
     if (!pb) {
       return null;
     }
 
     if ((pb.hitStopSec ?? 0) > 0) {
-      pb.hitStopSec = Math.max(0, (pb.hitStopSec ?? 0) - rawDtSec);
-    } else {
+      pb.hitStopSec = Math.max(0, (pb.hitStopSec ?? 0) - safeRawDt);
+    } else if (!standaloneFrozen) {
       pb.elapsedSec += dtSec;
     }
 
@@ -968,9 +1024,13 @@ export class ShotPlaybackController {
       if (h.damage > maxDmg) maxDmg = h.damage;
     }
 
-    // Crisp combat hitstop on all impactful events (direct hits, big blasts, KOs)
+    const tags = pb.trickshotTags ?? [];
+    const anyStructuralBreak =
+      tags.includes("bridge_drop") || tags.includes("boss_turret_break");
+
+    // Crisp deterministic 45–90 ms combat hitstop on all impactful events
     if (anyKo) {
-      pb.hitStopSec = Math.max(pb.hitStopSec ?? 0, pb.isFinalKo ? 0.085 : 0.075);
+      this.triggerHitStop(pb.isFinalKo ? 85 : 75);
       pb.holdAfterSec = Math.max(pb.holdAfterSec, 1.9);
       this.svc.audio.playStinger("ko");
       this.svc.onImpactRumble?.(0.9, 0.75, 240);
@@ -981,11 +1041,14 @@ export class ShotPlaybackController {
       } else if (!pb.isFinalKo) {
         this.svc.chipcam.triggerMicroSlowMo?.(0.45, 0.45);
       }
+    } else if (anyStructuralBreak) {
+      this.triggerHitStop(70);
+      this.svc.onImpactRumble?.(0.7, 0.52, 180);
     } else if (maxDmg >= 45) {
-      pb.hitStopSec = Math.max(pb.hitStopSec ?? 0, 0.06);
+      this.triggerHitStop(60);
       this.svc.onImpactRumble?.(0.62, 0.45, 160);
     } else if (anyDirectHit) {
-      pb.hitStopSec = Math.max(pb.hitStopSec ?? 0, 0.045);
+      this.triggerHitStop(48);
       this.svc.onImpactRumble?.(0.45, 0.38, 120);
     }
 

@@ -7,6 +7,7 @@ import * as THREE from "three";
 import {
   EMOTE_CATALOG,
   GADGET_CATALOG,
+  GAUNTLET_MAX_STAGES,
   SDF_DIMS,
   SPECIES_CATALOG,
   SPECIES_SKILL_CATALOG,
@@ -14,6 +15,7 @@ import {
   clamp,
   computeCritterStats,
   computeGrappleReach,
+  getGauntletStageSpec,
   isEnemyCritter,
   isUtilityGadget,
   sampleGrappleTarget,
@@ -28,6 +30,7 @@ import {
   type MapScaleChoice,
   type MatchConfig,
   type MatchState,
+  type MutationId,
   type OverdriveGadgetId,
   type RoundCountChoice,
   type StandardGadgetId,
@@ -47,7 +50,10 @@ import {
   resolveUtilityGadget,
 } from "./game/combatActionController.js";
 import { evaluateCountdownCue } from "./game/countdownCue.js";
-import { buildDailySiegePuzzle } from "./game/dailySiegePuzzle.js";
+import {
+  buildDailySiegePuzzle,
+  type DailySiegePuzzleSpec,
+} from "./game/dailySiegePuzzle.js";
 import { projectDroneMarkers } from "./game/droneProjection.js";
 import {
   computeTabletopGadgetAim,
@@ -115,17 +121,20 @@ import { ServerWarmupController } from "./net/serverWarmup.js";
 import {
   COSMETIC_ACCENT_CATALOG,
   ProgressionStore,
+  type PlayerProfile,
 } from "./profile/progression.js";
 import {
   SettingsStore,
   type UserSettings,
 } from "./profile/settingsStore.js";
+import { BossRenderer } from "./scene/bossRenderer.js";
 import { disposeSharedCritterTextures } from "./scene/critterMesh.js";
 import { CritterRigSync } from "./scene/critterRigSync.js";
 import {
   EnvironmentProps,
   type CollapsedPropInfo,
 } from "./scene/environmentProps.js";
+import { FoliageCardField } from "./scene/foliageCards.js";
 import { KoComedyDirector } from "./scene/koComedyScenarios.js";
 import { LobbyShowcaseController } from "./scene/lobbyShowcaseController.js";
 import {
@@ -138,6 +147,7 @@ import { VfxSystem, type DroneBeaconInput } from "./scene/vfx.js";
 import { disposeSharedGlowTexture } from "./scene/vfxShared.js";
 import { WorldScene, getThemeAtmosphere } from "./scene/worldScene.js";
 import {
+  AdaptiveQualityGovernor,
   getGraphicsPreset,
   type GraphicsQuality,
 } from "./scene/graphicsConfig.js";
@@ -145,6 +155,7 @@ import {
   DEFAULT_STARTING_LOADOUT,
   HudController,
   type FloatingPopupTier,
+  type GauntletStageClearedSummary,
   type LobbySelectionState,
   type MatchEssenceBreakdown,
   type VisualSoundCueDirection,
@@ -154,6 +165,52 @@ import {
   applyAccessibilitySettingsToDom,
 } from "./ui/settingsModal.js";
 import { TouchControls } from "./ui/touchControls.js";
+
+/** Diagnostic snapshot returned by `window.inspectGame()` when `?agent=1` is enabled. */
+export interface AgentGameInspection {
+  mode: string;
+  phase: string | null;
+  round: number;
+  gauntletStage: number | null;
+  hasBoss: boolean;
+  bossPhase: number | null;
+  bossHp: number | null;
+  bossTelegraphCount: number;
+  intactBridges: number;
+  watchtowerCount: number;
+  foliageCards: number;
+  hudWordCount: number;
+  hudCoverageRatio: number;
+  fps: number;
+  drawCalls: number;
+  triangles: number;
+  effectivePixelRatio: number;
+  quality: GraphicsQuality;
+  settings: UserSettings;
+  matchId: string | null;
+  seed: number | null;
+  roomCode: string | null;
+  critterPositions: Array<{
+    id: string;
+    name: string;
+    species: string;
+    team: string | null;
+    alive: boolean;
+    hp: number;
+    braced: boolean;
+    x: number;
+    y: number;
+    z: number;
+  }>;
+}
+
+declare global {
+  interface Window {
+    inspectGame?: () => AgentGameInspection;
+    stepGame?: (ms: number) => void;
+    loadSceneBookmark?: (name: string) => void;
+  }
+}
 
 export {
   WS_SERVER_STORAGE_KEY,
@@ -215,11 +272,15 @@ function hasMusicContextChanged(
     prev.isDroneView !== next.isDroneView ||
     prev.isShowdown !== next.isShowdown ||
     prev.overdriveActive !== next.overdriveActive ||
+    prev.bossPhase !== next.bossPhase ||
+    prev.isGauntlet !== next.isGauntlet ||
     Math.abs(prev.chargePower - next.chargePower) >= MUSIC_CONTEXT_FLOAT_EPSILON ||
     Math.abs(prev.hpRatio - next.hpRatio) >= MUSIC_CONTEXT_FLOAT_EPSILON ||
     Math.abs(prev.windSpeed - next.windSpeed) >= MUSIC_CONTEXT_FLOAT_EPSILON ||
     Math.abs(prev.waterLevel - next.waterLevel) >= MUSIC_CONTEXT_FLOAT_EPSILON ||
-    Math.abs(prev.floodIntensity - next.floodIntensity) >= MUSIC_CONTEXT_FLOAT_EPSILON
+    Math.abs(prev.floodIntensity - next.floodIntensity) >= MUSIC_CONTEXT_FLOAT_EPSILON ||
+    Math.abs((prev.subterraneanEnclosed ?? 0) - (next.subterraneanEnclosed ?? 0)) >=
+      MUSIC_CONTEXT_FLOAT_EPSILON
   );
 }
 
@@ -307,6 +368,9 @@ class CritterSiegeApp {
   private activeWorld: SdfWorld;
   private terrainRenderer: TerrainRenderer;
   private readonly environmentProps: EnvironmentProps;
+  private readonly adaptiveGovernor = new AdaptiveQualityGovernor();
+  private readonly foliageCards: FoliageCardField;
+  private readonly bossRenderer: BossRenderer;
   private activeWorldKey = "";
   private lastMatchRound = 0;
   private appliedCarveCount = 0;
@@ -316,8 +380,13 @@ class CritterSiegeApp {
   private shadowFocusPos: Vec3 = { x: WORLD_CENTER_X, y: 8, z: WORLD_CENTER_Z };
   private musicUnlocked = false;
   private lastMusicContext: MusicGameplayContext | null = null;
+  private lastSubterraneanEnclosed = 0;
   private trajectoryVisible = false;
   private chipcamPausedSandbox = false;
+  private gauntletStageCleared = false;
+  private legacyTutorialEnabled = false;
+  private readonly isAgentMode: boolean;
+  private readonly renderCrittersScratch: CritterState[] = [];
 
   private readonly onWindowResizeBound: () => void;
   private readonly onWindowKeyDownBound: (e: KeyboardEvent) => void;
@@ -380,10 +449,14 @@ class CritterSiegeApp {
   private softwareTimerId = 0;
   private lastFrameMs = 0;
   private elapsedSec = 0;
+  private smoothedFps = 60;
 
   public constructor(appContainer: HTMLElement, hudRoot: HTMLElement) {
     this.appContainer = appContainer;
     this.hudRoot = hudRoot;
+    this.isAgentMode =
+      typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("agent") === "1";
 
     // Warm lightweight prop GLBs (84 KB total); species GLBs lazy-load on selection / match start
     preloadAllPropModels();
@@ -409,7 +482,7 @@ class CritterSiegeApp {
       bonusGadget: profile.unlockedBonusGadgets[0] ?? null,
       startingLoadout: [...DEFAULT_STARTING_LOADOUT],
       joinCodeInput: readRoomCodeFromUrl(),
-      tutorialEnabled: this.tutorialStore.isEnabled(),
+      tutorialEnabled: this.legacyTutorialEnabled,
     };
 
     // 3D Scene setup
@@ -420,6 +493,7 @@ class CritterSiegeApp {
       undefined,
       this.worldScene.getGraphicsQuality(),
     );
+    const bootSettings = this.settingsStore.get();
 
     this.vfx = new VfxSystem({ isSoftwareGl: this.worldScene.isSoftwareGl });
     this.worldScene.scene.add(this.vfx.group);
@@ -434,15 +508,26 @@ class CritterSiegeApp {
       Math.max(1, window.innerWidth) / Math.max(1, window.innerHeight);
     this.cameraRig = new CameraRig(aspect);
 
-    // Build initial live Lobby sculpted sky-island + lush scenery + sample critters & hazards
+    // Build initial live Lobby sculpted sky-island + lush scenery + painterly foliage + bridges + watchtowers
     this.activeWorld = new SdfWorld(4242, this.lobbySelection.theme, "duel");
     this.terrainRenderer = new TerrainRenderer(this.activeWorld, {
       isSoftwareGl: this.worldScene.isSoftwareGl,
       maxAnisotropy: this.worldScene.renderer.capabilities.getMaxAnisotropy(),
     });
+    this.terrainRenderer.setGraphicsQuality(bootSettings.graphicsQuality);
     this.worldScene.scene.add(this.terrainRenderer.group);
     this.environmentProps = new EnvironmentProps(this.activeWorld, 1.8, []);
     this.worldScene.scene.add(this.environmentProps.group);
+
+    this.foliageCards = new FoliageCardField(this.activeWorld, {
+      quality: bootSettings.graphicsQuality,
+      isSoftwareGl: this.worldScene.isSoftwareGl,
+      waterLevel: 1.8,
+    });
+    this.worldScene.scene.add(this.foliageCards.group);
+
+    this.bossRenderer = new BossRenderer();
+    this.worldScene.scene.add(this.bossRenderer.group);
 
     this.lobbyShowcase = new LobbyShowcaseController({
       getWorld: () => this.activeWorld,
@@ -466,12 +551,7 @@ class CritterSiegeApp {
         this.lastMusicContext = null;
       },
     });
-    this.lobbyShowcase.applyPreviewWorld(
-      this.lobbySelection.theme,
-      false,
-      profile,
-      this.elapsedSec,
-    );
+    this.applyLobbyPreviewWorld(this.lobbySelection.theme, false, profile);
 
     // GameClient (Sandbox + WebSocket Online)
     this.gameClient = new GameClient({
@@ -517,6 +597,12 @@ class CritterSiegeApp {
       },
       onPublicRoomsError: (msg) => {
         this.hud.setPublicRoomsError(msg);
+        if (!this.inMatch) {
+          this.refreshLobbyHud();
+        }
+      },
+      onHostTransferred: (ev) => {
+        this.hud.showToast(`Host transferred to ${ev.newHostName}`, "info");
         if (!this.inMatch) {
           this.refreshLobbyHud();
         }
@@ -685,12 +771,7 @@ class CritterSiegeApp {
         this.audio.playUiClick();
         this.lobbySelection.theme = theme;
         if (!this.inMatch) {
-          this.lobbyShowcase.applyPreviewWorld(
-            theme,
-            true,
-            this.progression.getProfile(),
-            this.elapsedSec,
-          );
+          this.applyLobbyPreviewWorld(theme, true, this.progression.getProfile());
         }
         if (this.onlineLobby?.mode === "online") {
           this.gameClient.sendLobbyConfig({ theme });
@@ -746,7 +827,31 @@ class CritterSiegeApp {
         this.refreshLobbyHud();
       },
       onPlaySandbox: () => this.launchSandboxMatch(),
+      onStartGauntlet: () => this.handleStartGauntletAction(),
+      onQuickMatch: (mode) => {
+        this.audio.playUiClick();
+        this.hud.setMultiplayerError(null);
+        const wsUrl = this.resolveAndValidateWsUrl();
+        if (!wsUrl) return;
+        this.ensureRemoteWarmup(wsUrl);
+        this.isDailyPuzzleMatch = false;
+        const p = this.progression.getProfile();
+        const targetMode = mode ?? this.lobbySelection.gameMode;
+        this.hud.showToast("Finding an open match...", "info");
+        this.gameClient.connectAndQuickMatch(
+          wsUrl,
+          p.displayName,
+          p.selectedSpecies,
+          targetMode,
+        );
+      },
       onPlayDailyPuzzle: () => this.launchDailyPuzzleMatch(),
+      onOpenCodex: () => {
+        this.audio.playUiClick();
+        if (!this.hud.isCodexOpen()) {
+          this.hud.openCodex();
+        }
+      },
       onExportProfileCode: () => this.progression.exportTransferCode(),
       onImportProfileCode: (code) => {
         this.audio.playUiClick();
@@ -756,12 +861,7 @@ class CritterSiegeApp {
           return;
         }
         if (!this.inMatch) {
-          this.lobbyShowcase.applyPreviewWorld(
-            this.lobbySelection.theme,
-            true,
-            res.profile,
-            this.elapsedSec,
-          );
+          this.applyLobbyPreviewWorld(this.lobbySelection.theme, true, res.profile);
         }
         if (this.onlineLobby?.mode === "online") {
           this.gameClient.sendLobbyConfig({
@@ -1003,7 +1103,7 @@ class CritterSiegeApp {
       onDronePingCritter: (critterId) => this.handleDronePingCritter(critterId),
       onToggleArcMode: () => this.handleToggleArcMode(),
       onToggleTutorial: () =>
-        this.applyTutorialEnabled(!this.tutorialStore.isEnabled()),
+        this.applyTutorialEnabled(!this.legacyTutorialEnabled),
       onSetTutorialEnabled: (enabled) => this.applyTutorialEnabled(enabled),
       onTutorialCommand: (command) => this.handleTutorialCommand(command),
       onTutorialSkip: () => {
@@ -1017,6 +1117,8 @@ class CritterSiegeApp {
       },
       onTutorialReplay: () => {
         this.audio.playUiClick();
+        this.legacyTutorialEnabled = true;
+        this.tutorialStore.setEnabled(true);
         this.tutorialStore.replayWalkthrough();
         this.hud.showToast("Replaying 4-step guided tutorial", "info");
       },
@@ -1038,7 +1140,15 @@ class CritterSiegeApp {
       },
       onEndRetreat: () => {
         this.audio.playUiClick();
+        this.hud.recordOnboardingAction("retreat_or_brace");
         this.gameClient.sendEndRetreat();
+      },
+      onRetreatBrace: () => this.handleRetreatBraceAction(),
+      onGauntletAdvance: () => {
+        this.audio.playUiClick();
+        this.gauntletStageCleared = false;
+        this.hud.setGauntletStageCleared(false);
+        this.gameClient.sendGauntletAdvance();
       },
       onUiHover: () => {
         this.audio.playUiHover();
@@ -1079,6 +1189,7 @@ class CritterSiegeApp {
             this.matchState.activePlayerId === this.gameClient.getPlayerId()
           ) {
             this.audio.playUiClick();
+            this.hud.recordOnboardingAction("retreat_or_brace");
             this.gameClient.sendEndRetreat();
           }
         },
@@ -1199,7 +1310,8 @@ class CritterSiegeApp {
         this.input.setSelectedGadget(gadgetId);
       },
       syncInputGameplayActive: () => this.syncInputGameplayActive(),
-      spawnWorldPopup: (pos, text, tone) => this.spawnWorldPopup(pos, text, tone),
+      spawnWorldPopup: (pos, text, tone, tier) =>
+        this.spawnWorldPopup(pos, text, tone, tier),
       grappleGlides: this.grappleGlides,
       movement: this.movement,
       shotController: this.shotController,
@@ -1221,6 +1333,37 @@ class CritterSiegeApp {
         this.hud.showCombatCallout(title, sub, tone),
       onImpactRumble: (strong, weak, durationMs) =>
         this.gamepad.triggerRumble(strong, weak, durationMs),
+      onTerrainCarved: (ev) => {
+        if (!this.shotController.playback) {
+          this.foliageCards.clearInCrater(ev.op.center, ev.op.radius);
+          if (ev.op.shape === "capsule" && ev.op.end) {
+            this.foliageCards.clearInCrater(ev.op.end, ev.op.radius);
+          }
+          if (this.matchState) {
+            this.environmentProps.syncBridges(
+              this.matchState.bridges ?? [],
+              this.elapsedSec,
+            );
+          }
+        }
+      },
+      onBridgeCollapsed: () => {
+        if (this.matchState) {
+          this.environmentProps.syncBridges(
+            this.matchState.bridges ?? [],
+            this.elapsedSec,
+          );
+        }
+      },
+      onBossAction: (clip, holdDurationSec) => {
+        this.bossRenderer.triggerAction(clip, holdDurationSec);
+      },
+      onGauntletStageCleared: (ev) => {
+        this.handleGauntletStageCleared(ev);
+      },
+      onOnboardingAction: (action) => {
+        this.hud.recordOnboardingAction(action);
+      },
     });
 
     this.syncInputGameplayActive();
@@ -1284,6 +1427,9 @@ class CritterSiegeApp {
             : "Waking online server...",
         );
       } else if (snap.status === "ready") {
+        if (snap.serverProtocolVersion !== null) {
+          this.gameClient.setServerProtocolVersion(snap.serverProtocolVersion);
+        }
         this.hud.setWarmupStatus(
           "ready",
           snap.rttMs !== null && snap.rttMs > 0
@@ -1325,8 +1471,16 @@ class CritterSiegeApp {
     if (reconnectWsUrl && isRemoteWsUrl(reconnectWsUrl)) {
       this.serverWarmup.startWarmup(reconnectWsUrl);
     }
+
+    const agentSceneParam = this.isAgentMode ? queryParams.get("scene") : null;
+    if (this.isAgentMode) {
+      this.installAgentBridge();
+    }
+
     const urlReplay = decodeReplayFromUrlHash(window.location.hash);
-    if (urlReplay) {
+    if (agentSceneParam) {
+      this.loadSceneBookmark(agentSceneParam);
+    } else if (urlReplay) {
       this.startReplayPlayback(urlReplay);
     } else if (queryParams.get("autostart") === "1") {
       this.launchSandboxMatch();
@@ -1374,7 +1528,11 @@ class CritterSiegeApp {
     if (this.isDailyPuzzleMatch) {
       this.launchDailyPuzzleMatch();
     } else if (this.gameClient.getMode() === "sandbox") {
-      this.launchSandboxMatch();
+      if (this.matchState?.mode === "gauntlet") {
+        this.launchGauntletMatch();
+      } else {
+        this.launchSandboxMatch();
+      }
     } else {
       this.returnToLobby();
     }
@@ -1383,6 +1541,7 @@ class CritterSiegeApp {
   private handleGlobalKeyDown(e: KeyboardEvent): void {
     if (
       this.settingsModal.isOpen() ||
+      this.hud.isCodexOpen() ||
       isEditableTarget(e.target) ||
       e.repeat ||
       e.ctrlKey ||
@@ -1470,6 +1629,34 @@ class CritterSiegeApp {
     const isBoundToGameplay = (code: string): boolean =>
       this.inMatch && boundGameplayCodes.has(code);
 
+    // Context-sensitive KeyB during RETREAT triggers Retreat Brace (keeping KeyB opening Armory during ACTIVE!)
+    if (
+      e.code === "KeyB" &&
+      this.inMatch &&
+      !this.paused &&
+      !this.hud.isArmoryOpen() &&
+      !this.gameClient.isSpectator() &&
+      !this.replayController &&
+      this.matchState &&
+      this.matchState.phase === "RETREAT" &&
+      this.shotController.playback === null
+    ) {
+      const localId = this.gameClient.getPlayerId();
+      const localCritter = localId
+        ? this.matchState.critters.find((c) => c.id === localId)
+        : undefined;
+      if (
+        localId !== null &&
+        this.matchState.activePlayerId === localId &&
+        localCritter?.alive &&
+        !localCritter.braced
+      ) {
+        e.preventDefault();
+        this.handleRetreatBraceAction();
+        return;
+      }
+    }
+
     if (e.code === "KeyM" && !isBoundToGameplay("KeyM")) {
       this.toggleMasterMute();
     } else if (e.code === "KeyN" && !isBoundToGameplay("KeyN")) {
@@ -1519,7 +1706,7 @@ class CritterSiegeApp {
     } else if (e.code === "KeyL" && !isBoundToGameplay("KeyL") && this.inMatch) {
       this.hud.toggleStandings();
     } else if (e.code === "KeyT" && !isBoundToGameplay("KeyT") && this.inMatch) {
-      this.applyTutorialEnabled(!this.tutorialStore.isEnabled());
+      this.applyTutorialEnabled(!this.legacyTutorialEnabled);
     } else if (e.key === "?" && this.inMatch) {
       this.hud.toggleHelpCard();
     }
@@ -1546,7 +1733,8 @@ class CritterSiegeApp {
 
   private applyTutorialEnabled(enabled: boolean): void {
     this.audio.playUiClick();
-    const next = this.tutorialStore.setEnabled(enabled);
+    this.legacyTutorialEnabled = Boolean(enabled);
+    const next = this.tutorialStore.setEnabled(this.legacyTutorialEnabled);
     this.lobbySelection.tutorialEnabled = next;
     if (!next) {
       this.gameClient.setSandboxTurnClockFrozen(false);
@@ -1571,6 +1759,7 @@ class CritterSiegeApp {
       !this.gameClient.isSpectator() &&
       !this.replayController &&
       !this.settingsModal.isOpen() &&
+      !this.hud.isCodexOpen() &&
       !this.hud.isArmoryOpen() &&
       !blockingPhase;
     this.input.setGameplayActive(active);
@@ -1656,6 +1845,7 @@ class CritterSiegeApp {
     this.matchRingOuts = 0;
     this.matchLongShots = 0;
     this.lastGamepadCycleRivalIndex = -1;
+    this.gauntletStageCleared = false;
     this.audio.updateChargeTension(0, false);
     this.announcer.cancelSpeech();
     this.announcer.preloadMatchClips();
@@ -1666,6 +1856,9 @@ class CritterSiegeApp {
     this.cachedStatsSig = "";
     this.cachedLocalStats = null;
     this.hud.resetMatchUi();
+    this.hud.setGauntletStageCleared(false);
+    this.hud.resetOnboardingCoach();
+    this.bossRenderer.clear();
     this.vfx.syncDronePlayerBeacons([], false, 0);
     this.environmentProps.updateAimOcclusion(null);
     this.clearRoundTransientVisuals();
@@ -1680,7 +1873,7 @@ class CritterSiegeApp {
     this.hud.setPauseOpen(
       next,
       this.gameClient.getMode() === "online",
-      this.tutorialStore.isEnabled(),
+      this.legacyTutorialEnabled,
     );
     if (next) {
       this.hud.setArmoryOpen(false);
@@ -1690,6 +1883,158 @@ class CritterSiegeApp {
       this.audio.updateChargeTension(0, false);
     }
     this.syncInputGameplayActive();
+  }
+
+  private collectCurrentFoliageAvoidPoints(): Vec3[] {
+    if (this.inMatch && this.matchState) {
+      const avoid: Vec3[] = [
+        ...this.matchState.critters.map((c) => c.position),
+        ...(this.matchState.hazards ?? []).map((h) => h.position),
+        ...(this.matchState.watchtowers ?? []).map((w) => w.position),
+      ];
+      if (this.matchState.boss) {
+        avoid.push(this.matchState.boss.position);
+      }
+      for (const b of this.matchState.bridges ?? []) {
+        avoid.push(b.start, b.end);
+      }
+      return avoid;
+    }
+    return [
+      this.lobbyShowcase.heroPos,
+      ...this.lobbyShowcase.previewHazards.map((h) => h.position),
+    ];
+  }
+
+  private applyLobbyPreviewWorld(
+    theme: ThemeId,
+    rebuildTerrain: boolean,
+    profile: PlayerProfile,
+  ): void {
+    this.lobbyShowcase.applyPreviewWorld(
+      theme,
+      rebuildTerrain,
+      profile,
+      this.elapsedSec,
+    );
+    const previewAvoid: Vec3[] = [
+      this.lobbyShowcase.heroPos,
+      ...this.lobbyShowcase.previewHazards.map((h) => h.position),
+    ];
+    this.foliageCards.setSunDirection(getThemeSunDirection(theme));
+    this.foliageCards.rebuild(this.activeWorld, 1.8, previewAvoid);
+    this.environmentProps.syncBridges(
+      this.activeWorld.findBridgeSpans(previewAvoid),
+      this.elapsedSec,
+    );
+    this.environmentProps.syncWatchtowers(
+      this.activeWorld.findWatchtowerAnchors(previewAvoid),
+      this.elapsedSec,
+    );
+    this.bossRenderer.clear();
+  }
+
+  private handleStartGauntletAction(): void {
+    if (
+      this.onlineLobby?.mode === "online" &&
+      this.onlineLobby.connected &&
+      this.onlineLobby.gameMode === "gauntlet" &&
+      this.onlineLobby.hostId !== null &&
+      this.onlineLobby.hostId === this.gameClient.getPlayerId()
+    ) {
+      this.audio.playUiClick();
+      this.isDailyPuzzleMatch = false;
+      this.gameClient.startOnlineMatch();
+      return;
+    }
+    this.launchGauntletMatch();
+  }
+
+  private launchGauntletMatch(): void {
+    this.audio.playUiClick();
+    this.stopReplayPlayback();
+    this.isDailyPuzzleMatch = false;
+    const p = this.progression.getProfile();
+    this.resetMatchTransientState();
+
+    this.gameClient.startSandbox({
+      playerName: p.displayName,
+      species: p.selectedSpecies,
+      color: p.selectedColor,
+      gameMode: "gauntlet",
+      theme: "emerald_spire",
+      mapScale: "auto",
+      maxRounds: 5,
+      botCount: 0,
+      botDifficulty: this.lobbySelection.botDifficulty ?? "tactical",
+      bonusGadget: this.lobbySelection.bonusGadget,
+      ...(this.lobbySelection.startingLoadout !== undefined
+        ? { startingLoadout: [...this.lobbySelection.startingLoadout] }
+        : {}),
+    });
+  }
+
+  private handleRetreatBraceAction(): void {
+    const state = this.matchState;
+    const localId = this.gameClient.getPlayerId();
+    if (
+      !this.inMatch ||
+      !state ||
+      !localId ||
+      this.paused ||
+      this.hud.isArmoryOpen() ||
+      this.settingsModal.isOpen() ||
+      this.hud.isCodexOpen() ||
+      this.replayController ||
+      this.gameClient.isSpectator() ||
+      this.shotController.playback !== null
+    ) {
+      return;
+    }
+    if (state.phase !== "RETREAT" || state.activePlayerId !== localId) {
+      return;
+    }
+    const localCritter = state.critters.find((c) => c.id === localId);
+    if (!localCritter || !localCritter.alive || localCritter.braced) {
+      return;
+    }
+    this.audio.playUiClick();
+    this.hud.recordOnboardingAction("retreat_or_brace");
+    this.gameClient.sendRetreatBrace();
+  }
+
+  private handleGauntletStageCleared(
+    ev: Extract<EngineEvent, { type: "GAUNTLET_STAGE_CLEARED" }>,
+  ): void {
+    if (ev.runComplete || ev.nextStageIndex === null) {
+      this.gauntletStageCleared = false;
+      this.hud.setGauntletStageCleared(false);
+      return;
+    }
+    this.gauntletStageCleared = true;
+    const state = this.matchState;
+    const localId = this.gameClient.getPlayerId();
+    const localCritter = localId
+      ? (state?.critters.find((c) => c.id === localId) ?? null)
+      : null;
+    const nextSpec = getGauntletStageSpec(ev.nextStageIndex);
+    const mutations: MutationId[] = [];
+    if (localCritter) {
+      for (const mut of Object.values(localCritter.equipped)) {
+        if (mut) {
+          mutations.push(mut);
+        }
+      }
+    }
+    const summary: GauntletStageClearedSummary = {
+      clearedStageIndex: ev.stageIndex,
+      maxStages: ev.maxStages || GAUNTLET_MAX_STAGES,
+      clearedStageTitle: ev.stageTitle,
+      nextStageTitle: nextSpec.stageTitle,
+      mutations,
+      coins: Math.floor(localCritter?.coins ?? 0),
+    };
+    this.hud.setGauntletStageCleared(true, summary);
   }
 
   private launchSandboxMatch(): void {
@@ -1711,7 +2056,10 @@ class CritterSiegeApp {
       ...(this.lobbySelection.maxRounds !== undefined
         ? { maxRounds: this.lobbySelection.maxRounds }
         : {}),
-      botCount: Math.max(1, this.lobbySelection.botCount),
+      botCount:
+        this.lobbySelection.gameMode === "gauntlet"
+          ? 0
+          : Math.max(1, this.lobbySelection.botCount),
       botDifficulty: this.lobbySelection.botDifficulty ?? "tactical",
       bonusGadget: this.lobbySelection.bonusGadget,
       ...(this.lobbySelection.startingLoadout !== undefined
@@ -1966,13 +2314,14 @@ class CritterSiegeApp {
     this.activeWorldKey = "";
     this.lastMatchRound = 0;
     this.appliedCarveCount = 0;
+    this.gauntletStageCleared = false;
+    this.hud.setGauntletStageCleared(false);
     this.worldScene.setRoundAtmosphere(1, this.lobbySelection.maxRounds ?? 5);
     this.worldScene.setFloodIntensity(0);
-    this.lobbyShowcase.applyPreviewWorld(
+    this.applyLobbyPreviewWorld(
       this.lobbySelection.theme,
       true,
       this.progression.getProfile(),
-      this.elapsedSec,
     );
     this.refreshLobbyHud();
   }
@@ -2023,6 +2372,7 @@ class CritterSiegeApp {
     const sunDir = this.worldScene.getSunDirection();
     this.terrainRenderer.setSunDirection(sunDir);
     this.environmentProps.setSunDirection(sunDir);
+    this.foliageCards.setSunDirection(sunDir);
   }
 
   private trackMatchCareerEvents(events: readonly EngineEvent[]): void {
@@ -2073,11 +2423,10 @@ class CritterSiegeApp {
       this.appliedCarveCount = 0;
       this.resetMatchTransientState();
       this.syncInputGameplayActive();
-      this.lobbyShowcase.applyPreviewWorld(
+      this.applyLobbyPreviewWorld(
         lobby.theme,
         true,
         this.progression.getProfile(),
-        this.elapsedSec,
       );
       this.lastMusicContext = null;
       this.updateAdaptiveMusicMood();
@@ -2100,11 +2449,10 @@ class CritterSiegeApp {
         this.lobbySelection.startingLoadout = [...lobby.startingLoadout];
       }
       if (lobby.theme !== this.lobbyShowcase.previewTheme) {
-        this.lobbyShowcase.applyPreviewWorld(
+        this.applyLobbyPreviewWorld(
           lobby.theme,
           true,
           this.progression.getProfile(),
-          this.elapsedSec,
         );
       }
       this.refreshLobbyHud();
@@ -2148,6 +2496,7 @@ class CritterSiegeApp {
           mode: state.mode,
           mapScale: state.mapScale,
           maxRounds: state.maxRounds,
+          ...(state.gauntlet ? { gauntletStage: state.gauntlet.stageIndex } : {}),
           players: state.critters.map((c) => ({
             id: c.id,
             name: c.name,
@@ -2162,7 +2511,7 @@ class CritterSiegeApp {
         this.lastCompletedReplay = null;
       }
       this.announcer.preloadMatchClips();
-      if (!this.replayController) {
+      if (!this.replayController && !this.isAgentMode) {
         this.announcer.announce("match_start", { round: state.round });
       }
       // Lazy-load only the species participating in this match
@@ -2183,7 +2532,15 @@ class CritterSiegeApp {
       this.setMatchPaused(false);
     }
 
-    const worldKey = `${state.matchId}:${state.seed}:${state.theme}:${state.mapScale}`;
+    const gauntletStage =
+      state.mode === "gauntlet" && state.gauntlet
+        ? state.gauntlet.stageIndex
+        : 1;
+    const worldSeed =
+      state.mode === "gauntlet" && gauntletStage > 1
+        ? state.seed + gauntletStage * 7919
+        : state.seed;
+    const worldKey = `${state.matchId}:${worldSeed}:${state.theme}:${state.mapScale}:s${gauntletStage}`;
     let roundSnappedWater = false;
 
     if (
@@ -2192,11 +2549,9 @@ class CritterSiegeApp {
     ) {
       this.activeWorldKey = worldKey;
       this.lastMatchRound = state.round;
-      this.activeWorld = new SdfWorld(
-        state.seed,
-        state.theme,
-        state.mapScale,
-      );
+      this.gauntletStageCleared = false;
+      this.hud.setGauntletStageCleared(false);
+      this.activeWorld = new SdfWorld(worldSeed, state.theme, state.mapScale);
       this.worldScene.configureForWorldSize(
         this.activeWorld.worldWidth,
         this.activeWorld.worldHeight,
@@ -2233,7 +2588,14 @@ class CritterSiegeApp {
       const avoidPoints: Vec3[] = [
         ...state.critters.map((c) => c.position),
         ...(state.hazards ?? []).map((h) => h.position),
+        ...(state.watchtowers ?? []).map((w) => w.position),
       ];
+      if (state.boss) {
+        avoidPoints.push(state.boss.position);
+      }
+      for (const bridge of state.bridges ?? []) {
+        avoidPoints.push(bridge.start, bridge.end);
+      }
       this.environmentProps.rebuild(
         this.activeWorld,
         state.waterLevel,
@@ -2243,6 +2605,25 @@ class CritterSiegeApp {
         this.environmentProps.pruneAfterCarve(this.activeWorld, state.waterLevel);
       }
       this.environmentProps.syncHazards(state.hazards ?? [], this.elapsedSec);
+      this.environmentProps.syncBridges(state.bridges ?? [], this.elapsedSec);
+      this.environmentProps.syncWatchtowers(
+        state.watchtowers ?? [],
+        this.elapsedSec,
+      );
+
+      this.foliageCards.setSunDirection(getThemeSunDirection(this.activeWorld.theme));
+      this.foliageCards.rebuild(this.activeWorld, state.waterLevel, avoidPoints);
+      if (state.carveLog.length > 0) {
+        for (const op of state.carveLog) {
+          this.foliageCards.clearInCrater(op.center, op.radius);
+          if (op.shape === "capsule" && op.end) {
+            this.foliageCards.clearInCrater(op.end, op.radius);
+          }
+        }
+        this.foliageCards.pruneUndermined(this.activeWorld, state.waterLevel);
+      }
+
+      this.bossRenderer.sync(state.boss ?? null, 0, this.elapsedSec);
       this.clearRoundTransientVisuals();
       this.cameraRig.resetForNewMatch();
     } else {
@@ -2257,19 +2638,30 @@ class CritterSiegeApp {
         this.clearRoundTransientVisuals();
         this.cameraRig.setSpectatorOverride(false);
         this.environmentProps.syncHazards(state.hazards ?? [], this.elapsedSec);
+        this.environmentProps.syncBridges(state.bridges ?? [], this.elapsedSec);
+        this.environmentProps.syncWatchtowers(
+          state.watchtowers ?? [],
+          this.elapsedSec,
+        );
 
-        if (state.round > 1) {
+        if (state.round > 1 && state.mode !== "gauntlet") {
           const starterName = state.critters.find(
             (c) => c.id === state.activePlayerId,
           )?.name;
           this.hud.showTurnBanner(
             `ROUND ${state.round} / ${state.maxRounds}`,
             starterName
-              ? `${starterName} opens first · Standard 150 HP — KO ends the round!`
-              : "Battle scars remain · Standard 150 HP — Fight to the knockout!",
+              ? `${starterName} opens first · 150 HP!`
+              : "Battle scars remain · Fight to the KO!",
             "pod",
           );
         }
+      } else if (!isShotVisualFreezeActive(this.shotController.playback)) {
+        this.environmentProps.syncBridges(state.bridges ?? [], this.elapsedSec);
+        this.environmentProps.syncWatchtowers(
+          state.watchtowers ?? [],
+          this.elapsedSec,
+        );
       }
 
       if (
@@ -2324,16 +2716,14 @@ class CritterSiegeApp {
         this.shotController.clearPendingMeta();
         if (state.phase === "ACTIVE") {
           const windSpd = Math.hypot(state.wind.x, state.wind.z);
-          const turnSub =
-            state.turnNumber <= 1
-              ? "Point Mouse to Aim · Hold Left-Click or FIRE to Stretch · C Flat/Lob"
-              : `Round ${state.round}/${state.maxRounds} · Wind ${windSpd.toFixed(1)} m/s`;
-          this.hud.showTurnBanner(
-            "YOUR TURN",
-            turnSub,
-            "mine",
-            localCritter.species,
-          );
+          if (!this.isAgentMode) {
+            this.hud.showTurnBanner(
+              "YOUR TURN",
+              `Round ${state.round}/${state.maxRounds} · Wind ${windSpd.toFixed(1)} m/s`,
+              "mine",
+              localCritter.species,
+            );
+          }
           const aimYaw = computeInitialTurnYaw(
             this.activeWorld,
             state,
@@ -2347,12 +2737,14 @@ class CritterSiegeApp {
           this.input.setAim(presetAim.yaw, presetAim.pitch);
           this.cameraRig.orientTabletopBehind(aimYaw);
         } else if (state.phase === "RETREAT") {
-          this.hud.showTurnBanner(
-            "RETREAT! 6s",
-            "Fresh dash burst — Run to cover!",
-            "retreat",
-            localCritter.species,
-          );
+          if (!this.isAgentMode) {
+            this.hud.showTurnBanner(
+              "RETREAT! 6s",
+              "Run to cover or press [B] BRACE!",
+              "retreat",
+              localCritter.species,
+            );
+          }
         }
       }
 
@@ -2412,6 +2804,10 @@ class CritterSiegeApp {
   private applyBoreSlices(sliceOps: CarveOp[], waterLevel: number): void {
     const dirty = new Set<string>();
     for (const op of sliceOps) {
+      this.foliageCards.clearInCrater(op.center, op.radius);
+      if (op.shape === "capsule" && op.end) {
+        this.foliageCards.clearInCrater(op.end, op.radius);
+      }
       for (const key of this.activeWorld.applyCarve(op)) {
         dirty.add(key);
       }
@@ -2427,6 +2823,13 @@ class CritterSiegeApp {
       this.activeWorld,
       waterLevel,
     );
+    this.foliageCards.pruneUndermined(this.activeWorld, waterLevel);
+    if (this.matchState) {
+      this.environmentProps.syncBridges(
+        this.matchState.bridges ?? [],
+        this.elapsedSec,
+      );
+    }
     if (collapsed.length > 0) {
       this.vfx.spawnPropCollapseDebris(collapsed);
       this.playCollapsedPropFoley(collapsed);
@@ -2459,6 +2862,10 @@ class CritterSiegeApp {
         continue;
       }
       appliedOps.push(op);
+      this.foliageCards.clearInCrater(op.center, op.radius);
+      if (op.shape === "capsule" && op.end) {
+        this.foliageCards.clearInCrater(op.end, op.radius);
+      }
       if (op.shape === "sphere" && op.radius >= 1.2) {
         this.terrainRenderer.registerBlastCrater(op.center, op.radius);
       }
@@ -2478,6 +2885,8 @@ class CritterSiegeApp {
         this.activeWorld,
         state.waterLevel,
       );
+      this.foliageCards.pruneUndermined(this.activeWorld, state.waterLevel);
+      this.environmentProps.syncBridges(state.bridges ?? [], this.elapsedSec);
       if (collapsed.length > 0) {
         this.vfx.spawnPropCollapseDebris(collapsed);
         this.playCollapsedPropFoley(collapsed);
@@ -2542,6 +2951,7 @@ class CritterSiegeApp {
     }
     this.quickStartFired = true;
     this.tutorialStore.recordAction("fire_shot");
+    this.hud.recordOnboardingAction("fire");
     this.gameClient.sendFire(
       this.selectedGadget,
       dir,
@@ -2643,6 +3053,7 @@ class CritterSiegeApp {
       !localId ||
       this.paused ||
       this.hud.isArmoryOpen() ||
+      this.hud.isCodexOpen() ||
       this.settingsModal.isOpen() ||
       this.replayController ||
       this.gameClient.isSpectator()
@@ -2687,6 +3098,9 @@ class CritterSiegeApp {
         z: this.movement.pos.z,
       },
     );
+    if (skillDef.turnEnding) {
+      this.hud.recordOnboardingAction("fire");
+    }
     this.gameClient.sendSpeciesSkill(
       dir,
       power,
@@ -3199,8 +3613,35 @@ class CritterSiegeApp {
   }
 
   private loop(nowMs: number): void {
-    const dtSec = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    const rawDeltaMs = nowMs - this.lastFrameMs;
+    const frameMs =
+      Number.isFinite(rawDeltaMs) && rawDeltaMs > 0.5 && rawDeltaMs <= 250
+        ? rawDeltaMs
+        : 16.67;
+    const dtSec = Math.min(0.05, Math.max(0.001, rawDeltaMs / 1000));
     this.lastFrameMs = nowMs;
+
+    this.advanceSingleFrame(dtSec, nowMs, frameMs);
+    this.scheduleNextFrame();
+  }
+
+  private advanceSingleFrame(
+    dtSec: number,
+    nowMs: number,
+    frameMs: number,
+  ): void {
+    const safeFrameMs =
+      Number.isFinite(frameMs) && frameMs > 0.5 ? Math.min(250, frameMs) : 16.67;
+    this.smoothedFps =
+      this.smoothedFps * 0.9 + (1000 / Math.max(1, safeFrameMs)) * 0.1;
+    this.adaptiveGovernor.recordFrame(safeFrameMs);
+    const activePreset = getGraphicsPreset(this.worldScene.getGraphicsQuality());
+    this.worldScene.setAdaptivePixelRatio(
+      this.adaptiveGovernor.getEffectivePixelRatio(
+        typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
+        activePreset,
+      ),
+    );
 
     if (!this.inMatch || !this.matchState) {
       this.elapsedSec += dtSec;
@@ -3210,6 +3651,12 @@ class CritterSiegeApp {
       this.worldScene.update(dtSec, this.elapsedSec);
       this.terrainRenderer.update(dtSec, this.elapsedSec);
       this.vfx.update(dtSec, this.elapsedSec);
+      this.foliageCards.updateWind({ x: 1.6, y: 0, z: 0.6 }, this.elapsedSec);
+      this.environmentProps.updateBridges(dtSec, this.elapsedSec);
+      const bossSnap = this.bossRenderer.getVisualState();
+      if (bossSnap.visible || bossSnap.activeTelegraphCount > 0) {
+        this.bossRenderer.clear();
+      }
       if (document.body.dataset.state !== "title") {
         document.body.dataset.state = "title";
       }
@@ -3222,9 +3669,13 @@ class CritterSiegeApp {
       );
       this.touchControls.setVisible(false);
       this.syncAudioListener();
-      this.worldScene.setShadowFocus(this.shadowFocusPos);
+      this.terrainRenderer.updateCameraOcclusion(
+        this.cameraRig.camera.position,
+        this.shadowFocusPos,
+        false,
+      );
+      this.worldScene.updateStabilizedSunShadow(this.shadowFocusPos);
       this.worldScene.render(this.cameraRig.camera);
-      this.scheduleNextFrame();
       return;
     }
 
@@ -3248,7 +3699,6 @@ class CritterSiegeApp {
       }
       this.syncAudioListener();
       this.worldScene.render(this.cameraRig.camera);
-      this.scheduleNextFrame();
       return;
     }
 
@@ -3270,12 +3720,24 @@ class CritterSiegeApp {
     this.terrainRenderer.update(simDtSec * hitStopScale, this.elapsedSec);
     this.vfx.update(simDtSec * hitStopScale, this.elapsedSec);
     this.koComedy.update(simDtSec * hitStopScale);
+    this.foliageCards.updateWind(this.matchState.wind, this.elapsedSec);
+    this.environmentProps.updateBridges(simDtSec * hitStopScale, this.elapsedSec);
+    this.bossRenderer.sync(
+      this.matchState.boss ?? null,
+      simDtSec * hitStopScale,
+      this.elapsedSec,
+    );
 
     this.updateActiveMatchFrame(dtSec, nowMs, simDtSec);
     this.syncAudioListener();
-    this.worldScene.setShadowFocus(this.shadowFocusPos);
+    const camFocus = this.cameraRig.getFocusPosition();
+    this.worldScene.updateStabilizedSunShadow(camFocus);
+    this.terrainRenderer.updateCameraOcclusion(
+      this.cameraRig.camera.position,
+      camFocus,
+      true,
+    );
     this.worldScene.render(this.cameraRig.camera);
-    this.scheduleNextFrame();
   }
 
   private applyGraphicsQuality(
@@ -3283,6 +3745,14 @@ class CritterSiegeApp {
     reducedEffects = false,
   ): void {
     this.worldScene.setGraphicsQuality(quality);
+    this.terrainRenderer.setGraphicsQuality(quality);
+    this.foliageCards.setQuality(
+      quality,
+      this.activeWorld,
+      this.matchState?.waterLevel ?? this.lastShorelineWaterLevel,
+      this.collectCurrentFoliageAvoidPoints(),
+    );
+    this.adaptiveGovernor.reset();
     const preset = getGraphicsPreset(quality);
     this.vfx.setMaxExplosionLights(
       reducedEffects ? Math.min(1, preset.maxExplosionLights) : preset.maxExplosionLights,
@@ -3294,6 +3764,8 @@ class CritterSiegeApp {
 
   private applyUserSettings(settings: UserSettings): void {
     this.applyGraphicsQuality(settings.graphicsQuality, settings.reducedEffects);
+    this.worldScene.setDioramaBlurEnabled(settings.dioramaBlurEnabled);
+    this.worldScene.setFogRelief(settings.fogReliefEnabled);
     this.cameraRig.setBaseFov(settings.fov);
     this.cameraRig.setShakeScale(settings.screenShakeScale);
 
@@ -3318,6 +3790,8 @@ class CritterSiegeApp {
 
     this.hud.setKeybinds(settings.keybinds);
     this.hud.setVisualSoundCuesEnabled(settings.visualSoundCues);
+    this.hud.setShapeCodedMarkers(settings.shapeCodedMarkers);
+    this.bossRenderer.setShapeCodedMarkers(settings.shapeCodedMarkers);
     applyAccessibilitySettingsToDom(settings);
   }
 
@@ -3353,8 +3827,10 @@ class CritterSiegeApp {
           solidHits += 1;
         }
       }
-      this.audio.setListenerSubterranean(solidHits / probes.length);
+      this.lastSubterraneanEnclosed = solidHits / probes.length;
+      this.audio.setListenerSubterranean(this.lastSubterraneanEnclosed);
     } else {
+      this.lastSubterraneanEnclosed = 0;
       this.audio.setListenerSubterranean(0);
     }
   }
@@ -3529,6 +4005,7 @@ class CritterSiegeApp {
       this.paused ||
       armoryOpen ||
       this.settingsModal.isOpen() ||
+      this.hud.isCodexOpen() ||
       state.phase === "ROUND_DRAFT" ||
       state.phase === "DRAFT_IF_READY" ||
       state.phase === "MATCH_OVER";
@@ -3614,6 +4091,10 @@ class CritterSiegeApp {
 
     if (canMove && (moveInput.forward !== 0 || moveInput.right !== 0)) {
       this.quickStartMoved = true;
+      this.hud.recordOnboardingAction("move");
+      if (state.phase === "RETREAT") {
+        this.hud.recordOnboardingAction("retreat_or_brace");
+      }
     }
 
     // Continuous elastic bowstring tension during Hold-to-Stretch + debounced rival hover for Tutorial Coach
@@ -3630,13 +4111,17 @@ class CritterSiegeApp {
       this.audio.playChargeTick(moveInput.chargePower);
     }
 
-    const tutorialState = this.tutorialStore.getSnapshot();
-    const tutorialClockFrozen = shouldFreezeSoloTurnClock({
-      isSandbox: this.gameClient.getMode() === "sandbox",
-      tutorialState,
-      isMyTurn,
-      phase: state.phase,
-    });
+    const tutorialState = this.legacyTutorialEnabled
+      ? this.tutorialStore.getSnapshot()
+      : undefined;
+    const tutorialClockFrozen =
+      tutorialState !== undefined &&
+      shouldFreezeSoloTurnClock({
+        isSandbox: this.gameClient.getMode() === "sandbox",
+        tutorialState,
+        isMyTurn,
+        phase: state.phase,
+      });
     this.gameClient.setSandboxTurnClockFrozen(tutorialClockFrozen);
 
     // Gate countdown ticks when tutorial clock is frozen so opening/closing Armory doesn't replay phantom ticks
@@ -3887,9 +4372,44 @@ class CritterSiegeApp {
       this.movement.getVisualY(),
       this.movement.pos.z,
     );
+
+    // Smoothly apply timestamped RemoteStateInterpolator poses for remote online critters
+    let rigSyncState = state;
+    if (this.gameClient.getMode() === "online" && !this.replayController) {
+      const renderNowMs = Date.now();
+      let anyInterpolated = false;
+      const scratch = this.renderCrittersScratch;
+      scratch.length = state.critters.length;
+      for (let i = 0; i < state.critters.length; i++) {
+        const c = state.critters[i];
+        if (!c) continue;
+        if (c.id !== localId && c.alive) {
+          const pose = this.gameClient.getInterpolatedCritterPose(
+            c.id,
+            renderNowMs,
+          );
+          if (pose) {
+            scratch[i] = {
+              ...c,
+              position: pose.position,
+              velocity: pose.velocity,
+              yaw: pose.yaw,
+              pitch: pose.pitch,
+            };
+            anyInterpolated = true;
+            continue;
+          }
+        }
+        scratch[i] = c;
+      }
+      if (anyInterpolated) {
+        rigSyncState = { ...state, critters: scratch };
+      }
+    }
+
     this.rigSync.updateFrame({
       dtSec: dtSec * hitStopScale,
-      state,
+      state: rigSyncState,
       world: this.activeWorld,
       worldKey: this.activeWorldKey,
       appliedCarveCount: this.appliedCarveCount,
@@ -4029,11 +4549,8 @@ class CritterSiegeApp {
     const windDriftZone = showArc
       ? this.trajectoryPreview.getWindDriftZone()
       : null;
-    const showQuickStartHint =
-      isMyTurn &&
-      state.phase === "ACTIVE" &&
-      state.turnNumber <= 2 &&
-      !(this.quickStartMoved && this.quickStartFired);
+    // OnboardingCoach + auto-fading 2-word ContextPromptController replace the legacy verbose quickstart pill
+    const showQuickStartHint = false;
 
     const lastShotRecord = this.shotController.lastLocalShotRecord;
     const isOnline = this.gameClient.getMode() === "online";
@@ -4050,6 +4567,10 @@ class CritterSiegeApp {
       isMyTurn &&
       localAlive &&
       state.phase === "RETREAT";
+    const canRetreatBrace =
+      canEndRetreat &&
+      !localCritter?.braced &&
+      this.shotController.playback === null;
 
     this.hud.updateGameHud({
       matchState: state,
@@ -4092,7 +4613,7 @@ class CritterSiegeApp {
         ? this.movement.moveStamina
         : localCritter?.moveStamina,
       ...(droneMarkers ? { droneMarkers } : {}),
-      tutorialState,
+      ...(tutorialState !== undefined ? { tutorialState } : {}),
       tutorialClockFrozen,
       isSpectator: this.gameClient.isSpectator(),
       hasReplay: this.lastCompletedReplay !== null && !this.replayController,
@@ -4100,6 +4621,9 @@ class CritterSiegeApp {
       onlineRttMs: isOnline ? this.gameClient.getRttMs() : null,
       canRematchOnlineHost,
       canEndRetreat,
+      canRetreatBrace,
+      shapeCodedMarkers: this.settingsStore.get().shapeCodedMarkers,
+      gauntletStageCleared: this.gauntletStageCleared,
     });
   }
 
@@ -4107,6 +4631,14 @@ class CritterSiegeApp {
     isCharging = false,
     chargePower = 0,
   ): void {
+    const bossPhase =
+      this.matchState?.boss && this.matchState.boss.alive
+        ? this.matchState.boss.phase
+        : undefined;
+    const isGauntlet = Boolean(
+      this.matchState &&
+        (this.matchState.mode === "gauntlet" || this.matchState.gauntlet),
+    );
     const ctx = deriveMusicGameplayContext({
       inMatch: this.inMatch,
       matchState: this.matchState,
@@ -4122,6 +4654,9 @@ class CritterSiegeApp {
           this.matchState.overdriveGrantedRound !== undefined &&
           this.matchState.overdriveGrantedRound >= this.matchState.round,
       ),
+      ...(bossPhase !== undefined ? { bossPhase } : {}),
+      ...(isGauntlet ? { isGauntlet: true } : {}),
+      subterraneanEnclosed: this.lastSubterraneanEnclosed,
     });
     if (!hasMusicContextChanged(this.lastMusicContext, ctx)) {
       return;
@@ -4139,7 +4674,7 @@ class CritterSiegeApp {
     const won =
       state.matchEndReason !== "flood_draw" &&
       localCritter !== null &&
-      ((state.mode === "2v2" &&
+      (((state.mode === "2v2" || state.mode === "gauntlet") &&
         state.winnerTeam !== null &&
         localCritter.team === state.winnerTeam) ||
         (state.mode === "ffa" && state.winnerId === localCritter.id));
@@ -4195,14 +4730,370 @@ class CritterSiegeApp {
         this.lobbyPointerX,
         this.lobbyPointerY,
       );
+      this.worldScene.updateStabilizedSunShadow(this.shadowFocusPos);
+    } else {
+      this.worldScene.updateStabilizedSunShadow(
+        this.cameraRig.getFocusPosition(),
+      );
     }
-    this.worldScene.setShadowFocus(this.shadowFocusPos);
     this.worldScene.render(this.cameraRig.camera);
+  }
+
+  // ---- Gated QA / Agent Inspection Bridge (active ONLY when ?agent=1) ----
+
+  private installAgentBridge(): void {
+    if (!this.isAgentMode || typeof window === "undefined") {
+      return;
+    }
+    window.inspectGame = () => this.inspectGame();
+    window.stepGame = (ms: number) => this.stepDeterministic(ms);
+    window.loadSceneBookmark = (name: string) => this.loadSceneBookmark(name);
+  }
+
+  private uninstallAgentBridge(): void {
+    if (typeof window === "undefined") {
+      return;
+    }
+    if (this.isAgentMode) {
+      delete window.inspectGame;
+      delete window.stepGame;
+      delete window.loadSceneBookmark;
+    }
+  }
+
+  private computeHudCoverageRatio(): number {
+    if (typeof window === "undefined") {
+      return 0;
+    }
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    const rootLayer = this.inMatch
+      ? this.hudRoot.querySelector<HTMLElement>(".cs-game-layer")
+      : this.hudRoot.querySelector<HTMLElement>(".cs-lobby-layer");
+    if (!rootLayer || rootLayer.classList.contains("cs-hidden")) {
+      return 0;
+    }
+    const candidates = rootLayer.querySelectorAll<HTMLElement>(
+      ".cs-glass, .cs-lobby-blade, .cs-fire-btn, .cs-turn-banner, .cs-flood-alert, .cs-combat-feed-item, .cs-apex-badge",
+    );
+    const rects: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+    const counted = new Set<HTMLElement>();
+    for (const el of candidates) {
+      let ancestor: HTMLElement | null = el.parentElement;
+      let skip = false;
+      while (ancestor && ancestor !== rootLayer) {
+        if (counted.has(ancestor) || ancestor.classList.contains("cs-hidden")) {
+          skip = true;
+          break;
+        }
+        ancestor = ancestor.parentElement;
+      }
+      if (skip || el.classList.contains("cs-hidden")) {
+        continue;
+      }
+      const style = window.getComputedStyle(el);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        Number.parseFloat(style.opacity || "1") <= 0.01
+      ) {
+        continue;
+      }
+      const r = el.getBoundingClientRect();
+      const x1 = Math.max(0, Math.min(vw, r.left));
+      const y1 = Math.max(0, Math.min(vh, r.top));
+      const x2 = Math.max(0, Math.min(vw, r.right));
+      const y2 = Math.max(0, Math.min(vh, r.bottom));
+      if (x2 - x1 > 1 && y2 - y1 > 1) {
+        counted.add(el);
+        rects.push({ x1, y1, x2, y2 });
+      }
+    }
+    if (rects.length === 0) {
+      return 0;
+    }
+    const xs = Array.from(new Set(rects.flatMap((r) => [r.x1, r.x2]))).sort(
+      (a, b) => a - b,
+    );
+    let unionArea = 0;
+    for (let i = 0; i < xs.length - 1; i++) {
+      const lx = xs[i];
+      const rx = xs[i + 1];
+      if (lx === undefined || rx === undefined) continue;
+      const dx = rx - lx;
+      if (dx <= 0) continue;
+      const midX = (lx + rx) * 0.5;
+      const intervals: Array<[number, number]> = [];
+      for (const r of rects) {
+        if (r.x1 <= midX && r.x2 >= midX) {
+          intervals.push([r.y1, r.y2]);
+        }
+      }
+      if (intervals.length === 0) continue;
+      intervals.sort((a, b) => a[0] - b[0]);
+      const firstInterval = intervals[0];
+      if (!firstInterval) continue;
+      let curStart = firstInterval[0];
+      let curEnd = firstInterval[1];
+      for (let j = 1; j < intervals.length; j++) {
+        const nextInterval = intervals[j];
+        if (!nextInterval) continue;
+        const [s, e] = nextInterval;
+        if (s <= curEnd) {
+          if (e > curEnd) curEnd = e;
+        } else {
+          unionArea += dx * (curEnd - curStart);
+          curStart = s;
+          curEnd = e;
+        }
+      }
+      unionArea += dx * (curEnd - curStart);
+    }
+    return Number(Math.max(0, Math.min(1, unionArea / (vw * vh))).toFixed(4));
+  }
+
+  private inspectGame(): AgentGameInspection {
+    const sceneStats = this.worldScene.getSceneStats();
+    const state = this.matchState;
+    const boss = state?.boss ?? null;
+    const bridgeCounts = this.environmentProps.getBridgeCounts();
+    return {
+      mode: this.inMatch ? (state?.mode ?? "ffa") : "lobby",
+      phase: this.inMatch ? (state?.phase ?? null) : "LOBBY",
+      round: state?.round ?? 0,
+      gauntletStage: state?.gauntlet?.stageIndex ?? null,
+      hasBoss: Boolean(boss && boss.alive),
+      bossPhase: boss?.phase ?? null,
+      bossHp: boss ? Math.ceil(boss.hp) : null,
+      bossTelegraphCount: boss?.telegraphs.length ?? 0,
+      intactBridges: bridgeCounts.intact,
+      watchtowerCount: this.environmentProps.getWatchtowerCount(),
+      foliageCards: this.foliageCards.getCardCounts().active,
+      hudWordCount: this.inMatch ? this.hud.getGameplayHudWordCount() : 0,
+      hudCoverageRatio: this.computeHudCoverageRatio(),
+      fps: Number(this.smoothedFps.toFixed(1)),
+      drawCalls: sceneStats.drawCalls,
+      triangles: sceneStats.triangles,
+      effectivePixelRatio: sceneStats.effectivePixelRatio,
+      quality: sceneStats.activeQuality,
+      settings: this.settingsStore.get(),
+      matchId: state?.matchId ?? null,
+      seed: state?.seed ?? null,
+      roomCode: this.onlineLobby?.roomCode ?? state?.roomCode ?? null,
+      critterPositions: (state?.critters ?? []).map((c) => {
+        const live = this.rigSync.getLivePosition(c);
+        return {
+          id: c.id,
+          name: c.name,
+          species: c.species,
+          team: c.team,
+          alive: c.alive,
+          hp: Math.ceil(c.hp),
+          braced: Boolean(c.braced),
+          x: Number(live.x.toFixed(3)),
+          y: Number(live.y.toFixed(3)),
+          z: Number(live.z.toFixed(3)),
+        };
+      }),
+    };
+  }
+
+  private stepDeterministic(ms: number): void {
+    const totalMs = Number.isFinite(ms)
+      ? Math.max(1, Math.min(10_000, ms))
+      : 16.67;
+    let remaining = totalMs;
+    let clockMs = Math.max(this.lastFrameMs, performance.now());
+    while (remaining > 0) {
+      const sliceMs = Math.min(50, remaining);
+      remaining -= sliceMs;
+      clockMs += sliceMs;
+      this.lastFrameMs = clockMs;
+      this.advanceSingleFrame(sliceMs / 1000, clockMs, sliceMs);
+    }
+  }
+
+  private loadSceneBookmark(rawName: string): void {
+    const name = rawName.trim().toLowerCase();
+    const p = this.progression.getProfile();
+
+    if (name === "lobby") {
+      this.returnToLobby();
+      this.stepDeterministic(32);
+      return;
+    }
+
+    if (name === "skirmish") {
+      this.stopReplayPlayback();
+      this.isDailyPuzzleMatch = false;
+      this.resetMatchTransientState();
+      const skirmishSpec: DailySiegePuzzleSpec = {
+        dateKey: "qa-skirmish",
+        seed: 4242,
+        title: "Skirmish QA",
+        playerSpecies: p.selectedSpecies,
+        theme: "emerald_spire",
+        matchConfig: {
+          roomCode: "QASK",
+          seed: 4242,
+          theme: "emerald_spire",
+          mode: "ffa",
+          mapScale: "duel",
+          maxRounds: 5,
+          botDifficulty: "tactical",
+          players: [
+            {
+              id: "p1",
+              name: p.displayName,
+              species: p.selectedSpecies,
+              team: null,
+              isBot: false,
+              color: p.selectedColor,
+            },
+            {
+              id: "bot-1",
+              name: "Bramble (Bot)",
+              species: "badger",
+              team: null,
+              isBot: true,
+              color: "#38bdf8",
+            },
+          ],
+        },
+      };
+      this.gameClient.startDailyPuzzle(
+        skirmishSpec,
+        p.selectedColor,
+        this.lobbySelection.startingLoadout,
+      );
+      this.announcer.cancelSpeech();
+      this.hud.resetMatchUi();
+      this.stepDeterministic(48);
+      return;
+    }
+
+    if (name === "gauntlet") {
+      this.stopReplayPlayback();
+      this.isDailyPuzzleMatch = false;
+      this.resetMatchTransientState();
+      const gauntletSpec: DailySiegePuzzleSpec = {
+        dateKey: "qa-gauntlet",
+        seed: 4242,
+        title: "Gauntlet Stage 1 QA",
+        playerSpecies: p.selectedSpecies,
+        theme: "emerald_spire",
+        matchConfig: {
+          roomCode: "QAGN",
+          seed: 4242,
+          theme: "emerald_spire",
+          mode: "gauntlet",
+          gauntletStage: 1,
+          mapScale: "duel",
+          maxRounds: GAUNTLET_MAX_STAGES,
+          botDifficulty: "tactical",
+          players: [
+            {
+              id: "p1",
+              name: p.displayName,
+              species: p.selectedSpecies,
+              team: "A",
+              isBot: false,
+              color: p.selectedColor,
+            },
+          ],
+        },
+      };
+      this.gameClient.startDailyPuzzle(
+        gauntletSpec,
+        p.selectedColor,
+        this.lobbySelection.startingLoadout,
+      );
+      this.announcer.cancelSpeech();
+      this.hud.resetMatchUi();
+      this.stepDeterministic(48);
+      return;
+    }
+
+    if (name === "boss") {
+      this.stopReplayPlayback();
+      this.isDailyPuzzleMatch = false;
+      this.resetMatchTransientState();
+      const bossSpec: DailySiegePuzzleSpec = {
+        dateKey: "qa-boss",
+        seed: 4242,
+        title: "Ironback Citadel Boss QA",
+        playerSpecies: p.selectedSpecies,
+        theme: "mountain_spine",
+        matchConfig: {
+          roomCode: "QABS",
+          seed: 4242,
+          theme: "mountain_spine",
+          mode: "gauntlet",
+          gauntletStage: 4,
+          mapScale: "duel",
+          maxRounds: GAUNTLET_MAX_STAGES,
+          botDifficulty: "tactical",
+          players: [
+            {
+              id: "p1",
+              name: p.displayName,
+              species: p.selectedSpecies,
+              team: "A",
+              isBot: false,
+              color: p.selectedColor,
+            },
+          ],
+        },
+      };
+      this.gameClient.startDailyPuzzle(
+        bossSpec,
+        p.selectedColor,
+        this.lobbySelection.startingLoadout,
+      );
+
+      // Cycle one clean boss turn so active glowing ground-ring telegraphs render immediately
+      const hero = this.matchState?.critters.find((c) => c.id === "p1");
+      const boss = this.matchState?.boss;
+      if (hero && boss && boss.telegraphs.length === 0) {
+        const dx = boss.position.x - hero.position.x;
+        const dz = boss.position.z - hero.position.z;
+        const dist = Math.hypot(dx, dz) || 1;
+        const aimDir: Vec3 = {
+          x: (dx / dist) * 0.72,
+          y: 0.69,
+          z: (dz / dist) * 0.72,
+        };
+        this.gameClient.sendFire("gale_mortar", aimDir, 0.42);
+        if (this.matchState?.phase === "RETREAT") {
+          this.gameClient.sendEndRetreat();
+        }
+        this.shotController.clear();
+        this.vfx.clearTransientEffects();
+        if (this.matchState) {
+          this.flushPendingCarves(this.matchState);
+        }
+      }
+
+      if (this.matchState?.boss && hero) {
+        const yawToBoss = Math.atan2(
+          this.matchState.boss.position.x - hero.position.x,
+          this.matchState.boss.position.z - hero.position.z,
+        );
+        this.input.setAim(yawToBoss, 0.35);
+        this.cameraRig.orientTabletopBehind(yawToBoss);
+        this.bossRenderer.sync(this.matchState.boss, 0.016, this.elapsedSec);
+      }
+
+      this.announcer.cancelSpeech();
+      this.hud.resetMatchUi();
+      this.stepDeterministic(64);
+    }
   }
 
   public dispose(): void {
     cancelAnimationFrame(this.rafId);
     clearTimeout(this.softwareTimerId);
+    this.uninstallAgentBridge();
     window.removeEventListener("resize", this.onWindowResizeBound);
     window.removeEventListener("pointermove", this.onWindowPointerMoveBound);
     window.removeEventListener("keydown", this.onWindowKeyDownBound);
@@ -4220,6 +5111,8 @@ class CritterSiegeApp {
     this.input.dispose();
     this.hud.dispose();
     this.rigSync.clear();
+    this.foliageCards.dispose();
+    this.bossRenderer.dispose();
     this.environmentProps.dispose();
     this.terrainRenderer.dispose();
     this.trajectoryPreview.dispose();

@@ -329,6 +329,125 @@ export function computeWorldSceneMetrics(worldSize: number): WorldSceneMetrics {
   };
 }
 
+/** Read-only rendering telemetry exposed by WorldScene.getSceneStats() and look-dev inspect helpers. */
+export interface WorldSceneStats {
+  readonly drawCalls: number;
+  readonly triangles: number;
+  readonly geometries: number;
+  readonly textures: number;
+  readonly effectivePixelRatio: number;
+  readonly activeQuality: GraphicsQuality;
+  readonly fogReliefEnabled: boolean;
+  readonly shadowMapSize: number;
+}
+
+/** Comfort lighting/fog relief values applied when fog relief toggle is enabled. */
+export interface FogReliefParameters {
+  readonly fogDensity: number;
+  readonly hemiIntensity: number;
+  readonly fillIntensity: number;
+  readonly environmentIntensity: number;
+  readonly groundWarmBlend: number;
+}
+
+const FOG_RELIEF_WARM_GROUND = new THREE.Color(0x9c8b68);
+const SHADOW_SNAP_WORLD_UP = new THREE.Vector3(0, 1, 0);
+const SHADOW_SNAP_RIGHT = new THREE.Vector3();
+const SHADOW_SNAP_UP = new THREE.Vector3();
+const SHADOW_SNAP_SUN_N = new THREE.Vector3();
+const SHADOW_SNAP_FOCUS = new THREE.Vector3();
+
+/**
+ * Compute comfort-mode fog/darkness relief parameters: halves fog density and lifts
+ * hemisphere shadow fill, fill light, ambient warmth, and IBL environment intensity.
+ */
+export function computeFogReliefParameters(
+  baseFogDensity: number,
+  baseHemiIntensity: number,
+  baseFillIntensity: number,
+  enabled: boolean,
+): FogReliefParameters {
+  const safeFog = Number.isFinite(baseFogDensity) && baseFogDensity >= 0
+    ? baseFogDensity
+    : DUEL_FOG_DENSITY;
+  const safeHemi = Number.isFinite(baseHemiIntensity) && baseHemiIntensity >= 0
+    ? baseHemiIntensity
+    : 0.36;
+  const safeFill = Number.isFinite(baseFillIntensity) && baseFillIntensity >= 0
+    ? baseFillIntensity
+    : 0.2;
+  if (!enabled) {
+    return {
+      fogDensity: safeFog,
+      hemiIntensity: safeHemi,
+      fillIntensity: safeFill,
+      environmentIntensity: 0.36,
+      groundWarmBlend: 0,
+    };
+  }
+  return {
+    fogDensity: safeFog * 0.5,
+    hemiIntensity: Math.max(0.62, safeHemi * 1.42),
+    fillIntensity: Math.max(0.32, safeFill * 1.35),
+    environmentIntensity: 0.54,
+    groundWarmBlend: 0.34,
+  };
+}
+
+/**
+ * Quantize a directional sun shadow target in light-view texel units
+ * (`texelSize = (2 * shadowHalf) / shadowMapSize`) so tabletop camera panning/orbiting
+ * produces strictly zero shadow-edge shimmer.
+ */
+export function quantizeShadowTargetInLightSpace(
+  focus: Vec3,
+  sunDir: THREE.Vector3,
+  shadowHalf: number,
+  shadowMapSize: number,
+  out: THREE.Vector3 = new THREE.Vector3(),
+): THREE.Vector3 {
+  const safeHalf = Number.isFinite(shadowHalf) && shadowHalf > 1 ? shadowHalf : 32;
+  const safeMapSize = Math.max(
+    256,
+    Number.isFinite(shadowMapSize) ? Math.floor(shadowMapSize) : SHADOW_MAP_SIZE,
+  );
+  const texelSize = (safeHalf * 2) / safeMapSize;
+
+  SHADOW_SNAP_SUN_N.copy(sunDir);
+  if (SHADOW_SNAP_SUN_N.lengthSq() < 1e-6) {
+    SHADOW_SNAP_SUN_N.set(0.5, 0.7, 0.5).normalize();
+  } else {
+    SHADOW_SNAP_SUN_N.normalize();
+  }
+
+  SHADOW_SNAP_RIGHT.crossVectors(SHADOW_SNAP_WORLD_UP, SHADOW_SNAP_SUN_N);
+  if (SHADOW_SNAP_RIGHT.lengthSq() < 1e-6) {
+    SHADOW_SNAP_RIGHT.set(1, 0, 0);
+  } else {
+    SHADOW_SNAP_RIGHT.normalize();
+  }
+  SHADOW_SNAP_UP.crossVectors(SHADOW_SNAP_SUN_N, SHADOW_SNAP_RIGHT).normalize();
+
+  SHADOW_SNAP_FOCUS.set(
+    Number.isFinite(focus.x) ? focus.x : 0,
+    Number.isFinite(focus.y) ? focus.y : 0,
+    Number.isFinite(focus.z) ? focus.z : 0,
+  );
+
+  const rx = SHADOW_SNAP_FOCUS.dot(SHADOW_SNAP_RIGHT);
+  const ry = SHADOW_SNAP_FOCUS.dot(SHADOW_SNAP_UP);
+  const rz = SHADOW_SNAP_FOCUS.dot(SHADOW_SNAP_SUN_N);
+
+  const snappedRx = Math.round(rx / texelSize) * texelSize;
+  const snappedRy = Math.round(ry / texelSize) * texelSize;
+
+  return out
+    .set(0, 0, 0)
+    .addScaledVector(SHADOW_SNAP_RIGHT, snappedRx)
+    .addScaledVector(SHADOW_SNAP_UP, snappedRy)
+    .addScaledVector(SHADOW_SNAP_SUN_N, rz);
+}
+
 
 /**
  * Sample the SDF waterline and submerged shelf into a smoothed RGBA lookup buffer
@@ -707,7 +826,7 @@ void main() {
 }
 `;
 
-/** Custom GLSL fragment shader for SDF-hugging turquoise lagoon shallows, dynamic sky reflection, backlit SSS, caustics & coastal surf foam. */
+/** Custom GLSL fragment shader for Beer-Lambert shallow-to-deep absorption, Voronoi shallow caustics, dynamic sky reflection, backlit SSS & double-band coastal surf foam. */
 export const OCEAN_FRAGMENT_SHADER = `
 uniform float uTime;
 uniform vec3 uSunDir;
@@ -731,6 +850,37 @@ uniform float uHasShoreTex;
 varying vec3 vWorldPos;
 varying vec3 vWaveNormal;
 varying float vWaveCrest;
+
+vec2 oceanHash22(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.xx + p3.yz) * p3.zy);
+}
+
+// Fast 3x3 animated Voronoi cellular caustics for luminous shallow cove reefs
+float oceanVoronoiCaustics(vec2 p, float t) {
+  vec2 n = floor(p);
+  vec2 f = fract(p);
+  float md1 = 8.0;
+  float md2 = 8.0;
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      vec2 g = vec2(float(i), float(j));
+      vec2 h = oceanHash22(n + g);
+      vec2 o = 0.5 + 0.42 * sin(t * 1.45 + 6.2831 * h);
+      vec2 r = g + o - f;
+      float d = dot(r, r);
+      if (d < md1) {
+        md2 = md1;
+        md1 = d;
+      } else if (d < md2) {
+        md2 = d;
+      }
+    }
+  }
+  float edge = sqrt(md2) - sqrt(md1);
+  return smoothstep(0.24, 0.015, edge);
+}
 
 void main() {
   vec3 V = normalize(cameraPosition - vWorldPos);
@@ -768,30 +918,35 @@ void main() {
   float shoreProx = mix(1.0, shoreTexel.r, uvFade);
   float seabedProx = mix(1.0, shoreTexel.g, uvFade);
 
-  // Beer-Lambert-inspired shallow-to-deep absorption curve
-  float sdfShallowToMid = smoothstep(0.22, 0.86, min(shoreProx, seabedProx));
-  float shallowToMid = mix(
-    radialShallowToMid,
-    clamp(sdfShallowToMid * 0.88 + radialShallowToMid * 0.20, 0.0, 1.0),
-    useSdf
-  );
+  // Depth-aware exponential Beer-Lambert absorption: shallow turquoise -> mid cerulean -> deep cobalt
+  float sdfOpticalDepth = max(0.0, (min(shoreProx, seabedProx) - 0.14) * 9.5);
+  float radialOpticalDepth = max(0.0, (normDist - 12.0) * 0.14);
+  float waterDepth = mix(radialOpticalDepth, sdfOpticalDepth * 0.85 + radialOpticalDepth * 0.25, useSdf);
+  vec3 beerLambertTransmittance = exp(-waterDepth * vec3(0.46, 0.16, 0.065));
+  float shallowFactor = clamp(beerLambertTransmittance.r * 0.55 + beerLambertTransmittance.g * 0.45, 0.0, 1.0);
+  float shallowToMid = clamp(1.0 - shallowFactor, 0.0, 1.0);
+  float deepAbsorption = clamp(1.0 - beerLambertTransmittance.b, 0.0, 1.0);
 
   vec3 waterCol = mix(uShallowColor, uMidColor, shallowToMid);
-  waterCol = mix(waterCol, uDeepColor, midToDeep);
+  waterCol = mix(waterCol, uDeepColor, clamp(max(midToDeep, deepAbsorption * 0.78), 0.0, 1.0));
 
-  // Dual-layer animated lagoon caustic shimmer strictly restricted to shallow coves near the island
+  // Animated Voronoi cellular shallow caustics + secondary wave-interference shimmer near island shores
   vec2 caPos = vWorldPos.xz - windDrift * 0.35;
   float causticA = sin(caPos.x * 0.58 + uTime * 1.65 + sin(caPos.y * 0.44));
   float causticB = cos(caPos.y * 0.54 - uTime * 1.40 + cos(caPos.x * 0.39));
-  float causticNet = pow(clamp(1.0 - abs(causticA + causticB) * 0.52, 0.0, 1.0), 2.6);
-  float foamRipple = (causticA * 0.55 + causticB * 0.45) * 0.030;
+  float foamRipple = (causticA * 0.55 + causticB * 0.45) * 0.028;
   float shoreDist = shoreProx + foamRipple;
   float causticShallowMask = mix(
     1.0 - shallowToMid,
-    1.0 - smoothstep(0.14, 0.56, shoreDist),
+    (1.0 - smoothstep(0.14, 0.60, shoreDist)) * smoothstep(0.05, 0.18, shoreDist),
     useSdf
   );
-  waterCol += mix(vec3(0.18, 0.36, 0.34), uShallowColor * 0.55, 0.45) * causticNet * causticShallowMask;
+  if (causticShallowMask > 0.01) {
+    float voronoiA = oceanVoronoiCaustics(caPos * 0.34, uTime);
+    float voronoiB = oceanVoronoiCaustics(caPos * 0.52 + vec2(4.1, -2.7), -uTime * 0.82);
+    float causticNet = clamp(voronoiA * 0.68 + voronoiB * 0.45, 0.0, 1.0);
+    waterCol += mix(vec3(0.24, 0.52, 0.48), uShallowColor * 0.72, 0.5) * causticNet * causticShallowMask * 0.78;
+  }
 
   // Backlit subsurface scattering (SSS) turquoise-emerald glow through sunlit wave crests
   vec3 sssLightDir = normalize(L + N * 0.45);
@@ -815,26 +970,31 @@ void main() {
   float specGlint = pow(max(dot(N, H), 0.0), 260.0) * 1.65;
   waterCol += mix(vec3(1.0, 0.96, 0.86), uSunColor, 0.55) * (specBroad + specGlint);
 
-  // Coastal surf foam: exact SDF-hugging cellular multi-wave surf + open-sea wind whitecaps
+  // Crisp animated double-band white shoreline lapping foam + open-sea wind whitecaps
   float shoreWaveRadial = sin(distFromCenter * 0.75 - uTime * 2.2 + causticA * 1.4);
-  float radialLagoonFoam = smoothstep(0.74, 0.96, shoreWaveRadial) *
-    (1.0 - smoothstep(16.0, 36.0, normDist)) * 0.38;
+  float radialLagoonFoam = smoothstep(0.72, 0.96, shoreWaveRadial) *
+    (1.0 - smoothstep(16.0, 36.0, normDist)) * 0.42;
   float radialSurfDelta = (normDist - 26.5) / 5.5;
   float radialSurfBand = exp(-(radialSurfDelta * radialSurfDelta)) *
     smoothstep(0.25, 0.9, sin(distFromCenter * 1.1 - uTime * 2.6 + causticB * 1.8) * 0.5 + 0.5);
-  float radialFoam = radialLagoonFoam + radialSurfBand * 0.52;
+  float radialFoam = radialLagoonFoam + radialSurfBand * 0.54;
 
-  float foamLace = 0.65 + 0.35 * sin(vWorldPos.x * 2.1 + vWorldPos.z * 1.9 - uTime * 2.2);
-  float contactFoam = (1.0 - smoothstep(0.18, 0.31, shoreDist)) * smoothstep(0.03, 0.15, shoreDist);
-  float surfWave1 = smoothstep(0.54, 0.92, sin(shoreProx * 30.0 + uTime * 2.8 + causticA * 1.4) * 0.5 + 0.5) *
-    smoothstep(0.11, 0.24, shoreProx) * (1.0 - smoothstep(0.32, 0.56, shoreProx));
-  float surfWave2 = smoothstep(0.62, 0.95, sin(shoreProx * 19.0 + uTime * 2.0 - causticB * 1.5) * 0.5 + 0.5) *
-    smoothstep(0.25, 0.40, shoreProx) * (1.0 - smoothstep(0.52, 0.78, shoreProx)) * 0.56;
-  float sdfFoam = (contactFoam * 0.88 + surfWave1 * 0.64 + surfWave2 * 0.44) * foamLace;
+  float foamLace = 0.68 + 0.32 * sin(vWorldPos.x * 2.25 + vWorldPos.z * 2.05 - uTime * 2.35);
+  float lapOffsetA = sin(uTime * 2.4 + causticA * 1.35) * 0.022;
+  float lapOffsetB = sin(uTime * 1.85 - causticB * 1.55 + 1.9) * 0.028;
+  // Band 1: crisp inner contact waterline foam hugging cliffs & beaches
+  float innerFoamBand = (1.0 - smoothstep(0.17, 0.255, shoreDist + lapOffsetA)) * smoothstep(0.04, 0.135, shoreDist);
+  // Band 2: rhythmic outer lapping surf ring pulsing inward toward shore
+  float outerBandPos = abs(shoreDist - (0.31 + lapOffsetB));
+  float outerFoamBand = (1.0 - smoothstep(0.018, 0.058, outerBandPos)) *
+    smoothstep(0.16, 0.24, shoreProx) * (1.0 - smoothstep(0.42, 0.60, shoreProx));
+  float trailingSurf = smoothstep(0.60, 0.94, sin(shoreProx * 24.0 + uTime * 2.6 + causticA * 1.4) * 0.5 + 0.5) *
+    smoothstep(0.22, 0.34, shoreProx) * (1.0 - smoothstep(0.48, 0.72, shoreProx)) * 0.44;
+  float sdfFoam = clamp((innerFoamBand * 0.95 + outerFoamBand * 0.78 + trailingSurf) * foamLace, 0.0, 0.96);
 
   float whitecapBoost = 0.14 + clamp(windSpeed * 0.03, 0.0, 0.22);
   float crestFroth = smoothstep(0.82, 1.0, vWaveCrest) * whitecapBoost * foamLace;
-  float foamMask = clamp(mix(radialFoam, sdfFoam, useSdf) + crestFroth, 0.0, 0.94);
+  float foamMask = clamp(mix(radialFoam, sdfFoam, useSdf) + crestFroth, 0.0, 0.95);
   waterCol = mix(waterCol, uFoamColor, foamMask);
 
   // Exponential atmospheric distance fog + seamless outer horizon sky blend (zero hard ocean edge)
@@ -1142,11 +1302,7 @@ export class WorldScene {
   private readonly lastShadowFocus = DEFAULT_ISLAND_CENTER.clone();
   private readonly sunDirScratch = new THREE.Vector3();
   private readonly sunOffsetScratch = new THREE.Vector3();
-  private readonly lightRightScratch = new THREE.Vector3();
-  private readonly lightUpScratch = new THREE.Vector3();
-  private readonly focusScratch = new THREE.Vector3();
   private readonly snappedTargetScratch = new THREE.Vector3();
-  private readonly worldUp = new THREE.Vector3(0, 1, 0);
   private readonly atmColorScratch = new THREE.Color();
   private readonly atmFogScratch = new THREE.Color();
   private readonly atmBlendScratch = new THREE.Color();
@@ -1164,6 +1320,9 @@ export class WorldScene {
   private readonly postProcessing: PostProcessingPipeline;
   private graphicsQuality: GraphicsQuality;
   private currentShadowMapSize: number = SHADOW_MAP_SIZE;
+  private effectivePixelRatio = 1;
+  private baseFogDensity = DUEL_FOG_DENSITY;
+  private fogReliefEnabled = false;
   private viewportWidth = 1280;
   private viewportHeight = 720;
   private activeTheme: ThemeId = "emerald_spire";
@@ -1239,6 +1398,7 @@ export class WorldScene {
     const initialPixelRatio = this.isSoftwareGl
       ? 1
       : Math.min(initialDpr, initialPreset.maxPixelRatio);
+    this.effectivePixelRatio = initialPixelRatio;
 
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1507,6 +1667,7 @@ export class WorldScene {
     const targetPixelRatio = this.isSoftwareGl
       ? 1
       : Math.min(dpr, preset.maxPixelRatio);
+    this.effectivePixelRatio = targetPixelRatio;
     this.renderer.setPixelRatio(targetPixelRatio);
 
     const shadowsEnabled = !this.isSoftwareGl && preset.shadowsEnabled;
@@ -1552,6 +1713,61 @@ export class WorldScene {
   /** Return the currently active GraphicsQuality tier. */
   public getGraphicsQuality(): GraphicsQuality {
     return this.graphicsQuality;
+  }
+
+  /** Smoothly apply an adaptive 3D pixel ratio (from AdaptiveQualityGovernor) without changing HTML UI scale. */
+  public setAdaptivePixelRatio(pixelRatio: number): void {
+    if (this.isSoftwareGl || !Number.isFinite(pixelRatio) || pixelRatio <= 0) {
+      return;
+    }
+    const preset = getGraphicsPreset(this.graphicsQuality);
+    const clamped = clamp(pixelRatio, 0.5, preset.maxPixelRatio);
+    if (Math.abs(clamped - this.effectivePixelRatio) < 0.015) {
+      return;
+    }
+    this.effectivePixelRatio = clamped;
+    this.renderer.setPixelRatio(clamped);
+    this.postProcessing.resize(this.viewportWidth, this.viewportHeight, clamped);
+  }
+
+  /** Comfort toggle that halves atmospheric fog density and lifts hemisphere shadow fill + ambient warmth. */
+  public setFogRelief(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.fogReliefEnabled === next) {
+      return;
+    }
+    this.fogReliefEnabled = next;
+    this.applyAtmosphere();
+  }
+
+  /** Return whether the fog/darkness visibility comfort toggle is currently enabled. */
+  public isFogReliefEnabled(): boolean {
+    return this.fogReliefEnabled;
+  }
+
+  /** Comfort toggle to enable or completely suppress peripheral tilt-shift diorama blur. */
+  public setDioramaBlurEnabled(enabled: boolean): void {
+    this.postProcessing.setDioramaBlurEnabled(enabled);
+  }
+
+  /** Return whether peripheral tilt-shift diorama blur is currently permitted. */
+  public isDioramaBlurEnabled(): boolean {
+    return this.postProcessing.isDioramaBlurEnabled();
+  }
+
+  /** Return read-only WebGL draw-call, triangle, pixel-ratio, and quality stats for diagnostics/look-dev. */
+  public getSceneStats(): WorldSceneStats {
+    const info = this.renderer.info;
+    return {
+      drawCalls: info?.render?.calls ?? 0,
+      triangles: info?.render?.triangles ?? 0,
+      geometries: info?.memory?.geometries ?? 0,
+      textures: info?.memory?.textures ?? 0,
+      effectivePixelRatio: this.effectivePixelRatio,
+      activeQuality: this.graphicsQuality,
+      fogReliefEnabled: this.fogReliefEnabled,
+      shadowMapSize: this.currentShadowMapSize,
+    };
   }
 
   /** Couple ocean Gerstner swells, sky FBM cloud drift, and 3D drifting cloud clusters to live match wind. */
@@ -1740,18 +1956,15 @@ export class WorldScene {
   }
 
   /**
-   * Focus and texel-snap directional sun shadows around `focus` on 144m Grand worlds
-   * (`shadowHalf = 46m`, zero shadow swimming), while keeping full-island shadow coverage on 60m Duel maps.
+   * Texel-snapped camera-tracked directional sun shadows: quantizes shadow target & light
+   * position in light-view texel units (`(2 * shadowHalf) / shadowMapSize`) across both
+   * Duel and Grand worlds so tabletop camera panning/orbiting produces ZERO shadow shimmer.
    */
-  public setShadowFocus(focus: Vec3): void {
-    const fx = Number.isFinite(focus.x) ? focus.x : this.islandCenter.x;
-    const fy = Number.isFinite(focus.y) ? focus.y : this.islandCenter.y;
-    const fz = Number.isFinite(focus.z) ? focus.z : this.islandCenter.z;
+  public updateStabilizedSunShadow(focusPos: Vec3): void {
+    const fx = Number.isFinite(focusPos.x) ? focusPos.x : this.islandCenter.x;
+    const fy = Number.isFinite(focusPos.y) ? focusPos.y : this.islandCenter.y;
+    const fz = Number.isFinite(focusPos.z) ? focusPos.z : this.islandCenter.z;
     this.lastShadowFocus.set(fx, fy, fz);
-
-    if (this.worldHalf <= 40 && !this.shadowDirty) {
-      return;
-    }
     this.shadowDirty = false;
 
     const atm = THEME_ATMOSPHERES[this.activeTheme];
@@ -1759,45 +1972,19 @@ export class WorldScene {
     const sunDist = sunOffset.length();
     const sunDir = this.sunDirScratch.copy(sunOffset).normalize();
 
-    let shadowHalf: number;
-    if (this.worldHalf > 40) {
-      shadowHalf = GRAND_FOCUS_SHADOW_HALF;
-      const texelSize = (shadowHalf * 2) / Math.max(256, this.currentShadowMapSize);
+    const shadowHalf =
+      this.worldHalf > 40 ? GRAND_FOCUS_SHADOW_HALF : this.duelShadowHalf;
 
-      // Build stable orthonormal light-space basis and snap target to exact shadow texel grid
-      this.lightRightScratch.crossVectors(this.worldUp, sunDir);
-      if (this.lightRightScratch.lengthSq() < 1e-6) {
-        this.lightRightScratch.set(1, 0, 0);
-      } else {
-        this.lightRightScratch.normalize();
-      }
-      this.lightUpScratch.crossVectors(sunDir, this.lightRightScratch).normalize();
+    const snapped = quantizeShadowTargetInLightSpace(
+      { x: fx, y: fy, z: fz },
+      sunDir,
+      shadowHalf,
+      this.currentShadowMapSize,
+      this.snappedTargetScratch,
+    );
 
-      this.focusScratch.set(fx, fy, fz);
-      const rx = this.focusScratch.dot(this.lightRightScratch);
-      const ry = this.focusScratch.dot(this.lightUpScratch);
-      const rz = this.focusScratch.dot(sunDir);
-
-      const snappedRx = Math.round(rx / texelSize) * texelSize;
-      const snappedRy = Math.round(ry / texelSize) * texelSize;
-
-      this.snappedTargetScratch
-        .set(0, 0, 0)
-        .addScaledVector(this.lightRightScratch, snappedRx)
-        .addScaledVector(this.lightUpScratch, snappedRy)
-        .addScaledVector(sunDir, rz);
-
-      this.sunLight.target.position.copy(this.snappedTargetScratch);
-      this.sunLight.position
-        .copy(this.snappedTargetScratch)
-        .addScaledVector(sunDir, sunDist);
-    } else {
-      shadowHalf = this.duelShadowHalf;
-      this.sunLight.target.position.copy(this.islandCenter);
-      this.sunLight.position
-        .copy(this.islandCenter)
-        .addScaledVector(sunDir, sunDist);
-    }
+    this.sunLight.target.position.copy(snapped);
+    this.sunLight.position.copy(snapped).addScaledVector(sunDir, sunDist);
 
     const cam = this.sunLight.shadow.camera;
     if (
@@ -1813,6 +2000,23 @@ export class WorldScene {
       cam.updateProjectionMatrix();
     }
     this.sunLight.target.updateMatrixWorld();
+  }
+
+  /**
+   * Focus and texel-snap directional sun shadows around `focus` (`shadowHalf = 46m` on 144m Grand
+   * worlds and full-island texel-snapped shadow frustum on 60m Duel maps, zero shadow swimming).
+   */
+  public setShadowFocus(focus: Vec3): void {
+    if (this.worldHalf <= 40 && !this.shadowDirty) {
+      const fx = Number.isFinite(focus.x) ? focus.x : this.islandCenter.x;
+      const fy = Number.isFinite(focus.y) ? focus.y : this.islandCenter.y;
+      const fz = Number.isFinite(focus.z) ? focus.z : this.islandCenter.z;
+      this.lastShadowFocus.set(fx, fy, fz);
+      return;
+    }
+    this.updateStabilizedSunShadow(
+      this.worldHalf > 40 ? focus : this.islandCenter,
+    );
   }
 
   /**
@@ -1937,12 +2141,19 @@ export class WorldScene {
       spanUniform.value.set(safeW, safeD);
     }
 
+    this.baseFogDensity = metrics.fogDensity;
+    const relief = computeFogReliefParameters(
+      this.baseFogDensity,
+      this.hemiLight.intensity,
+      this.fillLight.intensity,
+      this.fogReliefEnabled,
+    );
     if (this.scene.fog instanceof THREE.FogExp2) {
-      this.scene.fog.density = metrics.fogDensity;
+      this.scene.fog.density = relief.fogDensity;
     }
     const fogUniform = this.oceanMat.uniforms.uFogDensity;
     if (fogUniform) {
-      fogUniform.value = metrics.fogDensity;
+      fogUniform.value = relief.fogDensity;
     }
   }
 
@@ -2382,14 +2593,29 @@ export class WorldScene {
       ATMOSPHERE_AFTERNOON.hemiGround,
       ATMOSPHERE_SUNSET_STORM.hemiGround,
     );
-    this.hemiLight.intensity = atm.hemiIntensity * hemiScale;
+    const baseHemiIntensity = atm.hemiIntensity * hemiScale;
+    const baseFillIntensity = atm.fillIntensity * fillScale;
+    const relief = computeFogReliefParameters(
+      this.baseFogDensity,
+      baseHemiIntensity,
+      baseFillIntensity,
+      this.fogReliefEnabled,
+    );
+    if (relief.groundWarmBlend > 0) {
+      this.hemiLight.groundColor.lerp(
+        FOG_RELIEF_WARM_GROUND,
+        relief.groundWarmBlend,
+      );
+    }
+    this.hemiLight.intensity = relief.hemiIntensity;
+    this.scene.environmentIntensity = relief.environmentIntensity;
     blendThemeColor(
       this.fillLight.color,
       atm.fillColor,
       ATMOSPHERE_AFTERNOON.fillColor,
       ATMOSPHERE_SUNSET_STORM.fillColor,
     );
-    this.fillLight.intensity = atm.fillIntensity * fillScale;
+    this.fillLight.intensity = relief.fillIntensity;
 
     blendThemeColor(
       this.atmFogScratch,
@@ -2400,6 +2626,11 @@ export class WorldScene {
 
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.copy(this.atmFogScratch);
+      this.scene.fog.density = relief.fogDensity;
+    }
+    const oceanFogDensityUniform = this.oceanMat.uniforms.uFogDensity;
+    if (oceanFogDensityUniform) {
+      oceanFogDensityUniform.value = relief.fogDensity;
     }
 
     const waveAmpUniform = this.oceanMat.uniforms.uWaveAmp;
@@ -2938,4 +3169,55 @@ export class WorldScene {
     }
     this.cloudInstancedMesh.instanceMatrix.needsUpdate = true;
   }
+}
+
+/** Read-only look-dev / agent scene inspection interface attached only when explicitly enabled. */
+export interface SceneInspectHandle {
+  readonly getSceneStats: () => WorldSceneStats;
+  readonly getGraphicsQuality: () => GraphicsQuality;
+  readonly getSunDirection: () => Vec3;
+  readonly isFogReliefEnabled: () => boolean;
+  readonly isDioramaBlurEnabled: () => boolean;
+}
+
+/**
+ * Attach a read-only look-dev / agent inspection hook (`__critterSceneInspect`) onto `target`
+ * (defaults to `window` if present) without polluting standard player mode.
+ * Returns a cleanup callback that removes the handle cleanly.
+ */
+export function installSceneInspectHelpers(
+  worldScene: Pick<
+    WorldScene,
+    | "getSceneStats"
+    | "getGraphicsQuality"
+    | "getSunDirection"
+    | "isFogReliefEnabled"
+    | "isDioramaBlurEnabled"
+  >,
+  target?: Record<string, unknown>,
+): () => void {
+  const host =
+    target ??
+    (typeof window !== "undefined"
+      ? (window as unknown as Record<string, unknown>)
+      : null);
+  if (!host) {
+    return () => {};
+  }
+  const handle: SceneInspectHandle = Object.freeze({
+    getSceneStats: () => worldScene.getSceneStats(),
+    getGraphicsQuality: () => worldScene.getGraphicsQuality(),
+    getSunDirection: () => {
+      const d = worldScene.getSunDirection();
+      return { x: d.x, y: d.y, z: d.z };
+    },
+    isFogReliefEnabled: () => worldScene.isFogReliefEnabled(),
+    isDioramaBlurEnabled: () => worldScene.isDioramaBlurEnabled(),
+  });
+  host.__critterSceneInspect = handle;
+  return () => {
+    if (host.__critterSceneInspect === handle) {
+      delete host.__critterSceneInspect;
+    }
+  };
 }

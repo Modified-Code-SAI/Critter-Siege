@@ -1,12 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PROTOCOL_VERSION, type MatchState } from "@critter/shared";
+import {
+  LEGACY_PROTOCOL_VERSION,
+  PROTOCOL_VERSION,
+  type MatchState,
+} from "@critter/shared";
 import {
   GameClient,
   MAX_AUTO_RECONNECT_ATTEMPTS,
   PING_HEARTBEAT_INTERVAL_MS,
   PING_HEARTBEAT_TIMEOUT_MS,
   RECONNECT_STORAGE_KEY,
+  RemoteStateInterpolator,
+  deriveRoomsApiUrlFromWs,
+  interpolateAngleShortestArc,
+  interpolateCritterPose,
   type ConnectionStatusEvent,
+  type HostTransferredPayload,
   type LobbyViewState,
 } from "../src/net/gameClient.js";
 import {
@@ -1042,4 +1051,328 @@ describe("Milestone 2 client networking & profile security audit fixes", () => {
     expect(v2Statuses.some((s) => s.state === "connected" && s.rttMs !== undefined)).toBe(true);
     v2Client.disconnect();
   });
+
+  it("supports Protocol v3 GameClient methods (quickMatch, sendRetreatBrace, sendGauntletAdvance, HOST_TRANSFERRED) and clean v2 legacy fallback", async () => {
+    (globalThis as Record<string, unknown>).window = {
+      location: { protocol: "https:" },
+    };
+
+    // 1. ServerWarmupController accepts legacy v2 (>= 2) as ready with supportsProtocolV3: false
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        title: "Critter Siege",
+        protocolVersion: LEGACY_PROTOCOL_VERSION,
+      }),
+      body: { cancel: vi.fn(async () => undefined) },
+    })) as unknown as typeof fetch;
+
+    const warmup = new ServerWarmupController();
+    warmup.startWarmup("wss://legacy-v2.example.com/ws", 1);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(warmup.getSnapshot().status).toBe("ready");
+    expect(warmup.getSnapshot().serverProtocolVersion).toBe(LEGACY_PROTOCOL_VERSION);
+    expect(warmup.getSnapshot().supportsProtocolV3).toBe(false);
+    expect(warmup.getSnapshot().legacyFallback).toBe(true);
+    warmup.stop();
+
+    // 2. GameClient on Protocol v3 sends QUICK_MATCH, RETREAT_BRACE, GAUNTLET_ADVANCE & handles HOST_TRANSFERRED
+    installFakeBrowserSocket();
+    const lobbies: LobbyViewState[] = [];
+    const errors: string[] = [];
+    const hostTransfers: HostTransferredPayload[] = [];
+    const client = new GameClient({
+      onLobbyUpdate: (lobby) => lobbies.push(lobby),
+      onStateSnapshot: () => {},
+      onEngineEvents: () => {},
+      onError: (msg) => errors.push(msg),
+      onHostTransferred: (ev) => hostTransfers.push(ev),
+    });
+
+    const v3Caps = client.setServerProtocolVersion(PROTOCOL_VERSION);
+    expect(v3Caps.supportsProtocolV3).toBe(true);
+    expect(v3Caps.supportsGauntletCoop).toBe(true);
+    expect(v3Caps.supportsQuickMatch).toBe(true);
+    expect(v3Caps.supportsRetreatBrace).toBe(true);
+    expect(v3Caps.legacyFallbackMessage).toBeNull();
+
+    // deriveRoomsApiUrlFromWs supports optional ?mode= filter
+    expect(
+      deriveRoomsApiUrlFromWs("wss://v3.example.com/ws", "gauntlet"),
+    ).toBe("https://v3.example.com/api/rooms?mode=gauntlet");
+
+    client.connectAndQuickMatch(
+      "wss://v3.example.com/ws",
+      "CoopHero",
+      "mole",
+      "gauntlet",
+    );
+    const ws = FakeWebSocket.instances[0];
+    expect(ws).toBeDefined();
+    ws?.emitOpen();
+    expect(JSON.parse(ws?.sent[0] ?? "{}")).toEqual({
+      type: "QUICK_MATCH",
+      name: "CoopHero",
+      species: "mole",
+      mode: "gauntlet",
+    });
+
+    ws?.emitMessage({
+      type: "ROOM_JOINED",
+      roomCode: "GNTL",
+      playerId: "p1",
+      reconnectToken: "tok-gntl",
+      hostId: "p1",
+      lobby: {
+        roomCode: "GNTL",
+        hostId: "p1",
+        theme: "emerald_spire",
+        mode: "gauntlet",
+        botCount: 0,
+        started: false,
+        players: [
+          {
+            id: "p1",
+            name: "CoopHero",
+            species: "mole",
+            team: "A",
+            isBot: false,
+            connected: true,
+            ready: true,
+          },
+          {
+            id: "p2",
+            name: "CoopAlly",
+            species: "badger",
+            team: "A",
+            isBot: false,
+            connected: true,
+            ready: true,
+          },
+        ],
+      },
+    });
+    expect(lobbies.at(-1)?.supportsProtocolV3).toBe(true);
+    expect(lobbies.at(-1)?.supportsGauntletCoop).toBe(true);
+
+    client.sendRetreatBrace();
+    client.sendGauntletAdvance();
+    const sentTypes = (ws?.sent ?? []).map(
+      (raw) => (JSON.parse(raw) as { type: string }).type,
+    );
+    expect(sentTypes).toContain("RETREAT_BRACE");
+    expect(sentTypes).toContain("GAUNTLET_ADVANCE");
+
+    // HOST_TRANSFERRED updates lobbyView and notifies callback
+    ws?.emitMessage({
+      type: "HOST_TRANSFERRED",
+      newHostId: "p2",
+      newHostName: "CoopAlly",
+      lobby: {
+        roomCode: "GNTL",
+        hostId: "p2",
+        theme: "emerald_spire",
+        mode: "gauntlet",
+        botCount: 0,
+        started: false,
+        players: [
+          {
+            id: "p2",
+            name: "CoopAlly",
+            species: "badger",
+            team: "A",
+            isBot: false,
+            connected: true,
+            ready: true,
+          },
+        ],
+      },
+    });
+    expect(hostTransfers).toHaveLength(1);
+    expect(hostTransfers[0]?.newHostId).toBe("p2");
+    expect(hostTransfers[0]?.newHostName).toBe("CoopAlly");
+    expect(lobbies.at(-1)?.hostId).toBe("p2");
+    expect(errors).toEqual([]);
+
+    // 3. Downgrading to Protocol v2 blocks v3-only actions with clear fallback messages & falls back quickMatch FFA -> QUICK_PLAY
+    const v2Caps = client.setServerProtocolVersion(LEGACY_PROTOCOL_VERSION);
+    expect(v2Caps.supportsProtocolV3).toBe(false);
+    expect(v2Caps.supportsGauntletCoop).toBe(false);
+    expect(v2Caps.supportsQuickMatch).toBe(false);
+    expect(v2Caps.supportsRetreatBrace).toBe(false);
+    expect(v2Caps.legacyFallbackMessage).toContain("Protocol v2");
+
+    const countBeforeV2 = ws?.sent.length ?? 0;
+    client.sendRetreatBrace();
+    client.sendGauntletAdvance();
+    expect(ws?.sent.length).toBe(countBeforeV2);
+    expect(errors.some((e) => e.includes("Retreat Brace"))).toBe(true);
+    expect(errors.some((e) => e.includes("Gauntlet"))).toBe(true);
+
+    client.quickMatch("ClassicHero", "mole", "ffa", "wss://legacy-v2.example.com/ws");
+    const wsFallback = FakeWebSocket.instances[1];
+    wsFallback?.emitOpen();
+    expect(JSON.parse(wsFallback?.sent[0] ?? "{}")).toEqual({
+      type: "QUICK_PLAY",
+      playerName: "ClassicHero",
+      species: "mole",
+      mode: "ffa",
+    });
+
+    client.disconnect();
+  });
+
+  it("deterministically interpolates remote critter poses across jitter, shortest-arc ±π yaw, bounded dead reckoning, and stage resets", () => {
+    // 1. Shortest-arc angle blending across ±π wraparound
+    const midAngle = interpolateAngleShortestArc(Math.PI - 0.1, -Math.PI + 0.1, 0.5);
+    expect(Math.abs(Math.sin(midAngle))).toBeLessThan(1e-6);
+    expect(Math.cos(midAngle)).toBeCloseTo(-1, 5);
+
+    // 2. interpolateCritterPose blends linearly within threshold and snaps on large teleports
+    const fromPose = {
+      position: { x: 10, y: 5, z: 10 },
+      velocity: { x: 2, y: 0, z: 0 },
+      yaw: 0,
+      pitch: 0.1,
+    };
+    const toPose = {
+      position: { x: 14, y: 7, z: 10 },
+      velocity: { x: 4, y: 0, z: 0 },
+      yaw: 1.0,
+      pitch: 0.5,
+    };
+    const half = interpolateCritterPose(fromPose, toPose, 0.5);
+    expect(half.position).toEqual({ x: 12, y: 6, z: 10 });
+    expect(half.yaw).toBeCloseTo(0.5, 5);
+    expect(half.pitch).toBeCloseTo(0.3, 5);
+
+    const teleportPose = {
+      position: { x: 40, y: 12, z: 40 },
+      velocity: { x: 0, y: 0, z: 0 },
+      yaw: 2.0,
+      pitch: 0,
+    };
+    const snapped = interpolateCritterPose(fromPose, teleportPose, 0.25, {
+      snapDistanceM: 12,
+    });
+    expect(snapped.position).toEqual(teleportPose.position);
+
+    // 3. RemoteStateInterpolator buffers snapshots with jitter delay, dead-reckons safely, and resets on stage change
+    const interp = new RemoteStateInterpolator({
+      interpolationDelayMs: 100,
+      maxExtrapolationMs: 120,
+      snapDistanceM: 12,
+    });
+
+    const makeSnap = (
+      round: number,
+      theme: MatchState["theme"],
+      x: number,
+      vx: number,
+      yaw: number,
+    ): MatchState => ({
+      matchId: "m-interp",
+      roomCode: "INTR",
+      seed: 12,
+      theme,
+      mode: "gauntlet",
+      mapScale: "duel",
+      phase: "ACTIVE",
+      round,
+      maxRounds: 4,
+      turnNumber: 1,
+      activeCritterId: "p2",
+      activePlayerId: "p2",
+      phaseTimerMs: 20_000,
+      phaseTimeRemainingSec: 20,
+      waterLevel: 1.5,
+      floodTargetWaterLevel: null,
+      matchEndReason: null,
+      wind: { x: 0, y: 0, z: 0 },
+      critters: [
+        {
+          id: "p2",
+          name: "RemoteAlly",
+          species: "badger",
+          isBot: false,
+          team: "A",
+          seatIndex: 1,
+          connected: true,
+          position: { x, y: 8, z: 20 },
+          velocity: { x: vx, y: 0, z: 0 },
+          yaw,
+          pitch: 0,
+          hp: 150,
+          maxHp: 150,
+          moveStamina: 100,
+          maxMoveDistance: 14,
+          alive: true,
+          evoCharge: 0,
+          pendingEvoDraft: false,
+          equipped: {},
+          apex: null,
+          coins: 50,
+          loadout: ["gale_mortar"],
+          gadgetCharges: {
+            gale_mortar: null,
+            quake_club: null,
+            vine_grapple: 0,
+            spore_burst: 0,
+            burrow_bore: 0,
+            seeker_firefly: 0,
+            gravity_mine: 0,
+            shock_magnet: 0,
+            mend_brew: 0,
+            napalm_bomb: 0,
+            thunder_barrage: 0,
+            meteor_swarm: 0,
+            singularity_rift: 0,
+            acorn_nuke: 0,
+          },
+          speciesSkillId: "boulder_hurl",
+          speciesSkillCharges: 1,
+          mendBrewPurchasedThisRound: 0,
+          kills: 0,
+          damageDealt: 0,
+          podsCollected: 0,
+          score: 0,
+          droneNudgeUsedThisTurn: false,
+          retreatBurrowUsedThisTurn: false,
+          skyBomberDropUsedThisTurn: false,
+          grappleUsedThisTurn: false,
+          colorIndex: 1,
+          color: "#38bdf8",
+        },
+      ],
+      evoPods: [],
+      pendingDrafts: [],
+      carveLog: [],
+      scores: {},
+      teamScores: { A: 0, B: 0 },
+      winnerId: null,
+      winnerTeam: null,
+      roundWinners: [],
+    });
+
+    interp.pushSnapshot(makeSnap(1, "emerald_spire", 10, 4, 0), 1000);
+    interp.pushSnapshot(makeSnap(1, "emerald_spire", 14, 4, 0.8), 1100);
+
+    // At renderTime 1150 -> targetTime 1050 -> exact midpoint between t=1000 and t=1100
+    const mid = interp.sample("p2", 1150);
+    expect(mid?.position.x).toBeCloseTo(12, 4);
+    expect(mid?.yaw).toBeCloseTo(0.4, 4);
+
+    // At renderTime 1260 -> targetTime 1160 (60ms past last snapshot) -> bounded dead reckoning smoothly advances x > 14
+    const extrap = interp.sample("p2", 1260);
+    expect(extrap?.position.x).toBeGreaterThan(14);
+    expect(extrap?.position.x).toBeLessThanOrEqual(16);
+
+    // Gauntlet Stage 1 -> Stage 2 resets history cleanly so no stale Stage-1 blend occurs
+    interp.pushSnapshot(makeSnap(2, "canyon_arch", 15, 0, 1.5), 1300);
+    const stage2Pose = interp.sample("p2", 1320);
+    expect(stage2Pose?.position.x).toBeCloseTo(15, 4);
+    expect(stage2Pose?.yaw).toBeCloseTo(1.5, 4);
+  });
 });
+

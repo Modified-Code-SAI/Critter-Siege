@@ -1,22 +1,16 @@
 import {
   APEX_CATALOG,
-  DEFAULT_STARTING_COINS,
   EMOTE_CATALOG,
   EMOTE_IDS,
   GADGET_CATALOG,
-  STANDARD_GADGET_IDS,
-  GAME_TITLE,
   HARDPOINT_SLOTS,
   MAX_LOADOUT_SLOTS,
   MAX_MEND_BREW_PER_ROUND,
   MUTATION_CATALOG,
   OVERDRIVE_TRIGGER_CYCLE,
-  PLAYER_COLOR_PALETTE,
-  ROUND_COUNT_CHOICES,
   SPECIES_CATALOG,
-  SPECIES_IDS,
   SPECIES_SKILL_CATALOG,
-  validateAndBuildStartingLoadout,
+  STANDARD_GADGET_IDS,
   type BallisticArcMode,
   type BotDifficulty,
   type CritterState,
@@ -58,27 +52,57 @@ import {
   type TutorialState,
 } from "../game/tutorialCoach.js";
 import type { LobbyViewState } from "../net/gameClient.js";
-import {
-  COSMETIC_ACCENT_CATALOG,
-  getPlayerRank,
-  type AchievementDefinition,
-  type PlayerProfile,
-  type PlayerRankInfo,
+import type {
+  AchievementDefinition,
+  PlayerProfile,
+  PlayerRankInfo,
 } from "../profile/progression.js";
 import {
   DEFAULT_KEYBINDS,
   formatKeyCodeLabel,
   type KeybindMap,
 } from "../profile/settingsStore.js";
+import { CodexDialog, type CodexTabId } from "./codexDialog.js";
 import {
+  ContextPromptController,
+  countVisibleGameplayHudWords,
+  renderRetreatBraceButtonMarkup,
+  renderShapeMarkerBadgeHtml,
+  renderWindCompassMarkup,
+  resolveCritterShapeMarker,
+  syncDelayedHpTrail,
+} from "./gameplayHud.js";
+import {
+  GauntletHudController,
+  type GauntletStageClearedSummary,
+} from "./gauntletHud.js";
+import {
+  getAchievementSvgIcon,
+  getBraceSvgIcon,
   getEmoteUiIcon,
   getGadgetSvgIcon,
   getMutationSvgIcon,
   getSlotSvgIcon,
   getSpeciesSkillSvgIcon,
-  getSpeciesTraitIcon,
   getUiIcon,
 } from "./icons.js";
+import {
+  bindLobbyBladeEvents,
+  LOBBY_SPECIES_META,
+  renderLobbyBladeHtml,
+} from "./lobbyBlade.js";
+import {
+  OnboardingCoach,
+  type OnboardingBeatId,
+  type OnboardingCoachState,
+} from "./onboardingCoach.js";
+
+export type {
+  CodexTabId,
+  GauntletStageClearedSummary,
+  OnboardingBeatId,
+  OnboardingCoachState,
+};
 
 /** Default balanced starting 3-ability kit (cost 55, 45 Siege Coins remaining). */
 export const DEFAULT_STARTING_LOADOUT: readonly GadgetId[] = [
@@ -237,7 +261,10 @@ export interface HudCallbacks {
   onBotDifficultyChange?: (difficulty: BotDifficulty) => void;
   onPublicVisibilityChange?: (isPublic: boolean) => void;
   onPlaySandbox: () => void;
+  onStartGauntlet?: () => void;
+  onQuickMatch?: (mode?: GameMode) => void;
   onPlayDailyPuzzle?: () => void;
+  onOpenCodex?: () => void;
   onExportProfileCode?: () => string;
   onImportProfileCode?: (code: string) => void;
   onCreateRoom: () => void;
@@ -292,6 +319,8 @@ export interface HudCallbacks {
   onOpenSettings?: () => void;
   onRematchLobby?: () => void;
   onEndRetreat?: () => void;
+  onRetreatBrace?: () => void;
+  onGauntletAdvance?: () => void;
   onUiHover?: () => void;
   onUiTabSwitch?: () => void;
 }
@@ -362,6 +391,9 @@ export interface HudFrameState {
   onlineRttMs?: number | null;
   canRematchOnlineHost?: boolean;
   canEndRetreat?: boolean;
+  canRetreatBrace?: boolean;
+  shapeCodedMarkers?: boolean;
+  gauntletStageCleared?: boolean;
 }
 
 /** Local lobby selection state managed between HudController and main.ts. */
@@ -379,40 +411,6 @@ export interface LobbySelectionState {
   tutorialEnabled?: boolean;
 }
 
-const BOT_DIFFICULTY_META: ReadonlyArray<{
-  id: BotDifficulty;
-  label: string;
-  title: string;
-}> = [
-  { id: "casual", label: "Casual", title: "Relaxed aim & no pre-shot utilities" },
-  { id: "tactical", label: "Tactical", title: "Balanced wind reading & tactics" },
-  { id: "veteran", label: "Veteran", title: "Tighter aim & proactive skills/heals" },
-  { id: "grandmaster", label: "GM", title: "Grandmaster pinpoint aim & hazard chains" },
-];
-
-const THEME_META: ReadonlyArray<{ id: ThemeId; shortLabel: string; label: string }> = [
-  { id: "emerald_spire", shortLabel: "Emerald", label: "Emerald Spire" },
-  { id: "canyon_arch", shortLabel: "Canyon", label: "Canyon Arch" },
-  { id: "twin_pillars", shortLabel: "Pillars", label: "Twin Pillars" },
-  { id: "mountain_spine", shortLabel: "Spine", label: "Mountain Spine" },
-];
-
-const MAP_SCALE_META: ReadonlyArray<{ id: MapScaleChoice; label: string; title: string }> = [
-  { id: "auto", label: "Auto", title: "2p = 60m Duel · 3–4p = 144m Grand" },
-  { id: "duel", label: "2p 60m", title: "Compact 60m Duel Island" },
-  { id: "grand", label: "4p 144m", title: "Massive 144m Grand Archipelago" },
-];
-
-const ROUND_COUNT_META: ReadonlyArray<{
-  id: RoundCountChoice;
-  label: string;
-  title: string;
-}> = ROUND_COUNT_CHOICES.map((rounds) => ({
-  id: rounds,
-  label: `${rounds} Rds`,
-  title: `Play all ${rounds} rounds — no round time limit, rounds end only on KO`,
-}));
-
 const SLOT_LABELS: Record<HardpointSlot, string> = {
   back: "BACK",
   legs: "LEGS",
@@ -420,17 +418,7 @@ const SLOT_LABELS: Record<HardpointSlot, string> = {
   crest: "CREST",
 };
 
-const SPECIES_BADGE_META: Record<
-  SpeciesId,
-  { shortName: string; traitLabel: string; roleLabel: string; accent: string }
-> = {
-  mole: { shortName: "Mole", traitLabel: "Seismic", roleLabel: "Excavator", accent: "#f97316" },
-  norway_rat: { shortName: "Rat", traitLabel: "Barrage", roleLabel: "Skirmisher", accent: "#38bdf8" },
-  badger: { shortName: "Badger", traitLabel: "Boulder", roleLabel: "Brawler", accent: "#22c55e" },
-  glider_squirrel: { shortName: "Squirrel", traitLabel: "Updraft", roleLabel: "Skyrider", accent: "#fb7185" },
-  hedgehog: { shortName: "Hedgehog", traitLabel: "Quills", roleLabel: "Sniper", accent: "#eab308" },
-  armadillo: { shortName: "Armadillo", traitLabel: "Cannon", roleLabel: "Striker", accent: "#c084fc" },
-};
+const SPECIES_BADGE_META = LOBBY_SPECIES_META;
 
 export const MUTATION_STAT_CHIPS: Record<MutationId, readonly [string, string]> = {
   glider_wings: ["Glide Wings", "+60% Air Control"],
@@ -635,9 +623,11 @@ export class HudController {
   private readonly bottomLeftEl: HTMLDivElement;
   private readonly bottomCenterEl: HTMLDivElement;
   private readonly blAvatarEl: HTMLImageElement;
+  private readonly blShapeMarkerEl: HTMLSpanElement | null;
   private readonly blTeamEl: HTMLSpanElement;
   private readonly blShieldEl: HTMLSpanElement;
   private readonly blGuardEl: HTMLSpanElement;
+  private readonly blBraceBadgeEl: HTMLSpanElement | null;
   private readonly blHpTextEl: HTMLSpanElement;
   private readonly blHpFillEl: HTMLDivElement;
   private blHpGhostEl: HTMLDivElement | null = null;
@@ -679,8 +669,14 @@ export class HudController {
   private readonly armoryBtnKbdEl: HTMLElement | null;
   private readonly holdFireBtnEl: HTMLButtonElement;
   private readonly holdFireBtnLabelEl: HTMLSpanElement;
+  private readonly retreatBraceBtnEl: HTMLButtonElement | null;
   private readonly endRetreatBtnEl: HTMLButtonElement;
   private readonly endRetreatBtnKbdEl: HTMLElement | null;
+
+  private readonly gauntletHud: GauntletHudController;
+  private readonly onboardingCoach: OnboardingCoach;
+  private readonly contextPrompt: ContextPromptController;
+  private readonly codexDialog: CodexDialog;
 
   private readonly broadcastTickerEl: HTMLDivElement;
   private readonly broadcastTagEl: HTMLSpanElement;
@@ -717,6 +713,7 @@ export class HudController {
   >();
 
   private keybinds: KeybindMap = { ...DEFAULT_KEYBINDS };
+  private shapeCodedMarkers = false;
   private rulesExpanded = false;
   private multiplayerOpen = false;
   private autoOpenedInviteDrawer = false;
@@ -738,7 +735,7 @@ export class HudController {
   private loadoutOpen = false;
   private helpOpen = false;
   private emoteBarOpen = false;
-  private standingsOpen = true;
+  private standingsOpen = false;
   private armoryOpen = false;
   private lastArmoryPhase: TurnPhase | null = null;
   private lastArmoryRound = 0;
@@ -818,12 +815,7 @@ export class HudController {
           <span class="cs-divider"></span>
           <span class="cs-active-player" data-ref="active">Critter</span>
           <span class="cs-divider"></span>
-          <div class="cs-wind-widget" data-ref="wind-widget" data-strength="calm" title="Wind direction (camera-aligned) &amp; speed">
-            <div class="cs-wind-arrow" data-ref="wind-arrow">
-              ${getUiIcon("wind", 16)}
-            </div>
-            <span class="cs-wind-speed" data-ref="wind-speed">0.0</span>
-          </div>
+          ${renderWindCompassMarkup()}
           <span class="cs-rtt-pill cs-hidden" data-ref="rtt-pill" title="Live Online Ping (RTT)">0ms</span>
         </div>
         <div class="cs-compass-strip cs-glass cs-hidden" data-ref="compass-bar">
@@ -835,7 +827,6 @@ export class HudController {
       <div class="cs-top-right-controls">
         <button type="button" class="cs-glass cs-tutorial-btn" data-ref="tutorial-toggle" title="Toggle Tutorial &amp; Shot Coach (T)" aria-label="Toggle Tutorial Coach" aria-pressed="true">
           ${getUiIcon("tutorial", 15)}
-          <span>Tutorial</span>
           <kbd>T</kbd>
         </button>
         <button type="button" class="cs-glass cs-mini-icon-btn cs-emote-btn" data-ref="emote-toggle" title="Quick Emotes &amp; Team Ping (H)" aria-label="Quick Emotes">${getEmoteUiIcon(16)}</button>
@@ -874,10 +865,22 @@ export class HudController {
     this.settingsBtnEl = topBar.querySelector('[data-ref="settings-btn"]') as HTMLButtonElement;
     this.pauseBtnEl = topBar.querySelector('[data-ref="pause-btn"]') as HTMLButtonElement;
 
-    // Unified Collision-Free Top-Center Notification Stack (Flood / Chipcam / Shot Cam / Spectator / Tutorial / Emote Callout)
+    // Unified Collision-Free Top-Center Notification Stack (Gauntlet Stage / Boss Bar / Flood / Chipcam / Shot Cam / Spectator / Coach / Tutorial / Emote Callout)
     this.topStackEl = document.createElement("div");
     this.topStackEl.className = "cs-top-stack";
     this.gameLayer.appendChild(this.topStackEl);
+
+    // Archipelago Gauntlet Stage Header, Stage 4 Ironback Boss Bar, and Inter-Stage Clear Card
+    this.gauntletHud = new GauntletHudController(
+      this.topStackEl,
+      this.gameLayer,
+      {
+        onAdvance: () => this.callbacks.onGauntletAdvance?.(),
+      },
+    );
+
+    // 3-Beat First-60-Second Interactive Coach Pill
+    this.onboardingCoach = new OnboardingCoach(this.topStackEl);
 
     // Non-blocking Round 5 Cataclysm Flood Alert Banner
     this.floodAlertEl = document.createElement("div");
@@ -1056,18 +1059,18 @@ export class HudController {
       '[data-ref="hm-label"]',
     ) as HTMLSpanElement;
 
-    // Collapsible Live 5-Round Standings Panel (top-right below camera pills, toggled by [L])
+    // Collapsible Live Standings Panel (collapsed by default to preserve >=85% open viewport; toggled by [L])
     this.standingsPanelEl = document.createElement("div");
-    this.standingsPanelEl.className = "cs-standings-panel cs-glass";
+    this.standingsPanelEl.className = "cs-standings-panel cs-glass cs-standings-collapsed";
     this.standingsPanelEl.innerHTML = `
       <div class="cs-standings-head" data-ref="standings-head">
-        <span class="cs-standings-title" data-ref="standings-title">STANDINGS · R1/5</span>
+        <span class="cs-standings-title cs-hidden" data-ref="standings-title">R1/5</span>
         <button type="button" class="cs-standings-toggle" data-ref="standings-toggle" title="Toggle Standings (L)" aria-label="Toggle Standings">
           <kbd>L</kbd>
-          <span data-ref="standings-chevron">▾</span>
+          <span data-ref="standings-chevron">▸</span>
         </button>
       </div>
-      <div class="cs-standings-body" data-ref="standings-body"></div>
+      <div class="cs-standings-body cs-hidden" data-ref="standings-body"></div>
     `;
     this.gameLayer.appendChild(this.standingsPanelEl);
     this.standingsTitleEl = this.standingsPanelEl.querySelector(
@@ -1145,7 +1148,7 @@ export class HudController {
         <img class="cs-banner-avatar cs-hidden" data-ref="banner-avatar" src="${getSpeciesPortraitUrl("mole")}" alt="" />
         <div class="cs-banner-copy">
           <div class="cs-banner-title" data-ref="banner-title">YOUR TURN</div>
-          <div class="cs-banner-sub" data-ref="banner-sub">Point Mouse to Aim · Hold Left-Click or FIRE to Stretch</div>
+          <div class="cs-banner-sub" data-ref="banner-sub">Aim &amp; Hold LMB to Fire</div>
         </div>
       </div>
     `;
@@ -1177,7 +1180,7 @@ export class HudController {
       '[data-ref="cc-sub"]',
     ) as HTMLDivElement;
 
-    // Minimal Bottom-Left Floating Status Cluster (3D Portrait Avatar + Evo ring + HP pill + 4 slots)
+    // Minimal Bottom-Left Floating Status Cluster (3D Portrait Avatar + Evo ring + chamfered HP bar with delayed trail + 4 slots)
     const bottomLeft = document.createElement("div");
     bottomLeft.className = "cs-bottom-left";
     this.bottomLeftEl = bottomLeft;
@@ -1193,16 +1196,18 @@ export class HudController {
         </div>
         <div class="cs-hp-cluster">
           <div class="cs-hp-num-row">
+            <span class="cs-bl-shape cs-hidden" data-ref="bl-shape-marker"></span>
             <span class="cs-hp-big" data-ref="bl-hp-text">150</span>
             <span class="cs-bl-team cs-hidden" data-ref="bl-team">A</span>
+            <span class="cs-bl-brace cs-hidden" data-ref="bl-brace-badge" title="Braced: -40% KB / -20% Splash">${getBraceSvgIcon(13)}<span>BRACED</span></span>
             <span class="cs-bl-shield cs-hidden" data-ref="bl-shield" title="Round Shield Active">${getUiIcon("shield", 15)}</span>
             <span class="cs-bl-guard cs-hidden" data-ref="bl-guard" title="Opening Guard">GUARD</span>
           </div>
           <div class="cs-hp-track">
-            <div class="cs-hp-ghost" data-ref="bl-hp-ghost"></div>
+            <div class="cs-hp-ghost hp-trail-fill" data-ref="bl-hp-ghost"></div>
             <div class="cs-hp-fill" data-ref="bl-hp-fill"></div>
           </div>
-          <div class="cs-move-row" title="Per-turn Walking Stamina (Grapple & Geysers are free!)">
+          <div class="cs-move-row" title="Per-turn Walking Stamina (Grapple &amp; Geysers are free!)">
             <span class="cs-move-label">MOVE</span>
             <div class="cs-move-track">
               <div class="cs-move-fill" data-ref="bl-move-fill"></div>
@@ -1215,9 +1220,11 @@ export class HudController {
     `;
     this.gameLayer.appendChild(bottomLeft);
     this.blAvatarEl = bottomLeft.querySelector('[data-ref="bl-avatar"]') as HTMLImageElement;
+    this.blShapeMarkerEl = bottomLeft.querySelector('[data-ref="bl-shape-marker"]');
     this.blTeamEl = bottomLeft.querySelector('[data-ref="bl-team"]') as HTMLSpanElement;
     this.blShieldEl = bottomLeft.querySelector('[data-ref="bl-shield"]') as HTMLSpanElement;
     this.blGuardEl = bottomLeft.querySelector('[data-ref="bl-guard"]') as HTMLSpanElement;
+    this.blBraceBadgeEl = bottomLeft.querySelector('[data-ref="bl-brace-badge"]');
     this.blHpGhostEl = bottomLeft.querySelector<HTMLDivElement>(
       '[data-ref="bl-hp-ghost"]',
     );
@@ -1257,13 +1264,13 @@ export class HudController {
       '[data-ref="bt-text"]',
     ) as HTMLDivElement;
 
-    // Bottom-center: Tabletop controls hint + Live Honest Power Bar + Quick-Start Pill + Gadget Dock + Species Skill + Armory Pill + HOLD TO FIRE
+    // Bottom-center: Auto-fading 2-word prompt + Live Honest Power Bar + Gadget Dock + Species Skill + Armory Pill + HOLD TO FIRE + Retreat Brace
     const bottomCenter = document.createElement("div");
     bottomCenter.className = "cs-bottom-center";
     this.bottomCenterEl = bottomCenter;
     bottomCenter.innerHTML = `
       <div class="cs-look-hint-pill cs-glass cs-hidden" data-ref="look-hint">
-        <kbd>WASD</kbd> Move · <kbd>Right-Drag</kbd> Rotate · <kbd>Scroll</kbd> Zoom · <kbd>Space</kbd> Jump
+        <kbd>WASD</kbd> Move · <kbd>SPACE</kbd> Jump
       </div>
       <div class="cs-power-bar-wrap cs-glass cs-hidden" data-ref="power-bar-wrap">
         <div class="cs-power-bar-head">
@@ -1272,7 +1279,7 @@ export class HudController {
               <span class="cs-wind-rel-arrow" data-ref="power-wind-arrow">▲</span>
               <span class="cs-wind-rel-text" data-ref="power-wind-text">CALM</span>
             </span>
-            <span class="cs-power-bar-label" data-ref="power-bar-label">POINT MOUSE TO AIM · HOLD LEFT-CLICK OR FIRE TO STRETCH</span>
+            <span class="cs-power-bar-label" data-ref="power-bar-label">HOLD LMB · FIRE</span>
           </div>
           <div class="cs-power-right">
             <span class="cs-power-bracket-chip cs-hidden" data-ref="power-bracket-chip"></span>
@@ -1291,9 +1298,7 @@ export class HudController {
       <div class="cs-quickstart-pill cs-glass cs-hidden" data-ref="quickstart">
         <span><kbd>WASD</kbd> Move</span>
         <span class="cs-qs-dot"></span>
-        <span>Point Mouse Aim · <kbd>Hold LMB / FIRE</kbd> Stretch</span>
-        <span class="cs-qs-dot"></span>
-        <span><kbd>Right-Drag</kbd> Rotate · <kbd>C</kbd> Flat/High Lob</span>
+        <span><kbd>HOLD LMB</kbd> Fire</span>
       </div>
       <div class="cs-dock-row">
         <div class="cs-gadget-dock cs-glass" data-ref="hotbar"></div>
@@ -1307,14 +1312,16 @@ export class HudController {
           ${getUiIcon("coin", 16)}<span data-ref="armory-coins">0</span><span class="cs-armory-sep">·</span>${getUiIcon("armory", 15)}<span>Armory</span><kbd data-ref="armory-kbd">B</kbd>
         </button>
         <button type="button" tabindex="-1" class="cs-hold-fire-btn cs-hidden" data-ref="hold-fire" title="Hold to Stretch Shot, Release to Fire (Hold LMB / Enter)">
-          ${getUiIcon("fire", 18)}<span data-ref="hold-fire-label">HOLD TO FIRE</span>
+          ${getUiIcon("fire", 18)}<span data-ref="hold-fire-label">HOLD FIRE</span>
         </button>
+        ${renderRetreatBraceButtonMarkup()}
         <button type="button" tabindex="-1" class="cs-end-retreat-btn cs-glass cs-hidden" data-ref="end-retreat-btn" title="Finish retreating early to speed up turn flow (X)">
           <span>END RETREAT</span><kbd data-ref="end-retreat-kbd">X</kbd>
         </button>
       </div>
     `;
     this.gameLayer.appendChild(bottomCenter);
+    this.contextPrompt = new ContextPromptController(bottomCenter);
     this.lookHintEl = bottomCenter.querySelector(
       '[data-ref="look-hint"]',
     ) as HTMLDivElement;
@@ -1387,6 +1394,9 @@ export class HudController {
     this.holdFireBtnLabelEl = bottomCenter.querySelector(
       '[data-ref="hold-fire-label"]',
     ) as HTMLSpanElement;
+    this.retreatBraceBtnEl = bottomCenter.querySelector(
+      '[data-ref="retreat-brace-btn"]',
+    );
     this.endRetreatBtnEl = bottomCenter.querySelector(
       '[data-ref="end-retreat-btn"]',
     ) as HTMLButtonElement;
@@ -1398,9 +1408,19 @@ export class HudController {
       (e.currentTarget as HTMLButtonElement).blur();
       this.callbacks.onActivateSpeciesSkill?.();
     });
+    this.retreatBraceBtnEl?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const target = e.currentTarget as HTMLButtonElement;
+      if (typeof target.blur === "function") {
+        target.blur();
+      }
+      this.onboardingCoach.recordAction("retreat_or_brace");
+      this.callbacks.onRetreatBrace?.();
+    });
     this.endRetreatBtnEl.addEventListener("click", (e) => {
       e.stopPropagation();
       (e.currentTarget as HTMLButtonElement).blur();
+      this.onboardingCoach.recordAction("retreat_or_brace");
       this.callbacks.onEndRetreat?.();
     });
 
@@ -1547,6 +1567,11 @@ export class HudController {
     this.matchOverModal.setAttribute("aria-modal", "true");
     this.matchOverModal.setAttribute("aria-label", "Match Over Summary");
     this.root.appendChild(this.matchOverModal);
+
+    // 7.5. Optional Native <dialog> Shattered Archipelago Guild Codex (non-.cs-modal-backdrop)
+    this.codexDialog = new CodexDialog(this.root, {
+      onPlayUiClick: () => this.callbacks.onUiTabSwitch?.(),
+    });
 
     // 8. Floating Toast Notification (kept outside inert modal layers for screen-reader live updates)
     this.toastEl = document.createElement("div");
@@ -1812,6 +1837,7 @@ export class HudController {
   /** Explicitly expand or collapse the live 5-round standings panel. */
   public setStandingsOpen(open: boolean): void {
     this.standingsOpen = open;
+    this.standingsTitleEl.classList.toggle("cs-hidden", !open);
     this.standingsBodyEl.classList.toggle("cs-hidden", !open);
     this.standingsPanelEl.classList.toggle("cs-standings-collapsed", !open);
     this.standingsChevronEl.textContent = open ? "▾" : "▸";
@@ -1894,6 +1920,7 @@ export class HudController {
           <button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-pause-action="resume">Resume Battle</button>
           ${restartBtnHtml}
           <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-pause-action="settings">Settings</button>
+          <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-pause-action="codex">Guild Codex</button>
           <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-pause-action="toggle-tutorial">${tutorialLabel}</button>
           <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-pause-action="help">Controls Quick Guide</button>
           <button type="button" class="cs-btn cs-btn-secondary cs-danger-pill cs-btn-full" data-pause-action="lobby">Return to Lobby</button>
@@ -1907,6 +1934,11 @@ export class HudController {
     restartBtn?.addEventListener("click", () => this.callbacks.onRestartMatch?.());
     const settingsBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="settings"]');
     settingsBtn?.addEventListener("click", () => this.callbacks.onOpenSettings?.());
+    const codexBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="codex"]');
+    codexBtn?.addEventListener("click", () => {
+      this.openCodex();
+      this.callbacks.onOpenCodex?.();
+    });
     const tutorialBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="toggle-tutorial"]');
     tutorialBtn?.addEventListener("click", () => {
       const nextFallback = !this.lastTutorialEnabled;
@@ -1931,6 +1963,58 @@ export class HudController {
   /** Return whether the Pause / Match Menu modal is currently open. */
   public isPauseOpen(): boolean {
     return this.pauseOpen;
+  }
+
+  /** Open the optional Shattered Archipelago Guild Codex native `<dialog>`. */
+  public openCodex(initialTab?: CodexTabId): void {
+    this.codexDialog.open(initialTab);
+  }
+
+  /** Close the Shattered Archipelago Guild Codex native `<dialog>`. */
+  public closeCodex(): void {
+    this.codexDialog.close();
+  }
+
+  /** Return true when the Guild Codex `<dialog>` is open. */
+  public isCodexOpen(): boolean {
+    return this.codexDialog.isOpen();
+  }
+
+  /** Toggle colorblind-safe shape-coded markers (`circle`, `triangle`, `diamond`, `square`) across HUD badges & markers. */
+  public setShapeCodedMarkers(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.shapeCodedMarkers === next) return;
+    this.shapeCodedMarkers = next;
+    this.lastStatusSig = "";
+    this.lastStandingsSig = "";
+  }
+
+  /** Show or hide the between-stage Archipelago Gauntlet `"ADVANCE TO NEXT ISLAND"` card. */
+  public setGauntletStageCleared(
+    cleared: boolean,
+    summary?: GauntletStageClearedSummary | null,
+  ): void {
+    this.gauntletHud.setStageCleared(cleared, summary);
+  }
+
+  /** Record a live Turn-1 player action on the 3-beat First-60-Second Interactive Coach. */
+  public recordOnboardingAction(action: OnboardingBeatId): boolean {
+    return this.onboardingCoach.recordAction(action);
+  }
+
+  /** Return the current state of the 3-beat First-60-Second Interactive Coach. */
+  public getOnboardingState(): OnboardingCoachState {
+    return this.onboardingCoach.getState();
+  }
+
+  /** Reset the 3-beat Interactive Coach back to Beat 1 (`1. MOVE (WASD)`). */
+  public resetOnboardingCoach(): void {
+    this.onboardingCoach.reset();
+  }
+
+  /** Return the count of visible words currently displayed inside the active gameplay HUD chrome. */
+  public getGameplayHudWordCount(): number {
+    return countVisibleGameplayHudWords(this.gameLayer);
   }
 
   /** Update the live online server cold-start warmup indicator displayed in the Multiplayer drawer. */
@@ -2205,13 +2289,13 @@ export class HudController {
     let prefix = "";
     let suffix = "";
     if (direction === "left") {
-      prefix = "◀ ";
+      prefix = "← ";
     } else if (direction === "right") {
-      suffix = " ▶";
+      suffix = " →";
     } else if (direction === "ahead") {
-      prefix = "▲ ";
+      prefix = "↑ ";
     } else if (direction === "behind") {
-      prefix = "▼ ";
+      prefix = "↓ ";
     }
     badge.textContent = `${prefix}${clean}${suffix}`;
     this.soundCueContainerEl.appendChild(badge);
@@ -2609,6 +2693,11 @@ export class HudController {
     this.lastReplayBarSig = "";
     this.tutorialBannerEl.classList.add("cs-hidden");
     this.clearTutorialSpotlights();
+    this.gauntletHud.reset();
+    this.onboardingCoach.reset();
+    this.contextPrompt.reset();
+    this.retreatBraceBtnEl?.classList.add("cs-hidden");
+    this.codexDialog.close();
     this.setPauseOpen(false);
     this.lastArmoryPhase = null;
     this.lastArmoryRound = 0;
@@ -2907,18 +2996,15 @@ export class HudController {
       if (this.lastPowerBarModeSig !== modeSig) {
         this.lastPowerBarModeSig = modeSig;
         if (waterWarningActive) {
-          this.powerBarLabelEl.textContent =
-            "⚠ WATER SPLASH! — SWITCH TO HIGH LOB OR RELEASE SOONER";
+          this.powerBarLabelEl.textContent = "WATER SPLASH! · HIGH LOB";
         } else if (isLmbCharging) {
-          this.powerBarLabelEl.textContent =
-            "RELEASE TO FIRE · MOVE MOUSE TO STEER · RIGHT-CLICK CANCEL";
+          this.powerBarLabelEl.textContent = "RELEASE TO FIRE";
         } else if (isSeekerSelected) {
           this.powerBarLabelEl.textContent = isSeekerLocked
-            ? "HOMING LOCK READY — CLICK TO LAUNCH!"
-            : "HOVER OR CLICK ANY RIVAL FOR HOMING LOCK · CLICK TO LAUNCH";
+            ? "HOMING LOCK · FIRE"
+            : "CLICK RIVAL · LOCK";
         } else {
-          this.powerBarLabelEl.textContent =
-            "POINT MOUSE TO AIM · HOLD LEFT-CLICK OR FIRE TO STRETCH";
+          this.powerBarLabelEl.textContent = "";
         }
       }
 
@@ -3019,7 +3105,7 @@ export class HudController {
           : "HOMING LOCK"
         : isLmbCharging
           ? `${distMetersText}${waterWarningActive ? " · WATER" : ""}`
-          : "READY";
+          : "15%";
       if (nextPctText !== this.lastPowerPctText) {
         this.lastPowerPctText = nextPctText;
         this.powerBarPctEl.textContent = nextPctText;
@@ -3031,9 +3117,11 @@ export class HudController {
       );
     }
 
-    // Crisp single-line Tabletop controls hint on Turn 1 when idle (auto-retires on later turns for clean viewport)
+    // Crisp single-line Tabletop controls hint on Turn 1 when idle (suppressed while 3-beat coach is active)
+    const coachState = this.onboardingCoach.getState();
+    const coachActive = !coachState.dismissed && !coachState.completed;
     const showLookHint =
-      canInteract && !isLmbCharging && matchState.turnNumber <= 1;
+      canInteract && !isLmbCharging && matchState.turnNumber <= 1 && !coachActive;
     this.lookHintEl.classList.toggle("cs-hidden", !showLookHint);
 
     // Glowing Armory Pill Button beside the Hotbar (in-place textContent update — zero SVG churn)
@@ -3062,7 +3150,7 @@ export class HudController {
               ? "ZIP GRAPPLE"
               : selectedGadget === "mend_brew"
                 ? "HEAL +45 HP"
-                : "HOLD TO FIRE";
+                : "HOLD FIRE";
       this.holdFireBtnEl.classList.toggle("cs-charging", isLmbCharging);
       this.holdFireBtnEl.classList.toggle("cs-overdrive-fire", isOverdriveSelected);
       if (fireLabel !== this.lastFireBtnSig) {
@@ -3083,7 +3171,14 @@ export class HudController {
         this.armoryOpen,
     );
 
-    // Minimal Bottom-Left Status Cluster with real 3D character portrait (uniform 150 HP, no defensive shield/guard)
+    const effectiveShapeMarkers = Boolean(
+      frame.shapeCodedMarkers ??
+        (this.shapeCodedMarkers ||
+          (typeof document !== "undefined" &&
+            document.documentElement?.getAttribute("data-shape-markers") === "1")),
+    );
+
+    // Minimal Bottom-Left Status Cluster with real 3D character portrait, delayed white HP trail, and Brace / Shape badges
     if (localCritter) {
       const hpCeil = Math.ceil(localCritter.hp);
       const hpPct = Math.max(
@@ -3100,7 +3195,8 @@ export class HudController {
         ? 1
         : Math.max(0, Math.min(1, localCritter.evoCharge / 100));
       const evoPctRound = Math.round(evoFrac * 100);
-      const statusSig = `${localCritter.species}|${localCritter.color}|${matchState.mode}|${localCritter.team ?? ""}|${hpCeil}|${hpPctFixed}|${localCritter.alive ? 1 : 0}|${movePctFixed}|${localCritter.pendingEvoDraft ? 1 : 0}|${evoPctRound}`;
+      const bracedActive = Boolean(localCritter.braced);
+      const statusSig = `${localCritter.species}|${localCritter.color}|${matchState.mode}|${localCritter.team ?? ""}|${hpCeil}|${hpPctFixed}|${localCritter.alive ? 1 : 0}|${movePctFixed}|${localCritter.pendingEvoDraft ? 1 : 0}|${evoPctRound}|b${bracedActive ? 1 : 0}|s${effectiveShapeMarkers ? 1 : 0}`;
 
       if (statusSig !== this.lastStatusSig) {
         this.lastStatusSig = statusSig;
@@ -3111,24 +3207,41 @@ export class HudController {
         }
         this.blAvatarEl.style.borderColor = sanitizeCssColor(localCritter.color);
 
-        if (matchState.mode === "2v2" && localCritter.team) {
+        if (this.blShapeMarkerEl) {
+          if (effectiveShapeMarkers) {
+            const shapeInfo = resolveCritterShapeMarker(
+              localCritter,
+              localPlayerId,
+              matchState.mode,
+            );
+            this.blShapeMarkerEl.innerHTML = renderShapeMarkerBadgeHtml(
+              shapeInfo.shape,
+              sanitizeCssColor(localCritter.color),
+              { size: 12, danger: shapeInfo.danger, title: shapeInfo.label },
+            );
+            this.blShapeMarkerEl.classList.remove("cs-hidden");
+          } else {
+            this.blShapeMarkerEl.classList.add("cs-hidden");
+          }
+        }
+
+        if (
+          (matchState.mode === "2v2" || matchState.mode === "gauntlet") &&
+          localCritter.team
+        ) {
           this.blTeamEl.textContent = `T${localCritter.team}`;
           this.blTeamEl.classList.remove("cs-hidden");
         } else {
           this.blTeamEl.classList.add("cs-hidden");
         }
 
+        this.blBraceBadgeEl?.classList.toggle("cs-hidden", !bracedActive);
+
         // All defensive shields and Opening Guard are permanently removed
         this.blShieldEl.classList.add("cs-hidden");
         this.blGuardEl.classList.add("cs-hidden");
 
-        if (this.blHpGhostEl) {
-          this.blHpGhostEl.classList.toggle(
-            "cs-hp-ghost-snap",
-            hpPct >= this.lastHudHpPct,
-          );
-          this.blHpGhostEl.style.width = `${hpPctFixed}%`;
-        }
+        syncDelayedHpTrail(this.blHpGhostEl, hpPct, this.lastHudHpPct);
         this.lastHudHpPct = hpPct;
         this.blHpFillEl.style.width = `${hpPctFixed}%`;
         this.blHpFillEl.dataset.tier =
@@ -3174,7 +3287,7 @@ export class HudController {
     }
 
     // Live Collapsible Match Standings Panel
-    this.syncStandingsDom(matchState, localPlayerId);
+    this.syncStandingsDom(matchState, localPlayerId, effectiveShapeMarkers);
 
     // Live Spectator badge & Replay Control Bar
     const isSpectator = Boolean(frame.isSpectator);
@@ -3227,11 +3340,34 @@ export class HudController {
       }
     }
 
-    // Optional End Retreat skip button during local human RETREAT phase
+    // Retreat-phase [B] BRACE action pill (-40% KB / -20% SPLASH) & End Retreat button
+    const canRetreatBrace = Boolean(
+      !isSpectator &&
+        !isReplayMode &&
+        !isShotCam &&
+        (frame.canRetreatBrace !== undefined
+          ? frame.canRetreatBrace
+          : matchState.phase === "RETREAT" &&
+            isMyTurn &&
+            Boolean(localCritter?.alive) &&
+            !localCritter?.braced),
+    );
+    if (this.retreatBraceBtnEl) {
+      this.retreatBraceBtnEl.classList.toggle("cs-hidden", !canRetreatBrace);
+      this.retreatBraceBtnEl.disabled = Boolean(localCritter?.braced);
+    }
+
     this.endRetreatBtnEl.classList.toggle(
       "cs-hidden",
       !frame.canEndRetreat || isSpectator || isReplayMode || isShotCam,
     );
+
+    // Archipelago Gauntlet Stage Header, Stage 4 Ironback Boss Bar, & Inter-Stage Clear Card
+    this.gauntletHud.update(matchState, localCritter, {
+      shapeCodedMarkers: effectiveShapeMarkers,
+      gauntletStageCleared: frame.gauntletStageCleared,
+      shotPlaybackActive: Boolean(frame.shotPlaybackActive),
+    });
 
     // Mutation Draft Modal, Anytime Armory Modal & Match Over Summary Modal
     // Hold round-end / match-over overlays until active shot & Final-KO Chipcam finish!
@@ -3264,6 +3400,29 @@ export class HudController {
     this.syncTutorialBanner(frame, matchState, localCritter, isMyTurn, windSpeed);
     const tutorialVisibleNow =
       !this.tutorialBannerEl.classList.contains("cs-hidden");
+    this.onboardingCoach.syncFrame({
+      turnNumber: matchState.turnNumber,
+      phase: matchState.phase,
+      isMyTurn,
+      isSpectator,
+      isReplay: isReplayMode,
+      isShotCam,
+      legacyWalkthroughVisible: tutorialVisibleNow,
+      enabled: frame.tutorialState ? frame.tutorialState.enabled : true,
+    });
+    this.contextPrompt.sync({
+      phase: matchState.phase,
+      isMyTurn,
+      canFireNow,
+      canRetreatBrace,
+      charging: isLmbCharging,
+      aimLandsInWater: Boolean(frame.aimLandsInWater),
+      isShotCam,
+      isSpectator,
+      isReplay: isReplayMode,
+      armoryOpen: this.armoryOpen,
+      turnNumber: matchState.turnNumber,
+    });
     this.standingsPanelEl.classList.toggle(
       "cs-standings-narrow-hidden",
       tutorialVisibleNow,
@@ -3275,6 +3434,9 @@ export class HudController {
       showFloatingTags,
       spotlightNearestRival,
       this.activeSpotlightLabel,
+      matchState,
+      localPlayerId,
+      effectiveShapeMarkers,
     );
   }
 
@@ -3605,6 +3767,10 @@ export class HudController {
       this.toastTimer = null;
     }
     this.resetMatchUi();
+    this.gauntletHud.dispose();
+    this.onboardingCoach.dispose();
+    this.contextPrompt.dispose();
+    this.codexDialog.dispose();
     this.droneMarkerEntries.clear();
     this.seenDroneMarkerIds.clear();
     this.activeModalEl = null;
@@ -3651,6 +3817,9 @@ export class HudController {
     visible: boolean,
     spotlightNearestRival = false,
     spotlightLabel = "CLICK ENEMY",
+    matchState?: MatchState,
+    localPlayerId?: string | null,
+    shapeCodedMarkers = false,
   ): void {
     if (!visible || !markers || markers.length === 0) {
       if (this.droneMarkerEntries.size > 0) {
@@ -3855,8 +4024,10 @@ export class HudController {
         }
       }
 
+      const critterRef = matchState?.critters.find((c) => c.id === m.id);
+      const isBraced = Boolean(critterRef?.braced);
       const hpVal = Math.max(0, Math.ceil(m.hp));
-      const sig = `${m.isLocal ? 1 : 0}|${m.isActiveTurn ? 1 : 0}|${m.openingGuarded ? 1 : 0}|${m.offscreen ? 1 : 0}|${isSpotlightRival ? spotlightLabel : ""}|${m.name}|${m.speciesName}|${hpVal}|${m.team ?? ""}|${m.distanceMeters ?? ""}`;
+      const sig = `${m.isLocal ? 1 : 0}|${m.isActiveTurn ? 1 : 0}|${m.openingGuarded ? 1 : 0}|${isBraced ? 1 : 0}|${shapeCodedMarkers ? 1 : 0}|${m.offscreen ? 1 : 0}|${isSpotlightRival ? spotlightLabel : ""}|${m.name}|${m.speciesName}|${hpVal}|${m.team ?? ""}|${m.distanceMeters ?? ""}`;
       if (entry.lastSig !== sig) {
         entry.lastSig = sig;
         el.dataset.sig = sig;
@@ -3866,6 +4037,29 @@ export class HudController {
         const guardTag = m.openingGuarded
           ? `<span class="cs-dm-guard" title="Opening Guard: -35% damage &amp; knockback until first turn">GUARD</span>`
           : "";
+        const braceTag = isBraced
+          ? `<span class="cs-dm-brace" title="Braced: -40% KB / -20% Splash">${getBraceSvgIcon(11)}</span>`
+          : "";
+        const shapeTag =
+          shapeCodedMarkers && matchState
+            ? (() => {
+                const info = resolveCritterShapeMarker(
+                  critterRef ?? {
+                    id: m.id,
+                    team: m.team ?? null,
+                    archetype: undefined,
+                    seatIndex: m.isLocal ? 0 : 1,
+                  },
+                  localPlayerId ?? null,
+                  matchState.mode,
+                );
+                return renderShapeMarkerBadgeHtml(info.shape, accentColor, {
+                  size: 11,
+                  danger: info.danger,
+                  title: info.label,
+                });
+              })()
+            : "";
         const indicator = m.offscreen
           ? `<div class="cs-dm-arrow" aria-hidden="true">➤</div>`
           : `<div class="cs-dm-pin" aria-hidden="true"></div>`;
@@ -3873,7 +4067,9 @@ export class HudController {
         if (m.isLocal) {
           el.innerHTML = `
             <div class="cs-dm-pill">
+              ${shapeTag}
               <span class="cs-dm-star">★ YOU · ${escapeHtml(m.name)}</span>
+              ${braceTag}
               ${guardTag}
               ${turnDot}
               <span class="cs-dm-hp">${hpVal} HP</span>
@@ -3894,9 +4090,10 @@ export class HudController {
           el.innerHTML = `
             ${pointerTag}
             <div class="cs-dm-pill">
-              <span class="cs-dm-dot"></span>
+              ${shapeTag || `<span class="cs-dm-dot"></span>`}
               <span class="cs-dm-name">${escapeHtml(m.name)}</span>
               ${teamTag}
+              ${braceTag}
               ${guardTag}
               ${turnDot}
               <span class="cs-dm-meta">${hpVal} HP</span>
@@ -3919,18 +4116,19 @@ export class HudController {
   private syncStandingsDom(
     state: MatchState,
     localPlayerId: string | null,
+    shapeCodedMarkers = false,
   ): void {
-    let sig = `${state.round}/${state.maxRounds}|${state.mode}|${state.activePlayerId ?? ""}|${localPlayerId ?? ""}`;
+    let sig = `${state.round}/${state.maxRounds}|${state.mode}|${state.activePlayerId ?? ""}|${localPlayerId ?? ""}|s${shapeCodedMarkers ? 1 : 0}`;
     for (let i = 0; i < state.critters.length; i++) {
       const c = state.critters[i];
       if (!c) continue;
-      sig += `|${c.id}:${c.score}:${c.kills}:${Math.round(c.damageDealt)}:${Math.ceil(c.hp)}/${c.maxHp}:${c.alive ? 1 : 0}:${c.color}`;
+      sig += `|${c.id}:${c.score}:${c.kills}:${Math.round(c.damageDealt)}:${Math.ceil(c.hp)}/${c.maxHp}:${c.alive ? 1 : 0}:${c.braced ? 1 : 0}:${c.color}`;
     }
     if (sig === this.lastStandingsSig) {
       return;
     }
     this.lastStandingsSig = sig;
-    this.standingsTitleEl.textContent = `STANDINGS · R${state.round}/${state.maxRounds}`;
+    this.standingsTitleEl.textContent = `R${state.round}/${state.maxRounds}`;
 
     const sorted = [...state.critters].sort(
       (a, b) =>
@@ -3948,17 +4146,31 @@ export class HudController {
           : 0;
         const tier = hpPct > 55 ? "high" : hpPct > 25 ? "mid" : "low";
         const teamChip =
-          state.mode === "2v2" && c.team
+          (state.mode === "2v2" || state.mode === "gauntlet") && c.team
             ? `<span class="cs-st-team">T${escapeHtml(c.team)}</span>`
             : "";
+        const braceChip = c.braced
+          ? `<span class="cs-st-brace" title="Braced">${getBraceSvgIcon(11)}</span>`
+          : "";
+        const pipHtml = shapeCodedMarkers
+          ? (() => {
+              const info = resolveCritterShapeMarker(c, localPlayerId, state.mode);
+              return renderShapeMarkerBadgeHtml(info.shape, sanitizeCssColor(c.color), {
+                size: 11,
+                danger: info.danger,
+                title: info.label,
+              });
+            })()
+          : `<span class="cs-st-pip" style="background:${sanitizeCssColor(c.color)}"></span>`;
         return `
           <div class="cs-standings-row ${isActive ? "cs-st-active" : ""} ${isLocal ? "cs-st-local" : ""} ${c.alive ? "" : "cs-st-ko"}">
-            <span class="cs-st-pip" style="background:${sanitizeCssColor(c.color)}"></span>
+            ${pipHtml}
             <div class="cs-st-main">
               <div class="cs-st-name-line">
                 <span class="cs-st-name">${escapeHtml(c.name)}</span>
                 ${isLocal ? `<span class="cs-st-you">YOU</span>` : ""}
                 ${teamChip}
+                ${braceChip}
               </div>
               <div class="cs-standings-hp">
                 ${
@@ -4080,489 +4292,12 @@ export class HudController {
     selection: LobbySelectionState,
     onlineLobby: LobbyViewState | null,
   ): void {
-    const activeTheme = onlineLobby ? onlineLobby.theme : selection.theme;
-    const activeMode = onlineLobby ? onlineLobby.gameMode : selection.gameMode;
-    const activeMapScale: MapScaleChoice = onlineLobby
-      ? (onlineLobby.mapScale ?? "auto")
-      : (selection.mapScale ?? "auto");
-    const activeMaxRounds: RoundCountChoice =
-      onlineLobby?.maxRounds ?? selection.maxRounds ?? 5;
-    const activeBots = onlineLobby ? onlineLobby.botCount : selection.botCount;
-    const activeBotDifficulty: BotDifficulty = onlineLobby
-      ? (onlineLobby.botDifficulty ?? "tactical")
-      : (selection.botDifficulty ?? "tactical");
-    const activeIsPublic = onlineLobby
-      ? Boolean(onlineLobby.isPublic)
-      : Boolean(selection.isPublic);
-    const isOnlineRoom =
-      onlineLobby !== null &&
-      onlineLobby.mode === "online" &&
-      onlineLobby.roomCode !== null;
-    const isLegacyOnlineRoom =
-      isOnlineRoom && onlineLobby.supportsReadyCheck === false;
-    const isSpectator = Boolean(onlineLobby?.isSpectator);
-    const isHost =
-      !isOnlineRoom ||
-      (!isSpectator && onlineLobby.hostId === onlineLobby.playerId);
-
-    const validatedLoadout = validateAndBuildStartingLoadout(
-      selection.startingLoadout ?? DEFAULT_STARTING_LOADOUT,
-      DEFAULT_STARTING_COINS,
-    );
-    const activeLoadout = validatedLoadout.loadout;
-    const remainingStartCoins = validatedLoadout.remainingCoins;
-
-    const canAffordAnything =
-      SPECIES_IDS.some(
-        (id) =>
-          !profile.unlockedSpecies.includes(id) &&
-          profile.essence >= SPECIES_CATALOG[id].unlockCost,
-      ) ||
-      COSMETIC_ACCENT_CATALOG.some(
-        (c) =>
-          !profile.unlockedCosmetics.includes(c.id) &&
-          profile.essence >= c.cost,
-      );
-
-    const speciesTilesHtml = SPECIES_IDS.map((id) => {
-      const def = SPECIES_CATALOG[id];
-      const skillDef = SPECIES_SKILL_CATALOG[def.skillId];
-      const meta = SPECIES_BADGE_META[id];
-      const unlocked = profile.unlockedSpecies.includes(id);
-      const selected = profile.selectedSpecies === id;
-      const canAfford = profile.essence >= def.unlockCost;
-      return `
-        <div
-          class="cs-sp-tile ${selected ? "cs-selected" : ""} ${unlocked ? "" : "cs-locked"}"
-          data-species-card="${id}"
-          role="button"
-          tabindex="0"
-          aria-pressed="${selected ? "true" : "false"}"
-          style="--sp-accent:${meta.accent}"
-          title="${escapeHtml(def.name)} (${def.baseHp} HP · Skill: ${escapeHtml(skillDef.name)})"
-        >
-          <div class="cs-sp-portrait">
-            <img src="${getSpeciesPortraitUrl(id)}" alt="${escapeHtml(def.name)}" loading="eager" />
-          </div>
-          <div class="cs-sp-name">${escapeHtml(meta.shortName)}</div>
-          ${
-            unlocked
-              ? `<span class="cs-sp-chip">${getSpeciesTraitIcon(id, 13)}<span>${escapeHtml(meta.traitLabel)}</span></span>`
-              : `<button type="button" class="cs-sp-unlock" data-unlock-species="${id}" ${canAfford ? "" : "disabled"}>${getUiIcon("lock", 11)}<span>${def.unlockCost}</span>${getUiIcon("essence", 11)}</button>`
-          }
-        </div>
-      `;
-    }).join("");
-
-    const themePillsHtml = THEME_META.map(
-      (t) => `
-        <button type="button" class="cs-chip-btn ${activeTheme === t.id ? "cs-active" : ""}" data-theme="${t.id}" ${isHost ? "" : "disabled"}>
-          ${escapeHtml(t.shortLabel)}
-        </button>
-      `,
-    ).join("");
-
-    const mapScalePillsHtml = MAP_SCALE_META.map(
-      (m) => `
-        <button type="button" class="cs-chip-btn ${activeMapScale === m.id ? "cs-active" : ""}" data-map-scale="${m.id}" title="${escapeHtml(m.title)}" ${isHost ? "" : "disabled"}>
-          ${escapeHtml(m.label)}
-        </button>
-      `,
-    ).join("");
-
-    const roundCountPillsHtml = ROUND_COUNT_META.map(
-      (rc) => `
-        <button type="button" class="cs-chip-btn ${activeMaxRounds === rc.id ? "cs-active" : ""}" data-max-rounds="${rc.id}" title="${escapeHtml(isLegacyOnlineRoom ? "Outdated server ignores round count — redeploy server for 3/5/7/10 KO-only rounds" : rc.title)}" ${isHost && !isLegacyOnlineRoom ? "" : "disabled"}>
-          ${escapeHtml(rc.label)}
-        </button>
-      `,
-    ).join("");
-
-    const botCounts = isOnlineRoom ? [0, 1, 2, 3] : [1, 2, 3];
-    const botPillsHtml = botCounts
-      .map(
-        (n) => `
-        <button type="button" class="cs-chip-btn ${activeBots === n ? "cs-active" : ""}" data-bots="${n}" ${isHost ? "" : "disabled"}>
-          ${n}
-        </button>
-      `,
-      )
-      .join("");
-
-    const botDiffPillsHtml = BOT_DIFFICULTY_META.map(
-      (d) => `
-        <button type="button" class="cs-chip-btn ${activeBotDifficulty === d.id ? "cs-active" : ""}" data-bot-difficulty="${d.id}" title="${escapeHtml(d.title)}" ${isHost ? "" : "disabled"}>
-          ${escapeHtml(d.label)}
-        </button>
-      `,
-    ).join("");
-
-    const colorSwatchesHtml = PLAYER_COLOR_PALETTE.map(
-      (hex) => `
-        <button type="button" class="cs-swatch ${profile.selectedColor.toLowerCase() === hex.toLowerCase() ? "cs-selected" : ""}" data-color="${hex}" style="background:${hex}" aria-label="Color ${hex}"></button>
-      `,
-    ).join("");
-
-    const loadoutBarIconsHtml = activeLoadout
-      .map(
-        (gid) => `
-        <span class="cs-loadout-icon-chip" style="--icon-accent:${GADGET_SLOT_ACCENT[gid]}" title="${escapeHtml(GADGET_CATALOG[gid].name)}">
-          ${getGadgetSvgIcon(gid, 20)}
-        </span>
-      `,
-      )
-      .join("");
-
-    const loadoutCardsHtml = STANDARD_GADGET_IDS.map((gid) => {
-      const def = GADGET_CATALOG[gid];
-      const isStarter = gid === "gale_mortar";
-      const isSelected = activeLoadout.includes(gid);
-      const canAdd =
-        !isSelected &&
-        activeLoadout.length < MAX_LOADOUT_SLOTS &&
-        def.shopCost <= remainingStartCoins;
-      const disabled = isStarter || (!isSelected && !canAdd);
-      const chargeLabel =
-        def.startingCharges === null ? "∞" : `×${def.startingCharges}`;
-      const priceLabel = isStarter
-        ? "FREE"
-        : isSelected
-          ? `✓ ${def.shopCost} ${getUiIcon("coin", 12)}`
-          : `${def.shopCost} ${getUiIcon("coin", 12)}`;
-
-      return `
-        <button
-          type="button"
-          class="cs-loadout-card ${isSelected ? "cs-selected" : ""} ${isStarter ? "cs-starter" : ""}"
-          data-loadout-gadget="${gid}"
-          ${disabled ? "disabled" : ""}
-        >
-          <div class="cs-loadout-card-top">
-            <span class="cs-loadout-card-icon" style="--icon-accent:${GADGET_SLOT_ACCENT[gid]}">${getGadgetSvgIcon(gid, 28)}</span>
-            <span class="cs-loadout-card-name">${escapeHtml(def.name)}</span>
-          </div>
-          <div class="cs-loadout-card-desc">${escapeHtml(GADGET_CONCISE_EFFECT[gid])}</div>
-          <div class="cs-loadout-card-foot">
-            <span class="cs-loadout-charges">${chargeLabel}</span>
-            <span class="cs-loadout-price">${priceLabel}</span>
-          </div>
-        </button>
-      `;
-    }).join("");
-
-    const loadoutDrawerHtml = this.loadoutOpen
-      ? `
-        <aside class="cs-loadout-drawer cs-glass">
-          <div class="cs-loadout-head">
-            <span class="cs-loadout-title">Starting Loadout (${MAX_LOADOUT_SLOTS} Slots)</span>
-            <div class="cs-loadout-head-right">
-              <span class="cs-coin-badge">${getUiIcon("coin", 13)}<span>${remainingStartCoins} / ${DEFAULT_STARTING_COINS}</span></span>
-              <button type="button" class="cs-mini-pill-btn" data-action="reset-loadout">Reset</button>
-              <button type="button" class="cs-close-btn" data-action="close-loadout" aria-label="Close Loadout Customizer">×</button>
-            </div>
-          </div>
-          <div class="cs-shop-sub">Unspent Siege Coins carry straight into Round 1! Click equipped abilities to refund.</div>
-          <div class="cs-loadout-grid">${loadoutCardsHtml}</div>
-        </aside>
-      `
-      : "";
-
-    const localLobbyPlayer = isOnlineRoom
-      ? onlineLobby.players.find((p) => p.id === onlineLobby.playerId)
-      : undefined;
-    const supportsReadyCheck = onlineLobby?.supportsReadyCheck !== false;
-    const localReady = Boolean(localLobbyPlayer?.ready);
-    const connectedHumans = isOnlineRoom
-      ? onlineLobby.players.filter((p) => !p.isBot && p.connected)
-      : [];
-    const unreadyHumans = supportsReadyCheck
-      ? connectedHumans.filter((p) => !p.ready)
-      : [];
-    const readyHumanCount = connectedHumans.length - unreadyHumans.length;
-    const allHumansReady =
-      connectedHumans.length > 0 && unreadyHumans.length === 0;
-    const canLaunchOnline =
-      isOnlineRoom &&
-      onlineLobby.connected &&
-      onlineLobby.players.length >= 2 &&
-      (!supportsReadyCheck || allHumansReady);
-    const waitingOnLabels = unreadyHumans.map((p) =>
-      p.id === onlineLobby?.playerId ? "You" : p.name,
-    );
-    const warmupDefaultText =
-      this.warmupStatus.state === "ready"
-        ? "Online server ready"
-        : this.warmupStatus.state === "waking"
-          ? "Waking online server..."
-          : this.warmupStatus.state === "mismatch"
-            ? "Server outdated — redeploy required"
-            : "Online server unreachable";
-    const warmupPillHtml =
-      this.warmupStatus.state !== "idle"
-        ? `<div class="cs-warmup-pill" data-ref="warmup-pill" data-state="${this.warmupStatus.state}"><span class="cs-warmup-dot" aria-hidden="true"></span><span data-ref="warmup-text">${escapeHtml(this.warmupStatus.detail || warmupDefaultText)}</span></div>`
-        : "";
-    const roomAlertPillHtml =
-      this.warmupStatus.state === "mismatch" ||
-      this.warmupStatus.state === "offline"
-        ? warmupPillHtml
-        : "";
-    const multiplayerErrorHtml = this.multiplayerError
-      ? `<div class="cs-mp-error" data-ref="mp-error" role="alert">${escapeHtml(this.multiplayerError)}</div>`
-      : "";
-
-    const publicRoomsListHtml =
-      this.publicRooms.length > 0
-        ? this.publicRooms
-            .slice(0, 6)
-            .map((r) => {
-              const canJoin = !r.started && r.humanCount < r.maxPlayers;
-              return `
-                <div class="cs-room-browser-row">
-                  <div class="cs-rb-info">
-                    <span class="cs-rb-code">${escapeHtml(r.roomCode)}</span>
-                    <span class="cs-rb-host">${escapeHtml(r.hostName)}</span>
-                    <span class="cs-rb-meta">${r.mode.toUpperCase()} · ${r.humanCount}/${r.maxPlayers} · ${r.started ? "LIVE" : "OPEN"}</span>
-                  </div>
-                  <div class="cs-rb-actions">
-                    ${canJoin ? `<button type="button" class="cs-mini-pill-btn" data-browser-join="${escapeHtml(r.roomCode)}">Join</button>` : ""}
-                    <button type="button" class="cs-mini-pill-btn" data-browser-watch="${escapeHtml(r.roomCode)}" title="Watch Live as Spectator">Watch</button>
-                  </div>
-                </div>
-              `;
-            })
-            .join("")
-        : this.publicRoomsError
-          ? `<div class="cs-rb-empty cs-rb-error" data-ref="rb-error" role="alert">${escapeHtml(this.publicRoomsError)}</div>`
-          : `<div class="cs-rb-empty">No open public lobbies yet. Use Quick Play or create a Public room!</div>`;
-
-    const onlineSpectatorCount = onlineLobby?.spectatorCount ?? 0;
-    const spectatorChipHtml =
-      onlineSpectatorCount > 0
-        ? `<span class="cs-spec-count-chip" title="${onlineSpectatorCount} Live Spectator${onlineSpectatorCount === 1 ? "" : "s"}">${onlineSpectatorCount} Watching</span>`
-        : "";
-
-    const multiplayerDrawerHtml = isOnlineRoom
-      ? `
-        <div class="cs-mp-drawer">
-          ${roomAlertPillHtml}
-          ${multiplayerErrorHtml}
-          <div class="cs-room-top">
-            <span class="cs-room-code">${escapeHtml(onlineLobby.roomCode ?? "")}</span>
-            <div class="cs-room-actions">
-              ${spectatorChipHtml}
-              ${
-                isHost && supportsReadyCheck
-                  ? `<button type="button" class="cs-mini-pill-btn ${activeIsPublic ? "cs-vis-public" : ""}" data-action="toggle-visibility" title="Toggle Public Room Browser Visibility">${activeIsPublic ? "Public" : "Private"}</button>`
-                  : `<span class="cs-team-chip">${activeIsPublic ? "PUBLIC" : "PRIVATE"}</span>`
-              }
-              <button type="button" class="cs-mini-pill-btn" data-action="copy-invite" title="Copy Invite Link">Invite</button>
-              <button type="button" class="cs-mini-pill-btn cs-danger-pill" data-action="leave-room">Leave</button>
-            </div>
-          </div>
-          ${isSpectator ? `<div class="cs-wait-note">Watching as live Spectator (read-only)</div>` : ""}
-          <div class="cs-roster">
-            ${onlineLobby.players
-              .map(
-                (p) => `
-              <div class="cs-roster-row">
-                <img class="cs-roster-avatar" src="${getSpeciesPortraitUrl(p.species)}" alt="${escapeHtml(SPECIES_CATALOG[p.species].name)}" style="border-color:${sanitizeCssColor(p.color)}" />
-                <span class="cs-roster-name">${escapeHtml(p.name)}${p.id === onlineLobby.hostId ? ` ${getUiIcon("essence", 11)}` : ""}</span>
-                <span class="cs-roster-species">${escapeHtml(SPECIES_BADGE_META[p.species].shortName)}</span>
-                ${activeMode === "2v2" ? `<span class="cs-team-chip">T${p.team === 0 ? "A" : "B"}</span>` : ""}
-                ${
-                  p.isBot
-                    ? `<span class="cs-ready-chip cs-ready-bot">BOT</span>`
-                    : supportsReadyCheck
-                      ? `<span class="cs-ready-chip ${p.ready ? "cs-ready-yes" : ""}">${p.ready ? "READY" : "WAIT"}</span>`
-                      : ""
-                }
-                ${
-                  isHost &&
-                  supportsReadyCheck &&
-                  !p.isBot &&
-                  p.id !== onlineLobby.hostId
-                    ? `<button type="button" class="cs-host-act-btn" data-transfer-host="${escapeHtml(p.id)}" title="Promote to Host">★</button>
-                       <button type="button" class="cs-host-act-btn cs-danger-pill" data-kick-player="${escapeHtml(p.id)}" title="Kick Player">✕</button>`
-                    : ""
-                }
-              </div>
-            `,
-              )
-              .join("")}
-          </div>
-          <div class="cs-room-bottom-actions">
-            ${
-              !isSpectator && supportsReadyCheck
-                ? `<button type="button" class="cs-btn cs-btn-secondary ${localReady ? "cs-btn-open" : ""}" data-action="toggle-ready" ${onlineLobby.connected ? "" : "disabled"}>${localReady ? "✓ Ready" : "Ready Up"}</button>`
-                : ""
-            }
-            ${
-              isHost
-                ? `<button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-action="start-online" ${canLaunchOnline ? "" : "disabled"}>${
-                    onlineLobby.players.length < 2
-                      ? `Need 2+ Players (${onlineLobby.players.length})`
-                      : supportsReadyCheck && !allHumansReady
-                        ? `Waiting on Ready (${readyHumanCount}/${connectedHumans.length})`
-                        : `Launch Match (${onlineLobby.players.length})`
-                  }</button>${
-                    supportsReadyCheck && waitingOnLabels.length > 0
-                      ? `<div class="cs-wait-note" data-ref="ready-wait-note">Waiting on: ${escapeHtml(waitingOnLabels.join(", "))}</div>`
-                      : !supportsReadyCheck
-                        ? `<div class="cs-wait-note" data-ref="ready-wait-note">Legacy server — redeploy for KO-only rounds, flat 150 HP &amp; Ready Up (host can launch directly; Play vs Bots uses latest rules).</div>`
-                        : ""
-                  }`
-                : !isSpectator
-                  ? `<div class="cs-wait-note" data-ref="ready-wait-note">${
-                      !supportsReadyCheck
-                        ? "Legacy server — redeploy for KO-only rounds &amp; flat 150 HP (waiting for host to launch...)."
-                        : waitingOnLabels.length > 0
-                          ? `Waiting on: ${escapeHtml(waitingOnLabels.join(", "))}`
-                          : "All ready — waiting for host to launch..."
-                    }</div>`
-                  : ""
-            }
-          </div>
-        </div>
-      `
-      : this.multiplayerOpen
-        ? `
-        <div class="cs-mp-drawer">
-          ${warmupPillHtml}
-          ${multiplayerErrorHtml}
-          <button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-action="quick-play">Quick Play Matchmaking</button>
-          <div class="cs-mp-create-row">
-            <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-action="create-room">Create Room</button>
-            <button type="button" class="cs-mini-pill-btn ${activeIsPublic ? "cs-vis-public" : ""}" data-action="toggle-visibility" title="List room in Public Open Lobbies">${activeIsPublic ? "Public" : "Private"}</button>
-          </div>
-          <div class="cs-join-row cs-join-row-3">
-            <input type="text" maxlength="4" class="cs-input cs-code-input" data-ref="join-code" placeholder="CODE" value="${escapeHtml(selection.joinCodeInput)}" />
-            <button type="button" class="cs-btn cs-btn-secondary" data-action="join-room">Join</button>
-            <button type="button" class="cs-btn cs-btn-secondary" data-action="spectate-room" title="Watch room as live Spectator">Watch</button>
-          </div>
-          <div class="cs-room-browser">
-            <div class="cs-rb-head">
-              <span>Open Lobbies (${this.publicRooms.length})</span>
-              <button type="button" class="cs-mini-pill-btn" data-action="refresh-rooms">Refresh</button>
-            </div>
-            <div class="cs-rb-list">${publicRoomsListHtml}</div>
-          </div>
-        </div>
-      `
-        : "";
-
-    const unlockableSpeciesHtml = SPECIES_IDS.filter(
-      (id) => !SPECIES_CATALOG[id].starter,
-    )
-      .map((id) => {
-        const def = SPECIES_CATALOG[id];
-        const meta = SPECIES_BADGE_META[id];
-        const unlocked = profile.unlockedSpecies.includes(id);
-        const selected = profile.selectedSpecies === id;
-        const canAfford = profile.essence >= def.unlockCost;
-        return `
-          <div class="cs-shop-item ${selected ? "cs-selected" : ""}" data-species-card="${id}" role="button" tabindex="0" aria-pressed="${selected ? "true" : "false"}" title="${escapeHtml(def.description)}">
-            <img class="cs-roster-avatar" src="${getSpeciesPortraitUrl(id)}" alt="${escapeHtml(def.name)}" style="border-color:${meta.accent}" />
-            <div class="cs-shop-info">
-              <strong>${escapeHtml(def.name)}</strong>
-              <span class="cs-shop-trait-line">${def.baseHp} HP · ${getSpeciesTraitIcon(id, 12)} ${escapeHtml(meta.traitLabel)}</span>
-            </div>
-            ${
-              unlocked
-                ? `<span class="cs-shop-tag">${selected ? "Selected" : "Select"}</span>`
-                : `<button type="button" class="cs-sp-unlock" data-unlock-species="${id}" ${canAfford ? "" : "disabled"}><span>${def.unlockCost}</span>${getUiIcon("essence", 11)}</button>`
-            }
-          </div>
-        `;
-      })
-      .join("");
-
-    const cosmeticCardsHtml = COSMETIC_ACCENT_CATALOG.map((cosmetic) => {
-      const unlocked = profile.unlockedCosmetics.includes(cosmetic.id);
-      const equipped =
-        profile.selectedColor.toLowerCase() === cosmetic.hex.toLowerCase();
-      const canAfford = profile.essence >= cosmetic.cost;
-      const safeHex = sanitizeCssColor(cosmetic.hex);
-      return `
-        <div class="cs-shop-item ${equipped ? "cs-selected" : ""}" data-cosmetic-card="${cosmetic.id}" role="button" tabindex="0" aria-pressed="${equipped ? "true" : "false"}" title="${escapeHtml(cosmetic.description)}">
-          <span class="cs-cosmetic-swatch" style="background:${safeHex};box-shadow:0 0 12px ${safeHex}88"></span>
-          <div class="cs-shop-info">
-            <strong>${escapeHtml(cosmetic.name)}</strong>
-            <span>${escapeHtml(cosmetic.description)}</span>
-          </div>
-          ${
-            unlocked
-              ? `<span class="cs-shop-tag">${equipped ? "Equipped" : "Equip"}</span>`
-              : `<button type="button" class="cs-sp-unlock" data-unlock-cosmetic="${cosmetic.id}" ${canAfford ? "" : "disabled"}><span>${cosmetic.cost}</span>${getUiIcon("essence", 11)}</button>`
-          }
-        </div>
-      `;
-    }).join("");
-
-    const shopDrawerHtml = this.shopOpen
-      ? `
-        <aside class="cs-shop-drawer cs-glass">
-          <div class="cs-shop-head">
-            <span class="cs-shop-head-title">${getUiIcon("essence", 16)}<span>Essence Shop</span></span>
-            <button type="button" class="cs-close-btn" data-action="close-shop" aria-label="Close Shop">×</button>
-          </div>
-          <div class="cs-shop-sub">Unlockable Critters</div>
-          <div class="cs-shop-list">${unlockableSpeciesHtml}</div>
-          <div class="cs-shop-sub">Cosmetic Aura Accents</div>
-          <div class="cs-shop-list">${cosmeticCardsHtml}</div>
-        </aside>
-      `
-      : "";
-
     const todayKey = new Date().toISOString().slice(0, 10);
     const dailyMemoKey = `${todayKey}|${profile.displayName}`;
     if (!this.cachedDailyPuzzle || this.cachedDailyPuzzleKey !== dailyMemoKey) {
       this.cachedDailyPuzzleKey = dailyMemoKey;
       this.cachedDailyPuzzle = buildDailySiegePuzzle(todayKey, profile.displayName);
     }
-    const dailyPuzzle = this.cachedDailyPuzzle;
-    const dailyThemeMeta = THEME_META.find((t) => t.id === dailyPuzzle.theme);
-    const dailySpeciesMeta = SPECIES_BADGE_META[dailyPuzzle.playerSpecies];
-    const backupSectionHtml = `
-      <div class="cs-backup-card">
-        <div class="cs-backup-note">Export a signed <strong>CS1.*</strong> save token to back up or move your Siege Essence and unlocks across browsers.</div>
-        <div class="cs-backup-row">
-          <input type="text" class="cs-input cs-backup-input" data-ref="profile-export-code" readonly value="${escapeHtml(this.exportedCodePreview)}" placeholder="Click Copy Code to generate CS1.* token" aria-label="Exported Profile Backup Code" />
-          <button type="button" class="cs-btn cs-btn-secondary" data-action="export-profile-code">Copy Code</button>
-        </div>
-        <div class="cs-backup-row">
-          <input type="text" class="cs-input cs-backup-input" data-ref="profile-import-code" placeholder="Paste CS1.* backup code..." aria-label="Import Profile Backup Code" />
-          <button type="button" class="cs-btn cs-btn-primary" data-action="import-profile-code">Restore</button>
-        </div>
-      </div>
-    `;
-    const backupDrawerHtml = this.backupOpen
-      ? `
-        <aside class="cs-shop-drawer cs-glass">
-          <div class="cs-shop-head">
-            <span class="cs-shop-head-title">${getUiIcon("shield", 16)}<span>Profile Backup &amp; Transfer</span></span>
-            <button type="button" class="cs-close-btn" data-action="close-backup" aria-label="Close Profile Backup">×</button>
-          </div>
-          ${backupSectionHtml}
-        </aside>
-      `
-      : "";
-
-    const activeSpecDef = SPECIES_CATALOG[profile.selectedSpecies];
-    const activeSkillDef = SPECIES_SKILL_CATALOG[activeSpecDef.skillId];
-    const activeSpecMeta = SPECIES_BADGE_META[profile.selectedSpecies];
-    const activeThemeMeta = THEME_META.find((t) => t.id === activeTheme) ?? THEME_META[0];
-    const activeRoundsMeta =
-      ROUND_COUNT_META.find((c) => c.id === activeMaxRounds) ?? ROUND_COUNT_META[1];
-    const activeDiffMeta =
-      BOT_DIFFICULTY_META.find((d) => d.id === activeBotDifficulty) ??
-      BOT_DIFFICULTY_META[1];
-    const showRulesBody = this.rulesExpanded || isOnlineRoom;
-    const modeLabel = (activeMode ?? "ffa").toUpperCase();
-    const rulesSummary = `${activeThemeMeta?.shortLabel ?? "Emerald"} · ${activeRoundsMeta?.label ?? "5 Rds"} · ${modeLabel} · ${activeBots ?? 3} ${activeDiffMeta?.label ?? "Tactical"}`;
-
-    const hpBarPct = Math.round(Math.min(100, Math.max(25, (activeSpecDef.baseHp / 150) * 100)));
-    const spdBarPct = Math.round(Math.min(100, Math.max(25, (activeSpecDef.moveSpeed / 5.0) * 100)));
-    const jmpBarPct = Math.round(Math.min(100, Math.max(25, (activeSpecDef.jumpImpulse / 12.2) * 100)));
 
     // Preserve active text input focus & selection across background lobby re-renders
     let savedInputState: {
@@ -4589,183 +4324,29 @@ export class HudController {
       }
     }
 
-    const playerRank = getPlayerRank(profile.xp ?? 0);
-    const rankProgressPct = Math.round(playerRank.progress * 100);
+    const rendered = renderLobbyBladeHtml({
+      profile,
+      selection,
+      onlineLobby,
+      flags: {
+        rulesExpanded: this.rulesExpanded,
+        multiplayerOpen: this.multiplayerOpen,
+        shopOpen: this.shopOpen,
+        backupOpen: this.backupOpen,
+        loadoutOpen: this.loadoutOpen,
+        exportedCodePreview: this.exportedCodePreview,
+        publicRooms: this.publicRooms,
+        publicRoomsError: this.publicRoomsError,
+        multiplayerError: this.multiplayerError,
+        warmupStatus: this.warmupStatus,
+        dailyPuzzle: this.cachedDailyPuzzle,
+      },
+      getSpeciesPortraitUrl,
+      gadgetAccents: GADGET_SLOT_ACCENT,
+      gadgetConciseEffect: GADGET_CONCISE_EFFECT,
+    });
 
-    this.lobbyLayer.innerHTML = `
-      <div class="cs-dock-wrap">
-        <div class="cs-left-dock cs-glass">
-          <header class="cs-dock-head">
-            <div class="cs-brand">
-              <div class="cs-brand-mark" aria-hidden="true">
-                <svg viewBox="0 0 32 32" width="26" height="26">
-                  <circle cx="16" cy="16" r="15" fill="rgba(14,165,233,0.22)" stroke="#4df4ff" stroke-width="1.6"/>
-                  <path d="M6 20c4-7 16-7 20 0-3 5-17 5-20 0z" fill="#34d399"/>
-                  <path d="M9 22c3 4 11 4 14 0-2.5 6-11.5 6-14 0z" fill="#d97742"/>
-                  <circle cx="16" cy="12" r="4.2" fill="#4df4ff"/>
-                </svg>
-              </div>
-              <h1 class="cs-title">${escapeHtml(GAME_TITLE)}</h1>
-            </div>
-            <div class="cs-head-badges">
-              <div class="cs-rank-pill" title="Rank ${playerRank.level}: ${escapeHtml(playerRank.title)} (${playerRank.xp} XP)">
-                <span>Lv.${playerRank.level}</span>
-                <div class="cs-rank-xp-track"><div class="cs-rank-xp-fill" style="width:${rankProgressPct}%"></div></div>
-              </div>
-              <div class="cs-essence-pill" title="Siege Essence">
-                ${getUiIcon("essence", 15)}<strong>${profile.essence}</strong>
-              </div>
-            </div>
-          </header>
-
-          <div class="cs-primary-actions">
-            ${
-              isOnlineRoom
-                ? ""
-                : `
-              <button type="button" class="cs-btn cs-btn-primary cs-play-cta" data-action="play-sandbox" data-start="true">
-                <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M6 4l11 6-11 6z"/></svg>
-                <span>Play Now</span>
-              </button>
-              <button type="button" class="cs-btn cs-btn-secondary ${this.multiplayerOpen ? "cs-btn-open" : ""}" data-action="toggle-mp">
-                Multiplayer
-              </button>
-            `
-            }
-          </div>
-          ${
-            isOnlineRoom
-              ? ""
-              : `
-            <button type="button" class="cs-daily-puzzle-btn" data-action="play-daily-puzzle" title="Play today's seeded 1-Round challenge (${escapeHtml(dailyPuzzle.dateKey)})">
-              <span class="cs-daily-left">
-                <span class="cs-daily-tag">★ Daily Siege · ${escapeHtml(dailyPuzzle.dateKey)}</span>
-                <span class="cs-daily-title">${escapeHtml(dailyPuzzle.title)}</span>
-              </span>
-              <span class="cs-daily-meta">${escapeHtml(dailySpeciesMeta.shortName)} · ${escapeHtml(dailyThemeMeta?.shortLabel ?? "Spire")}</span>
-            </button>
-          `
-          }
-
-          ${multiplayerDrawerHtml}
-
-          <div class="cs-species-grid">${speciesTilesHtml}</div>
-
-          <div class="cs-settings-compact">
-            <button
-              type="button"
-              class="cs-rules-summary-btn"
-              data-action="toggle-rules"
-              aria-expanded="${showRulesBody ? "true" : "false"}"
-              title="Expand or collapse Island, Rounds, Mode, Bots &amp; Tutorial rules"
-            >
-              <span class="cs-rules-summary-text">${escapeHtml(rulesSummary)}</span>
-              <span class="cs-rules-summary-chevron">Rules ${showRulesBody ? "▴" : "▾"}</span>
-            </button>
-            <div class="cs-rules-body ${showRulesBody ? "" : "cs-hidden"}">
-              <div class="cs-setting-line">
-                <span class="cs-set-label">Island</span>
-                <div class="cs-chip-group">${themePillsHtml}</div>
-              </div>
-              <div class="cs-setting-line">
-                <span class="cs-set-label">Map</span>
-                <div class="cs-chip-group">${mapScalePillsHtml}</div>
-              </div>
-              <div class="cs-setting-line">
-                <span class="cs-set-label">Rounds</span>
-                <div class="cs-chip-group">${roundCountPillsHtml}</div>
-              </div>
-              <div class="cs-setting-line cs-setting-split">
-                <div class="cs-chip-group">
-                  <button type="button" class="cs-chip-btn ${activeMode === "ffa" ? "cs-active" : ""}" data-mode="ffa" ${isHost ? "" : "disabled"}>FFA</button>
-                  <button type="button" class="cs-chip-btn ${activeMode === "2v2" ? "cs-active" : ""}" data-mode="2v2" ${isHost ? "" : "disabled"}>2v2</button>
-                </div>
-                <div class="cs-chip-group">
-                  <span class="cs-set-label">Bots</span>
-                  ${botPillsHtml}
-                </div>
-              </div>
-              <div class="cs-setting-line">
-                <span class="cs-set-label">AI Skill</span>
-                <div class="cs-chip-group">${botDiffPillsHtml}</div>
-              </div>
-              <div class="cs-setting-line">
-                <span class="cs-set-label">Tutorial</span>
-                <div class="cs-chip-group">
-                  <button type="button" class="cs-chip-btn ${selection.tutorialEnabled !== false ? "cs-active" : ""}" data-tutorial-toggle="on" aria-pressed="${selection.tutorialEnabled !== false ? "true" : "false"}">On</button>
-                  <button type="button" class="cs-chip-btn ${selection.tutorialEnabled === false ? "cs-active" : ""}" data-tutorial-toggle="off" aria-pressed="${selection.tutorialEnabled === false ? "true" : "false"}">Off</button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="cs-loadout-bar">
-            <div class="cs-loadout-bar-top">
-              <div class="cs-loadout-icons">
-                ${loadoutBarIconsHtml}
-                <span class="cs-loadout-count">${activeLoadout.length}/${MAX_LOADOUT_SLOTS}</span>
-              </div>
-              <span class="cs-loadout-coins">${getUiIcon("coin", 13)}<span>${remainingStartCoins} left</span></span>
-            </div>
-            <button type="button" class="cs-loadout-toggle ${this.loadoutOpen ? "cs-active" : ""}" data-action="toggle-loadout">
-              ${getUiIcon("armory", 15)}<span>Customize Abilities (${STANDARD_GADGET_IDS.length} Arsenal)</span>
-            </button>
-          </div>
-
-          <footer class="cs-dock-footer">
-            <div class="cs-id-row">
-              <input type="text" maxlength="18" class="cs-input cs-name-input" data-ref="player-name" value="${escapeHtml(profile.displayName)}" placeholder="Name" aria-label="Player Name" />
-              <div class="cs-swatches">${colorSwatchesHtml}</div>
-            </div>
-            <div class="cs-footer-actions">
-              <button type="button" class="cs-shop-toggle cs-settings-lobby-btn" data-action="open-settings" title="Graphics, Audio, Controls &amp; Accessibility Settings" aria-label="Open Settings">
-                ${getUiIcon("settings", 14)}<span>Settings</span>
-              </button>
-              <button type="button" class="cs-shop-toggle cs-backup-toggle ${this.backupOpen ? "cs-active" : ""}" data-action="toggle-backup" title="Export or Restore Profile Save Code">
-                <span>Backup</span>
-              </button>
-              <button type="button" class="cs-shop-toggle ${this.shopOpen ? "cs-active" : ""}" data-action="toggle-shop">
-                ${getUiIcon("essence", 14)}<span>Shop</span>${canAffordAnything ? `<span class="cs-notif-dot"></span>` : ""}
-              </button>
-            </div>
-          </footer>
-        </div>
-
-        ${loadoutDrawerHtml}
-        ${shopDrawerHtml}
-        ${backupDrawerHtml}
-      </div>
-
-      <div class="cs-hero-stage-badge cs-glass" style="--sp-accent:${activeSpecMeta.accent}">
-        <div class="cs-hero-stage-top">
-          <img class="cs-hero-stage-avatar" src="${getSpeciesPortraitUrl(profile.selectedSpecies)}" alt="${escapeHtml(activeSpecDef.name)}" />
-          <div class="cs-hero-stage-head-copy">
-            <span class="cs-hero-stage-role">${escapeHtml(activeSpecMeta.roleLabel)}</span>
-            <span class="cs-hero-stage-name">${escapeHtml(activeSpecDef.name)}</span>
-            <span class="cs-hero-stage-chip">${getSpeciesSkillSvgIcon(activeSpecDef.skillId, 13)} ${escapeHtml(activeSkillDef.name)}</span>
-          </div>
-        </div>
-        <div class="cs-hero-stage-desc">${escapeHtml(activeSpecDef.description)}</div>
-        <div class="cs-hero-stats">
-          <div class="cs-hero-stat">
-            <div class="cs-hero-stat-head"><span>HP</span><strong>${activeSpecDef.baseHp}</strong></div>
-            <div class="cs-hero-stat-track"><div class="cs-hero-stat-fill" style="width:${hpBarPct}%"></div></div>
-          </div>
-          <div class="cs-hero-stat">
-            <div class="cs-hero-stat-head"><span>SPD</span><strong>${activeSpecDef.moveSpeed.toFixed(1)}</strong></div>
-            <div class="cs-hero-stat-track"><div class="cs-hero-stat-fill" style="width:${spdBarPct}%"></div></div>
-          </div>
-          <div class="cs-hero-stat">
-            <div class="cs-hero-stat-head"><span>JMP</span><strong>${activeSpecDef.jumpImpulse.toFixed(1)}</strong></div>
-            <div class="cs-hero-stat-track"><div class="cs-hero-stat-fill" style="width:${jmpBarPct}%"></div></div>
-          </div>
-        </div>
-        <div class="cs-hero-stage-foot">
-          <span>${escapeHtml(activeThemeMeta?.label ?? "Emerald Spire")}</span>
-          <span>${modeLabel} · ${escapeHtml(activeRoundsMeta?.label ?? "5 Rds")}</span>
-        </div>
-      </div>
-    `;
+    this.lobbyLayer.innerHTML = rendered.html;
 
     if (savedInputState) {
       const restored = this.lobbyLayer.querySelector<HTMLInputElement>(
@@ -4792,440 +4373,87 @@ export class HudController {
       }
     }
 
-    this.bindLobbyEvents(profile, selection, onlineLobby, activeLoadout, remainingStartCoins);
-  }
-
-  private bindLobbyEvents(
-    profile: PlayerProfile,
-    selection: LobbySelectionState,
-    onlineLobby: LobbyViewState | null,
-    activeLoadout: readonly GadgetId[],
-    remainingStartCoins: number,
-  ): void {
-    const toggleRulesBtn = this.lobbyLayer.querySelector(
-      '[data-action="toggle-rules"]',
-    );
-    toggleRulesBtn?.addEventListener("click", () => {
-      this.callbacks.onUiTabSwitch?.();
-      this.rulesExpanded = !this.rulesExpanded;
-      this.lastLobbySig = "";
-      this.showLobby(profile, selection, onlineLobby);
-    });
-
-    if (this.callbacks.onUiHover) {
-      const hoverCb = this.callbacks.onUiHover;
-      this.lobbyLayer
-        .querySelectorAll(".cs-btn, .cs-sp-tile, .cs-daily-puzzle-btn, .cs-loadout-toggle, .cs-shop-toggle")
-        .forEach((el) => {
-          el.addEventListener("pointerenter", () => hoverCb());
-        });
-    }
-
-    const nameInput = this.lobbyLayer.querySelector(
-      '[data-ref="player-name"]',
-    ) as HTMLInputElement | null;
-    if (nameInput) {
-      nameInput.addEventListener("change", () => {
-        this.callbacks.onNameChange(nameInput.value);
-      });
-    }
-
-    const codeInput = this.lobbyLayer.querySelector(
-      '[data-ref="join-code"]',
-    ) as HTMLInputElement | null;
-    if (codeInput) {
-      codeInput.addEventListener("input", () => {
-        codeInput.value = codeInput.value.toUpperCase().replace(/[^A-Z]/g, "");
-        selection.joinCodeInput = codeInput.value;
-      });
-    }
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLButtonElement>("[data-color]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const hex = btn.dataset.color;
-          if (hex) this.callbacks.onColorChange(hex);
-        });
-      });
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLButtonElement>("[data-theme]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const theme = btn.dataset.theme as ThemeId | undefined;
-          if (theme) this.callbacks.onThemeChange(theme);
-        });
-      });
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLButtonElement>("[data-map-scale]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const mapScale = btn.dataset.mapScale as MapScaleChoice | undefined;
-          if (mapScale) this.callbacks.onMapScaleChange?.(mapScale);
-        });
-      });
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLButtonElement>("[data-max-rounds]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const parsed = Number(btn.dataset.maxRounds);
-          if (
-            parsed === 3 ||
-            parsed === 5 ||
-            parsed === 7 ||
-            parsed === 10
-          ) {
-            this.callbacks.onMaxRoundsChange?.(parsed);
+    bindLobbyBladeEvents({
+      lobbyLayer: this.lobbyLayer,
+      profile,
+      selection,
+      onlineLobby,
+      activeLoadout: rendered.activeLoadout,
+      remainingStartCoins: rendered.remainingStartCoins,
+      callbacks: this.callbacks,
+      actions: {
+        onToggleRules: () => {
+          this.rulesExpanded = !this.rulesExpanded;
+          this.lastLobbySig = "";
+          this.showLobby(profile, selection, onlineLobby);
+        },
+        onToggleLoadout: () => {
+          this.loadoutOpen = !this.loadoutOpen;
+          if (this.loadoutOpen) {
+            this.shopOpen = false;
+            this.backupOpen = false;
           }
-        });
-      });
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLButtonElement>("[data-mode]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const mode = btn.dataset.mode as GameMode | undefined;
-          if (mode) this.callbacks.onGameModeChange(mode);
-        });
-      });
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLButtonElement>("[data-bots]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const count = Number(btn.dataset.bots);
-          if (Number.isInteger(count)) this.callbacks.onBotCountChange(count);
-        });
-      });
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLButtonElement>("[data-bot-difficulty]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const diff = btn.dataset.botDifficulty as BotDifficulty | undefined;
-          if (diff) this.callbacks.onBotDifficultyChange?.(diff);
-        });
-      });
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLButtonElement>("[data-unlock-species]")
-      .forEach((btn) => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const sp = btn.dataset.unlockSpecies as SpeciesId | undefined;
-          if (sp) this.callbacks.onUnlockSpecies(sp);
-        });
-      });
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLDivElement>("[data-species-card]")
-      .forEach((card) => {
-        const activate = (): void => {
-          const sp = card.dataset.speciesCard as SpeciesId | undefined;
-          if (sp && profile.unlockedSpecies.includes(sp)) {
-            this.callbacks.onSelectSpecies(sp);
-          }
-        };
-        card.addEventListener("click", activate);
-        card.addEventListener("keydown", (e) => {
-          if (e.target !== card) {
-            return;
-          }
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            activate();
-          }
-        });
-      });
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLButtonElement>("[data-unlock-cosmetic]")
-      .forEach((btn) => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const cid = btn.dataset.unlockCosmetic;
-          if (cid) this.callbacks.onUnlockCosmetic?.(cid);
-        });
-      });
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLDivElement>("[data-cosmetic-card]")
-      .forEach((card) => {
-        const activate = (): void => {
-          const cid = card.dataset.cosmeticCard;
-          if (!cid || !profile.unlockedCosmetics.includes(cid)) {
-            return;
-          }
-          const def = COSMETIC_ACCENT_CATALOG.find((c) => c.id === cid);
-          if (def) {
-            this.callbacks.onColorChange(def.hex);
-          }
-        };
-        card.addEventListener("click", activate);
-        card.addEventListener("keydown", (e) => {
-          if (e.target !== card) {
-            return;
-          }
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            activate();
-          }
-        });
-      });
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLButtonElement>("[data-loadout-gadget]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const gid = btn.dataset.loadoutGadget as GadgetId | undefined;
-          if (!gid || gid === "gale_mortar") {
-            return;
-          }
-          if (activeLoadout.includes(gid)) {
-            const nextLoadout = activeLoadout.filter((id) => id !== gid);
-            this.callbacks.onStartingLoadoutChange?.(nextLoadout);
+          this.lastLobbySig = "";
+          this.showLobby(profile, selection, onlineLobby);
+        },
+        onCloseLoadout: () => {
+          this.loadoutOpen = false;
+          this.lastLobbySig = "";
+          this.showLobby(profile, selection, onlineLobby);
+        },
+        onToggleMultiplayer: () => {
+          this.autoOpenedInviteDrawer = true;
+          this.multiplayerOpen = !this.multiplayerOpen;
+          if (this.multiplayerOpen) {
+            this.callbacks.onRefreshPublicRooms?.();
           } else {
-            const def = GADGET_CATALOG[gid];
-            if (
-              activeLoadout.length < MAX_LOADOUT_SLOTS &&
-              def.shopCost <= remainingStartCoins
-            ) {
-              const nextLoadout = [...activeLoadout, gid];
-              this.callbacks.onStartingLoadoutChange?.(nextLoadout);
+            this.multiplayerError = null;
+          }
+          this.lastLobbySig = "";
+          this.showLobby(profile, selection, onlineLobby);
+        },
+        onToggleShop: () => {
+          this.shopOpen = !this.shopOpen;
+          if (this.shopOpen) {
+            this.loadoutOpen = false;
+            this.backupOpen = false;
+          }
+          this.lastLobbySig = "";
+          this.showLobby(profile, selection, onlineLobby);
+        },
+        onCloseShop: () => {
+          this.shopOpen = false;
+          this.lastLobbySig = "";
+          this.showLobby(profile, selection, onlineLobby);
+        },
+        onToggleBackup: () => {
+          this.backupOpen = !this.backupOpen;
+          if (this.backupOpen) {
+            this.shopOpen = false;
+            this.loadoutOpen = false;
+            if (this.callbacks.onExportProfileCode) {
+              this.exportedCodePreview = this.callbacks.onExportProfileCode();
             }
           }
-        });
-      });
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLButtonElement>("[data-tutorial-toggle]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const next = btn.dataset.tutorialToggle === "on";
-          this.callbacks.onSetTutorialEnabled?.(next);
-        });
-      });
-
-    const toggleLoadoutBtn = this.lobbyLayer.querySelector(
-      '[data-action="toggle-loadout"]',
-    );
-    toggleLoadoutBtn?.addEventListener("click", () => {
-      this.loadoutOpen = !this.loadoutOpen;
-      if (this.loadoutOpen) {
-        this.shopOpen = false;
-        this.backupOpen = false;
-      }
-      this.lastLobbySig = "";
-      this.showLobby(profile, selection, onlineLobby);
+          this.lastLobbySig = "";
+          this.showLobby(profile, selection, onlineLobby);
+        },
+        onCloseBackup: () => {
+          this.backupOpen = false;
+          this.lastLobbySig = "";
+          this.showLobby(profile, selection, onlineLobby);
+        },
+        onOpenCodexDialog: () => {
+          this.openCodex();
+        },
+        onExportCodePreview: (code: string) => {
+          this.exportedCodePreview = code;
+        },
+        onShowToast: (message, tone) => {
+          this.showToast(message, tone);
+        },
+      },
     });
-
-    const closeLoadoutBtn = this.lobbyLayer.querySelector(
-      '[data-action="close-loadout"]',
-    );
-    closeLoadoutBtn?.addEventListener("click", () => {
-      this.loadoutOpen = false;
-      this.lastLobbySig = "";
-      this.showLobby(profile, selection, onlineLobby);
-    });
-
-    const resetLoadoutBtn = this.lobbyLayer.querySelector(
-      '[data-action="reset-loadout"]',
-    );
-    resetLoadoutBtn?.addEventListener("click", () => {
-      this.callbacks.onStartingLoadoutChange?.([...DEFAULT_STARTING_LOADOUT]);
-    });
-
-    const toggleMpBtn = this.lobbyLayer.querySelector('[data-action="toggle-mp"]');
-    toggleMpBtn?.addEventListener("click", () => {
-      this.autoOpenedInviteDrawer = true;
-      this.multiplayerOpen = !this.multiplayerOpen;
-      if (this.multiplayerOpen) {
-        this.callbacks.onRefreshPublicRooms?.();
-      } else {
-        this.multiplayerError = null;
-      }
-      this.lastLobbySig = "";
-      this.showLobby(profile, selection, onlineLobby);
-    });
-
-    const toggleShopBtn = this.lobbyLayer.querySelector(
-      '[data-action="toggle-shop"]',
-    );
-    toggleShopBtn?.addEventListener("click", () => {
-      this.shopOpen = !this.shopOpen;
-      if (this.shopOpen) {
-        this.loadoutOpen = false;
-        this.backupOpen = false;
-      }
-      this.lastLobbySig = "";
-      this.showLobby(profile, selection, onlineLobby);
-    });
-
-    const closeShopBtn = this.lobbyLayer.querySelector('[data-action="close-shop"]');
-    closeShopBtn?.addEventListener("click", () => {
-      this.shopOpen = false;
-      this.lastLobbySig = "";
-      this.showLobby(profile, selection, onlineLobby);
-    });
-
-    const openSettingsBtn = this.lobbyLayer.querySelector('[data-action="open-settings"]');
-    openSettingsBtn?.addEventListener("click", () => {
-      this.callbacks.onOpenSettings?.();
-    });
-
-    const toggleBackupBtn = this.lobbyLayer.querySelector('[data-action="toggle-backup"]');
-    toggleBackupBtn?.addEventListener("click", () => {
-      this.backupOpen = !this.backupOpen;
-      if (this.backupOpen) {
-        this.shopOpen = false;
-        this.loadoutOpen = false;
-        if (this.callbacks.onExportProfileCode) {
-          this.exportedCodePreview = this.callbacks.onExportProfileCode();
-        }
-      }
-      this.lastLobbySig = "";
-      this.showLobby(profile, selection, onlineLobby);
-    });
-
-    const closeBackupBtn = this.lobbyLayer.querySelector('[data-action="close-backup"]');
-    closeBackupBtn?.addEventListener("click", () => {
-      this.backupOpen = false;
-      this.lastLobbySig = "";
-      this.showLobby(profile, selection, onlineLobby);
-    });
-
-    const exportProfileBtn = this.lobbyLayer.querySelector('[data-action="export-profile-code"]');
-    exportProfileBtn?.addEventListener("click", () => {
-      const code = this.callbacks.onExportProfileCode?.() ?? "";
-      if (!code) {
-        return;
-      }
-      this.exportedCodePreview = code;
-      const outInput = this.lobbyLayer.querySelector<HTMLInputElement>('[data-ref="profile-export-code"]');
-      if (outInput) {
-        outInput.value = code;
-        outInput.focus();
-        outInput.select();
-      }
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(code).catch(() => {});
-      }
-      this.showToast("Backup code copied to clipboard!", "success");
-    });
-
-    const importProfileBtn = this.lobbyLayer.querySelector('[data-action="import-profile-code"]');
-    importProfileBtn?.addEventListener("click", () => {
-      const inEl = this.lobbyLayer.querySelector<HTMLInputElement>('[data-ref="profile-import-code"]');
-      const rawCode = inEl?.value.trim() ?? "";
-      if (!rawCode) {
-        this.showToast("Paste a CS1.* backup code first.", "error");
-        return;
-      }
-      this.exportedCodePreview = "";
-      this.callbacks.onImportProfileCode?.(rawCode);
-      if (this.callbacks.onExportProfileCode) {
-        this.exportedCodePreview = this.callbacks.onExportProfileCode();
-        const outInput = this.lobbyLayer.querySelector<HTMLInputElement>(
-          '[data-ref="profile-export-code"]',
-        );
-        if (outInput) {
-          outInput.value = this.exportedCodePreview;
-        }
-      }
-    });
-
-    const dailyBtn = this.lobbyLayer.querySelector('[data-action="play-daily-puzzle"]');
-    dailyBtn?.addEventListener("click", () => this.callbacks.onPlayDailyPuzzle?.());
-
-    const playBtn = this.lobbyLayer.querySelector('[data-action="play-sandbox"]');
-    playBtn?.addEventListener("click", () => this.callbacks.onPlaySandbox());
-
-    const quickPlayBtn = this.lobbyLayer.querySelector('[data-action="quick-play"]');
-    quickPlayBtn?.addEventListener("click", () => this.callbacks.onQuickPlay?.());
-
-    const createBtn = this.lobbyLayer.querySelector('[data-action="create-room"]');
-    createBtn?.addEventListener("click", () => this.callbacks.onCreateRoom());
-
-    const visBtn = this.lobbyLayer.querySelector('[data-action="toggle-visibility"]');
-    visBtn?.addEventListener("click", () => {
-      const cur = onlineLobby ? Boolean(onlineLobby.isPublic) : Boolean(selection.isPublic);
-      this.callbacks.onPublicVisibilityChange?.(!cur);
-    });
-
-    const joinBtn = this.lobbyLayer.querySelector('[data-action="join-room"]');
-    joinBtn?.addEventListener("click", () => {
-      const code = codeInput?.value ?? selection.joinCodeInput;
-      this.callbacks.onJoinRoom(code);
-    });
-
-    const spectateBtn = this.lobbyLayer.querySelector('[data-action="spectate-room"]');
-    spectateBtn?.addEventListener("click", () => {
-      const code = codeInput?.value ?? selection.joinCodeInput;
-      this.callbacks.onSpectateRoom?.(code);
-    });
-
-    const refreshRoomsBtn = this.lobbyLayer.querySelector('[data-action="refresh-rooms"]');
-    refreshRoomsBtn?.addEventListener("click", () => {
-      this.callbacks.onRefreshPublicRooms?.();
-    });
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLButtonElement>("[data-browser-join]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const code = btn.dataset.browserJoin;
-          if (code) this.callbacks.onJoinRoom(code);
-        });
-      });
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLButtonElement>("[data-browser-watch]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const code = btn.dataset.browserWatch;
-          if (code) this.callbacks.onSpectateRoom?.(code);
-        });
-      });
-
-    const readyBtn = this.lobbyLayer.querySelector('[data-action="toggle-ready"]');
-    readyBtn?.addEventListener("click", () => {
-      const me = onlineLobby?.players.find((p) => p.id === onlineLobby.playerId);
-      this.callbacks.onSetReady?.(!me?.ready);
-    });
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLButtonElement>("[data-kick-player]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const pid = btn.dataset.kickPlayer;
-          if (pid) this.callbacks.onKickPlayer?.(pid);
-        });
-      });
-
-    this.lobbyLayer
-      .querySelectorAll<HTMLButtonElement>("[data-transfer-host]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const pid = btn.dataset.transferHost;
-          if (pid) this.callbacks.onTransferHost?.(pid);
-        });
-      });
-
-    const startOnlineBtn = this.lobbyLayer.querySelector(
-      '[data-action="start-online"]',
-    );
-    startOnlineBtn?.addEventListener("click", () =>
-      this.callbacks.onStartOnlineMatch(),
-    );
-
-    const leaveBtn = this.lobbyLayer.querySelector('[data-action="leave-room"]');
-    leaveBtn?.addEventListener("click", () => this.callbacks.onLeaveRoom());
-
-    const copyBtn = this.lobbyLayer.querySelector('[data-action="copy-invite"]');
-    copyBtn?.addEventListener("click", () => this.callbacks.onCopyInviteLink());
   }
 
   private syncHardpointsDom(critter: CritterState): void {
@@ -5939,10 +5167,11 @@ export class HudController {
     const isFloodDraw = state.matchEndReason === "flood_draw";
     const isFloodKo = state.matchEndReason === "flood_ko";
     const localCritter = state.critters.find((c) => c.id === localPlayerId);
+    const isGauntlet = state.mode === "gauntlet";
     const localWon =
       !isFloodDraw &&
       localCritter !== undefined &&
-      ((state.mode === "2v2" &&
+      (((state.mode === "2v2" || isGauntlet) &&
         state.winnerTeam !== null &&
         localCritter.team === state.winnerTeam) ||
         (state.mode === "ffa" && state.winnerId === localCritter.id));
@@ -5950,25 +5179,37 @@ export class HudController {
     const winnerCritter = state.critters.find((c) => c.id === state.winnerId);
     const kicker = isFloodDraw
       ? `ROUND ${state.maxRounds} CATACLYSM`
-      : isFloodKo
-        ? "ISLAND ENGULFED · MOST KOs WIN"
-        : `SIEGE COMPLETE · ${state.maxRounds} ROUNDS`;
+      : isGauntlet
+        ? state.gauntlet?.bossDefeated
+          ? "ARCHIPELAGO GAUNTLET CONQUERED · IRONBACK DEFEATED"
+          : `ARCHIPELAGO GAUNTLET · STAGE ${state.gauntlet?.stageIndex ?? 1}/${state.gauntlet?.maxStages ?? 4}`
+        : isFloodKo
+          ? "ISLAND ENGULFED · MOST KOs WIN"
+          : `SIEGE COMPLETE · ${state.maxRounds} ROUNDS`;
     const headline = isFloodDraw
       ? "ISLAND ENGULFED — NO WINNER!"
-      : localWon
-        ? "VICTORY!"
-        : state.mode === "2v2" && state.winnerTeam
-          ? `TEAM ${state.winnerTeam} WINS!`
-          : winnerCritter
-            ? `${winnerCritter.name} WINS!`
-            : "MATCH COMPLETE";
+      : isGauntlet && localWon
+        ? state.gauntlet?.bossDefeated
+          ? "GAUNTLET CONQUERED!"
+          : "VICTORY!"
+        : localWon
+          ? "VICTORY!"
+          : (state.mode === "2v2" || isGauntlet) && state.winnerTeam
+            ? isGauntlet
+              ? "GAUNTLET DEFEAT"
+              : `TEAM ${state.winnerTeam} WINS!`
+            : winnerCritter
+              ? `${winnerCritter.name} WINS!`
+              : "MATCH COMPLETE";
 
     const winnerTag = isFloodKo
       ? "FLOOD CHAMPION · MOST KOs"
-      : "MATCH CHAMPION";
+      : isGauntlet
+        ? "GAUNTLET SQUAD"
+        : "MATCH CHAMPION";
     let winnerSpotlightHtml = "";
     if (!isFloodDraw) {
-      if (state.mode === "2v2" && state.winnerTeam) {
+      if ((state.mode === "2v2" || isGauntlet) && state.winnerTeam) {
         const teamChamps = state.critters.filter(
           (c) => c.team === state.winnerTeam,
         );
@@ -6104,7 +5345,7 @@ export class HudController {
                 ${achievements
                   .map(
                     (ach) =>
-                      `<span class="cs-ach-pill" title="${escapeHtml(ach.description)}"><span>${escapeHtml(ach.name)}</span><small>+${ach.rewardEssence}</small></span>`,
+                      `<span class="cs-ach-pill" title="${escapeHtml(ach.description)}">${getAchievementSvgIcon(ach.icon || ach.id, 14)}<span>${escapeHtml(ach.name)}</span><small>+${ach.rewardEssence}</small></span>`,
                   )
                   .join("")}
               </div>

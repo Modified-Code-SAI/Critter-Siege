@@ -1,9 +1,15 @@
 import type {
+  EnemyArchetypeId,
   GadgetId,
+  GuildId,
   HardpointSlot,
   MutationId,
   SpeciesId,
 } from "@critter/shared";
+import type {
+  AchievementIconKey,
+  AchievementId,
+} from "../profile/progression.js";
 
 /** Ordered catalog of every stylized multi-tone UI icon emblem. */
 export const UI_ICON_NAMES = [
@@ -36,6 +42,26 @@ export const UI_ICON_NAMES = [
 /** Valid stylized UI icon identifier. */
 export type UiIconName = (typeof UI_ICON_NAMES)[number];
 
+/** Distinct colorblind-safe geometric marker shapes for teams, enemies, bosses, and telegraphs. */
+export type ShapeMarkerKind = "circle" | "triangle" | "diamond" | "square";
+
+/** Lobby mode and utility vector icon identifiers. */
+export type LobbyModeIconId =
+  | "skirmish"
+  | "gauntlet"
+  | "online"
+  | "daily"
+  | "codex"
+  | "quick_match";
+
+/** Optional configuration for {@link getShapeMarkerSvg}. */
+export interface ShapeMarkerOptions {
+  size?: number;
+  color?: string;
+  danger?: boolean;
+  title?: string;
+}
+
 function sanitizeSize(size: number | undefined, fallback: number): number {
   if (size === undefined || !Number.isFinite(size)) {
     return fallback;
@@ -43,7 +69,30 @@ function sanitizeSize(size: number | undefined, fallback: number): number {
   return Math.max(8, Math.min(128, Math.round(size)));
 }
 
-function wrapSvg(body: string, size: number, viewBox = "0 0 24 24"): string {
+function escapeSvgTitle(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function sanitizeSvgColor(color: string | undefined, fallback: string): string {
+  if (!color) return fallback;
+  const trimmed = color.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed : fallback;
+}
+
+function wrapSvg(
+  body: string,
+  size: number,
+  viewBox = "0 0 24 24",
+  accessibleTitle?: string,
+): string {
+  const trimmedTitle = accessibleTitle?.trim();
+  if (trimmedTitle) {
+    return `<svg class="cs-ui-svg" viewBox="${viewBox}" width="${size}" height="${size}" fill="none" xmlns="http://www.w3.org/2000/svg" role="img"><title>${escapeSvgTitle(trimmedTitle)}</title>${body}</svg>`;
+  }
   return `<svg class="cs-ui-svg" viewBox="${viewBox}" width="${size}" height="${size}" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">${body}</svg>`;
 }
 
@@ -668,5 +717,436 @@ export function getEmoteUiIcon(size = 16): string {
      <circle cx="15.6" cy="11.4" r="1.25" fill="#fb7185"/>`,
     s,
   );
+}
+
+/**
+ * Handcrafted multi-tone SVG icons replacing all raw Unicode emojis for the 12 career achievements.
+ * Accepts either an {@link AchievementId} (e.g. `"hat_trick"`) or an {@link AchievementIconKey} (e.g. `"trophy"`).
+ * Provide `accessibleTitle` when rendered standalone (`role="img"` + `<title>`), or omit for decorative icons (`aria-hidden="true"`).
+ */
+export function getAchievementSvgIcon(
+  idOrKey: AchievementId | AchievementIconKey | string,
+  size = 16,
+  accessibleTitle?: string,
+): string {
+  const s = sanitizeSize(size, 16);
+  const key = idOrKey.trim().toLowerCase();
+  switch (key) {
+    case "hat_trick":
+    case "trophy":
+      return wrapSvg(
+        `<path d="M7 4.2h10v4.8a5 5 0 0 1-10 0V4.2z" fill="#f59e0b" stroke="#fde68a" stroke-width="1.5" stroke-linejoin="round"/>
+         <path d="M7 5.8H4.2a2.4 2.4 0 0 0 2.4 4.2H7M17 5.8h2.8a2.4 2.4 0 0 1-2.4 4.2H17" stroke="#c89c54" stroke-width="1.6" stroke-linecap="round"/>
+         <path d="M12 14v4.4M8.4 19.6h7.2" stroke="#fde68a" stroke-width="1.9" stroke-linecap="round"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+
+    case "veteran_sieger":
+    case "swords":
+      return wrapSvg(
+        `<path d="M5.2 18.8L18.4 5.6M14.8 4.8l4.4.4-.4 4.4" stroke="#e2e8f0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+         <path d="M18.8 18.8L5.6 5.6M9.2 4.8l-4.4.4.4 4.4" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+         <path d="M6.6 14.4l3 3M17.4 14.4l-3 3" stroke="#f5b942" stroke-width="2" stroke-linecap="round"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+
+    case "ko_collector":
+    case "explosion":
+      return wrapSvg(
+        `<polygon points="12,2.4 14.4,7.6 20.2,6.4 16.8,11.2 21.4,15.2 15.2,15.6 14.8,21.4 11.4,16.8 6.2,19.4 7.8,14 2.6,11.4 8.2,9.2" fill="#f97316" stroke="#fde68a" stroke-width="1.3" stroke-linejoin="round"/>
+         <circle cx="12" cy="12" r="2.8" fill="#fef08a"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+
+    case "pod_scavenger":
+    case "dna":
+      return wrapSvg(
+        `<path d="M7.2 3.2c0 4.6 9.6 4.6 9.6 9.2s-9.6 4.6-9.6 8.4" stroke="#38f5ff" stroke-width="1.9" stroke-linecap="round"/>
+         <path d="M16.8 3.2c0 4.6-9.6 4.6-9.6 9.2s9.6 4.6 9.6 8.4" stroke="#34d399" stroke-width="1.9" stroke-linecap="round"/>
+         <path d="M8.6 6.4h6.8M9.4 12h5.2M8.6 17.6h6.8" stroke="#fbbf24" stroke-width="1.5" stroke-linecap="round"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+
+    case "win_streak_3":
+    case "flame":
+      return wrapSvg(
+        `<path d="M12.4 2.4c3 3.4 6.6 6.4 6.6 11a7 7 0 0 1-14 0c0-2.8 1.4-5.2 3.2-7 .3 1.7 1.2 2.6 2.4 2.9-.7-2.4-.1-4.8 1.8-6.9z" fill="#f97316" stroke="#fb7185" stroke-width="1.4" stroke-linejoin="round"/>
+         <path d="M12 9.4c1.6 1.8 3.2 3.2 3.2 5.4a3.2 3.2 0 0 1-6.4 0c0-1.4.8-2.8 1.8-3.8" fill="#fde047"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+
+    case "first_perfect":
+    case "target":
+      return wrapSvg(
+        `<circle cx="12" cy="12" r="8.6" stroke="#38bdf8" stroke-width="1.7"/>
+         <circle cx="12" cy="12" r="4.8" stroke="#f5b942" stroke-width="1.6"/>
+         <circle cx="12" cy="12" r="2" fill="#fb7185"/>
+         <path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke="#e2e8f0" stroke-width="1.5" stroke-linecap="round"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+
+    case "apex_predator":
+    case "crown":
+      return wrapSvg(
+        `<path d="M3.4 17.4L5.6 7.4l4.4 4.2L12 5.2l2 6.4 4.4-4.2 2.2 10z" fill="#f59e0b" stroke="#fde68a" stroke-width="1.5" stroke-linejoin="round"/>
+         <path d="M5 19.6h14" stroke="#38f5ff" stroke-width="2" stroke-linecap="round"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+
+    case "chain_reaction":
+    case "dynamite":
+      return wrapSvg(
+        `<rect x="6" y="7.4" width="4.4" height="12.6" rx="1.4" fill="#e11d48" stroke="#fda4af" stroke-width="1.2"/>
+         <rect x="11.2" y="7.4" width="4.4" height="12.6" rx="1.4" fill="#be123c" stroke="#fda4af" stroke-width="1.2"/>
+         <path d="M5.6 11.4h10.4M5.6 15.8h10.4" stroke="#fbbf24" stroke-width="1.6"/>
+         <path d="M10.8 7.4c.6-2.4 2.4-3.6 5.2-3.4" stroke="#cbd5e1" stroke-width="1.5" stroke-linecap="round"/>
+         <circle cx="17.8" cy="4.4" r="2.1" fill="#fde047" stroke="#f97316" stroke-width="1.1"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+
+    case "ring_out_artist":
+    case "wave":
+      return wrapSvg(
+        `<path d="M3 12.6c2.2-2.6 4.4-2.6 6.6 0 2.2 2.6 4.4 2.6 6.6 0 1.6-2 3.2-2.2 4.8-1" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round"/>
+         <path d="M3 17.8c2.2-2.4 4.4-2.4 6.6 0 2.2 2.4 4.4 2.4 6.6 0 1.6-1.8 3.2-2 4.8-.8" stroke="#0ea5e9" stroke-width="2.2" stroke-linecap="round"/>
+         <path d="M8.6 8.6c1.6-3.2 5-4.4 7.8-2.6-1.5.4-2.2 1.4-2.2 2.8" stroke="#fde68a" stroke-width="1.6" stroke-linecap="round"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+
+    case "artillery_ace":
+    case "comet":
+      return wrapSvg(
+        `<path d="M19.8 4.2l-9.4 9.4M15 3.6l-5.6 5.6M20.4 9l-5.4 5.4" stroke="#fb7185" stroke-width="1.8" stroke-linecap="round"/>
+         <circle cx="8.2" cy="15.8" r="4.2" fill="#f59e0b" stroke="#fef08a" stroke-width="1.5"/>
+         <circle cx="7.4" cy="15" r="1.4" fill="#ffffff"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+
+    case "daily_champion":
+    case "sun":
+      return wrapSvg(
+        `<circle cx="12" cy="12" r="4.8" fill="#f59e0b" stroke="#fef08a" stroke-width="1.5"/>
+         <path d="M12 2.6v2.6M12 18.8v2.6M2.6 12h2.6M18.8 12h2.6M5.4 5.4l1.8 1.8M16.8 16.8l1.8 1.8M18.6 5.4l-1.8 1.8M7.2 16.8l-1.8 1.8" stroke="#fbbf24" stroke-width="1.8" stroke-linecap="round"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+
+    case "heavy_hitter":
+    case "bomb":
+    default:
+      return wrapSvg(
+        `<circle cx="10.8" cy="14" r="6.4" fill="#334155" stroke="#cbd5e1" stroke-width="1.6"/>
+         <path d="M14.8 8.8l2-2.2" stroke="#f5b942" stroke-width="2" stroke-linecap="round"/>
+         <circle cx="18.6" cy="5.4" r="2.2" fill="#fb7185" stroke="#fde047" stroke-width="1.1"/>
+         <path d="M8.2 12a3.2 3.2 0 0 1 3.4-2.4" stroke="#38bdf8" stroke-width="1.4" stroke-linecap="round"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+  }
+}
+
+/**
+ * Stylized vector Guild Crest SVGs for all 4 Shattered Archipelago guilds.
+ */
+export function getGuildSvgIcon(
+  guildId: GuildId,
+  size = 20,
+  accessibleTitle?: string,
+): string {
+  const s = sanitizeSize(size, 20);
+  switch (guildId) {
+    case "burrow_engineers":
+      // Emerald Spire — crossed pickaxe & brass gear crest
+      return wrapSvg(
+        `<path d="M12 2.4l7.6 3.4v6c0 4.6-3.2 7.8-7.6 9.6-4.4-1.8-7.6-5-7.6-9.6v-6z" fill="#064e3b" stroke="#22c55e" stroke-width="1.6" stroke-linejoin="round"/>
+         <path d="M7.6 15.8L15.4 8M9.4 6.6c2.6.4 5.2 2.2 6.8 5.4" stroke="#fbbf24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+         <circle cx="12" cy="13.4" r="2.1" fill="#34d399" stroke="#ecfdf5" stroke-width="1"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+
+    case "ridge_raiders":
+      // Canyon Arch — terracotta ordnance cannon & amber chevron
+      return wrapSvg(
+        `<path d="M12 2.4l7.6 3.4v6c0 4.6-3.2 7.8-7.6 9.6-4.4-1.8-7.6-5-7.6-9.6v-6z" fill="#431407" stroke="#f97316" stroke-width="1.6" stroke-linejoin="round"/>
+         <path d="M7.2 14.6l7.2-6.6 2.4 2.4-7.2 6.6z" fill="#fb923c" stroke="#fef3c7" stroke-width="1.1" stroke-linejoin="round"/>
+         <circle cx="16.8" cy="7.4" r="2" fill="#fde047"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+
+    case "canopy_flyers":
+      // Twin Pillars — twin sky-wing chevron crest
+      return wrapSvg(
+        `<path d="M12 2.4l7.6 3.4v6c0 4.6-3.2 7.8-7.6 9.6-4.4-1.8-7.6-5-7.6-9.6v-6z" fill="#0c4a6e" stroke="#38bdf8" stroke-width="1.6" stroke-linejoin="round"/>
+         <path d="M6.4 12.2c2-3.2 4.2-4 5.6-1.8 1.4-2.2 3.6-1.4 5.6 1.8-1.8 2.2-4 2.6-5.6 1-1.6 1.6-3.8 1.2-5.6-1z" fill="#7dd3fc" stroke="#f0f9ff" stroke-width="1.1" stroke-linejoin="round"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+
+    case "ironback_citadel":
+      // Mountain Spine — riveted bronze-gold tortoise fortress hexagon crest
+      return wrapSvg(
+        `<polygon points="12,2.2 20,6.8 20,17.2 12,21.8 4,17.2 4,6.8" fill="#422006" stroke="#eab308" stroke-width="1.7" stroke-linejoin="round"/>
+         <path d="M7.4 14.6a4.6 4.6 0 0 1 9.2 0v2H7.4z" fill="#c89c54" stroke="#fef08a" stroke-width="1.2"/>
+         <path d="M9.4 9.2V7.2h1.6v2M13 9.2V7.2h1.6v2" stroke="#f97316" stroke-width="1.5" stroke-linecap="round"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+  }
+}
+
+/**
+ * Vector SVG emblem for the Retreat Brace / Anchor action (`-40% KB / -20% SPLASH`).
+ */
+export function getBraceSvgIcon(
+  size = 16,
+  accessibleTitle?: string,
+): string {
+  const s = sanitizeSize(size, 16);
+  return wrapSvg(
+    `<path d="M12 2.8l7.4 3.2v5.4c0 4.6-3.1 7.8-7.4 9.4-4.3-1.6-7.4-4.8-7.4-9.4V6z" fill="#1e293b" stroke="#c89c54" stroke-width="1.7" stroke-linejoin="round"/>
+     <path d="M12 6.8v9.4M8.4 10h7.2" stroke="#38bdf8" stroke-width="1.9" stroke-linecap="round"/>
+     <path d="M8.6 13.6c1 2 5.8 2 6.8 0" stroke="#f5b942" stroke-width="1.7" stroke-linecap="round"/>`,
+    s,
+    "0 0 24 24",
+    accessibleTitle,
+  );
+}
+
+/**
+ * Vector SVG emblem for the Stage 4 Ironback Tortoise Dreadnought Boss.
+ */
+export function getBossSvgIcon(
+  size = 22,
+  accessibleTitle?: string,
+): string {
+  const s = sanitizeSize(size, 22);
+  return wrapSvg(
+    `<path d="M3.6 16.4c0-5.2 3.8-9.2 8.4-9.2s8.4 4 8.4 9.2H3.6z" fill="#57391c" stroke="#f5b942" stroke-width="1.7" stroke-linejoin="round"/>
+     <path d="M7 10.6L5 5.4l3.2 1.2M17 10.6l2-5.2-3.2 1.2" stroke="#fb7185" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+     <path d="M8 16.4v2.8M16 16.4v2.8M12 7.4v8.8" stroke="#c89c54" stroke-width="1.8" stroke-linecap="round"/>
+     <circle cx="12" cy="12.2" r="2.2" fill="#f97316" stroke="#fef08a" stroke-width="1.1"/>`,
+    s,
+    "0 0 24 24",
+    accessibleTitle,
+  );
+}
+
+/**
+ * Vector SVG icon for an intact or shattered Ironback Shell Mortar Turret.
+ */
+export function getBossTurretSvgIcon(
+  intact: boolean,
+  size = 16,
+  accessibleTitle?: string,
+): string {
+  const s = sanitizeSize(size, 16);
+  if (intact) {
+    return wrapSvg(
+      `<rect x="5" y="12" width="14" height="7" rx="2" fill="#334155" stroke="#c89c54" stroke-width="1.5"/>
+       <path d="M9.4 12V6.2h5.2V12" fill="#475569" stroke="#f5b942" stroke-width="1.5" stroke-linejoin="round"/>
+       <circle cx="12" cy="5.4" r="1.8" fill="#fb7185"/>`,
+      s,
+      "0 0 24 24",
+      accessibleTitle,
+    );
+  }
+  return wrapSvg(
+    `<rect x="5" y="13" width="14" height="6" rx="1.6" fill="#1e293b" stroke="#64748b" stroke-width="1.4" stroke-dasharray="3 2"/>
+     <path d="M6.4 6.4l11.2 11.2M17.6 6.4L6.4 17.6" stroke="#fb7185" stroke-width="2" stroke-linecap="round"/>`,
+    s,
+    "0 0 24 24",
+    accessibleTitle,
+  );
+}
+
+/**
+ * Colorblind-safe geometric shape marker SVG (`circle`, `triangle`, `diamond`, `square`),
+ * optionally paired with cross-hatched danger strokes for bosses and telegraphs.
+ */
+export function getShapeMarkerSvg(
+  shape: ShapeMarkerKind,
+  sizeOrOptions?: number | ShapeMarkerOptions,
+  color?: string,
+  accessibleTitle?: string,
+): string {
+  const opts: ShapeMarkerOptions =
+    typeof sizeOrOptions === "number"
+      ? { size: sizeOrOptions, color, title: accessibleTitle }
+      : (sizeOrOptions ?? {});
+  const s = sanitizeSize(opts.size, 14);
+  const fill = sanitizeSvgColor(
+    opts.color ?? color,
+    shape === "circle"
+      ? "#34d399"
+      : shape === "triangle"
+        ? "#f97316"
+        : shape === "diamond"
+          ? "#38bdf8"
+          : "#fb7185",
+  );
+  const danger = Boolean(opts.danger);
+  const title = opts.title ?? accessibleTitle;
+  const hatch = danger
+    ? `<path d="M7.5 16.5l9-9M7.5 12l4.5-4.5M12 16.5l4.5-4.5" stroke="#0f172a" stroke-width="1.5" stroke-linecap="round"/>`
+    : "";
+
+  switch (shape) {
+    case "circle":
+      return wrapSvg(
+        `<circle cx="12" cy="12" r="8.2" fill="${fill}" stroke="#ffffff" stroke-width="2.2"/>${hatch}`,
+        s,
+        "0 0 24 24",
+        title,
+      );
+    case "triangle":
+      return wrapSvg(
+        `<polygon points="12,3.4 20.8,19.4 3.2,19.4" fill="${fill}" stroke="#ffffff" stroke-width="2.1" stroke-linejoin="round"/>${hatch}`,
+        s,
+        "0 0 24 24",
+        title,
+      );
+    case "diamond":
+      return wrapSvg(
+        `<polygon points="12,2.8 21.2,12 12,21.2 2.8,12" fill="${fill}" stroke="#ffffff" stroke-width="2.1" stroke-linejoin="round"/>${hatch}`,
+        s,
+        "0 0 24 24",
+        title,
+      );
+    case "square":
+      return wrapSvg(
+        `<rect x="4" y="4" width="16" height="16" rx="2.4" fill="${fill}" stroke="#ffffff" stroke-width="2.1"/>${hatch}`,
+        s,
+        "0 0 24 24",
+        title,
+      );
+  }
+}
+
+/**
+ * Clean flat vector SVG icons for the Left-Blade Lobby mode buttons and Codex trigger.
+ */
+export function getModeSvgIcon(
+  mode: LobbyModeIconId,
+  size = 18,
+  accessibleTitle?: string,
+): string {
+  const s = sanitizeSize(size, 18);
+  switch (mode) {
+    case "skirmish":
+      return wrapSvg(
+        `<path d="M5 19L18.4 5.6M14.6 4.8l4.4.4-.4 4.4" stroke="#f5b942" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+         <path d="M19 19L5.6 5.6M9.4 4.8l-4.4.4.4 4.4" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+    case "gauntlet":
+      return wrapSvg(
+        `<polygon points="12,2.6 19.6,6.8 19.6,17.2 12,21.4 4.4,17.2 4.4,6.8" fill="#c89c54" fill-opacity="0.24" stroke="#f5b942" stroke-width="1.7" stroke-linejoin="round"/>
+         <path d="M8.2 15.2L12 7.2l3.8 8H8.2z" fill="#fb923c" stroke="#fef3c7" stroke-width="1.3" stroke-linejoin="round"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+    case "online":
+      return wrapSvg(
+        `<circle cx="12" cy="12" r="8.6" stroke="#38bdf8" stroke-width="1.7"/>
+         <ellipse cx="12" cy="12" rx="4.2" ry="8.6" stroke="#c89c54" stroke-width="1.5"/>
+         <path d="M3.8 12h16.4" stroke="#38bdf8" stroke-width="1.5"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+    case "daily":
+      return wrapSvg(
+        `<polygon points="12,2.6 14.8,8.6 21.4,9.4 16.5,14 17.8,20.6 12,17.4 6.2,20.6 7.5,14 2.6,9.4 9.2,8.6" fill="#f59e0b" fill-opacity="0.34" stroke="#fde047" stroke-width="1.6" stroke-linejoin="round"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+    case "codex":
+      return wrapSvg(
+        `<path d="M4.2 5.4c2.8-1.2 5.4-1.2 7.8.4v13.2c-2.4-1.4-5-1.4-7.8-.2z" fill="#1e293b" stroke="#c89c54" stroke-width="1.6" stroke-linejoin="round"/>
+         <path d="M19.8 5.4c-2.8-1.2-5.4-1.2-7.8.4v13.2c2.4-1.4 5-1.4 7.8-.2z" fill="#0f172a" stroke="#f5b942" stroke-width="1.6" stroke-linejoin="round"/>
+         <path d="M6.8 9.2h2.8M6.8 12.2h2.8M14.4 9.2h2.8M14.4 12.2h2.8" stroke="#38bdf8" stroke-width="1.3" stroke-linecap="round"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+    case "quick_match":
+      return wrapSvg(
+        `<path d="M13.6 2.6L5.4 13h5.4l-1.4 8.4 9.2-11h-5.4z" fill="#34d399" stroke="#ecfdf5" stroke-width="1.4" stroke-linejoin="round"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+  }
+}
+
+/**
+ * Vector SVG combat badges for the 3 Elite Guild enemy archetypes.
+ */
+export function getArchetypeSvgIcon(
+  archetype: EnemyArchetypeId,
+  size = 16,
+  accessibleTitle?: string,
+): string {
+  const s = sanitizeSize(size, 16);
+  switch (archetype) {
+    case "guild_sniper":
+      return wrapSvg(
+        `<circle cx="12" cy="12" r="7.4" stroke="#38bdf8" stroke-width="1.7"/>
+         <path d="M12 2.4v3.4M12 18.2v3.4M2.4 12h3.4M18.2 12h3.4" stroke="#f5b942" stroke-width="1.7" stroke-linecap="round"/>
+         <circle cx="12" cy="12" r="2" fill="#fb7185"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+    case "guild_demolisher":
+      return wrapSvg(
+        `<circle cx="10.8" cy="13.8" r="6" fill="#9a3412" stroke="#f97316" stroke-width="1.6"/>
+         <path d="M14.6 8.8l2.2-2.2" stroke="#fde047" stroke-width="2" stroke-linecap="round"/>
+         <circle cx="18.6" cy="5.4" r="2" fill="#fb7185"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+    case "guild_sapper":
+      return wrapSvg(
+        `<path d="M3.4 10h4.2l11.8 2-11.8 3.6H3.4z" fill="#15803d" stroke="#34d399" stroke-width="1.5" stroke-linejoin="round"/>
+         <path d="M9.4 10.6l1.2 4.2M12.6 11.1l1 3.3" stroke="#fde68a" stroke-width="1.5" stroke-linecap="round"/>`,
+        s,
+        "0 0 24 24",
+        accessibleTitle,
+      );
+  }
 }
 

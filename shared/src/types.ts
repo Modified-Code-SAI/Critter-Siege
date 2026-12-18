@@ -95,11 +95,147 @@ export type ThemeId =
   | "twin_pillars"
   | "mountain_spine";
 
-/** Supported PvP match formats. */
-export type GameMode = "ffa" | "2v2";
+/** Supported match formats (PvP FFA, 2v2 Teams, and Solo/2p Co-op Archipelago Gauntlet). */
+export type GameMode = "ffa" | "2v2" | "gauntlet";
 
-/** Team assignment identifier (used in 2v2 and lobby setup). */
+/** Team assignment identifier (used in 2v2, Gauntlet, and lobby setup). */
 export type TeamId = "A" | "B";
+
+/** Archipelago guild faction identifiers mapped across the 4 island biomes. */
+export type GuildId =
+  | "burrow_engineers"
+  | "ridge_raiders"
+  | "canopy_flyers"
+  | "ironback_citadel";
+
+/** Elite AI guild combat archetype identifiers for Archipelago Gauntlet and PvE skirmishes. */
+export type EnemyArchetypeId =
+  | "guild_sniper"
+  | "guild_demolisher"
+  | "guild_sapper";
+
+/** Static tactical AI & visual metadata for an Elite Guild enemy archetype. */
+export interface EnemyArchetypeDefinition {
+  id: EnemyArchetypeId;
+  name: string;
+  title: string;
+  guild: GuildId;
+  defaultSpecies: SpeciesId;
+  preferredLoadout: readonly GadgetId[];
+  preferredMutations: readonly MutationId[];
+  accentColor: string;
+  badgeIcon: string;
+  preferHighGround: boolean;
+  preferBridgeDemolition: boolean;
+  preferBurrowFlank: boolean;
+  aggression: number;
+  description: string;
+}
+
+/** Concise optional Codex lore entry and 1-line Gauntlet stage header for each guild. */
+export interface GuildLoreEntry {
+  id: GuildId;
+  name: string;
+  homeBiome: ThemeId;
+  emblemColor: string;
+  stageHeader: string;
+  codexBlurb: string;
+}
+
+/** Escalating Ironback Dreadnought boss phase (1 = 100-66%, 2 = 65-33%, 3 = <=32% HP). */
+export type BossPhase = 1 | 2 | 3;
+
+/** Telegraphed Ironback Dreadnought artillery strike pattern. */
+export type BossTelegraphKind =
+  | "mortar_barrage"
+  | "seismic_slam"
+  | "overdrive_salvo";
+
+/** Glowing ground telegraph ring queued 1 turn before Boss detonation. */
+export interface BossTelegraphZone {
+  id: string;
+  position: Vec3;
+  radius: number;
+  kind: BossTelegraphKind;
+  turnsRemaining: number;
+  damage: number;
+  knockback: number;
+}
+
+/** Authoritative state for the Stage 4 Ironback Tortoise Dreadnought Boss. */
+export interface BossState {
+  id: string;
+  name: string;
+  position: Vec3;
+  yaw: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  phase: BossPhase;
+  leftTurretHp: number;
+  leftTurretMaxHp: number;
+  rightTurretHp: number;
+  rightTurretMaxHp: number;
+  vulnerable: boolean;
+  staggeredTurns: number;
+  alive: boolean;
+  telegraphs: BossTelegraphZone[];
+}
+
+/** Authoritative state for a walkable, explosion-destructible rope suspension bridge. */
+export interface DestructibleBridgeState {
+  id: string;
+  start: Vec3;
+  end: Vec3;
+  width: number;
+  hp: number;
+  maxHp: number;
+  intact: boolean;
+  collapsedAtTurn?: number;
+  seed: number;
+}
+
+/** Deterministic placement anchor for an island fortress watchtower vantage point. */
+export interface WatchtowerAnchor {
+  id: string;
+  position: Vec3;
+  yaw: number;
+  guild: GuildId;
+}
+
+/** Enemy spawn blueprint inside a single Archipelago Gauntlet stage specification. */
+export interface GauntletStageEnemySpec {
+  name: string;
+  species: SpeciesId;
+  archetype: EnemyArchetypeId;
+}
+
+/** Static blueprint for one of the 4 Archipelago Gauntlet stages. */
+export interface GauntletStageSpec {
+  stageIndex: 1 | 2 | 3 | 4;
+  theme: ThemeId;
+  guild: GuildId;
+  stageTitle: string;
+  guildBanner: string;
+  hasBoss: boolean;
+  enemies: readonly GauntletStageEnemySpec[];
+}
+
+/** Authoritative multi-stage run state persisted across the 4 Archipelago Gauntlet islands. */
+export interface GauntletRunState {
+  stageIndex: number;
+  maxStages: number;
+  stageTitle: string;
+  guildBanner: string;
+  persistentMutations: Record<
+    string,
+    Partial<Record<HardpointSlot, MutationId>>
+  >;
+  persistentCoins: Record<string, number>;
+  persistentLoadout: Record<string, GadgetId[]>;
+  bossDefeated: boolean;
+  runComplete: boolean;
+}
 
 /** Selectable AI bot tactical skill tier. */
 export type BotDifficulty = "casual" | "tactical" | "veteran" | "grandmaster";
@@ -193,7 +329,9 @@ export type TrickshotTag =
   | "bank_shot"
   | "perfect_direct"
   | "air_shot"
-  | "barrel_chain";
+  | "barrel_chain"
+  | "bridge_drop"
+  | "boss_turret_break";
 
 /** Complete deterministic simulation output for a fired artillery/melee shot. */
 export interface ShotSimulationResult {
@@ -369,6 +507,10 @@ export interface CritterState {
   retreatBurrowUsedThisTurn: boolean;
   skyBomberDropUsedThisTurn: boolean;
   grappleUsedThisTurn: boolean;
+  /** True when the critter anchored via Retreat Brace (-40% knockback, -20% splash damage) until its next ACTIVE turn. */
+  braced?: boolean;
+  /** Optional Elite Guild AI combat archetype (used by Archipelago Gauntlet & PvE squads). */
+  archetype?: EnemyArchetypeId;
   colorIndex: number;
   color: string;
 }
@@ -488,6 +630,7 @@ export interface MatchPlayerSeed {
   species: SpeciesId;
   team?: TeamId | 0 | 1 | null;
   isBot?: boolean;
+  archetype?: EnemyArchetypeId;
   color?: string;
   bonusGadget?: GadgetId | null;
   unlockedBonusGadgets?: GadgetId[];
@@ -508,6 +651,8 @@ export interface MatchConfig {
   mapScale?: MapScaleChoice;
   maxRounds?: number;
   roundCount?: number;
+  /** Optional starting stage index (1..4) for Archipelago Gauntlet mode (defaults to 1). */
+  gauntletStage?: number;
   startingCoins?: number;
   floodDurationSec?: number;
   turnDurationMs?: number;
@@ -546,6 +691,10 @@ export interface MatchState {
   critters: CritterState[];
   evoPods: EvoPodState[];
   hazards?: HazardState[];
+  bridges?: DestructibleBridgeState[];
+  watchtowers?: WatchtowerAnchor[];
+  boss?: BossState | null;
+  gauntlet?: GauntletRunState | null;
   pendingDrafts: PendingDraftState[];
   carveLog: CarveOp[];
   scores: Record<string, number>;
@@ -667,6 +816,54 @@ export type EngineEvent =
       type: "WIND_NUDGED";
       playerId: string;
       wind: Vec3;
+    }
+  | {
+      type: "CRITTER_BRACED";
+      playerId: string;
+      position: Vec3;
+    }
+  | {
+      type: "BRIDGE_COLLAPSED";
+      bridgeId: string;
+      position: Vec3;
+      droppedCritterIds: string[];
+      triggeredBy?: string | null;
+    }
+  | {
+      type: "BOSS_TELEGRAPH_UPDATED";
+      bossId: string;
+      phase: BossPhase;
+      telegraphs: BossTelegraphZone[];
+    }
+  | {
+      type: "BOSS_PHASE_CHANGED";
+      bossId: string;
+      phase: BossPhase;
+      hp: number;
+      maxHp: number;
+      spawnedReinforcementIds?: string[];
+    }
+  | {
+      type: "BOSS_TURRET_BROKEN";
+      bossId: string;
+      turret: "left" | "right";
+      bothBroken: boolean;
+      bonusDamage: number;
+      attackerId?: string | null;
+    }
+  | {
+      type: "BOSS_DEFEATED";
+      bossId: string;
+      position: Vec3;
+      killerId?: string | null;
+    }
+  | {
+      type: "GAUNTLET_STAGE_CLEARED";
+      stageIndex: number;
+      maxStages: number;
+      nextStageIndex: number | null;
+      stageTitle: string;
+      runComplete: boolean;
     }
   | {
       type: "ROUND_ENDED";

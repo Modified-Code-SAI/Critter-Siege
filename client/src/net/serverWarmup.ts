@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION } from "@critter/shared";
+import { LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION } from "@critter/shared";
 import { isLoopbackHost } from "./serverUrl.js";
 
 export type RemoteServerReadiness =
@@ -14,6 +14,8 @@ export interface ServerWarmupSnapshot {
   rttMs: number | null;
   attempts: number;
   serverProtocolVersion: number | null;
+  supportsProtocolV3?: boolean;
+  legacyFallback?: boolean;
 }
 
 /** Default warmup retry attempts covering ~55s cloud container cold starts (e.g. Render free tier). */
@@ -117,6 +119,8 @@ export class ServerWarmupController {
         rttMs: 0,
         attempts: 0,
         serverProtocolVersion: PROTOCOL_VERSION,
+        supportsProtocolV3: true,
+        legacyFallback: false,
       });
       return;
     }
@@ -209,13 +213,20 @@ export class ServerWarmupController {
         }
         if (parsedHealth.ok) {
           const rttMs = Math.max(1, Math.round(performance.now() - t0));
-          const mismatch = parsedHealth.protocolVersion !== PROTOCOL_VERSION;
+          const proto = parsedHealth.protocolVersion;
+          const compatible =
+            proto !== null &&
+            proto >= LEGACY_PROTOCOL_VERSION &&
+            proto <= PROTOCOL_VERSION;
           this.update({
-            status: mismatch ? "version_mismatch" : "ready",
+            status: compatible ? "ready" : "version_mismatch",
             healthUrl,
             rttMs,
             attempts: attempt,
-            serverProtocolVersion: parsedHealth.protocolVersion,
+            serverProtocolVersion: proto,
+            supportsProtocolV3: proto !== null && proto >= PROTOCOL_VERSION,
+            legacyFallback:
+              compatible && proto !== null && proto < PROTOCOL_VERSION,
           });
           return;
         }

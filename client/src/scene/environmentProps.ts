@@ -2,10 +2,14 @@ import * as THREE from "three";
 import {
   clamp01,
   createSeededRng,
+  sampleBridgeDeckY,
+  type DestructibleBridgeState,
+  type GuildId,
   type HazardState,
   type SdfWorld,
   type ThemeId,
   type Vec3,
+  type WatchtowerAnchor,
 } from "@critter/shared";
 import {
   getCachedPropModel,
@@ -21,6 +25,14 @@ import {
 
 const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
 const ALPINE_FROST_TINT = new THREE.Color(0xdcf0ff);
+
+/** Signature cloth pennant colors per Archipelago Guild mounted on fortress watchtowers. */
+export const GUILD_PENNANT_COLORS: Readonly<Record<GuildId, number>> = {
+  burrow_engineers: 0xf59e0b,
+  ridge_raiders: 0xea580c,
+  canopy_flyers: 0x10b981,
+  ironback_citadel: 0xd97706,
+};
 
 interface BiomePropPalette {
   readonly pineHueBase: number;
@@ -1024,11 +1036,189 @@ function createSoaringBirdGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+/** Build a chamfered wooden beam/plank BufferGeometry (zero BoxGeometry). */
+function createBeveledPlankGeometry(
+  width: number,
+  height: number,
+  depth: number,
+  bevel = 0.02,
+): THREE.BufferGeometry {
+  const hw = width * 0.5;
+  const hh = height * 0.5;
+  const hd = depth * 0.5;
+  const b = Math.min(bevel, hw * 0.28, hh * 0.35, hd * 0.28);
+
+  const ring: ReadonlyArray<readonly [number, number]> = [
+    [-hw + b, -hd],
+    [hw - b, -hd],
+    [hw, -hd + b],
+    [hw, hd - b],
+    [hw - b, hd],
+    [-hw + b, hd],
+    [-hw, hd - b],
+    [-hw, -hd + b],
+  ];
+  const n = ring.length;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const pushVert = (x: number, y: number, z: number, u: number, v: number): number => {
+    const idx = positions.length / 3;
+    positions.push(x, y, z);
+    uvs.push(u, v);
+    return idx;
+  };
+
+  // Bottom and top octagonal rims
+  const bot: number[] = [];
+  const top: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const pt = ring[i] ?? [0, 0];
+    const u = i / n;
+    bot.push(pushVert(pt[0], -hh, pt[1], u, 0));
+    top.push(pushVert(pt[0], hh, pt[1], u, 1));
+  }
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const b0 = bot[i] ?? 0;
+    const b1 = bot[j] ?? 0;
+    const t0 = top[i] ?? 0;
+    const t1 = top[j] ?? 0;
+    indices.push(b0, t0, t1, b0, t1, b1);
+  }
+
+  // Top & bottom caps
+  const topCenter = pushVert(0, hh, 0, 0.5, 0.5);
+  const botCenter = pushVert(0, -hh, 0, 0.5, 0.5);
+  const topCap: number[] = [];
+  const botCap: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const pt = ring[i] ?? [0, 0];
+    const u = 0.5 + (hw > 1e-4 ? (pt[0] / hw) * 0.45 : 0);
+    const v = 0.5 + (hd > 1e-4 ? (pt[1] / hd) * 0.45 : 0);
+    topCap.push(pushVert(pt[0], hh, pt[1], u, v));
+    botCap.push(pushVert(pt[0], -hh, pt[1], u, v));
+  }
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    indices.push(topCenter, topCap[j] ?? 0, topCap[i] ?? 0);
+    indices.push(botCenter, botCap[i] ?? 0, botCap[j] ?? 0);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Build a multi-segment swallowtail guild pennant BufferGeometry extending along +X from x = 0. */
+function createSwallowtailClothGeometry(
+  length = 0.92,
+  height = 0.4,
+  segs = 6,
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= segs; i++) {
+    const u = i / segs;
+    const x = u * length;
+    const halfH = height * 0.5 * (1 - u * 0.34);
+    const notch = i === segs ? -length * 0.14 : 0;
+    const zWave = Math.sin(u * Math.PI * 1.6) * 0.045 * u;
+    positions.push(x, halfH, zWave);
+    uvs.push(u, 1);
+    positions.push(x + notch, 0, zWave * 0.85);
+    uvs.push(u, 0.5);
+    positions.push(x, -halfH, zWave);
+    uvs.push(u, 0);
+  }
+  for (let i = 0; i < segs; i++) {
+    const r0 = i * 3;
+    const r1 = (i + 1) * 3;
+    indices.push(r0, r0 + 1, r1 + 1, r0, r1 + 1, r1);
+    indices.push(r0 + 1, r0 + 2, r1 + 2, r0 + 1, r1 + 2, r1 + 1);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+interface BridgePlankRuntime {
+  readonly mesh: THREE.Mesh;
+  readonly basePos: THREE.Vector3;
+  readonly baseRotY: number;
+  readonly baseTiltX: number;
+  readonly baseTiltZ: number;
+  readonly spanT: number;
+  readonly velocity: THREE.Vector3;
+  readonly angularVel: THREE.Vector3;
+}
+
+interface BridgeCollapseDebris {
+  readonly mesh: THREE.Mesh;
+  readonly velocity: THREE.Vector3;
+  readonly angularVel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+}
+
+interface BridgeVisual {
+  readonly id: string;
+  readonly group: THREE.Group;
+  readonly intactDeckGroup: THREE.Group;
+  readonly intactRopeGroup: THREE.Group;
+  readonly snappedRopeGroup: THREE.Group;
+  readonly leftSnappedPivot: THREE.Group;
+  readonly rightSnappedPivot: THREE.Group;
+  readonly debrisGroup: THREE.Group;
+  readonly planks: BridgePlankRuntime[];
+  readonly debris: BridgeCollapseDebris[];
+  readonly plankMaterial: THREE.MeshStandardMaterial;
+  readonly span: number;
+  readonly yaw: number;
+  readonly midPoint: THREE.Vector3;
+  intact: boolean;
+  collapsing: boolean;
+  collapseAge: number;
+  lastHpRatio: number;
+  readonly seed: number;
+}
+
+interface WatchtowerPennantRef {
+  readonly mesh: THREE.Mesh;
+  readonly baseRotY: number;
+  readonly phase: number;
+}
+
+interface WatchtowerVisual {
+  readonly id: string;
+  readonly guild: GuildId;
+  readonly group: THREE.Group;
+  readonly bodyGroup: THREE.Group;
+  readonly pennants: WatchtowerPennantRef[];
+  alive: boolean;
+}
+
+/** Quantitative diagnostics for destructible rope bridges. */
+export interface BridgeVisualCounts {
+  readonly total: number;
+  readonly intact: number;
+  readonly collapsing: number;
+}
+
 /**
  * Lush instanced 3D scenery (wind-swayed biome-authentic trees, backlit foliage SSS,
  * sculpted grass tufts, flowering shrubs, organically weathered boulders, ancient stone ruins,
- * flickering lanterns, soaring sky-birds) AND animated 3D visuals for interactive environmental
- * hazards with non-floating carve pruning.
+ * flickering lanterns, soaring sky-birds), destructible rope suspension bridges, guild fortress
+ * watchtowers, AND animated 3D visuals for interactive environmental hazards with carve pruning.
  */
 export class EnvironmentProps {
   public readonly group: THREE.Group;
@@ -1036,6 +1226,8 @@ export class EnvironmentProps {
   private readonly sceneryGroup: THREE.Group;
   private readonly hazardGroup: THREE.Group;
   private readonly wildlifeGroup: THREE.Group;
+  private readonly bridgesGroup: THREE.Group;
+  private readonly watchtowersGroup: THREE.Group;
   private readonly glowTexture: THREE.Texture;
   private readonly foliagePaintTexture: THREE.Texture;
   private readonly barkPaintTexture: THREE.Texture;
@@ -1056,6 +1248,11 @@ export class EnvironmentProps {
   private readonly birdDummy = new THREE.Object3D();
   private readonly hazardVisuals = new Map<string, HazardVisual>();
   private readonly activeHazardIds = new Set<string>();
+  private readonly bridgeVisuals = new Map<string, BridgeVisual>();
+  private readonly activeBridgeIds = new Set<string>();
+  private readonly watchtowerVisuals = new Map<string, WatchtowerVisual>();
+  private readonly activeWatchtowerIds = new Set<string>();
+  private lastBridgeUpdateSec = 0;
   private readonly aimDirtyMeshes = new Set<THREE.InstancedMesh>();
   private readonly pruneDirtyMeshes = new Set<THREE.InstancedMesh>();
 
@@ -1083,6 +1280,14 @@ export class EnvironmentProps {
     this.wildlifeGroup = new THREE.Group();
     this.wildlifeGroup.name = "ambient_wildlife";
     this.group.add(this.wildlifeGroup);
+
+    this.bridgesGroup = new THREE.Group();
+    this.bridgesGroup.name = "destructible_bridges";
+    this.group.add(this.bridgesGroup);
+
+    this.watchtowersGroup = new THREE.Group();
+    this.watchtowersGroup.name = "fortress_watchtowers";
+    this.group.add(this.watchtowersGroup);
 
     this.glowTexture = getSharedGlowTexture();
     const paintTextures = createHandPaintedPropTextures();
@@ -1154,6 +1359,31 @@ export class EnvironmentProps {
         this.skyBirdsInstanced.setMatrixAt(i, this.birdDummy.matrix);
       }
       this.skyBirdsInstanced.instanceMatrix.needsUpdate = true;
+    }
+
+    // Flutter watchtower guild cloth pennants dynamically with live wind
+    const windSpeed = Math.hypot(wx, wz);
+    const windYaw = windSpeed > 0.1 ? Math.atan2(-wz, wx) : 0.25;
+    const flutterAmp = Math.min(0.42, 0.14 + windSpeed * 0.035);
+    const flutterFreq = 4.6 + Math.min(5.0, windSpeed * 0.55);
+    for (const wt of this.watchtowerVisuals.values()) {
+      for (const p of wt.pennants) {
+        const wave = Math.sin(t * flutterFreq + p.phase);
+        const ripple = Math.cos(t * flutterFreq * 1.7 + p.phase * 1.4);
+        p.mesh.rotation.y =
+          p.baseRotY + (windYaw - p.baseRotY) * 0.35 + wave * flutterAmp;
+        p.mesh.rotation.z = ripple * 0.08;
+      }
+    }
+
+    // Advance rope bridge catenary wind sway & tumbling plank collapse animations
+    const dtEst =
+      this.lastBridgeUpdateSec > 0 && t > this.lastBridgeUpdateSec
+        ? Math.min(0.1, t - this.lastBridgeUpdateSec)
+        : 0.016;
+    this.lastBridgeUpdateSec = t;
+    if (this.bridgeVisuals.size > 0) {
+      this.updateBridges(dtEst, t);
     }
   }
 
@@ -1585,6 +1815,273 @@ export class EnvironmentProps {
     return hiddenCount;
   }
 
+  /**
+   * Synchronize walkable, explosion-destructible rope suspension bridges with authoritative match state.
+   * Renders twin rope_bridge_post anchor pilings, braided hemp rope rails, and catenary wooden planks,
+   * and triggers snapping-rope + tumbling-plank + splinter/dust collapse animation on `intact: true -> false`.
+   * Returns any bridges that newly collapsed during this sync call.
+   */
+  public syncBridges(
+    bridges: readonly DestructibleBridgeState[],
+    elapsedSec?: number,
+  ): DestructibleBridgeState[] {
+    const t =
+      elapsedSec !== undefined && Number.isFinite(elapsedSec)
+        ? elapsedSec
+        : this.windTimeUniform.value;
+    const activeIds = this.activeBridgeIds;
+    activeIds.clear();
+    const newlyCollapsed: DestructibleBridgeState[] = [];
+
+    for (const bridge of bridges) {
+      if (!isFiniteVec3(bridge.start) || !isFiniteVec3(bridge.end)) {
+        continue;
+      }
+      activeIds.add(bridge.id);
+
+      let visual = this.bridgeVisuals.get(bridge.id);
+      if (!visual) {
+        visual = this.createBridgeVisual(bridge);
+        this.bridgeVisuals.set(bridge.id, visual);
+        this.bridgesGroup.add(visual.group);
+      }
+
+      const hpRatio =
+        bridge.maxHp > 0 ? clamp01(bridge.hp / bridge.maxHp) : bridge.intact ? 1 : 0;
+      visual.lastHpRatio = hpRatio;
+
+      if (visual.intact && !bridge.intact) {
+        visual.intact = false;
+        this.triggerBridgeCollapse(visual);
+        newlyCollapsed.push(bridge);
+      } else if (!visual.intact && bridge.intact) {
+        // Re-create cleanly if a round resets a bridge with the same ID
+        this.bridgesGroup.remove(visual.group);
+        disposeObjectTree(visual.group);
+        visual = this.createBridgeVisual(bridge);
+        this.bridgeVisuals.set(bridge.id, visual);
+        this.bridgesGroup.add(visual.group);
+      } else if (visual.intact) {
+        // Subtle charred tint darkening when a bridge is damaged prior to snapping
+        const damageTint = 0.62 + hpRatio * 0.38;
+        visual.plankMaterial.color.setRGB(
+          0.74 * damageTint,
+          0.55 * damageTint,
+          0.38 * damageTint,
+        );
+      }
+    }
+
+    for (const [id, visual] of this.bridgeVisuals.entries()) {
+      if (!activeIds.has(id)) {
+        this.bridgesGroup.remove(visual.group);
+        disposeObjectTree(visual.group);
+        this.bridgeVisuals.delete(id);
+      }
+    }
+
+    if (elapsedSec !== undefined && Number.isFinite(elapsedSec)) {
+      const dt =
+        this.lastBridgeUpdateSec > 0 && t > this.lastBridgeUpdateSec
+          ? Math.min(0.1, t - this.lastBridgeUpdateSec)
+          : 0.016;
+      this.lastBridgeUpdateSec = t;
+      this.updateBridges(dt, t);
+    }
+
+    return newlyCollapsed;
+  }
+
+  /** Advance rope bridge wind sway and active bridge-collapse tumbling planks, severed ropes & debris. */
+  public updateBridges(dtSec: number, elapsedSec: number): void {
+    const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0;
+    const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
+    const windMag = clamp01(this.windVecUniform.value.length() / 10);
+
+    for (const visual of this.bridgeVisuals.values()) {
+      if (visual.intact) {
+        const damageTremor = visual.lastHpRatio < 0.7 ? (1 - visual.lastHpRatio) * 0.05 : 0;
+        const swayAmp = (0.045 + windMag * 0.075) * Math.min(1.5, visual.span * 0.12);
+        for (const plank of visual.planks) {
+          const midWeight = 4 * plank.spanT * (1 - plank.spanT);
+          const swayWave = Math.sin(t * 2.15 + visual.seed * 0.13 + plank.spanT * 3.1);
+          const tremor =
+            damageTremor > 0
+              ? Math.sin(t * 18.0 + plank.spanT * 19.0) * damageTremor * midWeight
+              : 0;
+          plank.mesh.position.set(
+            plank.basePos.x,
+            plank.basePos.y + swayWave * swayAmp * 0.35 * midWeight + tremor,
+            plank.basePos.z,
+          );
+          plank.mesh.rotation.set(
+            plank.baseTiltX + swayWave * 0.04 * midWeight,
+            plank.baseRotY,
+            plank.baseTiltZ + swayWave * (0.045 + windMag * 0.04) * midWeight,
+          );
+        }
+        continue;
+      }
+
+      if (!visual.collapsing) {
+        continue;
+      }
+
+      visual.collapseAge += safeDt;
+
+      // Severed ropes swing rapidly downward from both anchor posts with damped pendulum bounce
+      const dropProgress = Math.min(1, visual.collapseAge / 0.55);
+      const easeDrop = 1 - Math.pow(1 - dropProgress, 3);
+      const pendSwing =
+        Math.sin(visual.collapseAge * 6.5) * Math.exp(-visual.collapseAge * 1.45) * 0.24;
+      visual.leftSnappedPivot.rotation.x = easeDrop * (Math.PI * 0.44) + pendSwing;
+      visual.rightSnappedPivot.rotation.x = easeDrop * (Math.PI * 0.44) - pendSwing;
+
+      // Tumbling planks fall freely into the chasm under gravity
+      let anyPlankVisible = false;
+      for (const plank of visual.planks) {
+        if (!plank.mesh.visible) continue;
+        plank.velocity.y -= 18.5 * safeDt;
+        plank.mesh.position.addScaledVector(plank.velocity, safeDt);
+        plank.mesh.rotation.x += plank.angularVel.x * safeDt;
+        plank.mesh.rotation.y += plank.angularVel.y * safeDt;
+        plank.mesh.rotation.z += plank.angularVel.z * safeDt;
+        if (visual.collapseAge > 2.2) {
+          plank.mesh.visible = false;
+        } else {
+          anyPlankVisible = true;
+        }
+      }
+
+      // Splinter chips & dust puffs burst outward and fade cleanly
+      let anyDebrisAlive = false;
+      for (const piece of visual.debris) {
+        if (!piece.mesh.visible) continue;
+        piece.age += safeDt;
+        if (piece.age >= piece.maxAge) {
+          piece.mesh.visible = false;
+          continue;
+        }
+        anyDebrisAlive = true;
+        const frac = piece.age / piece.maxAge;
+        const isDust = piece.mesh.name === "bridge_dust_puff";
+        if (isDust) {
+          piece.mesh.position.addScaledVector(piece.velocity, safeDt);
+          const s = 0.65 + frac * 2.1;
+          piece.mesh.scale.setScalar(s);
+          if (piece.mesh.material instanceof THREE.MeshBasicMaterial) {
+            piece.mesh.material.opacity = (1 - frac) * 0.52;
+          }
+        } else {
+          piece.velocity.y -= 16.0 * safeDt;
+          piece.mesh.position.addScaledVector(piece.velocity, safeDt);
+          piece.mesh.rotation.x += piece.angularVel.x * safeDt;
+          piece.mesh.rotation.y += piece.angularVel.y * safeDt;
+          piece.mesh.rotation.z += piece.angularVel.z * safeDt;
+          const s = Math.max(0.15, 1 - frac * 0.75);
+          piece.mesh.scale.setScalar(s);
+        }
+      }
+
+      if (!anyPlankVisible && !anyDebrisAlive && visual.collapseAge >= 2.4) {
+        visual.collapsing = false;
+        visual.intactDeckGroup.visible = false;
+        visual.debrisGroup.visible = false;
+      }
+    }
+  }
+
+  /**
+   * Synchronize authoritative fortress watchtowers with `fortress_watchtower.glb` (or multi-tier
+   * sculpted fallback with zero BoxGeometry) plus fluttering guild-colored cloth pennants.
+   */
+  public syncWatchtowers(
+    watchtowers: readonly WatchtowerAnchor[],
+    elapsedSec?: number,
+  ): void {
+    const activeIds = this.activeWatchtowerIds;
+    activeIds.clear();
+
+    for (const wt of watchtowers) {
+      if (!isFiniteVec3(wt.position)) {
+        continue;
+      }
+      activeIds.add(wt.id);
+
+      let visual = this.watchtowerVisuals.get(wt.id);
+      if (!visual || visual.guild !== wt.guild) {
+        if (visual) {
+          visual.alive = false;
+          this.watchtowersGroup.remove(visual.group);
+          disposeObjectTree(visual.group);
+        }
+        visual = this.createWatchtowerVisual(wt);
+        this.watchtowerVisuals.set(wt.id, visual);
+        this.watchtowersGroup.add(visual.group);
+      }
+
+      visual.group.position.set(wt.position.x, wt.position.y - 0.12, wt.position.z);
+      visual.group.rotation.y = Number.isFinite(wt.yaw) ? wt.yaw : 0;
+    }
+
+    for (const [id, visual] of this.watchtowerVisuals.entries()) {
+      if (!activeIds.has(id)) {
+        visual.alive = false;
+        this.watchtowersGroup.remove(visual.group);
+        disposeObjectTree(visual.group);
+        this.watchtowerVisuals.delete(id);
+      }
+    }
+
+    if (elapsedSec !== undefined && Number.isFinite(elapsedSec)) {
+      const t = elapsedSec;
+      for (const wt of this.watchtowerVisuals.values()) {
+        for (const p of wt.pennants) {
+          p.mesh.rotation.y = p.baseRotY + Math.sin(t * 5.2 + p.phase) * 0.2;
+        }
+      }
+    }
+  }
+
+  /** Return live counts of tracked, intact, and collapsing destructible bridges. */
+  public getBridgeCounts(): BridgeVisualCounts {
+    let intact = 0;
+    let collapsing = 0;
+    for (const b of this.bridgeVisuals.values()) {
+      if (b.intact) intact += 1;
+      if (b.collapsing) collapsing += 1;
+    }
+    return {
+      total: this.bridgeVisuals.size,
+      intact,
+      collapsing,
+    };
+  }
+
+  /** Return count of currently synced authoritative fortress watchtowers. */
+  public getWatchtowerCount(): number {
+    return this.watchtowerVisuals.size;
+  }
+
+  /** Remove and GPU-dispose all synced rope bridges. */
+  public clearBridges(): void {
+    for (const visual of this.bridgeVisuals.values()) {
+      this.bridgesGroup.remove(visual.group);
+      disposeObjectTree(visual.group);
+    }
+    this.bridgeVisuals.clear();
+  }
+
+  /** Remove and GPU-dispose all synced fortress watchtowers. */
+  public clearWatchtowers(): void {
+    for (const visual of this.watchtowerVisuals.values()) {
+      visual.alive = false;
+      this.watchtowersGroup.remove(visual.group);
+      disposeObjectTree(visual.group);
+    }
+    this.watchtowerVisuals.clear();
+  }
+
   /** Return current scenery & active hazard counts. */
   public getPropCounts(): EnvironmentPropCounts {
     return {
@@ -1607,9 +2104,11 @@ export class EnvironmentProps {
     return result;
   }
 
-  /** Dispose all instanced scenery meshes, ambient wildlife, landmarks, active hazards, and shared textures cleanly. */
+  /** Dispose all instanced scenery meshes, bridges, watchtowers, wildlife, landmarks, hazards, and shared textures cleanly. */
   public dispose(): void {
     this.clearScenery();
+    this.clearBridges();
+    this.clearWatchtowers();
     for (const visual of this.hazardVisuals.values()) {
       this.hazardGroup.remove(visual.group);
       disposeObjectTree(visual.group);
@@ -3214,5 +3713,577 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
       visual.glowHalo.material.opacity = 0.34 + sporePulse * 0.28;
     }
     this.pulseGroundPool(visual, sporePulse);
+  }
+
+  private createBridgeVisual(bridge: DestructibleBridgeState): BridgeVisual {
+    const group = new THREE.Group();
+    group.name = `bridge_${bridge.id}`;
+
+    const dx = bridge.end.x - bridge.start.x;
+    const dz = bridge.end.z - bridge.start.z;
+    const span = Math.max(1.5, Math.hypot(dx, dz));
+    const yaw = Math.atan2(dx, dz);
+    const dirX = dx / span;
+    const dirZ = dz / span;
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+    const halfWidth = Math.max(0.65, bridge.width * 0.5);
+    const midPoint = new THREE.Vector3(
+      (bridge.start.x + bridge.end.x) * 0.5,
+      sampleBridgeDeckY(bridge, 0.5),
+      (bridge.start.z + bridge.end.z) * 0.5,
+    );
+
+    const rng = createSeededRng((bridge.seed ^ 0x92c41b) >>> 0);
+
+    // 1. Twin anchor gatehouse posts at start & end (rope_bridge_post.glb with sculpted zero-Box fallback)
+    const anchorSpecs: ReadonlyArray<{
+      name: string;
+      pos: Vec3;
+      rotY: number;
+    }> = [
+      { name: "bridge_post_start", pos: bridge.start, rotY: yaw },
+      { name: "bridge_post_end", pos: bridge.end, rotY: yaw + Math.PI },
+    ];
+    for (const sp of anchorSpecs) {
+      const postHolder = new THREE.Group();
+      postHolder.name = sp.name;
+      postHolder.position.set(sp.pos.x, sp.pos.y - 0.14, sp.pos.z);
+      postHolder.rotation.y = sp.rotY;
+      const cached = getCachedPropModel("rope_bridge_post");
+      if (cached) {
+        postHolder.add(cached);
+      } else {
+        this.buildBridgePostFallback(postHolder, halfWidth);
+        loadLandmarkGlbIntoGroup(
+          "rope_bridge_post",
+          postHolder,
+          () => group.parent === this.bridgesGroup,
+        );
+      }
+      group.add(postHolder);
+    }
+
+    // 2. Catenary suspended wooden planks aligned cleanly to sampleBridgeDeckY
+    const intactDeckGroup = new THREE.Group();
+    intactDeckGroup.name = "bridge_deck_planks";
+    const plankMat = new THREE.MeshStandardMaterial({
+      color: 0xbd8d61,
+      map: this.barkPaintTexture,
+      roughness: 0.88,
+      metalness: 0.03,
+    });
+    const plankCount = Math.max(8, Math.min(34, Math.round(span / 0.52)));
+    const plankDepth = Math.min(0.46, (span / plankCount) * 0.84);
+    const plankGeo = createBeveledPlankGeometry(
+      halfWidth * 2.02,
+      0.1,
+      plankDepth,
+      0.018,
+    );
+    const planks: BridgePlankRuntime[] = [];
+
+    for (let i = 0; i < plankCount; i++) {
+      const t = (i + 0.5) / plankCount;
+      const px = bridge.start.x + dx * t;
+      const py = sampleBridgeDeckY(bridge, t) - 0.04;
+      const pz = bridge.start.z + dz * t;
+      const nextT = Math.min(1, t + 0.02);
+      const prevT = Math.max(0, t - 0.02);
+      const slopeDy =
+        sampleBridgeDeckY(bridge, nextT) - sampleBridgeDeckY(bridge, prevT);
+      const slopePitch = -Math.atan2(slopeDy, Math.max(0.05, (nextT - prevT) * span));
+      const tiltX = slopePitch + (rng() - 0.5) * 0.04;
+      const tiltZ = (rng() - 0.5) * 0.05;
+      const rotY = yaw + (rng() - 0.5) * 0.04;
+
+      const mesh = new THREE.Mesh(plankGeo, plankMat);
+      mesh.name = `bridge_plank_${i}`;
+      mesh.position.set(px, py, pz);
+      mesh.rotation.set(tiltX, rotY, tiltZ);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      intactDeckGroup.add(mesh);
+
+      planks.push({
+        mesh,
+        basePos: new THREE.Vector3(px, py, pz),
+        baseRotY: rotY,
+        baseTiltX: tiltX,
+        baseTiltZ: tiltZ,
+        spanT: t,
+        velocity: new THREE.Vector3(),
+        angularVel: new THREE.Vector3(),
+      });
+    }
+    group.add(intactDeckGroup);
+
+    // 3. Braided hemp suspension rope handrails, lower deck cables, and vertical hanger cords
+    const intactRopeGroup = new THREE.Group();
+    intactRopeGroup.name = "bridge_intact_ropes";
+    const ropeMat = new THREE.MeshStandardMaterial({
+      color: 0xc9a873,
+      roughness: 0.94,
+      metalness: 0.02,
+    });
+    const curveSegs = Math.max(12, Math.min(28, plankCount));
+    const railHeight = 1.05;
+    for (const side of [-1, 1] as const) {
+      const topPts: THREE.Vector3[] = [];
+      const botPts: THREE.Vector3[] = [];
+      for (let s = 0; s <= curveSegs; s++) {
+        const t = s / curveSegs;
+        const deckY = sampleBridgeDeckY(bridge, t);
+        const railExtraSag = 4 * t * (1 - t) * Math.min(0.42, span * 0.024);
+        const cx = bridge.start.x + dx * t + rightX * (side * (halfWidth + 0.08));
+        const cz = bridge.start.z + dz * t + rightZ * (side * (halfWidth + 0.08));
+        topPts.push(new THREE.Vector3(cx, deckY + railHeight - railExtraSag, cz));
+        botPts.push(new THREE.Vector3(cx, deckY - 0.05, cz));
+      }
+      const topCurve = new THREE.CatmullRomCurve3(topPts);
+      const botCurve = new THREE.CatmullRomCurve3(botPts);
+      const topRail = new THREE.Mesh(
+        new THREE.TubeGeometry(topCurve, curveSegs, 0.048, 6, false),
+        ropeMat,
+      );
+      topRail.castShadow = true;
+      const botCable = new THREE.Mesh(
+        new THREE.TubeGeometry(botCurve, curveSegs, 0.036, 5, false),
+        ropeMat,
+      );
+      intactRopeGroup.add(topRail, botCable);
+
+      // Vertical hemp hanger cords tying handrail down to deck cables
+      const hangerCount = Math.max(4, Math.floor(span / 1.8));
+      const hangerGeo = new THREE.CylinderGeometry(0.018, 0.018, 1.0, 5);
+      for (let h = 1; h < hangerCount; h++) {
+        const t = h / hangerCount;
+        const deckY = sampleBridgeDeckY(bridge, t);
+        const railExtraSag = 4 * t * (1 - t) * Math.min(0.42, span * 0.024);
+        const topY = deckY + railHeight - railExtraSag;
+        const hLen = Math.max(0.25, topY - deckY);
+        const cx = bridge.start.x + dx * t + rightX * (side * (halfWidth + 0.08));
+        const cz = bridge.start.z + dz * t + rightZ * (side * (halfWidth + 0.08));
+        const cord = new THREE.Mesh(hangerGeo, ropeMat);
+        cord.position.set(cx, deckY + hLen * 0.5, cz);
+        cord.scale.set(1, hLen, 1);
+        intactRopeGroup.add(cord);
+      }
+    }
+    group.add(intactRopeGroup);
+
+    // 4. Snapped hanging rope halves pivoted at start and end posts (shown on collapse)
+    const snappedRopeGroup = new THREE.Group();
+    snappedRopeGroup.name = "bridge_snapped_ropes";
+    snappedRopeGroup.visible = !bridge.intact;
+
+    const snappedLen = Math.min(3.8, span * 0.36);
+    const buildSnappedPivot = (
+      anchorPos: Vec3,
+      facingYaw: number,
+      name: string,
+    ): THREE.Group => {
+      const pivot = new THREE.Group();
+      pivot.name = name;
+      pivot.position.set(anchorPos.x, anchorPos.y + railHeight, anchorPos.z);
+      pivot.rotation.y = facingYaw;
+      for (const side of [-1, 1] as const) {
+        const stubPts = [
+          new THREE.Vector3(side * (halfWidth + 0.08), 0, 0),
+          new THREE.Vector3(side * (halfWidth + 0.04), -0.18, snappedLen * 0.38),
+          new THREE.Vector3(side * (halfWidth - 0.06), -0.52, snappedLen * 0.72),
+          new THREE.Vector3(side * (halfWidth + 0.02), -0.96, snappedLen),
+        ];
+        const stubCurve = new THREE.CatmullRomCurve3(stubPts);
+        const stub = new THREE.Mesh(
+          new THREE.TubeGeometry(stubCurve, 8, 0.042, 6, false),
+          ropeMat,
+        );
+        pivot.add(stub);
+      }
+      if (!bridge.intact) {
+        pivot.rotation.x = Math.PI * 0.44;
+      }
+      return pivot;
+    };
+
+    const leftSnappedPivot = buildSnappedPivot(
+      bridge.start,
+      yaw,
+      "bridge_snapped_left",
+    );
+    const rightSnappedPivot = buildSnappedPivot(
+      bridge.end,
+      yaw + Math.PI,
+      "bridge_snapped_right",
+    );
+    snappedRopeGroup.add(leftSnappedPivot, rightSnappedPivot);
+    group.add(snappedRopeGroup);
+
+    const debrisGroup = new THREE.Group();
+    debrisGroup.name = "bridge_collapse_debris";
+    debrisGroup.visible = false;
+    group.add(debrisGroup);
+
+    if (!bridge.intact) {
+      intactDeckGroup.visible = false;
+      intactRopeGroup.visible = false;
+    }
+
+    // Keep unused unit direction lint-clean by storing normalized tangent on userData
+    group.userData.bridgeDir = { x: dirX, z: dirZ };
+
+    return {
+      id: bridge.id,
+      group,
+      intactDeckGroup,
+      intactRopeGroup,
+      snappedRopeGroup,
+      leftSnappedPivot,
+      rightSnappedPivot,
+      debrisGroup,
+      planks,
+      debris: [],
+      plankMaterial: plankMat,
+      span,
+      yaw,
+      midPoint,
+      intact: bridge.intact,
+      collapsing: false,
+      collapseAge: 0,
+      lastHpRatio: bridge.maxHp > 0 ? clamp01(bridge.hp / bridge.maxHp) : 1,
+      seed: bridge.seed,
+    };
+  }
+
+  private triggerBridgeCollapse(visual: BridgeVisual): void {
+    visual.collapsing = true;
+    visual.collapseAge = 0;
+    visual.intactRopeGroup.visible = false;
+    visual.snappedRopeGroup.visible = true;
+    visual.leftSnappedPivot.rotation.x = 0;
+    visual.rightSnappedPivot.rotation.x = 0;
+    visual.debrisGroup.visible = true;
+
+    const rng = createSeededRng((visual.seed ^ 0x5c31e9) >>> 0);
+    const perpX = Math.cos(visual.yaw);
+    const perpZ = -Math.sin(visual.yaw);
+
+    // Launch each plank outward/downward into the chasm with chaotic tumble
+    for (const plank of visual.planks) {
+      plank.mesh.visible = true;
+      const centerWeight = 1 - Math.abs(plank.spanT - 0.5) * 1.6;
+      const sideKick = (rng() - 0.5) * 4.2;
+      plank.velocity.set(
+        perpX * sideKick + (rng() - 0.5) * 1.8,
+        1.2 + Math.max(0, centerWeight) * 2.6 + rng() * 1.4,
+        perpZ * sideKick + (rng() - 0.5) * 1.8,
+      );
+      plank.angularVel.set(
+        (rng() - 0.5) * 9.5,
+        (rng() - 0.5) * 5.2,
+        (rng() - 0.5) * 9.5,
+      );
+    }
+
+    // Spawn splinter wood chips + billowing chasm dust puffs along the snapped bridge span
+    disposeObjectTree(visual.debrisGroup);
+    visual.debrisGroup.clear();
+    visual.debris.length = 0;
+
+    const splinterGeo = createBeveledPlankGeometry(0.32, 0.05, 0.09, 0.01);
+    const splinterMat = new THREE.MeshStandardMaterial({
+      color: 0xa67449,
+      roughness: 0.9,
+      metalness: 0.02,
+    });
+    const dustGeo = new THREE.SphereGeometry(0.42, 8, 6);
+
+    for (let i = 0; i < 14; i++) {
+      const pIdx = Math.floor((i / 14) * visual.planks.length);
+      const anchor = visual.planks[pIdx]?.basePos ?? visual.midPoint;
+      const chip = new THREE.Mesh(splinterGeo, splinterMat);
+      chip.name = "bridge_splinter";
+      chip.position.set(
+        anchor.x + (rng() - 0.5) * 0.8,
+        anchor.y + 0.1 + rng() * 0.4,
+        anchor.z + (rng() - 0.5) * 0.8,
+      );
+      chip.rotation.set(rng() * Math.PI, rng() * Math.PI, rng() * Math.PI);
+      visual.debrisGroup.add(chip);
+      visual.debris.push({
+        mesh: chip,
+        velocity: new THREE.Vector3(
+          (rng() - 0.5) * 6.5,
+          2.6 + rng() * 4.2,
+          (rng() - 0.5) * 6.5,
+        ),
+        angularVel: new THREE.Vector3(
+          (rng() - 0.5) * 14,
+          (rng() - 0.5) * 14,
+          (rng() - 0.5) * 14,
+        ),
+        age: 0,
+        maxAge: 1.15 + rng() * 0.65,
+      });
+    }
+
+    for (let i = 0; i < 6; i++) {
+      const pIdx = Math.floor(((i + 0.5) / 6) * visual.planks.length);
+      const anchor = visual.planks[pIdx]?.basePos ?? visual.midPoint;
+      const dustMat = new THREE.MeshBasicMaterial({
+        color: 0xd8cbb6,
+        transparent: true,
+        opacity: 0.52,
+        depthWrite: false,
+      });
+      const puff = new THREE.Mesh(dustGeo, dustMat);
+      puff.name = "bridge_dust_puff";
+      puff.position.set(
+        anchor.x + (rng() - 0.5) * 0.6,
+        anchor.y + 0.25,
+        anchor.z + (rng() - 0.5) * 0.6,
+      );
+      visual.debrisGroup.add(puff);
+      visual.debris.push({
+        mesh: puff,
+        velocity: new THREE.Vector3(
+          (rng() - 0.5) * 1.4,
+          1.1 + rng() * 1.0,
+          (rng() - 0.5) * 1.4,
+        ),
+        angularVel: new THREE.Vector3(),
+        age: 0,
+        maxAge: 0.95 + rng() * 0.45,
+      });
+    }
+  }
+
+  private buildBridgePostFallback(
+    holder: THREE.Group,
+    halfWidth: number,
+  ): void {
+    const stoneMat = new THREE.MeshStandardMaterial({
+      color: 0xc2b29a,
+      map: this.rockPaintTexture,
+      roughness: 0.9,
+      metalness: 0.03,
+      flatShading: true,
+    });
+    const oakMat = new THREE.MeshStandardMaterial({
+      color: 0xa4744e,
+      map: this.barkPaintTexture,
+      roughness: 0.86,
+      metalness: 0.04,
+    });
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: 0xc29248,
+      roughness: 0.44,
+      metalness: 0.55,
+    });
+    const glowMat = new THREE.MeshStandardMaterial({
+      color: 0xffe49e,
+      emissive: 0xffa62b,
+      emissiveIntensity: 1.35,
+      roughness: 0.28,
+    });
+
+    const postOffset = Math.max(0.65, halfWidth + 0.08);
+    const plinthGeo = new THREE.CylinderGeometry(0.28, 0.36, 0.42, 8);
+    const pilingGeo = new THREE.CylinderGeometry(0.15, 0.19, 2.2, 8);
+    const collarGeo = new THREE.TorusGeometry(0.18, 0.035, 6, 12);
+
+    for (const side of [-1, 1] as const) {
+      const px = side * postOffset;
+      const plinth = new THREE.Mesh(plinthGeo, stoneMat);
+      plinth.position.set(px, 0.21, 0);
+      plinth.castShadow = true;
+      plinth.receiveShadow = true;
+
+      const piling = new THREE.Mesh(pilingGeo, oakMat);
+      piling.position.set(px, 1.38, 0);
+      piling.castShadow = true;
+      piling.receiveShadow = true;
+
+      const collar = new THREE.Mesh(collarGeo, brassMat);
+      collar.rotation.x = Math.PI * 0.5;
+      collar.position.set(px, 2.25, 0);
+
+      holder.add(plinth, piling, collar);
+    }
+
+    const crossbeam = new THREE.Mesh(
+      createBeveledPlankGeometry(postOffset * 2 + 0.55, 0.2, 0.22, 0.03),
+      oakMat,
+    );
+    crossbeam.position.set(0, 2.18, 0);
+    crossbeam.castShadow = true;
+
+    const lantern = new THREE.Mesh(new THREE.OctahedronGeometry(0.14, 0), glowMat);
+    lantern.position.set(postOffset + 0.36, 1.88, 0);
+
+    holder.add(crossbeam, lantern);
+  }
+
+  private createWatchtowerVisual(anchor: WatchtowerAnchor): WatchtowerVisual {
+    const group = new THREE.Group();
+    group.name = `fortress_watchtower_${anchor.id}`;
+    group.position.set(anchor.position.x, anchor.position.y - 0.12, anchor.position.z);
+    group.rotation.y = Number.isFinite(anchor.yaw) ? anchor.yaw : 0;
+
+    const bodyGroup = new THREE.Group();
+    bodyGroup.name = "watchtower_body";
+    group.add(bodyGroup);
+
+    const visual: WatchtowerVisual = {
+      id: anchor.id,
+      guild: anchor.guild,
+      group,
+      bodyGroup,
+      pennants: [],
+      alive: true,
+    };
+
+    const cached = getCachedPropModel("fortress_watchtower");
+    if (cached) {
+      bodyGroup.add(cached);
+    } else {
+      this.buildFortressWatchtowerFallback(bodyGroup);
+      loadLandmarkGlbIntoGroup(
+        "fortress_watchtower",
+        bodyGroup,
+        () => visual.alive && group.parent === this.watchtowersGroup,
+      );
+    }
+
+    // Sibling fluttering guild-colored cloth pennants (preserved even after GLB swaps in!)
+    const pennantGroup = new THREE.Group();
+    pennantGroup.name = "watchtower_guild_pennants";
+    const pennantHex = GUILD_PENNANT_COLORS[anchor.guild] ?? 0xf59e0b;
+    const pennantMat = new THREE.MeshStandardMaterial({
+      color: pennantHex,
+      emissive: pennantHex,
+      emissiveIntensity: 0.14,
+      roughness: 0.68,
+      metalness: 0.04,
+      side: THREE.DoubleSide,
+    });
+    const poleMat = new THREE.MeshStandardMaterial({
+      color: 0x7c5438,
+      roughness: 0.86,
+      metalness: 0.05,
+    });
+    const finialMat = new THREE.MeshStandardMaterial({
+      color: 0xd9a74a,
+      roughness: 0.38,
+      metalness: 0.62,
+    });
+
+    const clothGeo = createSwallowtailClothGeometry(0.95, 0.42, 6);
+    const poleGeo = new THREE.CylinderGeometry(0.032, 0.044, 1.12, 7);
+    const finialGeo = new THREE.SphereGeometry(0.065, 8, 6);
+
+    const pennantOffsets: ReadonlyArray<{ x: number; z: number; rotY: number; phase: number }> = [
+      { x: -1.04, z: 1.04, rotY: 0.22, phase: anchor.position.x * 0.41 },
+      { x: 1.04, z: -1.04, rotY: -0.35, phase: anchor.position.z * 0.53 + 1.9 },
+    ];
+    for (let i = 0; i < pennantOffsets.length; i++) {
+      const po = pennantOffsets[i];
+      if (!po) continue;
+      const pole = new THREE.Mesh(poleGeo, poleMat);
+      pole.position.set(po.x, 5.05, po.z);
+      const finial = new THREE.Mesh(finialGeo, finialMat);
+      finial.position.set(po.x, 5.64, po.z);
+      const cloth = new THREE.Mesh(clothGeo, pennantMat);
+      cloth.name = `guild_pennant_${anchor.guild}_${i}`;
+      cloth.position.set(po.x, 5.32, po.z);
+      cloth.rotation.y = po.rotY;
+      cloth.castShadow = true;
+      pennantGroup.add(pole, finial, cloth);
+      visual.pennants.push({
+        mesh: cloth,
+        baseRotY: po.rotY,
+        phase: po.phase,
+      });
+    }
+    group.add(pennantGroup);
+
+    return visual;
+  }
+
+  private buildFortressWatchtowerFallback(bodyGroup: THREE.Group): void {
+    const stoneMat = new THREE.MeshStandardMaterial({
+      color: 0xd0be9f,
+      map: this.rockPaintTexture,
+      roughness: 0.88,
+      metalness: 0.04,
+      flatShading: true,
+    });
+    const timberMat = new THREE.MeshStandardMaterial({
+      color: 0xa67852,
+      map: this.barkPaintTexture,
+      roughness: 0.84,
+      metalness: 0.05,
+      flatShading: true,
+    });
+    const roofMat = new THREE.MeshStandardMaterial({
+      color: 0x8f3a2c,
+      roughness: 0.8,
+      metalness: 0.06,
+      flatShading: true,
+    });
+
+    // Tier 1: tapered octagonal sandstone foundation
+    const base = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.18, 1.38, 1.65, 8),
+      stoneMat,
+    );
+    base.position.y = 0.825;
+    base.castShadow = true;
+    base.receiveShadow = true;
+
+    // Tier 2: timber-framed shaft with 4 corner pilings
+    const shaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.95, 1.08, 2.05, 8),
+      timberMat,
+    );
+    shaft.position.y = 2.65;
+    shaft.castShadow = true;
+    shaft.receiveShadow = true;
+
+    const strutGeo = new THREE.CylinderGeometry(0.11, 0.13, 2.15, 7);
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+      const strut = new THREE.Mesh(strutGeo, timberMat);
+      strut.position.set(Math.cos(a) * 1.02, 2.65, Math.sin(a) * 1.02);
+      strut.castShadow = true;
+      bodyGroup.add(strut);
+    }
+
+    // Tier 3: overhanging deck + crenellated parapet ring + watch canopy
+    const deck = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.42, 1.18, 0.36, 8),
+      timberMat,
+    );
+    deck.position.y = 3.82;
+    deck.castShadow = true;
+    deck.receiveShadow = true;
+
+    const parapet = new THREE.Mesh(
+      new THREE.TorusGeometry(1.24, 0.18, 6, 8),
+      stoneMat,
+    );
+    parapet.rotation.x = Math.PI * 0.5;
+    parapet.position.y = 4.18;
+    parapet.castShadow = true;
+
+    const canopy = new THREE.Mesh(
+      new THREE.ConeGeometry(1.25, 0.95, 8),
+      roofMat,
+    );
+    canopy.position.y = 5.05;
+    canopy.castShadow = true;
+
+    bodyGroup.add(base, shaft, deck, parapet, canopy);
   }
 }

@@ -1,0 +1,47 @@
+{
+  "pipeline": "colab-3d-asset-pipeline",
+  "drive_root_folder_id": "1gJ4Ps_eiDuQf2SALBG4yoL-lJLX_ufxL",
+  "inbox_folder_id": "1qARBK_Q4iYSH4n1QhoXdO33nkW9rHFJh",
+  "outputs_folder_id": "1p2SM1thjXLQKp2XWN-vD8g_7YzoAQrj3",
+  "uploaded_at": "2026-12-18T02:16:51Z",
+  "upload_order_policy": "sidecar_json_first_then_png",
+  "sync_command": "node scripts/sync-colab-assets.mjs",
+  "jobs": {
+    "creature_ironback_boss": {
+      "asset_type": "creature",
+      "rigging_backend": "UniRig",
+      "target_tris": 20000,
+      "target_height": 3.4,
+      "source_concept": "plate_04_boss_design_1797554139659.jpg",
+      "inbox_json_drive_id": "1SGpYbfWR5ZTen7_KBSm8fdEJrzkumBYA",
+      "inbox_png_drive_id": "1ZkrkmIg0Kymot-0w9QAuMw3L4MWRa2j4",
+      "target_repo_path": "client/public/models/ironback_boss.glb",
+      "fallback_builder": "scripts/build-aaa-models.mjs",
+      "status": "queued_in_colab_inbox_with_sculpted_fallback"
+    },
+    "prop_fortress_watchtower": {
+      "asset_type": "prop",
+      "rigging_backend": "static",
+      "target_tris": 10000,
+      "target_height": 5.5,
+      "source_concept": "colab_prop_watchtower_1797559886735.jpg",
+      "inbox_json_drive_id": "1PJ9mMMnqCb51DiLuwij61kaZcsNjsqJh",
+      "inbox_png_drive_id": "1mrkcZAvCySS8DXlg6FAz5NBZjIziYJgT",
+      "target_repo_path": "client/public/models/props/fortress_watchtower.glb",
+      "fallback_builder": "scripts/build-aaa-models.mjs",
+      "status": "queued_in_colab_inbox_with_sculpted_fallback"
+    },
+    "prop_rope_bridge_post": {
+      "asset_type": "prop",
+      "rigging_backend": "static",
+      "target_tris": 8000,
+      "target_height": 2.6,
+      "source_concept": "colab_prop_bridge_post_1797559883058.jpg",
+      "inbox_json_drive_id": "1U-rEUtKBrTyu0gdxF7b-p2zZQIAYZtPy",
+      "inbox_png_drive_id": "1jZPHGjtRD-hc-cCfZyG6GAiRaNGW0RwA",
+      "target_repo_path": "client/public/models/props/rope_bridge_post.glb",
+      "fallback_builder": "scripts/build-aaa-models.mjs",
+      "status": "queued_in_colab_inbox_with_sculpted_fallback"
+    }
+  }
+}

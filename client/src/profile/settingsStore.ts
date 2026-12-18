@@ -248,6 +248,10 @@ export interface UserSettings {
   fov: number;
   screenShakeScale: number;
   reducedEffects: boolean;
+  /** Toggle tilt-shift diorama / motion blur post-processing (default true). */
+  dioramaBlurEnabled: boolean;
+  /** Reduce valley mist haze & lift deep shadow brightness for visual clarity (default false). */
+  fogReliefEnabled: boolean;
   masterVolume: number;
   sfxVolume: number;
   musicVolume: number;
@@ -263,6 +267,8 @@ export interface UserSettings {
   uiScale: number;
   highContrastHud: boolean;
   visualSoundCues: boolean;
+  /** Pair team/enemy/boss markers & telegraphs with distinct geometric shapes (circle, triangle, diamond, square) + cross-hatched danger accents. */
+  shapeCodedMarkers: boolean;
 }
 
 const FOV_MIN = 50;
@@ -419,6 +425,8 @@ export function createDefaultSettings(
     fov: 62,
     screenShakeScale: 1.0,
     reducedEffects: false,
+    dioramaBlurEnabled: true,
+    fogReliefEnabled: false,
     masterVolume: 0.85,
     sfxVolume: 0.9,
     musicVolume: 0.65,
@@ -434,6 +442,7 @@ export function createDefaultSettings(
     uiScale: 1.0,
     highContrastHud: false,
     visualSoundCues: false,
+    shapeCodedMarkers: false,
   };
 }
 
@@ -566,6 +575,14 @@ function sanitizeSettingsRecord(
       typeof raw.reducedEffects === "boolean"
         ? raw.reducedEffects
         : base.reducedEffects,
+    dioramaBlurEnabled:
+      typeof raw.dioramaBlurEnabled === "boolean"
+        ? raw.dioramaBlurEnabled
+        : base.dioramaBlurEnabled,
+    fogReliefEnabled:
+      typeof raw.fogReliefEnabled === "boolean"
+        ? raw.fogReliefEnabled
+        : base.fogReliefEnabled,
     masterVolume: clampFinite(raw.masterVolume, 0, 1, base.masterVolume),
     sfxVolume: clampFinite(raw.sfxVolume, 0, 1, base.sfxVolume),
     musicVolume: clampFinite(raw.musicVolume, 0, 1, base.musicVolume),
@@ -615,6 +632,10 @@ function sanitizeSettingsRecord(
       typeof raw.visualSoundCues === "boolean"
         ? raw.visualSoundCues
         : base.visualSoundCues,
+    shapeCodedMarkers:
+      typeof raw.shapeCodedMarkers === "boolean"
+        ? raw.shapeCodedMarkers
+        : base.shapeCodedMarkers,
   };
 }
 

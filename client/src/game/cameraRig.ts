@@ -289,6 +289,15 @@ export class CameraRig {
     return this.tabletopYaw;
   }
 
+  /** Return the current world-space focus/look-at point (used for stabilized sun shadows and Bayer terrain dithering). */
+  public getFocusPosition(): Vec3 {
+    return {
+      x: this.currentLookAt.x,
+      y: this.currentLookAt.y,
+      z: this.currentLookAt.z,
+    };
+  }
+
   /** Force or clear dead-player spectator drone mode. */
   public setSpectatorOverride(isDeadSpectator: boolean): void {
     this.spectatorOverride = isDeadSpectator;

@@ -41,6 +41,7 @@ export interface RoomManagerOptions {
   maxGracePausePerMatchMs?: number;
   botThinkDelayMs?: number;
   botAimDelayMs?: number;
+  bossTurnDelayMs?: number;
   socialCooldownMs?: number;
   maxRounds?: number;
   floodDurationSec?: number;
@@ -75,12 +76,14 @@ const DEFAULT_DISCONNECT_GRACE_MS = 15_000;
 const DEFAULT_LOBBY_DISCONNECT_GRACE_MS = 15_000;
 const DEFAULT_MAX_GRACE_PAUSE_PER_MATCH_MS = 30_000;
 const DEFAULT_BOT_THINK_DELAY_MS = 600;
+const DEFAULT_BOSS_TURN_DELAY_MS = 600;
 const DEFAULT_SOCIAL_COOLDOWN_MS = 1_500;
 const DEFAULT_ROOM_CLEANUP_INTERVAL_MS = 30_000;
 const DEFAULT_FINISHED_ROOM_TTL_MS = 60_000;
 const DEFAULT_IDLE_ROOM_TTL_MS = 300_000;
 const DEFAULT_IDLE_LOBBY_TTL_MS = 30_000;
 const MAX_ROOM_PLAYERS = 4;
+const MAX_GAUNTLET_PLAYERS = 2;
 const MAX_ROOM_SPECTATORS = 8;
 const MAX_PUBLIC_ROOMS_LIST = 50;
 const DEFAULT_MAX_ACTIVE_ROOMS = 256;
@@ -168,6 +171,10 @@ interface RoomRecord {
   finishedAtMs: number | null;
   activeTurnAutomation: TurnAutomationState | null;
   activeTurnTimer: ReturnType<typeof setTimeout> | null;
+  bossTurnTimer: ReturnType<typeof setTimeout> | null;
+  bossTurnScheduledKey: string | null;
+  lastBossAutoTurnKey: string | null;
+  hostTransferTimer: ReturnType<typeof setTimeout> | null;
   automationEpoch: number;
   draftTimers: Map<string, ReturnType<typeof setTimeout>>;
 }
@@ -193,6 +200,7 @@ export class RoomManager {
   private readonly maxGracePausePerMatchMs: number;
   private readonly botThinkDelayMs: number;
   private readonly botAimDelayMs: number;
+  private readonly bossTurnDelayMs: number;
   private readonly socialCooldownMs: number;
   private readonly roomCleanupIntervalMs: number;
   private readonly finishedRoomTtlMs: number;
@@ -236,6 +244,12 @@ export class RoomManager {
         : this.botThinkDelayMs >= 100
           ? Math.min(350, Math.round(this.botThinkDelayMs * 0.5))
           : 0;
+    this.bossTurnDelayMs =
+      options?.bossTurnDelayMs !== undefined
+        ? Math.max(10, options.bossTurnDelayMs)
+        : options?.botThinkDelayMs !== undefined
+          ? Math.max(10, options.botThinkDelayMs)
+          : DEFAULT_BOSS_TURN_DELAY_MS;
     this.socialCooldownMs =
       options?.socialCooldownMs !== undefined
         ? Math.max(0, options.socialCooldownMs)
@@ -296,7 +310,7 @@ export class RoomManager {
   }
 
   /** Return sorted summaries of active public rooms (open lobbies first, newest first, capped at 50). */
-  public listPublicRooms(): PublicRoomSummary[] {
+  public listPublicRooms(mode?: GameMode): PublicRoomSummary[] {
     if (this.disposed) {
       return [];
     }
@@ -304,6 +318,9 @@ export class RoomManager {
     const summaries: PublicRoomSummary[] = [];
     for (const room of this.rooms.values()) {
       if (!room.isPublic) {
+        continue;
+      }
+      if (mode !== undefined && room.mode !== mode) {
         continue;
       }
       const hostName =
@@ -319,7 +336,7 @@ export class RoomManager {
         maxRounds: room.maxRounds,
         botDifficulty: room.botDifficulty,
         humanCount: room.humans.length,
-        maxPlayers: MAX_ROOM_PLAYERS,
+        maxPlayers: this.getMaxHumansForMode(room.mode),
         started: room.started,
         spectatorCount: room.spectators.length,
         createdAtMs: room.createdAtMs,
@@ -357,12 +374,27 @@ export class RoomManager {
         allDisconnected && nowMs - room.lastHumanActivityMs >= idleTtl;
 
       if (!finishedExpired && !idleExpired) {
-        if (!room.started && this.pruneDisconnectedLobbySeats(room, nowMs)) {
-          if (room.humans.length === 0) {
-            this.disposeRoomRecord(room);
-            removed += 1;
-          } else {
-            this.broadcastLobby(room);
+        if (!room.started) {
+          const prevHostId = room.hostId;
+          if (this.pruneDisconnectedLobbySeats(room, nowMs)) {
+            if (room.humans.length === 0) {
+              this.disposeRoomRecord(room);
+              removed += 1;
+            } else {
+              const lobby = this.buildLobbyState(room);
+              if (room.hostId !== prevHostId) {
+                const newHost = room.humans.find((h) => h.id === room.hostId);
+                if (newHost) {
+                  this.broadcastMessage(room, {
+                    type: "HOST_TRANSFERRED",
+                    newHostId: newHost.id,
+                    newHostName: newHost.name,
+                    lobby,
+                  });
+                }
+              }
+              this.broadcastLobby(room, undefined, lobby);
+            }
           }
         }
         continue;
@@ -485,6 +517,15 @@ export class RoomManager {
       case "END_RETREAT":
         this.handleEndRetreat(socket);
         return;
+      case "RETREAT_BRACE":
+        this.handleRetreatBrace(socket);
+        return;
+      case "GAUNTLET_ADVANCE":
+        this.handleGauntletAdvance(socket);
+        return;
+      case "QUICK_MATCH":
+        this.handleQuickMatch(socket, msg, clientIp);
+        return;
     }
   }
 
@@ -535,16 +576,16 @@ export class RoomManager {
     room.lastHumanActivityMs = nowMs;
 
     if (room.started && room.engine) {
+      if (room.hostId === seat.id) {
+        this.scheduleMidMatchHostTransfer(room, seat.id, seat.connectionEpoch);
+      }
       const snapshot = this.buildMatchSnapshot(room);
       this.broadcastSnapshot(room, undefined, snapshot);
       this.syncAutomation(room, snapshot);
     } else {
       seat.ready = false;
       if (room.hostId === seat.id) {
-        const nextHost = room.humans.find((h) => h.connected && h.id !== seat.id);
-        if (nextHost) {
-          room.hostId = nextHost.id;
-        }
+        this.tryTransferHostFrom(room, seat.id, false);
       }
       this.broadcastLobby(room);
     }
@@ -561,10 +602,14 @@ export class RoomManager {
       this.botPool.dispose();
     }
     for (const room of this.rooms.values()) {
-      this.clearRoomTimers(room);
+      this.clearRoomTimers(room, true);
     }
     this.rooms.clear();
     this.socketBindings.clear();
+  }
+
+  private getMaxHumansForMode(mode: GameMode): number {
+    return mode === "gauntlet" ? MAX_GAUNTLET_PLAYERS : MAX_ROOM_PLAYERS;
   }
 
   private handleCreateRoom(
@@ -645,14 +690,17 @@ export class RoomManager {
         ? (this.maxRounds as RoundCountChoice)
         : DEFAULT_MAX_ROUNDS;
 
+    const mode: GameMode = msg.mode ?? "ffa";
+    const maxHumans = this.getMaxHumansForMode(mode);
+    const maxBots = Math.max(0, maxHumans - 1);
     const nowMs = Date.now();
     const room: RoomRecord = {
       roomCode,
       hostId,
       ...(clientIp ? { creatorIp: clientIp } : {}),
-      theme: msg.theme ?? "emerald_spire",
-      mode: msg.mode ?? "ffa",
-      botCount: Math.max(0, Math.min(MAX_ROOM_PLAYERS - 1, msg.botCount ?? 0)),
+      theme: mode === "gauntlet" ? "emerald_spire" : (msg.theme ?? "emerald_spire"),
+      mode,
+      botCount: Math.max(0, Math.min(maxBots, msg.botCount ?? 0)),
       botDifficulty: msg.botDifficulty ?? "tactical",
       isPublic: msg.isPublic === true,
       createdAtMs: nowMs,
@@ -673,6 +721,10 @@ export class RoomManager {
       finishedAtMs: null,
       activeTurnAutomation: null,
       activeTurnTimer: null,
+      bossTurnTimer: null,
+      bossTurnScheduledKey: null,
+      lastBossAutoTurnKey: null,
+      hostTransferTimer: null,
       automationEpoch: 0,
       draftTimers: new Map(),
     };
@@ -722,8 +774,15 @@ export class RoomManager {
     const nowMs = Date.now();
     this.pruneDisconnectedLobbySeats(room, nowMs);
 
-    if (room.humans.length >= MAX_ROOM_PLAYERS) {
-      this.sendError(socket, "ROOM_FULL", "Room is full (max 4 human players).");
+    const maxHumans = this.getMaxHumansForMode(room.mode);
+    if (room.humans.length >= maxHumans) {
+      this.sendError(
+        socket,
+        "ROOM_FULL",
+        room.mode === "gauntlet"
+          ? "Gauntlet Co-op room is full (max 2 human heroes)."
+          : "Room is full (max 4 human players).",
+      );
       return;
     }
 
@@ -755,12 +814,14 @@ export class RoomManager {
     const reconnectToken = randomUUID();
     const teamA = room.humans.filter((h) => h.team === "A").length;
     const teamB = room.humans.filter((h) => h.team === "B").length;
+    const assignedTeam: TeamId =
+      room.mode === "gauntlet" ? "A" : teamA <= teamB ? "A" : "B";
 
     const seat: HumanSeat = {
       id: playerId,
       name: params.playerName,
       species: params.species,
-      team: teamA <= teamB ? "A" : "B",
+      team: assignedTeam,
       ...(params.color !== undefined ? { color: params.color } : {}),
       bonusGadget: params.bonusGadget ?? null,
       ...(params.startingLoadout !== undefined
@@ -781,9 +842,10 @@ export class RoomManager {
     room.humans.push(seat);
     room.lastActivityMs = nowMs;
     room.lastHumanActivityMs = nowMs;
+    const maxHumans = this.getMaxHumansForMode(room.mode);
     room.botCount = Math.min(
       room.botCount,
-      Math.max(0, MAX_ROOM_PLAYERS - room.humans.length),
+      Math.max(0, maxHumans - room.humans.length),
     );
     this.ensureConnectedHost(room, playerId);
     this.socketBindings.set(socket, {
@@ -812,6 +874,58 @@ export class RoomManager {
     });
   }
 
+  private findBestPublicRoom(
+    mode: GameMode | undefined,
+    nowMs: number,
+  ): RoomRecord | null {
+    const candidates: Array<{
+      room: RoomRecord;
+      connectedHumans: number;
+      humanCount: number;
+    }> = [];
+
+    for (const room of this.rooms.values()) {
+      if (!room.isPublic || room.started) {
+        continue;
+      }
+      if (mode !== undefined && room.mode !== mode) {
+        continue;
+      }
+      this.pruneDisconnectedLobbySeats(room, nowMs);
+      const maxHumans = this.getMaxHumansForMode(room.mode);
+      if (room.humans.length === 0 || room.humans.length >= maxHumans) {
+        continue;
+      }
+      const connectedHumans = room.humans.filter((h) => h.connected).length;
+      candidates.push({
+        room,
+        connectedHumans,
+        humanCount: room.humans.length,
+      });
+    }
+
+    if (candidates.length === 0) {
+      return null;
+    }
+
+    candidates.sort((a, b) => {
+      const aHasConnected = a.connectedHumans > 0 ? 1 : 0;
+      const bHasConnected = b.connectedHumans > 0 ? 1 : 0;
+      if (bHasConnected !== aHasConnected) {
+        return bHasConnected - aHasConnected;
+      }
+      if (b.connectedHumans !== a.connectedHumans) {
+        return b.connectedHumans - a.connectedHumans;
+      }
+      if (b.humanCount !== a.humanCount) {
+        return b.humanCount - a.humanCount;
+      }
+      return a.room.createdAtMs - b.room.createdAtMs;
+    });
+
+    return candidates[0]?.room ?? null;
+  }
+
   private handleQuickPlay(
     socket: ClientSocketLike,
     msg: Extract<ClientMessage, { type: "QUICK_PLAY" }>,
@@ -825,28 +939,20 @@ export class RoomManager {
     const nowMs = Date.now();
     this.sweepExpiredRooms(nowMs);
 
-    for (const room of this.rooms.values()) {
-      if (!room.isPublic || room.started) {
-        continue;
-      }
-      if (msg.mode !== undefined && room.mode !== msg.mode) {
-        continue;
-      }
-      this.pruneDisconnectedLobbySeats(room, nowMs);
-      if (room.humans.length > 0 && room.humans.length < MAX_ROOM_PLAYERS) {
-        this.joinExistingRoom(socket, room, {
-          playerName: msg.playerName,
-          species: msg.species,
-          ...(msg.color !== undefined ? { color: msg.color } : {}),
-          ...(msg.bonusGadget !== undefined
-            ? { bonusGadget: msg.bonusGadget }
-            : {}),
-          ...(msg.startingLoadout !== undefined
-            ? { startingLoadout: msg.startingLoadout }
-            : {}),
-        });
-        return;
-      }
+    const bestRoom = this.findBestPublicRoom(msg.mode, nowMs);
+    if (bestRoom) {
+      this.joinExistingRoom(socket, bestRoom, {
+        playerName: msg.playerName,
+        species: msg.species,
+        ...(msg.color !== undefined ? { color: msg.color } : {}),
+        ...(msg.bonusGadget !== undefined
+          ? { bonusGadget: msg.bonusGadget }
+          : {}),
+        ...(msg.startingLoadout !== undefined
+          ? { startingLoadout: msg.startingLoadout }
+          : {}),
+      });
+      return;
     }
 
     this.handleCreateRoom(
@@ -864,6 +970,45 @@ export class RoomManager {
         ...(msg.startingLoadout !== undefined
           ? { startingLoadout: msg.startingLoadout }
           : {}),
+      },
+      clientIp,
+    );
+  }
+
+  private handleQuickMatch(
+    socket: ClientSocketLike,
+    msg: Extract<ClientMessage, { type: "QUICK_MATCH" }>,
+    clientIp?: string,
+  ): void {
+    if (this.socketBindings.has(socket)) {
+      this.sendError(socket, "ALREADY_IN_ROOM", "Socket is already in a room.");
+      return;
+    }
+
+    const nowMs = Date.now();
+    this.sweepExpiredRooms(nowMs);
+
+    const bestRoom = this.findBestPublicRoom(msg.mode, nowMs);
+    if (bestRoom) {
+      this.joinExistingRoom(socket, bestRoom, {
+        playerName: msg.name,
+        species: msg.species,
+      });
+      return;
+    }
+
+    const targetMode: GameMode = msg.mode ?? "ffa";
+    this.handleCreateRoom(
+      socket,
+      {
+        type: "CREATE_ROOM",
+        playerName: msg.name,
+        species: msg.species,
+        mode: targetMode,
+        theme: "emerald_spire",
+        botCount: targetMode === "gauntlet" ? 0 : 1,
+        botDifficulty: "tactical",
+        isPublic: true,
       },
       clientIp,
     );
@@ -1047,8 +1192,7 @@ export class RoomManager {
       );
       return;
     }
-    room.hostId = target.id;
-    this.broadcastLobby(room);
+    this.transferHostTo(room, target, true);
   }
 
   private handleSendEmote(
@@ -1193,9 +1337,19 @@ export class RoomManager {
     seat.chargeStartedAtMs = null;
     room.lastActivityMs = nowMs;
     room.lastHumanActivityMs = nowMs;
-    if (!room.started) {
-      this.ensureConnectedHost(room, seat.id);
+
+    const prevHostId = room.hostId;
+    if (room.hostId === seat.id) {
+      this.clearHostTransferTimer(room);
+    } else {
+      const currentHost = room.humans.find((h) => h.id === room.hostId);
+      if (!currentHost || !currentHost.connected) {
+        this.clearHostTransferTimer(room);
+        this.ensureConnectedHost(room, seat.id);
+      }
     }
+    const hostChangedOnReconnect = room.hostId !== prevHostId;
+
     this.socketBindings.set(socket, {
       roomCode: room.roomCode,
       playerId: seat.id,
@@ -1222,6 +1376,22 @@ export class RoomManager {
       hostId: room.hostId,
       lobby,
     });
+
+    if (hostChangedOnReconnect) {
+      const newHost = room.humans.find((h) => h.id === room.hostId);
+      if (newHost) {
+        this.broadcastMessage(
+          room,
+          {
+            type: "HOST_TRANSFERRED",
+            newHostId: newHost.id,
+            newHostName: newHost.name,
+            lobby,
+          },
+          socket,
+        );
+      }
+    }
 
     if (room.started && room.engine) {
       const snapshot = this.buildMatchSnapshot(room);
@@ -1275,6 +1445,7 @@ export class RoomManager {
     room.lastHumanActivityMs = nowMs;
 
     if (!room.started) {
+      const wasHost = room.hostId === seat.id;
       seat.socket = null;
       seat.connected = false;
       room.humans.splice(seatIdx, 1);
@@ -1282,11 +1453,12 @@ export class RoomManager {
         this.disposeRoomRecord(room);
         return;
       }
-      if (room.hostId === seat.id) {
+      if (wasHost) {
         const nextHost =
           room.humans.find((h) => h.connected) ?? room.humans[0];
         if (nextHost) {
-          room.hostId = nextHost.id;
+          this.transferHostTo(room, nextHost, true);
+          return;
         }
       }
       this.broadcastLobby(room);
@@ -1297,6 +1469,10 @@ export class RoomManager {
     seat.connected = false;
     seat.disconnectedAtMs = nowMs;
     seat.chargeStartedAtMs = null;
+    if (room.hostId === seat.id) {
+      this.clearHostTransferTimer(room);
+      this.tryTransferHostFrom(room, seat.id, false);
+    }
     if (room.engine) {
       const snapshot = this.buildMatchSnapshot(room);
       this.broadcastSnapshot(room, undefined, snapshot);
@@ -1339,6 +1515,15 @@ export class RoomManager {
       return;
     }
 
+    if (msg.mode === "gauntlet" && room.humans.length > MAX_GAUNTLET_PLAYERS) {
+      this.sendError(
+        socket,
+        "TOO_MANY_PLAYERS",
+        "Gauntlet Co-op supports at most 2 human players.",
+      );
+      return;
+    }
+
     const hasChanges =
       touchesHostSettings ||
       msg.species !== undefined ||
@@ -1351,16 +1536,33 @@ export class RoomManager {
     }
 
     let hostSettingsChanged = false;
-    if (msg.theme !== undefined && msg.theme !== room.theme) {
-      room.theme = msg.theme;
-      hostSettingsChanged = true;
-    }
     if (msg.mode !== undefined && msg.mode !== room.mode) {
       room.mode = msg.mode;
       hostSettingsChanged = true;
+      if (room.mode === "gauntlet") {
+        room.theme = "emerald_spire";
+        for (const human of room.humans) {
+          human.team = "A";
+        }
+        room.botCount = Math.min(
+          room.botCount,
+          Math.max(0, MAX_GAUNTLET_PLAYERS - room.humans.length),
+        );
+      }
+    }
+    if (msg.theme !== undefined) {
+      const nextTheme: ThemeId =
+        room.mode === "gauntlet" ? "emerald_spire" : msg.theme;
+      if (nextTheme !== room.theme) {
+        room.theme = nextTheme;
+        hostSettingsChanged = true;
+      }
     }
     if (msg.botCount !== undefined) {
-      const maxBots = Math.max(0, MAX_ROOM_PLAYERS - room.humans.length);
+      const maxBots = Math.max(
+        0,
+        this.getMaxHumansForMode(room.mode) - room.humans.length,
+      );
       const nextBotCount = Math.max(0, Math.min(maxBots, msg.botCount));
       if (nextBotCount !== room.botCount) {
         room.botCount = nextBotCount;
@@ -1398,7 +1600,7 @@ export class RoomManager {
       seat.species = msg.species;
     }
     if (msg.team !== undefined) {
-      seat.team = msg.team;
+      seat.team = room.mode === "gauntlet" ? "A" : msg.team;
     }
     if (msg.color !== undefined) {
       seat.color = msg.color;
@@ -1431,7 +1633,31 @@ export class RoomManager {
     this.pruneDisconnectedLobbySeats(room, nowMs);
 
     const totalCritters = room.humans.length + room.botCount;
-    if (totalCritters < 2) {
+    if (room.mode === "gauntlet") {
+      if (room.humans.length < 1) {
+        this.sendError(
+          socket,
+          "NOT_ENOUGH_PLAYERS",
+          "At least 1 human hero is required to start Archipelago Gauntlet.",
+        );
+        return;
+      }
+      if (room.humans.length > MAX_GAUNTLET_PLAYERS) {
+        this.sendError(
+          socket,
+          "TOO_MANY_PLAYERS",
+          "Gauntlet Co-op supports at most 2 human heroes.",
+        );
+        return;
+      }
+      for (const human of room.humans) {
+        human.team = "A";
+      }
+      room.botCount = Math.min(
+        room.botCount,
+        Math.max(0, MAX_GAUNTLET_PLAYERS - room.humans.length),
+      );
+    } else if (totalCritters < 2) {
       this.sendError(
         socket,
         "NOT_ENOUGH_PLAYERS",
@@ -1472,13 +1698,19 @@ export class RoomManager {
     }
 
     const seed = randomInt(1, 0x7fffffff);
-    const resolvedMapScale = resolveMapScale(room.mapScale, totalCritters);
+    const resolvedMapScale =
+      room.mode === "gauntlet"
+        ? (room.mapScale ?? "auto")
+        : resolveMapScale(room.mapScale, totalCritters);
 
+    room.bossTurnScheduledKey = null;
+    room.lastBossAutoTurnKey = null;
     room.engine = new MatchEngine({
       roomCode: room.roomCode,
       seed,
-      theme: room.theme,
+      theme: room.mode === "gauntlet" ? "emerald_spire" : room.theme,
       mode: room.mode,
+      ...(room.mode === "gauntlet" ? { gauntletStage: 1 } : {}),
       botDifficulty: room.botDifficulty,
       mapScale: resolvedMapScale,
       maxRounds: room.hasExplicitMaxRounds
@@ -1869,10 +2101,12 @@ export class RoomManager {
     }
 
     const nowMs = Date.now();
-    this.clearRoomTimers(room);
+    this.clearRoomTimers(room, true);
     room.engine = null;
     room.started = false;
     room.finishedAtMs = null;
+    room.bossTurnScheduledKey = null;
+    room.lastBossAutoTurnKey = null;
     room.lastActivityMs = nowMs;
     room.lastHumanActivityMs = nowMs;
     for (const human of room.humans) {
@@ -1902,6 +2136,103 @@ export class RoomManager {
     if (events.length === 0) {
       return;
     }
+    this.publishEngineUpdate(room, events);
+  }
+
+  private handleRetreatBrace(socket: ClientSocketLike): void {
+    const context = this.requireActiveEngineSeat(socket);
+    if (!context) return;
+    const { room, seat, engine } = context;
+    if (engine.getActivePlayerId() !== seat.id || engine.getPhase() !== "RETREAT") {
+      this.sendError(
+        socket,
+        "NOT_RETREAT_PHASE",
+        "Retreat Brace is only available to the active critter during RETREAT.",
+      );
+      return;
+    }
+    const events = engine.useRetreatBrace(seat.id);
+    if (events.length === 0) {
+      this.sendError(
+        socket,
+        "INVALID_RETREAT_BRACE",
+        "Retreat Brace could not be activated.",
+      );
+      return;
+    }
+    this.publishEngineUpdate(room, events);
+  }
+
+  private handleGauntletAdvance(socket: ClientSocketLike): void {
+    const context = this.requireActiveEngineSeat(socket);
+    if (!context) return;
+    const { room, seat, engine } = context;
+
+    if (seat.id !== room.hostId) {
+      this.sendError(
+        socket,
+        "NOT_HOST",
+        "Only the room host can advance to the next Gauntlet stage.",
+      );
+      return;
+    }
+
+    const snap = engine.getSnapshot();
+    if (snap.mode !== "gauntlet" || !snap.gauntlet) {
+      this.sendError(
+        socket,
+        "NOT_GAUNTLET_MODE",
+        "Gauntlet stage advance is only available in Archipelago Gauntlet mode.",
+      );
+      return;
+    }
+
+    if (
+      snap.gauntlet.runComplete ||
+      snap.gauntlet.stageIndex >= snap.gauntlet.maxStages
+    ) {
+      this.sendError(
+        socket,
+        "GAUNTLET_COMPLETE",
+        "Archipelago Gauntlet is already at the final stage or complete.",
+      );
+      return;
+    }
+
+    const heroesAlive = snap.critters.some((c) => c.team === "A" && c.alive);
+    const enemiesAlive = snap.critters.some((c) => c.team === "B" && c.alive);
+    const bossAlive = snap.boss !== null && snap.boss !== undefined && snap.boss.alive;
+    const stageCleared =
+      snap.phase === "ROUND_DRAFT" || (heroesAlive && !enemiesAlive && !bossAlive);
+
+    if (!stageCleared) {
+      this.sendError(
+        socket,
+        "STAGE_NOT_CLEARED",
+        "Clear all Guild enemies before advancing to the next Gauntlet stage.",
+      );
+      return;
+    }
+
+    this.clearActiveTurnTimer(room);
+    this.clearDraftTimers(room);
+    this.clearBossTurnTimer(room);
+    room.lastBossAutoTurnKey = null;
+    for (const human of room.humans) {
+      human.chargeStartedAtMs = null;
+      human.gracePauseTurnKey = null;
+    }
+
+    const events = engine.advanceGauntletStage();
+    if (events.length === 0) {
+      this.sendError(
+        socket,
+        "GAUNTLET_ADVANCE_FAILED",
+        "Unable to advance to the next Gauntlet stage.",
+      );
+      return;
+    }
+
     this.publishEngineUpdate(room, events);
   }
 
@@ -2089,7 +2420,7 @@ export class RoomManager {
       if (room.finishedAtMs === null) {
         room.finishedAtMs = nowMs;
       }
-      this.clearRoomTimers(room);
+      this.clearRoomTimers(room, false);
       return;
     }
     this.syncAutomation(room, snap);
@@ -2102,12 +2433,16 @@ export class RoomManager {
 
     const snap = existingSnap ?? room.engine.getSnapshot();
 
-    // Pause all bot/grace turn timers cleanly during Round 5 FINAL_FLOOD engulfment
+    // Pause all bot/grace/boss turn timers cleanly during FINAL_FLOOD engulfment
     if (snap.phase === "FINAL_FLOOD") {
       this.clearActiveTurnTimer(room);
       this.clearDraftTimers(room);
+      this.clearBossTurnTimer(room);
       return;
     }
+
+    // 0. Handle Stage 4 Ironback Dreadnought Boss turn / opening telegraph automation
+    this.syncBossTurnAutomation(room, snap);
 
     // 1. Handle ACTIVE and RETREAT turn automation for AI bots and disconnected humans
     const matchesAutomation = (
@@ -2207,6 +2542,7 @@ export class RoomManager {
     } else if (snap.phase === "RETREAT" && snap.activePlayerId) {
       const activeId = snap.activePlayerId;
       const critter = snap.critters.find((c) => c.id === activeId);
+      const seat = room.humans.find((h) => h.id === activeId);
       if (critter?.isBot && critter.alive) {
         if (!matchesAutomation("bot_retreat", activeId)) {
           this.clearActiveTurnTimer(room);
@@ -2221,8 +2557,41 @@ export class RoomManager {
             if (room.automationEpoch !== scheduledEpoch) {
               return;
             }
-            this.executeBotRetreat(room, activeId, scheduledEpoch);
+            this.executeBotRetreat(room, activeId, scheduledEpoch, false);
           }, this.botThinkDelayMs);
+          room.activeTurnTimer.unref?.();
+        }
+      } else if (seat && !seat.connected && critter?.alive) {
+        if (!matchesAutomation("bot_retreat", activeId)) {
+          this.clearActiveTurnTimer(room);
+          const scheduledEpoch = room.automationEpoch;
+          const expectedConnectionEpoch = seat.connectionEpoch;
+          const elapsedDisconnectedMs =
+            seat.disconnectedAtMs !== null
+              ? Math.max(0, Date.now() - seat.disconnectedAtMs)
+              : 0;
+          const remainingGraceMs = Math.max(
+            0,
+            this.disconnectGraceMs - elapsedDisconnectedMs,
+          );
+          room.activeTurnAutomation = {
+            kind: "bot_retreat",
+            round: snap.round,
+            turnNumber: snap.turnNumber,
+            playerId: activeId,
+          };
+          room.activeTurnTimer = setTimeout(() => {
+            if (
+              this.disposed ||
+              !room.engine ||
+              room.automationEpoch !== scheduledEpoch ||
+              seat.connected ||
+              seat.connectionEpoch !== expectedConnectionEpoch
+            ) {
+              return;
+            }
+            this.executeBotRetreat(room, activeId, scheduledEpoch, true);
+          }, remainingGraceMs + this.botThinkDelayMs);
           room.activeTurnTimer.unref?.();
         }
       } else {
@@ -2285,6 +2654,80 @@ export class RoomManager {
       }
     } else {
       this.clearDraftTimers(room);
+    }
+  }
+
+  private syncBossTurnAutomation(room: RoomRecord, snap: MatchState): void {
+    if (
+      snap.mode !== "gauntlet" ||
+      snap.phase !== "ACTIVE" ||
+      !snap.boss ||
+      !snap.boss.alive
+    ) {
+      this.clearBossTurnTimer(room);
+      return;
+    }
+
+    const isExplicitBossTurn = snap.activePlayerId === snap.boss.id;
+    const needsOpeningTelegraph = snap.boss.telegraphs.length === 0;
+    if (!isExplicitBossTurn && !needsOpeningTelegraph) {
+      this.clearBossTurnTimer(room);
+      return;
+    }
+
+    const turnKey = `${snap.round}:${snap.turnNumber}:${snap.boss.id}`;
+    if (
+      room.lastBossAutoTurnKey === turnKey ||
+      room.bossTurnScheduledKey === turnKey
+    ) {
+      return;
+    }
+
+    this.clearBossTurnTimer(room);
+    room.bossTurnScheduledKey = turnKey;
+    const expectedRound = snap.round;
+    const expectedTurnNumber = snap.turnNumber;
+    room.bossTurnTimer = setTimeout(() => {
+      this.executeServerBossTurn(room, turnKey, expectedRound, expectedTurnNumber);
+    }, this.bossTurnDelayMs);
+    room.bossTurnTimer.unref?.();
+  }
+
+  private executeServerBossTurn(
+    room: RoomRecord,
+    turnKey: string,
+    expectedRound: number,
+    expectedTurnNumber: number,
+  ): void {
+    room.bossTurnTimer = null;
+    room.bossTurnScheduledKey = null;
+    if (
+      this.disposed ||
+      !room.engine ||
+      !this.rooms.has(room.roomCode)
+    ) {
+      return;
+    }
+    const snap = room.engine.getSnapshot();
+    if (
+      snap.mode !== "gauntlet" ||
+      snap.phase !== "ACTIVE" ||
+      !snap.boss ||
+      !snap.boss.alive ||
+      snap.round !== expectedRound ||
+      snap.turnNumber !== expectedTurnNumber
+    ) {
+      return;
+    }
+    const isExplicitBossTurn = snap.activePlayerId === snap.boss.id;
+    if (!isExplicitBossTurn && snap.boss.telegraphs.length > 0) {
+      return;
+    }
+
+    room.lastBossAutoTurnKey = turnKey;
+    const bossEvents = room.engine.executeBossTurn();
+    if (bossEvents.length > 0) {
+      this.publishEngineUpdate(room, bossEvents);
     }
   }
 
@@ -2562,6 +3005,7 @@ export class RoomManager {
     room: RoomRecord,
     playerId: string,
     expectedAutomationEpoch: number,
+    requireDisconnected = false,
   ): void {
     if (
       this.disposed ||
@@ -2572,6 +3016,13 @@ export class RoomManager {
       return;
     }
     room.activeTurnTimer = null;
+
+    if (requireDisconnected) {
+      const seat = room.humans.find((h) => h.id === playerId);
+      if (!seat || seat.connected) {
+        return;
+      }
+    }
 
     if (
       room.engine.getPhase() !== "RETREAT" ||
@@ -2597,6 +3048,8 @@ export class RoomManager {
       events.push(
         ...room.engine.applyRetreatBurrow(playerId, retreatPlan.direction),
       );
+    } else if (retreatPlan.kind === "brace") {
+      events.push(...room.engine.useRetreatBrace(playerId));
     } else if (retreatPlan.kind === "move") {
       events.push(
         ...room.engine.applyMove(
@@ -2631,6 +3084,12 @@ export class RoomManager {
           room.engine.getActivePlayerId() !== playerId
         ) {
           return;
+        }
+        if (requireDisconnected) {
+          const seat = room.humans.find((h) => h.id === playerId);
+          if (!seat || seat.connected) {
+            return;
+          }
         }
         room.activeTurnTimer = null;
         const endEvents = room.engine.applyEndRetreat(playerId);
@@ -2727,7 +3186,7 @@ export class RoomManager {
       id: h.id,
       name: h.name,
       species: h.species,
-      team: h.team,
+      team: room.mode === "gauntlet" ? "A" : h.team,
       ...(h.color !== undefined ? { color: h.color } : {}),
       isBot: false,
       connected: h.connected,
@@ -2745,7 +3204,8 @@ export class RoomManager {
       const species =
         BOT_SPECIES_CYCLE[i % BOT_SPECIES_CYCLE.length] ?? "mole";
       const name = BOT_NAMES[i % BOT_NAMES.length] ?? `Bot ${i + 1}`;
-      const team: TeamId = countA <= countB ? "A" : "B";
+      const team: TeamId =
+        room.mode === "gauntlet" ? "A" : countA <= countB ? "A" : "B";
       if (team === "A") {
         countA += 1;
       } else {
@@ -2814,6 +3274,75 @@ export class RoomManager {
     return snap;
   }
 
+  private transferHostTo(
+    room: RoomRecord,
+    newHost: HumanSeat,
+    broadcastLobbyAfter = false,
+  ): boolean {
+    if (room.hostId === newHost.id) {
+      return false;
+    }
+    room.hostId = newHost.id;
+    const lobby = this.buildLobbyState(room);
+    this.broadcastMessage(room, {
+      type: "HOST_TRANSFERRED",
+      newHostId: newHost.id,
+      newHostName: newHost.name,
+      lobby,
+    });
+    if (broadcastLobbyAfter) {
+      this.broadcastLobby(room, undefined, lobby);
+    }
+    return true;
+  }
+
+  private tryTransferHostFrom(
+    room: RoomRecord,
+    oldHostId: string,
+    broadcastLobbyAfter = false,
+  ): boolean {
+    if (room.hostId !== oldHostId) {
+      return false;
+    }
+    const nextHost = room.humans.find((h) => h.connected && h.id !== oldHostId);
+    if (!nextHost) {
+      return false;
+    }
+    return this.transferHostTo(room, nextHost, broadcastLobbyAfter);
+  }
+
+  private scheduleMidMatchHostTransfer(
+    room: RoomRecord,
+    oldHostId: string,
+    expectedConnectionEpoch: number,
+  ): void {
+    this.clearHostTransferTimer(room);
+    room.hostTransferTimer = setTimeout(() => {
+      room.hostTransferTimer = null;
+      if (this.disposed || !this.rooms.has(room.roomCode)) {
+        return;
+      }
+      const oldHost = room.humans.find((h) => h.id === oldHostId);
+      if (
+        !oldHost ||
+        oldHost.connected ||
+        oldHost.connectionEpoch !== expectedConnectionEpoch ||
+        room.hostId !== oldHostId
+      ) {
+        return;
+      }
+      this.tryTransferHostFrom(room, oldHostId, false);
+    }, this.disconnectGraceMs);
+    room.hostTransferTimer.unref?.();
+  }
+
+  private clearHostTransferTimer(room: RoomRecord): void {
+    if (room.hostTransferTimer) {
+      clearTimeout(room.hostTransferTimer);
+      room.hostTransferTimer = null;
+    }
+  }
+
   private ensureConnectedHost(room: RoomRecord, preferredId?: string): void {
     const currentHost = room.humans.find((h) => h.id === room.hostId);
     if (currentHost && currentHost.connected) {
@@ -2864,7 +3393,7 @@ export class RoomManager {
   }
 
   private disposeRoomRecord(room: RoomRecord): void {
-    this.clearRoomTimers(room);
+    this.clearRoomTimers(room, true);
     const socketsToClose: ClientSocketLike[] = [];
     for (const human of room.humans) {
       if (human.socket) {
@@ -3036,6 +3565,14 @@ export class RoomManager {
     room.automationEpoch += 1;
   }
 
+  private clearBossTurnTimer(room: RoomRecord): void {
+    if (room.bossTurnTimer) {
+      clearTimeout(room.bossTurnTimer);
+      room.bossTurnTimer = null;
+    }
+    room.bossTurnScheduledKey = null;
+  }
+
   private clearDraftTimers(room: RoomRecord): void {
     for (const timer of room.draftTimers.values()) {
       clearTimeout(timer);
@@ -3043,12 +3580,19 @@ export class RoomManager {
     room.draftTimers.clear();
   }
 
-  private clearRoomTimers(room: RoomRecord): void {
+  private clearRoomTimers(
+    room: RoomRecord,
+    includeHostTransferTimer = true,
+  ): void {
     if (room.tickTimer) {
       clearInterval(room.tickTimer);
       room.tickTimer = null;
     }
     this.clearActiveTurnTimer(room);
+    this.clearBossTurnTimer(room);
     this.clearDraftTimers(room);
+    if (includeHostTransferTimer) {
+      this.clearHostTransferTimer(room);
+    }
   }
 }

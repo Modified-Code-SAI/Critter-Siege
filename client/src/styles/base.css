@@ -1,11 +1,15 @@
 /* Critter Siege — Base Design Tokens, Reset, Focus Rings & Toast */
 :root {
   --font-display: "Fredoka", "Trebuchet MS", system-ui, sans-serif;
+  --font-telemetry: "Chakra Petch", "Plus Jakarta Sans", ui-monospace, monospace;
   --font-ui: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont,
     "Segoe UI", Roboto, sans-serif;
-  --glass-bg: rgba(9, 20, 36, 0.88);
-  --glass-bg-strong: rgba(7, 16, 30, 0.95);
-  --glass-border: rgba(255, 245, 220, 0.2);
+  --slate-blade: rgba(15, 24, 34, 0.84);
+  --brass: #c89c54;
+  --brass-bright: #f5b942;
+  --glass-bg: rgba(15, 24, 34, 0.86);
+  --glass-bg-strong: rgba(9, 17, 28, 0.95);
+  --glass-border: rgba(200, 156, 84, 0.34);
   --text-main: #f8fbff;
   --text-dim: #b4c8e0;
   --cyan: #4df4ff;
@@ -45,9 +49,10 @@
 
 /* High-Contrast HUD Mode */
 :root[data-high-contrast="1"] {
+  --slate-blade: rgba(4, 9, 16, 0.96);
   --glass-bg: rgba(3, 8, 16, 0.96);
   --glass-bg-strong: rgba(2, 6, 12, 0.99);
-  --glass-border: rgba(255, 255, 255, 0.72);
+  --glass-border: rgba(255, 255, 255, 0.78);
   --text-main: #ffffff;
   --text-dim: #e2ecf8;
 }
@@ -116,7 +121,9 @@ body {
 .cs-toast,
 .cs-sound-cues,
 .cs-replay-bar,
-.cs-settings-dialog {
+.cs-settings-dialog,
+.cs-codex-dialog,
+.cs-gauntlet-clear-layer {
   zoom: var(--cs-ui-scale, 1);
 }
 
@@ -127,12 +134,12 @@ body {
 .cs-glass {
   background: linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.06) 0%,
+      rgba(255, 248, 232, 0.06) 0%,
       rgba(255, 255, 255, 0) 36%
     ),
     var(--glass-bg);
   border: 1px solid var(--glass-border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12),
+  box-shadow: inset 0 1px 0 rgba(255, 245, 214, 0.14),
     0 12px 34px rgba(5, 14, 28, 0.44);
   backdrop-filter: blur(10px) saturate(130%);
   -webkit-backdrop-filter: blur(10px) saturate(130%);
@@ -145,18 +152,17 @@ body {
 }
 
 kbd {
-  font-family: inherit;
+  font-family: var(--font-telemetry);
   font-size: 10px;
-  font-weight: 800;
+  font-weight: 700;
   padding: 2px 6px;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 4px;
+  background: rgba(200, 156, 84, 0.16);
+  border: 1px solid rgba(200, 156, 84, 0.44);
   box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.35);
-  color: #ffffff;
-  letter-spacing: 0.03em;
+  color: #fffbeb;
+  letter-spacing: 0.04em;
 }
-
 
 /* Ensure native form controls inherit the loaded UI font stack */
 button,
@@ -177,7 +183,7 @@ textarea {
   font-size: 12.5px;
   font-weight: 800;
   background: rgba(9, 20, 36, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  border: 1px solid rgba(200, 156, 84, 0.45);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1),
     0 12px 28px rgba(0, 0, 0, 0.44);
   max-width: min(440px, calc(100vw - 36px));
@@ -192,7 +198,7 @@ textarea {
   right: auto;
   transform: none;
   max-width: min(336px, calc(100vw - 32px));
-  border-radius: 14px;
+  border-radius: 12px;
   animation: csToastInLeft 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
@@ -228,13 +234,12 @@ textarea {
   color: #fecdd3;
 }
 
-
-/* Global keyboard accessibility focus ring */
+/* Global high-contrast keyboard accessibility focus ring (>= 3:1 contrast) */
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid var(--cyan);
+  outline: 3px solid var(--brass-bright);
   outline-offset: 2px;
 }
 

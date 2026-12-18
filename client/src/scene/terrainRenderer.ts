@@ -9,18 +9,50 @@ import {
   type ThemeId,
   type Vec3,
 } from "@critter/shared";
+import type { GraphicsQuality } from "./graphicsConfig.js";
 import { parseChunkKey } from "./terrainMeshWorker.js";
 import { TerrainMeshWorkerClient } from "./terrainMeshWorkerClient.js";
 import { drawTiledCanvas as drawTiled } from "./vfxShared.js";
 
 const UV_SCALE = 0.24;
-const PAINT_TEX_SIZE = 512;
+const HIGH_PAINT_TEX_SIZE = 2048;
+const MED_PAINT_TEX_SIZE = 1024;
+const LOW_PAINT_TEX_SIZE = 512;
 const SW_PAINT_TEX_SIZE = 256;
 const HEADLESS_TEX_SIZE = 64;
+const MAX_RELIEF_TEX_SIZE = 512;
 
 export interface TerrainRendererOptions {
   readonly isSoftwareGl?: boolean;
   readonly maxAnisotropy?: number;
+  readonly quality?: GraphicsQuality;
+}
+
+/**
+ * Resolve painterly terrain canvas synthesis resolution from GraphicsQuality, software GL flag,
+ * and DOM availability (`2048` desktop High/Ultra, `1024` Medium, `512` Low, `256` software GL, `64` headless).
+ */
+export function resolveTerrainTextureResolution(
+  quality?: GraphicsQuality,
+  isSoftwareGl = false,
+  hasDocument: boolean = typeof document !== "undefined",
+): number {
+  if (!hasDocument) {
+    return HEADLESS_TEX_SIZE;
+  }
+  if (isSoftwareGl) {
+    return SW_PAINT_TEX_SIZE;
+  }
+  switch (quality) {
+    case "low":
+      return LOW_PAINT_TEX_SIZE;
+    case "medium":
+      return MED_PAINT_TEX_SIZE;
+    case "high":
+    case "ultra":
+    default:
+      return HIGH_PAINT_TEX_SIZE;
+  }
 }
 
 interface TerrainBiomePalette {
@@ -573,7 +605,7 @@ function buildCliffCragSpecs(
   return crags;
 }
 
-/** Bake a 512x512 seamless hand-painted biome meadow/turf texture with tufts and accents. */
+/** Bake a seamless hand-painted biome meadow/turf texture (up to 2048x2048) with tufts and accents. */
 function paintGrassCanvas(
   canvas: HTMLCanvasElement,
   palette: TerrainBiomePalette,
@@ -583,6 +615,7 @@ function paintGrassCanvas(
     return;
   }
   const size = canvas.width;
+  const pxScale = size / 512;
   const rng = createSeededRng(palette.grassSeed);
 
   ctx.fillStyle = palette.grassBase;
@@ -593,13 +626,13 @@ function paintGrassCanvas(
   for (let i = 0; i < 64; i++) {
     const x = rng() * size;
     const y = rng() * size;
-    const rx = 36 + rng() * 62;
-    const ry = 22 + rng() * 44;
+    const rx = (36 + rng() * 62) * pxScale;
+    const ry = (22 + rng() * 44) * pxScale;
     const angle = rng() * Math.PI;
     const color =
       washColors[Math.floor(rng() * washColors.length)] ?? palette.grassBase;
     const alpha = 0.2 + rng() * 0.2;
-    const margin = Math.max(rx, ry) + 6;
+    const margin = Math.max(rx, ry) + 6 * pxScale;
 
     drawTiled(size, x, y, margin, (dx, dy) => {
       ctx.save();
@@ -619,13 +652,13 @@ function paintGrassCanvas(
   for (let i = 0; i < 230; i++) {
     const x = rng() * size;
     const y = rng() * size;
-    const len = 16 + rng() * 34;
-    const wid = 6 + rng() * 12;
+    const len = (16 + rng() * 34) * pxScale;
+    const wid = (6 + rng() * 12) * pxScale;
     const angle = (rng() - 0.5) * 1.15 - 0.25;
     const color =
       dabColors[Math.floor(rng() * dabColors.length)] ?? palette.grassBase;
     const alpha = 0.28 + rng() * 0.26;
-    const margin = len + 6;
+    const margin = len + 6 * pxScale;
 
     drawTiled(size, x, y, margin, (dx, dy) => {
       ctx.save();
@@ -645,7 +678,7 @@ function paintGrassCanvas(
     const x = rng() * size;
     const y = rng() * size;
     const blades = 3 + Math.floor(rng() * 3);
-    const scale = 0.78 + rng() * 0.65;
+    const scale = (0.78 + rng() * 0.65) * pxScale;
     const isSunlit = rng() > 0.42;
     const bladeMain = isSunlit ? palette.grassBladeSun : palette.grassBladeShade;
     const bladeTip = isSunlit
@@ -688,7 +721,7 @@ function paintGrassCanvas(
   for (let i = 0; i < 58; i++) {
     const x = rng() * size;
     const y = rng() * size;
-    const clusterScale = 0.8 + rng() * 0.55;
+    const clusterScale = (0.8 + rng() * 0.55) * pxScale;
     const rot = rng() * Math.PI * 2;
     const hasAccentDot = rng() > 0.55;
     const margin = 16 * clusterScale;
@@ -1227,6 +1260,37 @@ interface ProceduralTerrainTextures {
   cliffPaintTexture: THREE.Texture;
   reliefTexture: THREE.Texture;
   normalTexture: THREE.DataTexture;
+  resolution: number;
+}
+
+interface CachedCanvasTerrainSource {
+  readonly kind: "canvas";
+  readonly grassCanvas: HTMLCanvasElement;
+  readonly cliffCanvas: HTMLCanvasElement;
+  readonly reliefData: Uint8Array;
+  readonly normalData: Uint8Array;
+  readonly reliefSize: number;
+  readonly resolution: number;
+}
+
+interface CachedHeadlessTerrainSource {
+  readonly kind: "headless";
+  readonly grassData: Uint8Array;
+  readonly cliffData: Uint8Array;
+  readonly reliefData: Uint8Array;
+  readonly normalData: Uint8Array;
+  readonly resolution: number;
+}
+
+type CachedTerrainSource =
+  | CachedCanvasTerrainSource
+  | CachedHeadlessTerrainSource;
+
+const terrainSourceCache = new Map<string, CachedTerrainSource>();
+
+/** Clear cached synthesized terrain source canvases/buffers (useful for tests & low-memory cleanup). */
+export function clearTerrainTextureCache(): void {
+  terrainSourceCache.clear();
 }
 
 function buildHeadlessHeightData(
@@ -1297,16 +1361,169 @@ function buildHeadlessHeightData(
   return { grassData, cliffData, reliefData };
 }
 
+function getOrBuildTerrainSource(
+  theme: ThemeId,
+  texSize: number,
+): CachedTerrainSource {
+  const palette = getTerrainBiomePalette(theme);
+  const hasDoc = typeof document !== "undefined";
+  const cacheKey = `${theme}:${hasDoc ? texSize : HEADLESS_TEX_SIZE}`;
+  const cached = terrainSourceCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  if (hasDoc) {
+    const grassCanvas = document.createElement("canvas");
+    grassCanvas.width = texSize;
+    grassCanvas.height = texSize;
+
+    const cliffCanvas = document.createElement("canvas");
+    cliffCanvas.width = texSize;
+    cliffCanvas.height = texSize;
+
+    // Synthesize relief & normal pixel maps at <= 512px for blazing-fast 2K albedo startup
+    const reliefSize = Math.min(texSize, MAX_RELIEF_TEX_SIZE);
+    const bumpCanvas = document.createElement("canvas");
+    bumpCanvas.width = reliefSize;
+    bumpCanvas.height = reliefSize;
+
+    const roughCanvas = document.createElement("canvas");
+    roughCanvas.width = reliefSize;
+    roughCanvas.height = reliefSize;
+
+    const grassCtx = grassCanvas.getContext("2d");
+    const cliffCtx = cliffCanvas.getContext("2d");
+    const bumpCtx = bumpCanvas.getContext("2d");
+    const roughCtx = roughCanvas.getContext("2d");
+
+    if (grassCtx && cliffCtx && bumpCtx && roughCtx) {
+      paintGrassCanvas(grassCanvas, palette);
+      if (reliefSize === texSize) {
+        paintCliffAndReliefCanvases(cliffCanvas, bumpCanvas, roughCanvas, palette);
+      } else {
+        // Paint full-res 1K/2K cliff albedo into cliffCanvas + reliefSize bump/rough canvases
+        const lowCliffCanvas = document.createElement("canvas");
+        lowCliffCanvas.width = reliefSize;
+        lowCliffCanvas.height = reliefSize;
+        paintCliffAndReliefCanvases(
+          lowCliffCanvas,
+          bumpCanvas,
+          roughCanvas,
+          palette,
+        );
+        // Scale up crisp strata + brush layers directly onto full-res cliffCanvas and layer fine brushwork
+        cliffCtx.drawImage(lowCliffCanvas, 0, 0, texSize, texSize);
+        const hiRng = createSeededRng(palette.cliffSeed ^ 0x51a7);
+        const hiPxScale = texSize / 512;
+        const brushTones = palette.cliffBrushTones;
+        for (let i = 0; i < 140; i++) {
+          const x = hiRng() * texSize;
+          const y = hiRng() * texSize;
+          const rx = (12 + hiRng() * 26) * hiPxScale;
+          const ry = (3.5 + hiRng() * 8) * hiPxScale;
+          const angle = (hiRng() - 0.5) * 0.35;
+          const tone =
+            brushTones[Math.floor(hiRng() * brushTones.length)] ?? palette.cliffBase;
+          drawTiled(texSize, x, y, rx + 4 * hiPxScale, (dx, dy) => {
+            cliffCtx.save();
+            cliffCtx.translate(dx, dy);
+            cliffCtx.rotate(angle);
+            cliffCtx.globalAlpha = 0.14 + hiRng() * 0.14;
+            cliffCtx.fillStyle = tone;
+            cliffCtx.beginPath();
+            cliffCtx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+            cliffCtx.fill();
+            cliffCtx.restore();
+          });
+        }
+        cliffCtx.globalAlpha = 1.0;
+      }
+
+      const bumpImg =
+        typeof bumpCtx.getImageData === "function"
+          ? bumpCtx.getImageData(0, 0, reliefSize, reliefSize)
+          : null;
+      const roughImg =
+        typeof roughCtx.getImageData === "function"
+          ? roughCtx.getImageData(0, 0, reliefSize, reliefSize)
+          : null;
+
+      let reliefData: Uint8Array;
+      let finalReliefSize: number;
+      if (bumpImg && roughImg) {
+        finalReliefSize = reliefSize;
+        reliefData = new Uint8Array(reliefSize * reliefSize * 4);
+        const bData = bumpImg.data;
+        const rData = roughImg.data;
+        const groundHeightBytes = buildOrganicGroundHeightData(
+          reliefSize,
+          palette.detailSeedOffset,
+        );
+        for (let pxIdx = 0; pxIdx < reliefSize * reliefSize; pxIdx++) {
+          const i = pxIdx * 4;
+          reliefData[i] = bData[i] ?? 128;
+          reliefData[i + 1] = rData[i + 1] ?? 204;
+          reliefData[i + 2] = groundHeightBytes[pxIdx] ?? 128;
+          reliefData[i + 3] = 255;
+        }
+      } else {
+        finalReliefSize = HEADLESS_TEX_SIZE;
+        reliefData = buildHeadlessHeightData(HEADLESS_TEX_SIZE, palette).reliefData;
+      }
+
+      const normalData = buildSobelNormalMapData(
+        reliefData,
+        finalReliefSize,
+        palette.normalStrength,
+      );
+      const source: CachedCanvasTerrainSource = {
+        kind: "canvas",
+        grassCanvas,
+        cliffCanvas,
+        reliefData,
+        normalData,
+        reliefSize: finalReliefSize,
+        resolution: texSize,
+      };
+      terrainSourceCache.set(cacheKey, source);
+      return source;
+    }
+  }
+
+  // Headless Node / Vitest fallback using compact deterministic 64x64 biome DataTextures
+  const size = HEADLESS_TEX_SIZE;
+  const { grassData, cliffData, reliefData } = buildHeadlessHeightData(
+    size,
+    palette,
+  );
+  const normalData = buildSobelNormalMapData(
+    reliefData,
+    size,
+    palette.normalStrength,
+  );
+  const source: CachedHeadlessTerrainSource = {
+    kind: "headless",
+    grassData,
+    cliffData,
+    reliefData,
+    normalData,
+    resolution: size,
+  };
+  terrainSourceCache.set(cacheKey, source);
+  return source;
+}
+
 function createProceduralDetailTextures(
   theme: ThemeId,
   options?: TerrainRendererOptions,
 ): ProceduralTerrainTextures {
-  const palette = getTerrainBiomePalette(theme);
   const isSw = options?.isSoftwareGl === true;
   const targetAnisotropy = isSw
     ? 1
     : Math.min(4, Math.max(1, Math.floor(options?.maxAnisotropy ?? 4)));
-  const texSize = isSw ? SW_PAINT_TEX_SIZE : PAINT_TEX_SIZE;
+  const texSize = resolveTerrainTextureResolution(options?.quality, isSw);
+  const source = getOrBuildTerrainSource(theme, texSize);
 
   const configure = <T extends THREE.Texture>(tex: T, isSrgb: boolean): T => {
     tex.wrapS = THREE.RepeatWrapping;
@@ -1321,132 +1538,73 @@ function createProceduralDetailTextures(
     return tex;
   };
 
-  const makeNormalTex = (
-    heightRgba: Uint8Array,
+  const makeDataTex = (
+    bytes: Uint8Array,
     size: number,
+    isSrgb: boolean,
+    withMipmaps: boolean,
   ): THREE.DataTexture => {
-    const normalBytes = buildSobelNormalMapData(
-      heightRgba,
-      size,
-      palette.normalStrength,
-    );
-    const tex = new THREE.DataTexture(
-      normalBytes,
-      size,
-      size,
-      THREE.RGBAFormat,
-    );
-    tex.magFilter = THREE.LinearFilter;
-    tex.minFilter = THREE.LinearMipmapLinearFilter;
-    tex.generateMipmaps = true;
-    return configure(tex, false);
+    const tex = new THREE.DataTexture(bytes, size, size, THREE.RGBAFormat);
+    if (withMipmaps) {
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.generateMipmaps = true;
+    }
+    return configure(tex, isSrgb);
   };
 
-  if (typeof document !== "undefined") {
-    const grassCanvas = document.createElement("canvas");
-    grassCanvas.width = texSize;
-    grassCanvas.height = texSize;
-
-    const cliffCanvas = document.createElement("canvas");
-    cliffCanvas.width = texSize;
-    cliffCanvas.height = texSize;
-
-    const bumpCanvas = document.createElement("canvas");
-    bumpCanvas.width = texSize;
-    bumpCanvas.height = texSize;
-
-    const roughCanvas = document.createElement("canvas");
-    roughCanvas.width = texSize;
-    roughCanvas.height = texSize;
-
-    const grassCtx = grassCanvas.getContext("2d");
-    const cliffCtx = cliffCanvas.getContext("2d");
-    const bumpCtx = bumpCanvas.getContext("2d");
-    const roughCtx = roughCanvas.getContext("2d");
-
-    if (grassCtx && cliffCtx && bumpCtx && roughCtx) {
-      paintGrassCanvas(grassCanvas, palette);
-      paintCliffAndReliefCanvases(cliffCanvas, bumpCanvas, roughCanvas, palette);
-
-      const packedData = new Uint8Array(texSize * texSize * 4);
-      const bumpImg =
-        typeof bumpCtx.getImageData === "function"
-          ? bumpCtx.getImageData(0, 0, texSize, texSize)
-          : null;
-      const roughImg =
-        typeof roughCtx.getImageData === "function"
-          ? roughCtx.getImageData(0, 0, texSize, texSize)
-          : null;
-
-      if (bumpImg && roughImg) {
-        const bData = bumpImg.data;
-        const rData = roughImg.data;
-        const groundHeightBytes = buildOrganicGroundHeightData(
-          texSize,
-          palette.detailSeedOffset,
-        );
-        for (let pxIdx = 0; pxIdx < texSize * texSize; pxIdx++) {
-          const i = pxIdx * 4;
-          packedData[i] = bData[i] ?? 128;
-          packedData[i + 1] = rData[i + 1] ?? 204;
-          packedData[i + 2] = groundHeightBytes[pxIdx] ?? 128;
-          packedData[i + 3] = 255;
-        }
-        const packedTex = new THREE.DataTexture(
-          packedData,
-          texSize,
-          texSize,
-          THREE.RGBAFormat,
-        );
-        packedTex.magFilter = THREE.LinearFilter;
-        packedTex.minFilter = THREE.LinearMipmapLinearFilter;
-        packedTex.generateMipmaps = true;
-        return {
-          grassPaintTexture: configure(new THREE.CanvasTexture(grassCanvas), true),
-          cliffPaintTexture: configure(new THREE.CanvasTexture(cliffCanvas), true),
-          reliefTexture: configure(packedTex, false),
-          normalTexture: makeNormalTex(packedData, texSize),
-        };
-      }
-
-      // Fallback when mocked 2D context lacks getImageData
-      const fallback = buildHeadlessHeightData(HEADLESS_TEX_SIZE, palette);
-      const fallbackReliefTex = new THREE.DataTexture(
-        fallback.reliefData,
-        HEADLESS_TEX_SIZE,
-        HEADLESS_TEX_SIZE,
-        THREE.RGBAFormat,
-      );
-      fallbackReliefTex.magFilter = THREE.LinearFilter;
-      fallbackReliefTex.minFilter = THREE.LinearMipmapLinearFilter;
-      fallbackReliefTex.generateMipmaps = true;
-      return {
-        grassPaintTexture: configure(new THREE.CanvasTexture(grassCanvas), true),
-        cliffPaintTexture: configure(new THREE.CanvasTexture(cliffCanvas), true),
-        reliefTexture: configure(fallbackReliefTex, false),
-        normalTexture: makeNormalTex(fallback.reliefData, HEADLESS_TEX_SIZE),
-      };
-    }
+  if (source.kind === "canvas") {
+    return {
+      grassPaintTexture: configure(
+        new THREE.CanvasTexture(source.grassCanvas),
+        true,
+      ),
+      cliffPaintTexture: configure(
+        new THREE.CanvasTexture(source.cliffCanvas),
+        true,
+      ),
+      reliefTexture: makeDataTex(
+        source.reliefData,
+        source.reliefSize,
+        false,
+        true,
+      ),
+      normalTexture: makeDataTex(
+        source.normalData,
+        source.reliefSize,
+        false,
+        true,
+      ),
+      resolution: source.resolution,
+    };
   }
 
-  // Headless Node / Vitest fallback using compact deterministic 64x64 biome DataTextures
-  const size = HEADLESS_TEX_SIZE;
-  const { grassData, cliffData, reliefData } = buildHeadlessHeightData(
-    size,
-    palette,
-  );
-
   return {
-    grassPaintTexture: configure(
-      new THREE.DataTexture(grassData, size, size),
+    grassPaintTexture: makeDataTex(
+      source.grassData,
+      source.resolution,
+      true,
+      false,
+    ),
+    cliffPaintTexture: makeDataTex(
+      source.cliffData,
+      source.resolution,
+      true,
+      false,
+    ),
+    reliefTexture: makeDataTex(
+      source.reliefData,
+      source.resolution,
+      false,
+      false,
+    ),
+    normalTexture: makeDataTex(
+      source.normalData,
+      source.resolution,
+      false,
       true,
     ),
-    cliffPaintTexture: configure(
-      new THREE.DataTexture(cliffData, size, size),
-      true,
-    ),
-    reliefTexture: configure(new THREE.DataTexture(reliefData, size, size), false),
-    normalTexture: makeNormalTex(reliefData, size),
+    resolution: source.resolution,
   };
 }
 
@@ -1501,6 +1659,8 @@ export class TerrainRenderer {
   public readonly group: THREE.Group;
 
   private activeTheme: ThemeId;
+  private activeQuality: GraphicsQuality | undefined;
+  private textureResolution: number;
   private readonly options: TerrainRendererOptions | undefined;
   private grassPaintTexture: THREE.Texture;
   private cliffPaintTexture: THREE.Texture;
@@ -1515,6 +1675,14 @@ export class TerrainRenderer {
     value: DEFAULT_SUN_DIR.clone(),
   };
   private readonly timeUniform: { value: number } = { value: 0 };
+  private readonly camPosUniform: { value: THREE.Vector3 } = {
+    value: new THREE.Vector3(),
+  };
+  private readonly focusPosUniform: { value: THREE.Vector3 } = {
+    value: new THREE.Vector3(),
+  };
+  private readonly occludeEnabledUniform: { value: number } = { value: 0 };
+  private readonly occludeRadiusUniform: { value: number } = { value: 2.35 };
   private readonly craterPosRadUniform: { value: THREE.Vector4[] } = {
     value: Array.from(
       { length: MAX_ACTIVE_CRATERS },
@@ -1535,9 +1703,11 @@ export class TerrainRenderer {
     this.group = new THREE.Group();
     this.group.name = "terrain_chunks";
     this.activeTheme = world.theme;
+    this.activeQuality = options?.quality;
     this.options = options;
 
     const textures = createProceduralDetailTextures(this.activeTheme, options);
+    this.textureResolution = textures.resolution;
     this.grassPaintTexture = textures.grassPaintTexture;
     this.cliffPaintTexture = textures.cliffPaintTexture;
     this.reliefTexture = textures.reliefTexture;
@@ -1564,6 +1734,10 @@ export class TerrainRenderer {
       shader.uniforms.uWaterLevel = this.waterLevelUniform;
       shader.uniforms.uSunDir = this.sunDirUniform;
       shader.uniforms.uTime = this.timeUniform;
+      shader.uniforms.uCamPos = this.camPosUniform;
+      shader.uniforms.uFocusPos = this.focusPosUniform;
+      shader.uniforms.uOccludeEnabled = this.occludeEnabledUniform;
+      shader.uniforms.uOccludeRadius = this.occludeRadiusUniform;
       shader.uniforms.uCraterPosRad = this.craterPosRadUniform;
       shader.uniforms.uCraterHeat = this.craterHeatUniform;
 
@@ -1591,14 +1765,61 @@ uniform sampler2D uCliffPaintMap;
 uniform float uWaterLevel;
 uniform vec3 uSunDir;
 uniform float uTime;
+uniform vec3 uCamPos;
+uniform vec3 uFocusPos;
+uniform float uOccludeEnabled;
+uniform float uOccludeRadius;
 uniform vec4 uCraterPosRad[${MAX_ACTIVE_CRATERS}];
 uniform float uCraterHeat[${MAX_ACTIVE_CRATERS}];
 varying vec3 vTerrainWorldPos;
-varying vec3 vTerrainWorldNormal;`,
+varying vec3 vTerrainWorldNormal;
+
+float bayer4x4( vec2 fragCoord ) {
+  int bx = int( mod( floor( fragCoord.x ), 4.0 ) );
+  int by = int( mod( floor( fragCoord.y ), 4.0 ) );
+  int bIdx = by * 4 + bx;
+  if ( bIdx == 0 ) return 0.0 / 16.0;
+  if ( bIdx == 1 ) return 8.0 / 16.0;
+  if ( bIdx == 2 ) return 2.0 / 16.0;
+  if ( bIdx == 3 ) return 10.0 / 16.0;
+  if ( bIdx == 4 ) return 12.0 / 16.0;
+  if ( bIdx == 5 ) return 4.0 / 16.0;
+  if ( bIdx == 6 ) return 14.0 / 16.0;
+  if ( bIdx == 7 ) return 6.0 / 16.0;
+  if ( bIdx == 8 ) return 3.0 / 16.0;
+  if ( bIdx == 9 ) return 11.0 / 16.0;
+  if ( bIdx == 10 ) return 1.0 / 16.0;
+  if ( bIdx == 11 ) return 9.0 / 16.0;
+  if ( bIdx == 12 ) return 15.0 / 16.0;
+  if ( bIdx == 13 ) return 7.0 / 16.0;
+  if ( bIdx == 14 ) return 13.0 / 16.0;
+  return 5.0 / 16.0;
+}`,
         )
         .replace(
           "#include <color_fragment>",
           `#include <color_fragment>
+// 4x4 Bayer ordered screen-door camera-obstruction dithering so cliffs/arches never hide the active critter
+if ( uOccludeEnabled > 0.5 ) {
+  vec3 occSeg = uFocusPos - uCamPos;
+  float occSegLen = length( occSeg );
+  if ( occSegLen > 2.5 ) {
+    float occT = dot( vTerrainWorldPos - uCamPos, occSeg ) / ( occSegLen * occSegLen );
+    float distToFocus = occSegLen * ( 1.0 - occT );
+    if ( occT > 0.05 && occT < 0.92 && distToFocus > 1.35 ) {
+      vec3 occClosest = uCamPos + occSeg * occT;
+      float occPerp = length( vTerrainWorldPos - occClosest );
+      if ( occPerp < uOccludeRadius ) {
+        float radialFade = 1.0 - smoothstep( 0.55, uOccludeRadius, occPerp );
+        float endFade = smoothstep( 0.05, 0.14, occT ) * ( 1.0 - smoothstep( 0.78, 0.92, occT ) );
+        float occCut = clamp( radialFade * endFade * 0.85, 0.0, 0.85 );
+        if ( occCut > bayer4x4( gl_FragCoord.xy ) + 0.02 ) {
+          discard;
+        }
+      }
+    }
+  }
+}
 vec3 triN = normalize( vTerrainWorldNormal );
 vec3 triW = pow( max( abs( triN ), vec3( 0.001 ) ), vec3( 4.0 ) );
 triW /= max( triW.x + triW.y + triW.z, 0.0001 );
@@ -1654,7 +1875,7 @@ float unscorchedMask = clamp( 1.0 - scorchDetect, 0.0, 1.0 );
 float snowMask = smoothstep( 0.78, 0.90, rawMinCh )
   * smoothstep( 0.45, 0.68, triN.y );
 
-// Evaluate decaying blast crater ring buffer for fresh hot ember veins & charred ash rim
+// Evaluate blast crater ring buffer for concentric scorch darkening, charred ash rim & hot ember veins
 float freshCraterEmber = 0.0;
 float freshCraterAsh = 0.0;
 for ( int ci = 0; ci < ${MAX_ACTIVE_CRATERS}; ci++ ) {
@@ -1663,15 +1884,16 @@ for ( int ci = 0; ci < ${MAX_ACTIVE_CRATERS}; ci++ ) {
   if ( cpr.w > 0.05 ) {
     float cDist = length( vTerrainWorldPos - cpr.xyz );
     float normR = cDist / max( cpr.w, 0.25 );
-    float ashBand = 1.0 - smoothstep( 0.78, 1.24, normR );
-    freshCraterAsh = max( freshCraterAsh, ashBand * 0.72 );
+    float scorchCore = 1.0 - smoothstep( 0.65, 1.18, normR );
+    float scorchRim = ( 1.0 - smoothstep( 0.95, 1.42, normR ) ) * 0.42;
+    freshCraterAsh = max( freshCraterAsh, clamp( scorchCore * 0.85 + scorchRim, 0.0, 0.92 ) );
     if ( cHeat > 0.01 ) {
       float innerGlow = 1.0 - smoothstep( 0.55, 1.08, normR );
       freshCraterEmber = max( freshCraterEmber, innerGlow * cHeat );
     }
   }
 }
-unscorchedMask *= ( 1.0 - freshCraterAsh * 0.55 );
+unscorchedMask *= ( 1.0 - freshCraterAsh * 0.72 );
 
 // Scalloped mossy cliff-lip overhang & clean material masks (grass / sand / snow / crater floor vs steep cliff)
 float aboveShore = smoothstep( uWaterLevel + 0.85, uWaterLevel + 1.75, vTerrainWorldPos.y );
@@ -1880,13 +2102,94 @@ if ( freshCraterEmber > 0.01 ) {
     if (theme === this.activeTheme) {
       return;
     }
+    this.activeTheme = theme;
+    this.swapDetailTextures(theme, this.activeQuality);
+  }
+
+  /** Return the currently bound terrain biome theme. */
+  public getTheme(): ThemeId {
+    return this.activeTheme;
+  }
+
+  /** Update painterly terrain texture synthesis resolution for the active graphics quality tier. */
+  public setGraphicsQuality(quality: GraphicsQuality): void {
+    const nextRes = resolveTerrainTextureResolution(
+      quality,
+      this.options?.isSoftwareGl === true,
+    );
+    this.activeQuality = quality;
+    if (nextRes === this.textureResolution) {
+      return;
+    }
+    this.swapDetailTextures(this.activeTheme, quality);
+  }
+
+  /** Return the active terrain canvas synthesis resolution in pixels (64 / 256 / 512 / 1024 / 2048). */
+  public getTextureResolution(): number {
+    return this.textureResolution;
+  }
+
+  /**
+   * Update 4x4 Bayer screen-door camera-obstruction dithering uniforms so cliffs, arches,
+   * or rock walls between `camPos` and `focusPos` smoothly dither open around the active critter.
+   */
+  public updateCameraOcclusion(
+    camPos: Vec3,
+    focusPos: Vec3,
+    enabled: boolean,
+  ): void {
+    if (
+      !enabled ||
+      !Number.isFinite(camPos.x) ||
+      !Number.isFinite(camPos.y) ||
+      !Number.isFinite(camPos.z) ||
+      !Number.isFinite(focusPos.x) ||
+      !Number.isFinite(focusPos.y) ||
+      !Number.isFinite(focusPos.z)
+    ) {
+      this.occludeEnabledUniform.value = 0;
+      return;
+    }
+    this.camPosUniform.value.set(camPos.x, camPos.y, camPos.z);
+    this.focusPosUniform.value.set(focusPos.x, focusPos.y, focusPos.z);
+    this.occludeEnabledUniform.value = 1;
+  }
+
+  /** Return current Bayer camera-obstruction dithering uniform state for diagnostics/tests. */
+  public getCameraOcclusionState(): {
+    camPos: Vec3;
+    focusPos: Vec3;
+    enabled: boolean;
+  } {
+    return {
+      camPos: {
+        x: this.camPosUniform.value.x,
+        y: this.camPosUniform.value.y,
+        z: this.camPosUniform.value.z,
+      },
+      focusPos: {
+        x: this.focusPosUniform.value.x,
+        y: this.focusPosUniform.value.y,
+        z: this.focusPosUniform.value.z,
+      },
+      enabled: this.occludeEnabledUniform.value > 0.5,
+    };
+  }
+
+  private swapDetailTextures(
+    theme: ThemeId,
+    quality: GraphicsQuality | undefined,
+  ): void {
     const prevGrass = this.grassPaintTexture;
     const prevCliff = this.cliffPaintTexture;
     const prevRelief = this.reliefTexture;
     const prevNormal = this.normalTexture;
 
-    const next = createProceduralDetailTextures(theme, this.options);
-    this.activeTheme = theme;
+    const next = createProceduralDetailTextures(theme, {
+      ...this.options,
+      ...(quality ? { quality } : {}),
+    });
+    this.textureResolution = next.resolution;
     this.grassPaintTexture = next.grassPaintTexture;
     this.cliffPaintTexture = next.cliffPaintTexture;
     this.reliefTexture = next.reliefTexture;
@@ -1902,11 +2205,6 @@ if ( freshCraterEmber > 0.01 ) {
     prevCliff.dispose();
     prevRelief.dispose();
     prevNormal.dispose();
-  }
-
-  /** Return the currently bound terrain biome theme. */
-  public getTheme(): ThemeId {
-    return this.activeTheme;
   }
 
   /** Update the dynamic water height driving the glossy darkened wet-shoreline shader band. */

@@ -8,6 +8,7 @@ import type {
 } from "./server/src/index.js";
 
 interface ServerModule {
+  PROTOCOL_VERSION?: number;
   startServer: (
     port: number,
     options?: StartServerOptions,
@@ -69,8 +70,12 @@ async function main(): Promise<void> {
       throw err;
     }
 
+    const protoLabel =
+      serverMod.PROTOCOL_VERSION !== undefined
+        ? `, protocol v${serverMod.PROTOCOL_VERSION}`
+        : "";
     console.log(
-      `${serverMod.getServerBanner()} (Vite dev + /ws) on http://${host}:${running.port}`,
+      `${serverMod.getServerBanner()} (Vite dev + /ws${protoLabel}) on http://${host}:${running.port}`,
     );
 
     serverMod.registerGracefulShutdown(running);
@@ -98,8 +103,12 @@ async function main(): Promise<void> {
     fallbackHandler: serverMod.createStaticClientHandler(clientDistDir),
   });
 
+  const protoLabel =
+    serverMod.PROTOCOL_VERSION !== undefined
+      ? `, protocol v${serverMod.PROTOCOL_VERSION}`
+      : "";
   console.log(
-    `${serverMod.getServerBanner()} (production + /ws) on http://${host}:${running.port}`,
+    `${serverMod.getServerBanner()} (production + /ws${protoLabel}) on http://${host}:${running.port}`,
   );
 
   serverMod.registerGracefulShutdown(running);

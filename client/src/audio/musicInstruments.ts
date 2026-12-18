@@ -934,6 +934,97 @@ export class AcousticVoiceBank {
     }
   }
 
+  /**
+   * Warm orchestral low-brass horn swell (dual detuned sawtooth + sub-body triangle
+   * through a tension-blooming brass formant low-pass filter) for boss phases & Gauntlet.
+   */
+  public playBrassHorn(
+    bus: StudioAudioBus,
+    midi: number,
+    time: number,
+    durationSec: number,
+    peakGain: number,
+    modalTension = 0.5,
+  ): void {
+    if (this.disposed || !Number.isFinite(midi)) {
+      return;
+    }
+    const safeGain = safeClamp(peakGain, 0, 1, 0);
+    if (safeGain <= 0.0005) {
+      return;
+    }
+
+    const ctx = bus.ctx;
+    const start = safeTime(ctx, time);
+    const dur = safeClamp(durationSec, 0.18, 6.0, 0.9);
+    const tension = safeClamp(modalTension, 0, 1, 0.5);
+    const freq = midiToFreq(midi);
+    const attack = clamp(dur * (0.24 - tension * 0.1), 0.035, 0.24);
+    const release = clamp(dur * 0.34, 0.14, 0.65);
+    const stopTime = start + dur + release + 0.06;
+
+    const hornA = ctx.createOscillator();
+    hornA.type = "sawtooth";
+    setParamAt(hornA.frequency, freq, start);
+    setParamAt(hornA.detune, -4.5, start);
+
+    const hornB = ctx.createOscillator();
+    hornB.type = "sawtooth";
+    setParamAt(hornB.frequency, freq, start);
+    setParamAt(hornB.detune, 4.5, start);
+
+    const bodySub = ctx.createOscillator();
+    bodySub.type = "triangle";
+    setParamAt(bodySub.frequency, Math.max(36, freq * 0.5), start);
+
+    const mixA = ctx.createGain();
+    mixA.gain.value = 0.48;
+    const mixB = ctx.createGain();
+    mixB.gain.value = 0.44;
+    const mixSub = ctx.createGain();
+    mixSub.gain.value = 0.32;
+
+    const brassFilter = ctx.createBiquadFilter();
+    brassFilter.type = "lowpass";
+    brassFilter.Q.value = 1.2 + tension * 0.9;
+    const baseCutoff = clamp(freq * (2.2 + tension * 0.8), 260, 1100);
+    const bloomCutoff = clamp(freq * (4.6 + tension * 3.4), 680, 3400);
+    setParamAt(brassFilter.frequency, baseCutoff, start);
+    expRamp(brassFilter.frequency, bloomCutoff, start + attack + dur * 0.22);
+    expRamp(brassFilter.frequency, baseCutoff * 0.8, start + dur + release);
+
+    const env = ctx.createGain();
+    setParamAt(env.gain, MIN_EXP_GAIN, start);
+    linearRamp(env.gain, safeGain * 0.55, start + attack);
+    linearRamp(env.gain, safeGain * 0.44, start + dur);
+    expRamp(env.gain, MIN_EXP_GAIN, start + dur + release);
+
+    hornA.connect(mixA);
+    hornB.connect(mixB);
+    bodySub.connect(mixSub);
+    mixA.connect(brassFilter);
+    mixB.connect(brassFilter);
+    mixSub.connect(brassFilter);
+    brassFilter.connect(env);
+
+    const routeNodes = routeVoiceOutput(env, bus, 0.78, 0.52, 0.14, 0);
+
+    hornA.start(start);
+    hornB.start(start);
+    bodySub.start(start);
+    hornA.stop(stopTime);
+    hornB.stop(stopTime);
+    bodySub.stop(stopTime);
+
+    this.trackVoice(ctx, env, [hornA, hornB, bodySub], stopTime, false, [
+      mixA,
+      mixB,
+      mixSub,
+      brassFilter,
+      ...routeNodes,
+    ]);
+  }
+
   /** Smoothly fade out any currently sounding pad voices (e.g. on abrupt mood/biome change). */
   public fadeOutActivePads(fadeSec = 0.25): void {
     const safeFade = safeClamp(fadeSec, 0.02, 2.0, 0.25);
