@@ -1,8 +1,17 @@
 import type { DailySiegePuzzleSpec } from "../game/dailySiegePuzzle.js";
-import { isMixedContentWsUrl } from "./serverUrl.js";
+import { isMixedContentWsUrl, resolveWsUrl } from "./serverUrl.js";
 import {
+  RemoteStateInterpolator,
+  interpolateAngleShortestArc,
+  interpolateCritterPose,
+  type CritterPose,
+  type RemoteStateInterpolatorOptions,
+} from "./remoteStateInterpolator.js";
+import {
+  LEGACY_PROTOCOL_VERSION,
   MatchEngine,
   PLAYER_COLOR_PALETTE,
+  PROTOCOL_VERSION,
   buildSafeBotFallbackFire,
   chooseBotMutationPick,
   chooseBotShopPurchase,
@@ -34,6 +43,14 @@ import {
   type ThemeId,
   type Vec3,
 } from "@critter/shared";
+
+export {
+  RemoteStateInterpolator,
+  interpolateAngleShortestArc,
+  interpolateCritterPose,
+  type CritterPose,
+  type RemoteStateInterpolatorOptions,
+};
 
 /** Maximum automatic mid-match WebSocket reconnect retries before surfacing disconnect error. */
 export const MAX_AUTO_RECONNECT_ATTEMPTS = 3;
@@ -70,6 +87,17 @@ const TERMINAL_JOIN_ERROR_CODES: ReadonlySet<string> = new Set([
 /** SessionStorage key for automatic WebSocket room reconnect after page refresh. */
 export const RECONNECT_STORAGE_KEY = "critter_siege_reconnect_v1";
 
+/** Negotiated or detected multiplayer server protocol capabilities (Protocol v3 + legacy v2 fallback). */
+export interface ProtocolCapabilities {
+  serverProtocolVersion: number;
+  supportsReadyCheck: boolean;
+  supportsProtocolV3: boolean;
+  supportsGauntletCoop: boolean;
+  supportsQuickMatch: boolean;
+  supportsRetreatBrace: boolean;
+  legacyFallbackMessage: string | null;
+}
+
 /** Online WebSocket connection status updates surfaced to HUD/main. */
 export interface ConnectionStatusEvent {
   state: "connected" | "reconnecting" | "disconnected";
@@ -95,6 +123,11 @@ export interface LobbyViewState {
   isSpectator?: boolean;
   spectatorCount?: number;
   supportsReadyCheck?: boolean;
+  serverProtocolVersion?: number;
+  supportsProtocolV3?: boolean;
+  supportsGauntletCoop?: boolean;
+  supportsQuickMatch?: boolean;
+  supportsRetreatBrace?: boolean;
   players: Array<{
     id: string;
     name: string;
@@ -120,6 +153,12 @@ export type TeamPingEventPayload = Extract<
   { type: "TEAM_PING_EVENT" }
 >;
 
+/** Automatic or manual host authority transfer payload delivered by GameClient callbacks. */
+export type HostTransferredPayload = Extract<
+  ServerMessage,
+  { type: "HOST_TRANSFERRED" }
+>;
+
 /** Event hooks raised by GameClient for HUD and 3D scene synchronization. */
 export interface GameClientCallbacks {
   onLobbyUpdate: (lobby: LobbyViewState) => void;
@@ -131,6 +170,7 @@ export interface GameClientCallbacks {
   onPublicRoomsError?: (msg: string | null) => void;
   onEmoteEvent?: (event: EmoteEventPayload) => void;
   onTeamPingEvent?: (event: TeamPingEventPayload) => void;
+  onHostTransferred?: (event: HostTransferredPayload) => void;
   onSpectatorJoined?: (info: {
     roomCode: string;
     spectatorId: string;
@@ -256,8 +296,11 @@ function decodeServerWireMessage(raw: string): ServerMessage | null {
   }
 }
 
-/** Derive the HTTP(S) `/api/rooms` endpoint URL from a WebSocket room server URL. */
-export function deriveRoomsApiUrlFromWs(wsUrl: string): string | null {
+/** Derive the HTTP(S) `/api/rooms` endpoint URL from a WebSocket room server URL (with optional `?mode=` filter). */
+export function deriveRoomsApiUrlFromWs(
+  wsUrl: string,
+  mode?: GameMode,
+): string | null {
   try {
     const parsed = new URL(wsUrl);
     if (parsed.protocol === "wss:") {
@@ -268,7 +311,7 @@ export function deriveRoomsApiUrlFromWs(wsUrl: string): string | null {
       return null;
     }
     parsed.pathname = "/api/rooms";
-    parsed.search = "";
+    parsed.search = mode ? `?mode=${encodeURIComponent(mode)}` : "";
     parsed.hash = "";
     return parsed.toString();
   } catch {
@@ -293,6 +336,7 @@ function mapLobbyToView(
   error: string | null,
   isSpectator = false,
   supportsReadyCheck = true,
+  capabilities?: ProtocolCapabilities,
 ): LobbyViewState {
   const localPlayer = lobby.players.find((p) => p.id === playerId);
   return {
@@ -313,6 +357,15 @@ function mapLobbyToView(
     isPublic: lobby.isPublic ?? false,
     isSpectator,
     supportsReadyCheck,
+    ...(capabilities !== undefined
+      ? {
+          serverProtocolVersion: capabilities.serverProtocolVersion,
+          supportsProtocolV3: capabilities.supportsProtocolV3,
+          supportsGauntletCoop: capabilities.supportsGauntletCoop,
+          supportsQuickMatch: capabilities.supportsQuickMatch,
+          supportsRetreatBrace: capabilities.supportsRetreatBrace,
+        }
+      : {}),
     ...(lobby.spectatorCount !== undefined
       ? { spectatorCount: lobby.spectatorCount }
       : {}),
@@ -389,11 +442,24 @@ export class GameClient {
   private pingTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
   private lastRttMs: number | null = null;
   private pendingOpenMessages: ClientMessage[] = [];
+  private serverProtocolVersion: number = PROTOCOL_VERSION;
+  private configuredServerProtocolVersion: number | null = null;
   private serverSupportsReadyCheck = true;
+  private serverSupportsProtocolV3 = true;
+  private serverSupportsGauntletCoop = true;
+  private serverSupportsQuickMatch = true;
+  private serverSupportsRetreatBrace = true;
+  private legacyFallbackMessage: string | null = null;
   private serverSupportsPing = true;
   private receivedPongOnSocket = false;
   private pingInFlight = false;
   private awaitingReadyAck = false;
+  private pendingV3MessageType:
+    | "RETREAT_BRACE"
+    | "GAUNTLET_ADVANCE"
+    | "QUICK_MATCH"
+    | null = null;
+  private readonly remoteInterpolator = new RemoteStateInterpolator();
 
   public constructor(callbacks: GameClientCallbacks) {
     this.callbacks = callbacks;
@@ -432,6 +498,94 @@ export class GameClient {
   /** Return the currently targeted online WebSocket URL, if any. */
   public getOnlineWsUrl(): string | null {
     return this.onlineWsUrl;
+  }
+
+  private applyServerProtocolVersionFlags(version: number | null): void {
+    if (
+      version === null ||
+      !Number.isInteger(version) ||
+      version < LEGACY_PROTOCOL_VERSION
+    ) {
+      this.serverProtocolVersion =
+        version !== null && Number.isInteger(version) && version >= 1
+          ? version
+          : 1;
+      this.serverSupportsReadyCheck = false;
+      this.serverSupportsProtocolV3 = false;
+      this.serverSupportsGauntletCoop = false;
+      this.serverSupportsQuickMatch = false;
+      this.serverSupportsRetreatBrace = false;
+      this.legacyFallbackMessage =
+        "Connected to an older pre-v2 multiplayer server — classic FFA/2v2 only; redeploy server to v3 for Gauntlet Co-op, Quick Match, and Retreat Brace.";
+    } else if (version < PROTOCOL_VERSION) {
+      this.serverProtocolVersion = version;
+      this.serverSupportsReadyCheck = true;
+      this.serverSupportsProtocolV3 = false;
+      this.serverSupportsGauntletCoop = false;
+      this.serverSupportsQuickMatch = false;
+      this.serverSupportsRetreatBrace = false;
+      this.legacyFallbackMessage = `Connected to a legacy Protocol v${version} server — FFA & 2v2 work normally; upgrade server to v${PROTOCOL_VERSION} for Gauntlet Co-op, Quick Match, and Retreat Brace.`;
+    } else {
+      this.serverProtocolVersion = version;
+      this.serverSupportsReadyCheck = true;
+      this.serverSupportsProtocolV3 = true;
+      this.serverSupportsGauntletCoop = true;
+      this.serverSupportsQuickMatch = true;
+      this.serverSupportsRetreatBrace = true;
+      this.legacyFallbackMessage = null;
+    }
+  }
+
+  /**
+   * Apply a detected server `/health` protocol version (accepting `protocolVersion >= 2`)
+   * and update Protocol v3 feature capability flags + legacy fallback messaging cleanly.
+   */
+  public setServerProtocolVersion(
+    version: number | null,
+  ): ProtocolCapabilities {
+    this.configuredServerProtocolVersion = version;
+    this.applyServerProtocolVersionFlags(version);
+
+    const caps = this.getProtocolCapabilities();
+    if (this.lobbyView && this.lobbyView.mode === "online") {
+      this.lobbyView = {
+        ...this.lobbyView,
+        supportsReadyCheck: caps.supportsReadyCheck,
+        serverProtocolVersion: caps.serverProtocolVersion,
+        supportsProtocolV3: caps.supportsProtocolV3,
+        supportsGauntletCoop: caps.supportsGauntletCoop,
+        supportsQuickMatch: caps.supportsQuickMatch,
+        supportsRetreatBrace: caps.supportsRetreatBrace,
+      };
+      this.callbacks.onLobbyUpdate(this.lobbyView);
+    }
+    return caps;
+  }
+
+  /** Return the active server protocol capabilities (Protocol v3 flags & legacy fallback note). */
+  public getProtocolCapabilities(): ProtocolCapabilities {
+    return {
+      serverProtocolVersion: this.serverProtocolVersion,
+      supportsReadyCheck: this.serverSupportsReadyCheck,
+      supportsProtocolV3: this.serverSupportsProtocolV3,
+      supportsGauntletCoop: this.serverSupportsGauntletCoop,
+      supportsQuickMatch: this.serverSupportsQuickMatch,
+      supportsRetreatBrace: this.serverSupportsRetreatBrace,
+      legacyFallbackMessage: this.legacyFallbackMessage,
+    };
+  }
+
+  /** Return the deterministic remote critter pose interpolator fed by incoming online snapshots. */
+  public getRemoteInterpolator(): RemoteStateInterpolator {
+    return this.remoteInterpolator;
+  }
+
+  /** Sample a smoothly interpolated remote critter pose at `renderTimeMs` (defaults to `Date.now()`). */
+  public getInterpolatedCritterPose(
+    critterId: string,
+    renderTimeMs: number = Date.now(),
+  ): CritterPose | null {
+    return this.remoteInterpolator.sample(critterId, renderTimeMs);
   }
 
   /** Pause or resume local sandbox simulation & bot AI timers cleanly without time jumps. */
@@ -493,7 +647,10 @@ export class GameClient {
     this.mode = "sandbox";
     this.playerId = "p1";
 
-    const clampedBots = Math.max(1, Math.min(3, Math.floor(config.botCount)));
+    const isGauntlet = config.gameMode === "gauntlet";
+    const clampedBots = isGauntlet
+      ? Math.max(0, Math.min(1, Math.floor(config.botCount)))
+      : Math.max(1, Math.min(3, Math.floor(config.botCount)));
     const safeName = config.playerName.trim().slice(0, 20) || "Critter";
 
     const botCandidates = [
@@ -506,7 +663,7 @@ export class GameClient {
         id: "p1",
         name: safeName,
         species: config.species,
-        team: config.gameMode === "2v2" ? "A" : null,
+        team: config.gameMode === "2v2" || isGauntlet ? "A" : null,
         isBot: false,
         color: config.color || "#f97316",
         bonusGadget: config.bonusGadget,
@@ -530,8 +687,13 @@ export class GameClient {
         PLAYER_COLOR_PALETTE[(i + 1) % PLAYER_COLOR_PALETTE.length] ??
         "#38bdf8";
 
-      const team: TeamId | null =
-        config.gameMode === "2v2" ? (i % 2 === 0 ? "B" : "A") : null;
+      const team: TeamId | null = isGauntlet
+        ? "A"
+        : config.gameMode === "2v2"
+          ? i % 2 === 0
+            ? "B"
+            : "A"
+          : null;
 
       players.push({
         id: `bot-${i + 1}`,
@@ -547,11 +709,13 @@ export class GameClient {
 
     const seed = Math.floor(Math.random() * 0x7ffffffe) + 1;
     this.sandboxBotDifficulty = config.botDifficulty ?? "tactical";
+    const resolvedTheme: ThemeId = isGauntlet ? "emerald_spire" : config.theme;
     const matchConfig: MatchConfig = {
-      roomCode: "BOTS",
+      roomCode: isGauntlet ? "GNTL" : "BOTS",
       seed,
-      theme: config.theme,
+      theme: resolvedTheme,
       mode: config.gameMode,
+      ...(isGauntlet ? { gauntletStage: 1 } : {}),
       botDifficulty: this.sandboxBotDifficulty,
       ...(config.mapScale !== undefined ? { mapScale: config.mapScale } : {}),
       ...(config.maxRounds !== undefined ? { maxRounds: config.maxRounds } : {}),
@@ -562,11 +726,11 @@ export class GameClient {
 
     this.lobbyView = {
       mode: "sandbox",
-      roomCode: "BOTS",
+      roomCode: matchConfig.roomCode ?? "BOTS",
       playerId: "p1",
       hostId: "p1",
       gameMode: config.gameMode,
-      theme: config.theme,
+      theme: resolvedTheme,
       mapScale: config.mapScale ?? "auto",
       maxRounds: config.maxRounds ?? 5,
       botCount: clampedBots,
@@ -722,6 +886,12 @@ export class GameClient {
       startingLoadout?: GadgetId[];
     },
   ): void {
+    if (options?.mode === "gauntlet" && !this.serverSupportsGauntletCoop) {
+      this.callbacks.onError(
+        "Archipelago Gauntlet Co-op requires a Protocol v3 multiplayer server (connected server is legacy v2).",
+      );
+      return;
+    }
     const safeName = this.sanitizePlayerName(playerName, "Critter");
     const createMsg: Extract<ClientMessage, { type: "CREATE_ROOM" }> = {
       type: "CREATE_ROOM",
@@ -793,6 +963,12 @@ export class GameClient {
       startingLoadout?: GadgetId[];
     },
   ): void {
+    if (options?.mode === "gauntlet" && !this.serverSupportsGauntletCoop) {
+      this.callbacks.onError(
+        "Archipelago Gauntlet Co-op requires a Protocol v3 multiplayer server (connected server is legacy v2).",
+      );
+      return;
+    }
     const safeName = this.sanitizePlayerName(playerName, "Critter");
     const quickMsg: Extract<ClientMessage, { type: "QUICK_PLAY" }> = {
       type: "QUICK_PLAY",
@@ -808,6 +984,76 @@ export class GameClient {
         : {}),
     };
     this.openOnlineSocket(wsUrl, quickMsg);
+  }
+
+  /**
+   * Protocol v3 Quick-Match: join the best open public room matching `mode` or auto-create
+   * one with adaptive bot backfill (`QUICK_MATCH`). Automatically falls back to v2 `QUICK_PLAY`
+   * for classic FFA/2v2 when connected to a legacy v2 server.
+   */
+  public quickMatch(
+    name: string,
+    species: SpeciesId,
+    mode?: GameMode,
+    wsUrl?: string,
+  ): void {
+    const safeName = this.sanitizePlayerName(name, "Critter");
+    if (mode === "gauntlet" && !this.serverSupportsGauntletCoop) {
+      this.callbacks.onError(
+        "2p Co-op Gauntlet Quick Match requires a Protocol v3 server (connected server is legacy v2).",
+      );
+      return;
+    }
+
+    const msg: ClientMessage = this.serverSupportsQuickMatch
+      ? {
+          type: "QUICK_MATCH",
+          name: safeName,
+          species,
+          ...(mode !== undefined ? { mode } : {}),
+        }
+      : {
+          type: "QUICK_PLAY",
+          playerName: safeName,
+          species,
+          ...(mode !== undefined ? { mode } : {}),
+        };
+
+    if (
+      !wsUrl &&
+      this.ws &&
+      !this.hasJoinedCurrentSession &&
+      (this.ws.readyState === WebSocket.OPEN ||
+        this.ws.readyState === WebSocket.CONNECTING)
+    ) {
+      if (msg.type === "QUICK_MATCH") {
+        this.pendingV3MessageType = "QUICK_MATCH";
+      }
+      this.sendWsMessage(msg);
+      return;
+    }
+
+    const targetUrl = wsUrl ?? this.onlineWsUrl ?? resolveWsUrl();
+    if (!targetUrl) {
+      this.callbacks.onError(
+        "No multiplayer room server configured for Quick Match.",
+      );
+      return;
+    }
+    this.openOnlineSocket(targetUrl, msg);
+    if (msg.type === "QUICK_MATCH") {
+      this.pendingV3MessageType = "QUICK_MATCH";
+    }
+  }
+
+  /** Explicit URL-first helper for Protocol v3 Quick-Match (`QUICK_MATCH`). */
+  public connectAndQuickMatch(
+    wsUrl: string,
+    name: string,
+    species: SpeciesId,
+    mode?: GameMode,
+  ): void {
+    this.quickMatch(name, species, mode, wsUrl);
   }
 
   /** Open a WebSocket connection and join an existing room as a read-only live spectator. */
@@ -839,9 +1085,12 @@ export class GameClient {
     this.sendWsMessage({ type: "LIST_PUBLIC_ROOMS" });
   }
 
-  /** Fetch public rooms over HTTP `GET /api/rooms` derived from `wsUrl`, notifying `onPublicRooms` / `onPublicRoomsError`. */
-  public async fetchPublicRooms(wsUrl: string): Promise<PublicRoomSummary[]> {
-    const apiUrl = deriveRoomsApiUrlFromWs(wsUrl);
+  /** Fetch public rooms over HTTP `GET /api/rooms` (with optional `?mode=` filter) derived from `wsUrl`. */
+  public async fetchPublicRooms(
+    wsUrl: string,
+    mode?: GameMode,
+  ): Promise<PublicRoomSummary[]> {
+    const apiUrl = deriveRoomsApiUrlFromWs(wsUrl, mode);
     if (!apiUrl || typeof fetch !== "function") {
       this.callbacks.onPublicRoomsError?.(
         "No multiplayer room server configured.",
@@ -1321,6 +1570,60 @@ export class GameClient {
     }
   }
 
+  /** Anchor in place during RETREAT for Retreat Brace (-40% knockback, -20% splash damage). */
+  public sendRetreatBrace(): void {
+    if (this.spectatorMode) {
+      return;
+    }
+    const recordMsg: ClientMessage = { type: "RETREAT_BRACE" };
+    if (this.mode === "sandbox" && this.sandboxEngine && this.playerId) {
+      const events = this.sandboxEngine.useRetreatBrace(this.playerId);
+      if (events.length > 0) {
+        this.emitRecordedAction(this.playerId, recordMsg);
+      }
+      this.publishSandboxResult(events, true);
+      return;
+    }
+    if (this.mode === "online") {
+      if (!this.serverSupportsRetreatBrace) {
+        this.callbacks.onError(
+          "Retreat Brace requires a Protocol v3 multiplayer server (connected server is legacy v2).",
+        );
+        return;
+      }
+      this.pendingV3MessageType = "RETREAT_BRACE";
+      this.emitRecordedAction(this.playerId, recordMsg);
+      this.sendWsMessage(recordMsg);
+    }
+  }
+
+  /** Advance a cleared Archipelago Gauntlet stage to the next island (host only online, immediate in sandbox). */
+  public sendGauntletAdvance(): void {
+    if (this.spectatorMode) {
+      return;
+    }
+    const recordMsg: ClientMessage = { type: "GAUNTLET_ADVANCE" };
+    if (this.mode === "sandbox" && this.sandboxEngine) {
+      const events = this.sandboxEngine.advanceGauntletStage();
+      if (events.length > 0) {
+        this.emitRecordedAction(this.playerId, recordMsg);
+      }
+      this.publishSandboxResult(events, true);
+      return;
+    }
+    if (this.mode === "online") {
+      if (!this.serverSupportsGauntletCoop) {
+        this.callbacks.onError(
+          "Gauntlet stage progression requires a Protocol v3 multiplayer server (connected server is legacy v2).",
+        );
+        return;
+      }
+      this.pendingV3MessageType = "GAUNTLET_ADVANCE";
+      this.emitRecordedAction(this.playerId, recordMsg);
+      this.sendWsMessage(recordMsg);
+    }
+  }
+
   /** Trigger a KO'd Spectator Drone wind nudge. */
   public sendDroneNudge(delta: Vec3): void {
     if (this.spectatorMode) {
@@ -1783,6 +2086,7 @@ export class GameClient {
         msg.type === "JOIN_ROOM" ||
         msg.type === "RECONNECT_ROOM" ||
         msg.type === "QUICK_PLAY" ||
+        msg.type === "QUICK_MATCH" ||
         msg.type === "JOIN_SPECTATOR" ||
         msg.type === "LIST_PUBLIC_ROOMS"
       ) {
@@ -1806,6 +2110,7 @@ export class GameClient {
         this.isReconnectAttempt = false;
         this.reconnectAttempts = 0;
         this.awaitingReadyAck = false;
+        this.pendingV3MessageType = null;
         this.clearReconnectTimer();
         saveReconnectSession({
           roomCode: msg.roomCode,
@@ -1817,6 +2122,7 @@ export class GameClient {
           this.serverSupportsReadyCheck,
         );
         if (!this.serverSupportsReadyCheck) {
+          this.applyServerProtocolVersionFlags(1);
           this.serverSupportsPing = false;
           this.stopPingHeartbeat();
         }
@@ -1827,6 +2133,7 @@ export class GameClient {
           null,
           false,
           this.serverSupportsReadyCheck,
+          this.getProtocolCapabilities(),
         );
         this.callbacks.onLobbyUpdate(this.lobbyView);
         this.callbacks.onConnectionStatus?.({
@@ -1845,12 +2152,14 @@ export class GameClient {
         this.isReconnectAttempt = false;
         this.reconnectAttempts = 0;
         this.awaitingReadyAck = false;
+        this.pendingV3MessageType = null;
         this.clearReconnectTimer();
         this.serverSupportsReadyCheck = detectReadyCheckSupport(
           msg.lobby,
           this.serverSupportsReadyCheck,
         );
         if (!this.serverSupportsReadyCheck) {
+          this.applyServerProtocolVersionFlags(1);
           this.serverSupportsPing = false;
           this.stopPingHeartbeat();
         }
@@ -1861,6 +2170,7 @@ export class GameClient {
           null,
           true,
           this.serverSupportsReadyCheck,
+          this.getProtocolCapabilities(),
         );
         this.callbacks.onLobbyUpdate(this.lobbyView);
         this.callbacks.onSpectatorJoined?.({
@@ -1877,6 +2187,7 @@ export class GameClient {
         }
         if (msg.state) {
           this.lastState = msg.state;
+          this.remoteInterpolator.pushSnapshot(msg.state, Date.now());
           this.callbacks.onStateSnapshot(msg.state);
         }
         return;
@@ -1909,13 +2220,34 @@ export class GameClient {
         this.callbacks.onTeamPingEvent?.(msg);
         return;
       }
-      case "LOBBY_UPDATED": {
+      case "HOST_TRANSFERRED": {
         this.awaitingReadyAck = false;
         this.serverSupportsReadyCheck = detectReadyCheckSupport(
           msg.lobby,
           this.serverSupportsReadyCheck,
         );
+        this.lobbyView = mapLobbyToView(
+          msg.lobby,
+          this.playerId,
+          this.wsConnected,
+          null,
+          this.spectatorMode,
+          this.serverSupportsReadyCheck,
+          this.getProtocolCapabilities(),
+        );
+        this.callbacks.onLobbyUpdate(this.lobbyView);
+        this.callbacks.onHostTransferred?.(msg);
+        return;
+      }
+      case "LOBBY_UPDATED": {
+        this.awaitingReadyAck = false;
+        this.pendingV3MessageType = null;
+        this.serverSupportsReadyCheck = detectReadyCheckSupport(
+          msg.lobby,
+          this.serverSupportsReadyCheck,
+        );
         if (!this.serverSupportsReadyCheck) {
+          this.applyServerProtocolVersionFlags(1);
           this.serverSupportsPing = false;
           this.stopPingHeartbeat();
         }
@@ -1926,6 +2258,7 @@ export class GameClient {
           null,
           this.spectatorMode,
           this.serverSupportsReadyCheck,
+          this.getProtocolCapabilities(),
         );
         if (!msg.lobby.started && this.lastState?.phase === "MATCH_OVER") {
           this.lastState = null;
@@ -1934,7 +2267,9 @@ export class GameClient {
         return;
       }
       case "STATE_SNAPSHOT": {
+        this.pendingV3MessageType = null;
         this.lastState = msg.state;
+        this.remoteInterpolator.pushSnapshot(msg.state, Date.now());
         if (msg.state.phase === "MATCH_OVER") {
           clearReconnectSession();
         }
@@ -1942,6 +2277,7 @@ export class GameClient {
         return;
       }
       case "ENGINE_EVENTS": {
+        this.pendingV3MessageType = null;
         if (msg.events.length > 0) {
           this.callbacks.onEngineEvents(msg.events);
         }
@@ -1952,6 +2288,12 @@ export class GameClient {
           msg.code === "ROOM_NOT_FOUND" ||
           msg.code === "INVALID_RECONNECT_TOKEN" ||
           msg.code === "KICKED";
+        const isV3FallbackRejection =
+          msg.code === "INVALID_MESSAGE" &&
+          (this.pendingV3MessageType !== null ||
+            msg.message.includes('"RETREAT_BRACE"') ||
+            msg.message.includes('"GAUNTLET_ADVANCE"') ||
+            msg.message.includes('"QUICK_MATCH"'));
         const isTerminal =
           clearsCredentials ||
           TERMINAL_JOIN_ERROR_CODES.has(msg.code) ||
@@ -1960,6 +2302,55 @@ export class GameClient {
         if (clearsCredentials) {
           clearReconnectSession();
         }
+        if (isV3FallbackRejection) {
+          const rejectedType = this.pendingV3MessageType;
+          this.pendingV3MessageType = null;
+          this.applyServerProtocolVersionFlags(LEGACY_PROTOCOL_VERSION);
+          const friendlyV2Msg =
+            rejectedType === "RETREAT_BRACE" ||
+            msg.message.includes('"RETREAT_BRACE"')
+              ? "Retreat Brace is not supported by this legacy Protocol v2 server — upgrade server to v3."
+              : rejectedType === "GAUNTLET_ADVANCE" ||
+                  msg.message.includes('"GAUNTLET_ADVANCE"')
+                ? "Gauntlet stage progression requires a Protocol v3 server (connected server is legacy v2)."
+                : "Quick Match v3 is not supported by this legacy Protocol v2 server — use classic Quick Play or upgrade server to v3.";
+          if (isTerminal) {
+            this.hasJoinedCurrentSession = false;
+            this.spectatorMode = false;
+            this.spectatorSession = null;
+            this.isReconnectAttempt = false;
+            this.reconnectAttempts = 0;
+            this.awaitingReadyAck = false;
+            this.clearReconnectTimer();
+            this.clearConnectTimer();
+            this.stopPingHeartbeat();
+            this.closeActiveSocketOnly();
+            this.pendingOpenMessages = [];
+            this.mode = null;
+          }
+          if (this.lobbyView) {
+            const caps = this.getProtocolCapabilities();
+            this.lobbyView = {
+              ...this.lobbyView,
+              connected: !isTerminal && this.wsConnected,
+              serverProtocolVersion: caps.serverProtocolVersion,
+              supportsProtocolV3: caps.supportsProtocolV3,
+              supportsGauntletCoop: caps.supportsGauntletCoop,
+              supportsQuickMatch: caps.supportsQuickMatch,
+              supportsRetreatBrace: caps.supportsRetreatBrace,
+              error: friendlyV2Msg,
+            };
+            this.callbacks.onLobbyUpdate(this.lobbyView);
+          }
+          if (isTerminal) {
+            this.callbacks.onConnectionStatus?.({
+              state: "disconnected",
+              message: friendlyV2Msg,
+            });
+          }
+          this.callbacks.onError(friendlyV2Msg);
+          return;
+        }
         if (isTerminal) {
           this.hasJoinedCurrentSession = false;
           this.spectatorMode = false;
@@ -1967,6 +2358,7 @@ export class GameClient {
           this.isReconnectAttempt = false;
           this.reconnectAttempts = 0;
           this.awaitingReadyAck = false;
+          this.pendingV3MessageType = null;
           this.clearReconnectTimer();
           this.clearConnectTimer();
           this.stopPingHeartbeat();
@@ -1996,7 +2388,7 @@ export class GameClient {
           (isLegacyGenericInvalid || msg.message.includes('"SET_READY"'))
         ) {
           this.awaitingReadyAck = false;
-          this.serverSupportsReadyCheck = false;
+          this.applyServerProtocolVersionFlags(1);
           this.serverSupportsPing = false;
           this.stopPingHeartbeat();
           const friendlyMsg =
@@ -2005,6 +2397,11 @@ export class GameClient {
             this.lobbyView = {
               ...this.lobbyView,
               supportsReadyCheck: false,
+              serverProtocolVersion: this.serverProtocolVersion,
+              supportsProtocolV3: false,
+              supportsGauntletCoop: false,
+              supportsQuickMatch: false,
+              supportsRetreatBrace: false,
               error: friendlyMsg,
             };
             this.callbacks.onLobbyUpdate(this.lobbyView);
@@ -2429,6 +2826,12 @@ export class GameClient {
         });
         events.push(...burrowEvents);
       }
+    } else if (retreatPlan.kind === "brace") {
+      const braceEvents = this.sandboxEngine.useRetreatBrace(botId);
+      if (braceEvents.length > 0) {
+        this.emitRecordedAction(botId, { type: "RETREAT_BRACE" });
+        events.push(...braceEvents);
+      }
     } else if (retreatPlan.kind === "move") {
       const moveEvents = this.sandboxEngine.applyMove(
         botId,
@@ -2628,11 +3031,15 @@ export class GameClient {
     this.isReconnectAttempt = false;
     this.reconnectAttempts = 0;
     this.pendingOpenMessages = [];
-    this.serverSupportsReadyCheck = true;
+    this.applyServerProtocolVersionFlags(
+      this.configuredServerProtocolVersion ?? PROTOCOL_VERSION,
+    );
     this.serverSupportsPing = true;
     this.receivedPongOnSocket = false;
     this.pingInFlight = false;
     this.awaitingReadyAck = false;
+    this.pendingV3MessageType = null;
+    this.remoteInterpolator.clear();
 
     if (clearReconnect) {
       clearReconnectSession();

@@ -777,14 +777,19 @@ describe("SynthAudio.createAnnouncerAudioPlayer WebAudio clip bus", () => {
     expect(firstSource?.start).toHaveBeenCalledWith(0);
     expect(player.isPlaying?.()).toBe(true);
 
-    // Verify routing: source -> clipGain (0.96) -> safety limiter -> destination
+    // Verify routing: source -> clipGain (0.96) -> announcerBus -> safety limiter -> destination
     const clipGain = webAudio.gains.find(
       (g) => Math.abs(g.gain.value - 0.96) < 1e-6,
     );
+    const mixGraph = audio.getMixGraph();
     expect(clipGain).toBeDefined();
+    expect(mixGraph?.announcerBus).toBeDefined();
     expect(firstSource?.connect).toHaveBeenCalledWith(clipGain);
     expect(webAudio.compressors.length).toBe(1);
-    expect(clipGain?.connect).toHaveBeenCalledWith(webAudio.compressors[0]);
+    expect(clipGain?.connect).toHaveBeenCalledWith(mixGraph?.announcerBus);
+    expect(
+      (mixGraph?.announcerBus as unknown as MockGainNode)?.connect,
+    ).toHaveBeenCalledWith(webAudio.compressors[0]);
 
     // Ending playback clears activeSource and disconnects nodes
     firstSource?.onended?.();

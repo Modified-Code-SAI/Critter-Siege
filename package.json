@@ -20,7 +20,9 @@
     "dev": "tsc -p shared/tsconfig.json && tsx server.ts --dev",
     "start": "node server.ts",
     "dev:server": "PORT=3001 tsx watch server/src/index.ts",
-    "dev:client": "vite --config client/vite.config.ts"
+    "dev:client": "vite --config client/vite.config.ts",
+    "qa:balance": "node scripts/bot-balance-gate.mjs",
+    "qa:e2e": "node scripts/e2e-visual-and-sync-qa.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",

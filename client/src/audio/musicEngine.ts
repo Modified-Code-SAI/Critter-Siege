@@ -40,6 +40,9 @@ const VALID_MOODS: ReadonlySet<MusicMood> = new Set<MusicMood>([
   "flood",
   "victory",
   "defeat",
+  "boss_p1",
+  "boss_p2",
+  "boss_p3",
 ]);
 
 const VALID_THEMES: ReadonlySet<ThemeId> = new Set<ThemeId>([
@@ -53,7 +56,14 @@ const IMMEDIATE_TRANSITION_MOODS: ReadonlySet<MusicMood> = new Set<MusicMood>([
   "flood",
   "victory",
   "defeat",
+  "boss_p1",
+  "boss_p2",
+  "boss_p3",
 ]);
+
+function isBossMood(mood: MusicMood): boolean {
+  return mood === "boss_p1" || mood === "boss_p2" || mood === "boss_p3";
+}
 
 function isValidMood(mood: MusicMood | undefined): mood is MusicMood {
   return mood !== undefined && VALID_MOODS.has(mood);
@@ -250,6 +260,25 @@ export class MusicEngine {
         : prev.overdriveActive
           ? { overdriveActive: true }
           : {}),
+      ...(partial.bossPhase !== undefined
+        ? partial.bossPhase === 1 || partial.bossPhase === 2 || partial.bossPhase === 3
+          ? { bossPhase: partial.bossPhase }
+          : {}
+        : prev.bossPhase !== undefined
+          ? { bossPhase: prev.bossPhase }
+          : {}),
+      ...(partial.isGauntlet !== undefined
+        ? partial.isGauntlet
+          ? { isGauntlet: true }
+          : {}
+        : prev.isGauntlet
+          ? { isGauntlet: true }
+          : {}),
+      ...(partial.subterraneanEnclosed !== undefined
+        ? { subterraneanEnclosed: safeClamp(partial.subterraneanEnclosed, 0, 1, 0) }
+        : prev.subterraneanEnclosed !== undefined
+          ? { subterraneanEnclosed: prev.subterraneanEnclosed }
+          : {}),
     };
 
     const moodChanged = nextContext.mood !== prev.mood;
@@ -262,7 +291,15 @@ export class MusicEngine {
       (nextContext.mood === "battle" || nextContext.mood === "intense")
         ? 4
         : 0;
-    this.targetBpm = baseTargetBpm + overdriveBpmBoost;
+    const gauntletBpmBoost =
+      nextContext.isGauntlet &&
+      (nextContext.mood === "battle" ||
+        nextContext.mood === "intense" ||
+        nextContext.mood === "boss_p1" ||
+        nextContext.mood === "boss_p2")
+        ? 3
+        : 0;
+    this.targetBpm = baseTargetBpm + overdriveBpmBoost + gauntletBpmBoost;
     if (this.timerId === null) {
       // Deterministic tempo snapshot when scheduler is not running (e.g., pre-start / headless)
       this.currentBpm = this.targetBpm;
@@ -281,13 +318,17 @@ export class MusicEngine {
       this.stepInBar = 0;
       this.prevFluteMidi = null;
       this.forcePadOnNextStep = true;
-      if (nextContext.mood === "flood" && this.bus && !this.isEffectivelyMuted()) {
+      if (
+        (nextContext.mood === "flood" || isBossMood(nextContext.mood)) &&
+        this.bus &&
+        !this.isEffectivelyMuted()
+      ) {
         const chord = getChordForBar(this.activeTheme, this.activeMood, 0);
         this.voices.playTransitionFill(
           this.bus,
           chord,
           getSafeCurrentTime(this.bus.ctx) + 0.01,
-          0.9,
+          nextContext.mood === "boss_p3" ? 1.0 : 0.9,
         );
       }
     } else if (themeChanged && nextContext.mood === "lobby") {
@@ -724,6 +765,27 @@ export class MusicEngine {
             timpGain,
           );
         }
+      }
+    }
+
+    // 2e. Dramatic low-brass horns for boss phases, Gauntlet, intense, and flood escalation
+    if (
+      plan.brassMidi !== null &&
+      plan.brassDurationSteps > 0 &&
+      plan.brassGain > 0.01 &&
+      targets.brass > 0.01
+    ) {
+      const brassDur = clamp(plan.brassDurationSteps * stepSec, 0.22, 5.5);
+      const brassGain = clamp(plan.brassGain * targets.brass * 0.34, 0, 1);
+      if (brassGain > 0.01) {
+        this.voices.playBrassHorn(
+          bus,
+          plan.brassMidi,
+          noteTime,
+          brassDur,
+          brassGain,
+          targets.modalTension,
+        );
       }
     }
 

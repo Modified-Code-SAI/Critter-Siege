@@ -89,6 +89,21 @@ export type AchievementId =
   | "daily_champion"
   | "heavy_hitter";
 
+/** Semantic vector icon keys mapped to inline SVGs via `getAchievementSvgIcon`. */
+export type AchievementIconKey =
+  | "trophy"
+  | "swords"
+  | "explosion"
+  | "dna"
+  | "flame"
+  | "target"
+  | "crown"
+  | "dynamite"
+  | "wave"
+  | "comet"
+  | "sun"
+  | "bomb";
+
 /** Static definition of an unlockable career achievement & its Siege Essence/XP rewards. */
 export interface AchievementDefinition {
   id: AchievementId;
@@ -96,7 +111,7 @@ export interface AchievementDefinition {
   description: string;
   rewardEssence: number;
   xpReward: number;
-  icon: string;
+  icon: AchievementIconKey | string;
 }
 
 /** Catalog of 12 milestone & combat-skill achievements awarding Siege Essence and career XP. */
@@ -107,7 +122,7 @@ export const ACHIEVEMENT_CATALOG: readonly AchievementDefinition[] = [
     description: "Claim 3 career match victories.",
     rewardEssence: 30,
     xpReward: 120,
-    icon: "🏆",
+    icon: "trophy",
   },
   {
     id: "veteran_sieger",
@@ -115,7 +130,7 @@ export const ACHIEVEMENT_CATALOG: readonly AchievementDefinition[] = [
     description: "Complete 5 career matches.",
     rewardEssence: 25,
     xpReward: 100,
-    icon: "⚔️",
+    icon: "swords",
   },
   {
     id: "ko_collector",
@@ -123,7 +138,7 @@ export const ACHIEVEMENT_CATALOG: readonly AchievementDefinition[] = [
     description: "Score 10 lifetime enemy KOs.",
     rewardEssence: 35,
     xpReward: 140,
-    icon: "💥",
+    icon: "explosion",
   },
   {
     id: "pod_scavenger",
@@ -131,7 +146,7 @@ export const ACHIEVEMENT_CATALOG: readonly AchievementDefinition[] = [
     description: "Collect 10 Evo Pods across matches.",
     rewardEssence: 30,
     xpReward: 110,
-    icon: "🧬",
+    icon: "dna",
   },
   {
     id: "win_streak_3",
@@ -139,7 +154,7 @@ export const ACHIEVEMENT_CATALOG: readonly AchievementDefinition[] = [
     description: "Win 3 matches in a row.",
     rewardEssence: 40,
     xpReward: 160,
-    icon: "🔥",
+    icon: "flame",
   },
   {
     id: "first_perfect",
@@ -147,7 +162,7 @@ export const ACHIEVEMENT_CATALOG: readonly AchievementDefinition[] = [
     description: "Land a Perfect Launch shot.",
     rewardEssence: 20,
     xpReward: 80,
-    icon: "🎯",
+    icon: "target",
   },
   {
     id: "apex_predator",
@@ -155,7 +170,7 @@ export const ACHIEVEMENT_CATALOG: readonly AchievementDefinition[] = [
     description: "Trigger an Apex Evolution synergy in battle.",
     rewardEssence: 30,
     xpReward: 120,
-    icon: "👑",
+    icon: "crown",
   },
   {
     id: "chain_reaction",
@@ -163,7 +178,7 @@ export const ACHIEVEMENT_CATALOG: readonly AchievementDefinition[] = [
     description: "Detonate a Blast Barrel or Spark Mine chain.",
     rewardEssence: 25,
     xpReward: 95,
-    icon: "🧨",
+    icon: "dynamite",
   },
   {
     id: "ring_out_artist",
@@ -171,7 +186,7 @@ export const ACHIEVEMENT_CATALOG: readonly AchievementDefinition[] = [
     description: "Launch an enemy into the ocean for a Ring-Out.",
     rewardEssence: 25,
     xpReward: 100,
-    icon: "🌊",
+    icon: "wave",
   },
   {
     id: "artillery_ace",
@@ -179,7 +194,7 @@ export const ACHIEVEMENT_CATALOG: readonly AchievementDefinition[] = [
     description: "Connect with a Long Shot across the island.",
     rewardEssence: 25,
     xpReward: 100,
-    icon: "☄️",
+    icon: "comet",
   },
   {
     id: "daily_champion",
@@ -187,7 +202,7 @@ export const ACHIEVEMENT_CATALOG: readonly AchievementDefinition[] = [
     description: "Conquer a Daily Siege challenge.",
     rewardEssence: 35,
     xpReward: 150,
-    icon: "☀️",
+    icon: "sun",
   },
   {
     id: "heavy_hitter",
@@ -195,7 +210,7 @@ export const ACHIEVEMENT_CATALOG: readonly AchievementDefinition[] = [
     description: "Deal 500+ total lifetime combat damage.",
     rewardEssence: 30,
     xpReward: 125,
-    icon: "💣",
+    icon: "bomb",
   },
 ];
 

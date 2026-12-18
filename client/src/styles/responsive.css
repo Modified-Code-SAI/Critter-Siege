@@ -1,4 +1,127 @@
-/* Critter Siege — Responsive Breakpoints (Descending Cascade) & Motion Queries */
+/* Critter Siege — Touch Controls, Responsive Breakpoints (Descending Cascade) & Motion Queries */
+
+/* ── Touch / Coarse-Pointer Virtual Controls Overlay ─────────────── */
+.cs-touch-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 20;
+}
+
+.cs-touch-aim-pad {
+  position: fixed;
+  top: 64px;
+  right: 0;
+  bottom: 185px;
+  left: 48%;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.cs-touch-stick-zone {
+  position: fixed;
+  left: 18px;
+  bottom: 132px;
+  width: 124px;
+  height: 124px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.cs-touch-stick-base {
+  width: 108px;
+  height: 108px;
+  border-radius: 50%;
+  background: rgba(9, 20, 36, 0.56);
+  border: 2px solid rgba(77, 244, 255, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cs-touch-stick-knob {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #a5f3fc 0%, #0ea5e9 85%);
+  border: 2px solid #ffffff;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  will-change: transform;
+}
+
+.cs-touch-actions {
+  position: fixed;
+  right: 16px;
+  bottom: 132px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.cs-touch-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: auto;
+}
+
+.cs-touch-btn {
+  min-width: 62px;
+  min-height: 48px;
+  padding: 8px 14px;
+  border-radius: 16px;
+  border: 1.5px solid rgba(255, 255, 255, 0.34);
+  background: rgba(9, 22, 40, 0.78);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  touch-action: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+}
+
+.cs-touch-btn-sm {
+  min-height: 38px;
+  padding: 6px 12px;
+  font-size: 10.5px;
+}
+
+.cs-touch-btn-jump {
+  border-color: rgba(52, 211, 153, 0.7);
+  background: rgba(6, 78, 59, 0.78);
+}
+
+.cs-touch-btn-fire {
+  min-width: 78px;
+  min-height: 58px;
+  border-radius: 999px;
+  border-color: rgba(251, 191, 36, 0.85);
+  background: linear-gradient(135deg, rgba(249, 115, 22, 0.88) 0%, rgba(225, 29, 72, 0.88) 100%);
+  font-size: 13px;
+}
+
+.cs-touch-btn.cs-touch-pressed {
+  transform: scale(0.94);
+  filter: brightness(1.18);
+}
+
+.cs-touch-btn.cs-touch-cancelling {
+  border-color: var(--alert-danger);
+  background: rgba(127, 29, 29, 0.9);
+  color: #fecdd3;
+  transform: scale(0.92);
+}
+
+.cs-touch-btn:disabled {
+  opacity: 0.38;
+  pointer-events: none;
+}
 
 @media (max-width: 1180px) {
   .cs-top-stack {
@@ -126,6 +249,38 @@
   .cs-top-bar {
     flex-wrap: wrap;
     row-gap: 6px;
+    padding: calc(8px + env(safe-area-inset-top, 0px))
+      calc(10px + env(safe-area-inset-right, 0px)) 8px
+      calc(10px + env(safe-area-inset-left, 0px));
+  }
+
+  .cs-left-blade {
+    width: 100%;
+    max-width: 100%;
+    clip-path: none;
+    border-radius: 14px;
+  }
+
+  .cs-mode-blade-list {
+    grid-template-columns: 1fr;
+  }
+
+  .cs-species-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .cs-boss-hud {
+    width: calc(100vw - 16px);
+    padding: 7px 10px;
+  }
+
+  .cs-boss-turrets-row {
+    grid-template-columns: 1fr;
+    gap: 5px;
+  }
+
+  .cs-bottom-center {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
   .cs-dock-slot {
@@ -138,11 +293,60 @@
     padding: 0 9px;
   }
 
-  .cs-hold-fire-btn {
+  .cs-hold-fire-btn,
+  .cs-retreat-brace-btn {
     height: 46px;
     min-width: 96px;
     padding: 0 10px;
     font-size: 11px;
+  }
+
+  .cs-brace-meta {
+    display: none;
+  }
+
+  .cs-look-hint-pill {
+    display: none !important;
+  }
+
+  .cs-touch-stick-zone {
+    left: 12px;
+    bottom: 224px;
+    width: 108px;
+    height: 108px;
+  }
+
+  .cs-touch-stick-base {
+    width: 94px;
+    height: 94px;
+  }
+
+  .cs-touch-actions {
+    right: 12px;
+    bottom: 148px;
+    gap: 8px;
+  }
+}
+
+/* Coarse-pointer touch ergonomics: enforce >= 44px minimum tap targets (WCAG 2.5.5) */
+@media (pointer: coarse) {
+  .cs-look-hint-pill {
+    display: none !important;
+  }
+
+  .cs-mini-icon-btn,
+  .cs-tutorial-btn,
+  .cs-blade-mode-btn,
+  .cs-chip-btn,
+  .cs-shop-toggle,
+  .cs-settings-tab,
+  .cs-close-btn,
+  .cs-coach-dismiss,
+  .cs-dock-slot,
+  .cs-retreat-brace-btn,
+  .cs-end-retreat-btn {
+    min-height: 44px;
+    min-width: 44px;
   }
 }
 
@@ -154,139 +358,44 @@
   .cs-tut-spotlight {
     will-change: transform, opacity;
   }
-}
-
-/* Respect OS reduced-motion preferences */
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  .cs-blade-mode-btn,
+  .cs-retreat-brace-btn,
+  .cs-draft-card {
+    transition: transform 0.14s ease, border-color 0.14s ease, filter 0.14s ease;
   }
 }
 
-/* ── Touch / Coarse-Pointer Virtual Controls Overlay ─────────────── */
-.cs-touch-layer {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 20;
-}
+/* Respect OS reduced-motion preferences with properly scoped overrides (no global * hack) */
+@media (prefers-reduced-motion: reduce) {
+  .cs-toast,
+  .cs-modal-card,
+  .cs-shop-drawer,
+  .cs-timer-warn,
+  .cs-timer-urgent,
+  .cs-flood-alert,
+  .cs-tut-spotlight,
+  .cs-damage-vignette,
+  .cs-turn-banner,
+  .cs-combat-callout,
+  .cs-broadcast-ticker,
+  .cs-emote-callout,
+  .cs-hold-fire-btn,
+  .cs-slot-overdrive {
+    animation: none;
+  }
 
-.cs-touch-aim-pad {
-  position: fixed;
-  top: 64px;
-  right: 0;
-  bottom: 185px;
-  left: 48%;
-  pointer-events: auto;
-  touch-action: none;
-}
-
-.cs-touch-stick-zone {
-  position: fixed;
-  left: 18px;
-  bottom: 132px;
-  width: 124px;
-  height: 124px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: auto;
-  touch-action: none;
-}
-
-.cs-touch-stick-base {
-  width: 108px;
-  height: 108px;
-  border-radius: 50%;
-  background: rgba(9, 20, 36, 0.56);
-  border: 2px solid rgba(77, 244, 255, 0.45);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.cs-touch-stick-knob {
-  width: 46px;
-  height: 46px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, #a5f3fc 0%, #0ea5e9 85%);
-  border: 2px solid #ffffff;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
-  will-change: transform;
-}
-
-.cs-touch-actions {
-  position: fixed;
-  right: 16px;
-  bottom: 132px;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 10px;
-  pointer-events: none;
-}
-
-.cs-touch-actions-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  pointer-events: auto;
-}
-
-.cs-touch-btn {
-  min-width: 62px;
-  min-height: 48px;
-  padding: 8px 14px;
-  border-radius: 16px;
-  border: 1.5px solid rgba(255, 255, 255, 0.34);
-  background: rgba(9, 22, 40, 0.78);
-  color: #ffffff;
-  font-size: 11.5px;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  cursor: pointer;
-  touch-action: none;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
-}
-
-.cs-touch-btn-sm {
-  min-height: 38px;
-  padding: 6px 12px;
-  font-size: 10.5px;
-}
-
-.cs-touch-btn-jump {
-  border-color: rgba(52, 211, 153, 0.7);
-  background: rgba(6, 78, 59, 0.78);
-}
-
-.cs-touch-btn-fire {
-  min-width: 78px;
-  min-height: 58px;
-  border-radius: 999px;
-  border-color: rgba(251, 191, 36, 0.85);
-  background: linear-gradient(135deg, rgba(249, 115, 22, 0.88) 0%, rgba(225, 29, 72, 0.88) 100%);
-  font-size: 13px;
-}
-
-.cs-touch-btn.cs-touch-pressed {
-  transform: scale(0.94);
-  filter: brightness(1.18);
-}
-
-.cs-touch-btn.cs-touch-cancelling {
-  border-color: var(--alert-danger);
-  background: rgba(127, 29, 29, 0.9);
-  color: #fecdd3;
-  transform: scale(0.92);
-}
-
-.cs-touch-btn:disabled {
-  opacity: 0.38;
-  pointer-events: none;
+  .cs-btn,
+  .cs-blade-mode-btn,
+  .cs-sp-tile,
+  .cs-draft-card,
+  .cs-retreat-brace-btn,
+  .cs-hp-fill,
+  .hp-trail-fill,
+  .cs-boss-hp-fill,
+  .cs-turret-fill,
+  .cs-coach-pip,
+  .cs-context-prompt {
+    transition: none;
+  }
 }
 

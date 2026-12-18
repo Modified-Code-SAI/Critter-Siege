@@ -23,22 +23,29 @@ import {
   distToHorizontalSegmentScalars,
 } from "./math.js";
 import {
+  BOSS_BODY_CENTER_Y,
   GALE_SCATTER_REACH,
   GRAND_CARVE_MULTIPLIER,
   GRAVITY,
   computeLaunchSpeed,
   computePreviewBlastRadius,
   findRayGrapplePod,
+  getBossTurretPositions,
   getGravityScale,
+  isPositionOnBridge,
   safeNormalizeVec3,
+  sampleBridgeDeckY,
+  sampleBridgeSupport,
   sampleGrappleTarget,
   settleCritterPosition,
   simulateAimLandingPoint,
 } from "./physics.js";
 import type { SdfWorld } from "./sdf.js";
 import type {
+  BossState,
   BotDifficulty,
   CritterState,
+  DestructibleBridgeState,
   GadgetId,
   HardpointSlot,
   HazardState,
@@ -77,6 +84,7 @@ export interface BotPlan {
 export type BotRetreatPlan =
   | { kind: "burrow"; direction: Vec3 }
   | { kind: "move"; target: Vec3; yaw: number }
+  | { kind: "brace" }
   | { kind: "hold" };
 
 interface BotSpeciesArchetype {
@@ -739,9 +747,31 @@ function isNearDangerousHazard(
   return false;
 }
 
+function isInsideBossTelegraph(
+  x: number,
+  y: number,
+  z: number,
+  boss: BossState | null | undefined,
+  margin = 0.85,
+): boolean {
+  if (!boss || !boss.alive || boss.telegraphs.length === 0) {
+    return false;
+  }
+  for (const zone of boss.telegraphs) {
+    if (
+      Math.hypot(x - zone.position.x, y - zone.position.y, z - zone.position.z) <=
+      zone.radius + margin
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Walk incrementally from `start` toward `(goalX, goalZ)` while verifying every
- * intermediate foothold stays on safe walkable terrain above `waterLevel` and clear of mines/thorns.
+ * intermediate foothold stays on safe walkable terrain or intact rope bridges above `waterLevel`,
+ * clear of mines/thorns, and avoiding stepping into active Ironback Boss telegraph zones.
  */
 function findSafeWalkStep(
   world: SdfWorld,
@@ -751,6 +781,8 @@ function findSafeWalkStep(
   maxStepDist: number,
   waterLevel: number,
   hazards: readonly HazardState[],
+  boss?: BossState | null,
+  bridges?: readonly DestructibleBridgeState[],
 ): Vec3 {
   const baseDx = goalX - start.x;
   const baseDz = goalZ - start.z;
@@ -759,6 +791,12 @@ function findSafeWalkStep(
     return { ...start };
   }
 
+  const startedInsideTelegraph = isInsideBossTelegraph(
+    start.x,
+    start.y,
+    start.z,
+    boss,
+  );
   const maxX = world.worldWidth;
   const maxZ = world.worldDepth;
   const baseAngle = Math.atan2(baseDx, baseDz);
@@ -785,18 +823,33 @@ function findSafeWalkStep(
       if (nx < 3.0 || nx > maxX - 3.0 || nz < 3.0 || nz > maxZ - 3.0) {
         break;
       }
-      const sy = world.getSurfaceY(nx, nz);
+      const bridgeSup = sampleBridgeSupport(nx, nz, bridges, curY);
+      const terrainY = world.getSurfaceY(nx, nz);
+      let sy: number | null = terrainY;
+      let onBridge = false;
+      if (
+        bridgeSup &&
+        (terrainY === null || Math.abs(bridgeSup.y - curY) < Math.abs(terrainY - curY))
+      ) {
+        sy = bridgeSup.y;
+        onBridge = true;
+      }
       if (sy === null || sy <= waterLevel + 1.0) {
         break;
       }
       if (Math.abs(sy - curY) > 1.8) {
         break;
       }
-      const normal = world.sampleNormal(nx, sy, nz);
-      if (normal.y < 0.56) {
-        break;
+      if (!onBridge) {
+        const normal = world.sampleNormal(nx, sy, nz);
+        if (normal.y < 0.56) {
+          break;
+        }
       }
       if (isNearDangerousHazard(nx, sy, nz, hazards)) {
+        break;
+      }
+      if (!startedInsideTelegraph && isInsideBossTelegraph(nx, sy, nz, boss)) {
         break;
       }
       curX = nx;
@@ -826,6 +879,8 @@ function chooseMoveTarget(
   primaryEnemy: CritterState | null,
 ): Vec3 {
   const hazards = state.hazards ?? [];
+  const bridges = state.bridges;
+  const boss = state.boss;
   const isGrand = world.mapScale === "grand";
   const staminaFrac = clamp(bot.moveStamina / 100, 0, 1);
   const maxTurnDist =
@@ -836,6 +891,38 @@ function chooseMoveTarget(
   }
   const walkReach = Math.min(isGrand ? 10.5 : 6.5, remainingStaminaDist);
 
+  // 0. Top priority: Evade active Ironback Boss telegraph rings before anything else!
+  if (isInsideBossTelegraph(bot.position.x, bot.position.y, bot.position.z, boss)) {
+    const escapeReach = Math.min(isGrand ? 14.0 : 9.0, remainingStaminaDist);
+    let bestEscape: Vec3 | null = null;
+    let bestEscapeScore = -Infinity;
+    for (let i = 0; i < 8; i++) {
+      const ang = (i * Math.PI) / 4;
+      const cand = findSafeWalkStep(
+        world,
+        bot.position,
+        bot.position.x + Math.cos(ang) * escapeReach,
+        bot.position.z + Math.sin(ang) * escapeReach,
+        escapeReach,
+        state.waterLevel,
+        hazards,
+        boss,
+        bridges,
+      );
+      const moved = Math.hypot(cand.x - bot.position.x, cand.z - bot.position.z);
+      if (moved < 0.5) continue;
+      const escaped = !isInsideBossTelegraph(cand.x, cand.y, cand.z, boss);
+      const score = (escaped ? 100 : 0) + moved + cand.y * 0.25;
+      if (score > bestEscapeScore) {
+        bestEscapeScore = score;
+        bestEscape = cand;
+      }
+    }
+    if (bestEscape) {
+      return bestEscape;
+    }
+  }
+
   // 1. Opportunistically grab nearby uncollected Evo Pods safely above water
   const archetype = BOT_SPECIES_ARCHETYPES[bot.species];
   let bestPodPos: Vec3 | null = null;
@@ -845,6 +932,9 @@ function chooseMoveTarget(
   );
   for (const pod of state.evoPods) {
     if (pod.collected || pod.position.y <= state.waterLevel + 1.0) {
+      continue;
+    }
+    if (isInsideBossTelegraph(pod.position.x, pod.position.y, pod.position.z, boss)) {
       continue;
     }
     const d = Math.hypot(
@@ -866,6 +956,8 @@ function chooseMoveTarget(
       Math.min(walkReach + 1.0, remainingStaminaDist),
       state.waterLevel,
       hazards,
+      boss,
+      bridges,
     );
     if (
       Math.hypot(
@@ -888,6 +980,8 @@ function chooseMoveTarget(
       walkReach,
       state.waterLevel,
       hazards,
+      boss,
+      bridges,
     );
     if (inwardCandidate.y > bestHighPos.y + 0.25) {
       bestHighPos = inwardCandidate;
@@ -902,6 +996,8 @@ function chooseMoveTarget(
         walkReach,
         state.waterLevel,
         hazards,
+        boss,
+        bridges,
       );
       if (cand.y > bestHighPos.y + 0.25) {
         bestHighPos = cand;
@@ -912,6 +1008,43 @@ function chooseMoveTarget(
     }
     if (inwardCandidate.y >= bot.position.y - 0.5) {
       return inwardCandidate;
+    }
+  }
+
+  // 2b. Guild Sharpshooter: claim nearby elevated Watchtower or ridge high-ground perch
+  if (bot.archetype === "guild_sniper" && state.watchtowers && state.watchtowers.length > 0) {
+    let bestTower: Vec3 | null = null;
+    let bestTowerScore = -Infinity;
+    for (const wt of state.watchtowers) {
+      const d = Math.hypot(
+        wt.position.x - bot.position.x,
+        wt.position.z - bot.position.z,
+      );
+      if (d < 2.5 || d > (isGrand ? 36.0 : 20.0)) continue;
+      const score = (wt.position.y - bot.position.y) * 2.0 - d * 0.25;
+      if (score > bestTowerScore) {
+        bestTowerScore = score;
+        bestTower = wt.position;
+      }
+    }
+    if (bestTower && bestTower.y >= bot.position.y + 0.6) {
+      const towardTower = findSafeWalkStep(
+        world,
+        bot.position,
+        bestTower.x,
+        bestTower.z,
+        walkReach,
+        state.waterLevel,
+        hazards,
+        boss,
+        bridges,
+      );
+      if (
+        towardTower.y > bot.position.y + 0.2 &&
+        Math.hypot(towardTower.x - bot.position.x, towardTower.z - bot.position.z) >= 0.6
+      ) {
+        return towardTower;
+      }
     }
   }
 
@@ -944,6 +1077,7 @@ function chooseMoveTarget(
             { x: h.position.x, y: topY, z: h.position.z },
             { x: Math.sin(bot.yaw) * 2.6, y: isGrand ? 4.5 : 3.5, z: Math.cos(bot.yaw) * 2.6 },
             state.waterLevel,
+            bridges,
           );
           if (!settled.drowned && settled.position.y > state.waterLevel + 1.5) {
             bestGeyserDist = d;
@@ -960,6 +1094,8 @@ function chooseMoveTarget(
           walkReach,
           state.waterLevel,
           hazards,
+          boss,
+          bridges,
         );
         if (
           Math.hypot(
@@ -976,12 +1112,20 @@ function chooseMoveTarget(
       primaryEnemy.position.x - bot.position.x,
       primaryEnemy.position.z - bot.position.z,
     );
+    const sapperBonus = bot.archetype === "guild_sapper" ? (isGrand ? 14.0 : 8.0) : 0;
     const engageRange =
-      (isGrand ? 56.0 : 26.0) - archetype.brawlDistBonus * (isGrand ? 6.0 : 3.0);
+      (isGrand ? 56.0 : 26.0) -
+      archetype.brawlDistBonus * (isGrand ? 6.0 : 3.0) -
+      sapperBonus;
     if (obstructed || state.turnNumber <= 3 || enemyDist > engageRange) {
-      // Advance toward flanking passes / mid-island bridges
-      const goalX = primaryEnemy.position.x * 0.52 + world.centerX * 0.48;
-      const goalZ = primaryEnemy.position.z * 0.52 + world.centerZ * 0.48;
+      // Guild Sappers push directly toward enemies; other roles flank via mid-island passes
+      const enemyWeight = bot.archetype === "guild_sapper" ? 0.78 : 0.52;
+      const goalX =
+        primaryEnemy.position.x * enemyWeight +
+        world.centerX * (1 - enemyWeight);
+      const goalZ =
+        primaryEnemy.position.z * enemyWeight +
+        world.centerZ * (1 - enemyWeight);
       return findSafeWalkStep(
         world,
         bot.position,
@@ -990,11 +1134,47 @@ function chooseMoveTarget(
         walkReach,
         state.waterLevel,
         hazards,
+        boss,
+        bridges,
       );
     }
   }
 
   return { ...bot.position };
+}
+
+/**
+ * Find an intact Destructible Rope Bridge that currently has an enemy standing on or
+ * beside it so Demolishers (or Grandmaster bots) can collapse the bridge for a `bridge_drop`.
+ */
+function findTacticalBridgeTarget(
+  bridges: readonly DestructibleBridgeState[] | undefined,
+  origin: Vec3,
+  enemies: readonly CritterState[],
+  maxRange: number,
+): Vec3 | null {
+  if (!bridges || bridges.length === 0) {
+    return null;
+  }
+  for (const bridge of bridges) {
+    if (!bridge.intact) continue;
+    const enemyOnBridge = enemies.some((e) => isPositionOnBridge(e.position, bridge));
+    if (!enemyOnBridge) continue;
+    const mid: Vec3 = {
+      x: (bridge.start.x + bridge.end.x) * 0.5,
+      y: sampleBridgeDeckY(bridge, 0.5) + 0.15,
+      z: (bridge.start.z + bridge.end.z) * 0.5,
+    };
+    const dist = Math.hypot(
+      mid.x - origin.x,
+      mid.y - origin.y,
+      mid.z - origin.z,
+    );
+    if (dist >= 5.5 && dist <= maxRange) {
+      return mid;
+    }
+  }
+  return null;
 }
 
 function findTacticalBarrelTarget(
@@ -1234,6 +1414,52 @@ export function planBotTurn(
   );
 
   if (enemies.length === 0) {
+    if (
+      state.mode === "gauntlet" &&
+      bot.team === "A" &&
+      state.boss &&
+      state.boss.alive
+    ) {
+      const moveTarget = chooseMoveTarget(state, world, bot, null);
+      const origin: Vec3 = {
+        x: moveTarget.x,
+        y: moveTarget.y + 0.6,
+        z: moveTarget.z,
+      };
+      const turrets = getBossTurretPositions(state.boss);
+      const aimPos: Vec3 =
+        state.boss.leftTurretHp > 0
+          ? turrets.left
+          : state.boss.rightTurretHp > 0
+            ? turrets.right
+            : {
+                x: state.boss.position.x,
+                y: state.boss.position.y + BOSS_BODY_CENTER_Y,
+                z: state.boss.position.z,
+              };
+      const botStats = computeCritterStats(bot.species, bot.equipped);
+      const obstructed = !world.hasDirectLineOfSight(
+        moveTarget,
+        aimPos,
+        1.1,
+      );
+      const solved = solveBotBallisticShot(
+        world,
+        state,
+        origin,
+        aimPos,
+        state.wind,
+        "gale_mortar",
+        obstructed,
+        botStats.projectileSpeedMultiplier,
+      );
+      return {
+        moveTarget,
+        gadgetId: "gale_mortar",
+        direction: solved.direction,
+        power: solved.power,
+      };
+    }
     return {
       moveTarget: { ...bot.position },
       gadgetId: "gale_mortar",
@@ -1916,8 +2142,69 @@ export function planBotTurn(
     };
   }
 
-  // 1. If obstructed (or Grandmaster spotting an enemy-adjacent Blast Barrel), detonate a Blast Barrel!
-  if (effectiveObstructed || difficulty === "grandmaster") {
+  // 0c. Guild Demolisher / Grandmaster: collapse an intact rope bridge out from under an enemy!
+  if (
+    (bot.archetype === "guild_demolisher" || difficulty === "grandmaster") &&
+    state.bridges &&
+    state.bridges.length > 0
+  ) {
+    const bridgeTarget = findTacticalBridgeTarget(
+      state.bridges,
+      effectiveOrigin,
+      enemies,
+      isGrand ? 70.0 : 34.0,
+    );
+    if (bridgeTarget) {
+      const bridgeObstructed = !world.hasDirectLineOfSight(
+        effectiveBotPos,
+        bridgeTarget,
+        1.1,
+      );
+      const solvedBridge = applyBotAimDispersion(
+        solveBotBallisticShot(
+          world,
+          state,
+          effectiveOrigin,
+          bridgeTarget,
+          perceivedWind,
+          "gale_mortar",
+          bridgeObstructed,
+          botSpeedMult,
+        ),
+        aimDispersion,
+      );
+      if (
+        isShotSafeForBot(
+          world,
+          state,
+          bot,
+          botCarveMult,
+          effectiveBotPos,
+          effectiveOrigin,
+          "gale_mortar",
+          solvedBridge.direction,
+          solvedBridge.power,
+          undefined,
+          botSpeedMult,
+        )
+      ) {
+        return {
+          moveTarget,
+          ...withPreActions,
+          gadgetId: "gale_mortar",
+          direction: solvedBridge.direction,
+          power: solvedBridge.power,
+        };
+      }
+    }
+  }
+
+  // 1. If obstructed (or Guild Demolisher / Grandmaster spotting an enemy-adjacent Blast Barrel), detonate a Blast Barrel!
+  if (
+    effectiveObstructed ||
+    difficulty === "grandmaster" ||
+    bot.archetype === "guild_demolisher"
+  ) {
     const barrelTarget = findTacticalBarrelTarget(
       world,
       state.hazards ?? [],
@@ -2290,9 +2577,9 @@ export function planBotTurn(
 
 /**
  * Plan a hazard-safe, cover-seeking RETREAT-phase action for an AI bot critter.
- * Prefers Burrow Claws foxholes when equipped; otherwise evaluates 8 radial safe walk steps
- * within the bot's retreat distance budget to break enemy LOS, avoid Spark Mines/thorns,
- * climb away from rising tide, and snatch adjacent Evo Pods.
+ * Prefers Burrow Claws foxholes when equipped; escapes active Ironback Boss telegraph rings;
+ * evaluates Retreat Brace when low HP or exposed near cliff edges; otherwise evaluates 8 radial
+ * safe walk steps within the bot's retreat distance budget.
  */
 export function planBotRetreat(
   state: MatchState,
@@ -2305,7 +2592,15 @@ export function planBotRetreat(
     return { kind: "hold" };
   }
 
+  const inBossTelegraph = isInsideBossTelegraph(
+    bot.position.x,
+    bot.position.y,
+    bot.position.z,
+    state.boss,
+  );
+
   if (
+    !inBossTelegraph &&
     bot.equipped.offense === "burrow_claws" &&
     !bot.retreatBurrowUsedThisTurn &&
     world.isSolid(bot.position.x, bot.position.y - 0.55, bot.position.z)
@@ -2324,6 +2619,20 @@ export function planBotRetreat(
     return { kind: "burrow", direction: burrowDir };
   }
 
+  const hazards = state.hazards ?? [];
+  const enemies = state.critters.filter(
+    (c) => c.alive && isEnemyCritter(bot, c, state.mode),
+  );
+  const hpRatio = bot.maxHp > 0 ? bot.hp / bot.maxHp : 1;
+  const exposedNearCliff = isTargetNearDropoff(
+    world,
+    bot.position,
+    state.waterLevel,
+  );
+  const exposedToEnemy =
+    difficulty !== "casual" &&
+    enemies.some((e) => world.hasDirectLineOfSight(bot.position, e.position, 1.1));
+
   const maxRetreat = computeRetreatMoveDistance(
     world.mapScale,
     bot.species,
@@ -2331,17 +2640,24 @@ export function planBotRetreat(
   );
   const staminaBudget = (clamp(bot.moveStamina, 0, 40) / 40) * maxRetreat;
   if (staminaBudget < 0.6) {
+    if (
+      difficulty !== "casual" &&
+      (hpRatio <= 0.65 || exposedNearCliff || exposedToEnemy)
+    ) {
+      return { kind: "brace" };
+    }
     return { kind: "hold" };
   }
 
-  const hazards = state.hazards ?? [];
-  const enemies = state.critters.filter(
-    (c) => c.alive && isEnemyCritter(bot, c, state.mode),
-  );
   const archetype = BOT_SPECIES_ARCHETYPES[bot.species];
 
   const scoreCandidate = (pos: Vec3): number => {
     let score = 0;
+    // Huge reward for escaping an active Ironback Boss telegraph ring
+    if (isInsideBossTelegraph(pos.x, pos.y, pos.z, state.boss)) {
+      score -= 80.0;
+    }
+
     // Huge reward for breaking direct enemy line-of-sight (tactical cover!)
     if (enemies.length > 0 && difficulty !== "casual") {
       let hiddenCount = 0;
@@ -2411,6 +2727,8 @@ export function planBotRetreat(
       staminaBudget,
       state.waterLevel,
       hazards,
+      state.boss,
+      state.bridges,
     );
     const moved = Math.hypot(
       cand.x - bot.position.x,
@@ -2421,6 +2739,20 @@ export function planBotRetreat(
     if (sc > bestScore) {
       bestScore = sc;
       bestPos = cand;
+    }
+  }
+
+  // Retreat Brace when critically wounded or exposed near cliff dropoffs with no strongly safer refuge
+  if (!inBossTelegraph && difficulty !== "casual") {
+    const bestStillNearCliff =
+      bestPos === null ||
+      isTargetNearDropoff(world, bestPos, state.waterLevel);
+    if (
+      (hpRatio <= 0.48 && (bestPos === null || bestStillNearCliff)) ||
+      (exposedNearCliff && bestStillNearCliff) ||
+      (hpRatio <= 0.55 && exposedToEnemy && bestPos === null)
+    ) {
+      return { kind: "brace" };
     }
   }
 

@@ -204,6 +204,7 @@ export class PostProcessingPipeline {
   private currentCavityContrast = 0.09;
   private targetDioramaFocus = 0;
   private currentDioramaFocus = 0;
+  private dioramaBlurEnabled = true;
   private readonly targetShadowTint = new THREE.Color(0xedf4ff);
   private readonly currentShadowTint = new THREE.Color(0xedf4ff);
   private readonly targetHighlightTint = new THREE.Color(0xfff9ef);
@@ -261,6 +262,28 @@ export class PostProcessingPipeline {
       return;
     }
     this.targetExtraVignette = clamp(amount, 0, MAX_EXTRA_VIGNETTE);
+  }
+
+  /** Comfort toggle to enable or completely suppress peripheral tilt-shift diorama depth blur. */
+  public setDioramaBlurEnabled(enabled: boolean): void {
+    this.dioramaBlurEnabled = Boolean(enabled);
+    this.syncGradeUniforms();
+  }
+
+  /** Whether peripheral tilt-shift diorama blur is currently permitted by the comfort toggle. */
+  public isDioramaBlurEnabled(): boolean {
+    return this.dioramaBlurEnabled;
+  }
+
+  /** Return the effective diorama blur uniform value accounting for preset, focus, and comfort toggle. */
+  public getEffectiveDioramaBlur(): number {
+    if (!this.dioramaBlurEnabled || !this.preset.cinematicGradeEnabled) {
+      return 0;
+    }
+    return Math.max(
+      this.preset.dioramaBlurStrength * 0.35,
+      this.currentDioramaFocus * Math.max(0.18, this.preset.dioramaBlurStrength),
+    );
   }
 
   /** Smoothly adapt color grading warmth, saturation, split-tone tints, and diorama blur to biome/round mood. */
@@ -545,11 +568,7 @@ export class PostProcessingPipeline {
       u.uDitherStrength.value = this.preset.ditherEnabled ? 1.0 : 0.0;
     }
     if (u.uDioramaBlur) {
-      const blur = Math.max(
-        this.preset.dioramaBlurStrength * 0.35,
-        this.currentDioramaFocus * Math.max(0.18, this.preset.dioramaBlurStrength),
-      );
-      u.uDioramaBlur.value = this.preset.cinematicGradeEnabled ? blur : 0.0;
+      u.uDioramaBlur.value = this.getEffectiveDioramaBlur();
     }
     if (u.uResolution && u.uResolution.value instanceof THREE.Vector2) {
       u.uResolution.value.set(

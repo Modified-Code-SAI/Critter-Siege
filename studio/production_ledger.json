@@ -1,0 +1,273 @@
+{
+  "project": "Critter Siege — AAA Upgrade",
+  "repository": "Modified-Code-SAI/Critter-Siege",
+  "branch": "feat/aaa-critter-siege-upgrade",
+  "generated_at": "2026-12-18T02:32:00Z",
+  "generated_by": "assets-pipeline",
+  "locked_12_domains": [
+    {
+      "id": 1,
+      "domain": "Core Loop & Replayability",
+      "decision": "Keep 5-10 min tactical skirmishes (FFA/2v2/Daily Puzzle) + add replayable 4-stage Archipelago Gauntlet roguelite run with persistent mutations/loadout carry-over culminating in a multi-phase Boss finale."
+    },
+    {
+      "id": 2,
+      "domain": "World & Level Design",
+      "decision": "Keep 4 destructible SDF biomes (emerald_spire, canyon_arch, twin_pillars, mountain_spine) upgraded with vertical multi-tier architecture (destructible rope bridges, fortress watchtowers, pre-carved cave networks, clear sightlines) and upgraded hazards."
+    },
+    {
+      "id": 3,
+      "domain": "Graphics & Art Direction",
+      "decision": "Stylized Painterly PBR Diorama (sunlit Ghibli / Astro Bot warmth) + targeted /colab-3d-asset-pipeline: optimize 6 hero critters, forge Ironback Boss & vertical fortress/bridge props via Colab GPU with sculpted fallbacks, upgrade water/shadows/foliage/rim/refraction shaders."
+    },
+    {
+      "id": 4,
+      "domain": "Audio & Sound Design",
+      "decision": "Full Procedural WebAudio AAA Studio Upgrade (0 MB added): HRTF Doppler shell whiz-bys, layered anti-fatigue debris/bridge-snap/cavern-reverb foley, 3-bus mix separation with sidechained ducking, and Gauntlet Boss adaptive stems."
+    },
+    {
+      "id": 5,
+      "domain": "Story & Worldbuilding",
+      "decision": "Playful Shattered Archipelago lore with zero gameplay interruptions: rival critter guilds in the Grand Siege Trials expressed via world props, 1-line Gauntlet stage headers, reactive quips, and optional Codex blurbs."
+    },
+    {
+      "id": 6,
+      "domain": "Mechanics & Combat",
+      "decision": "Keep core gadgets/skills/Siege Coins kit; add 45-90 ms hit-stop & shockwave juice, destructible bridge-cut & cavern-collapse chain combos, and Retreat-phase Brace/Anchor stance (-40% knockback, -20% splash)."
+    },
+    {
+      "id": 7,
+      "domain": "AI, Enemies & Bosses",
+      "decision": "4-stage Gauntlet featuring 3 Elite Guild Archetypes (Sniper, Demolisher, Sapper) across Stages 1-3 + Stage 4 Finale against the 3-phase Ironback Tortoise Dreadnought with glowing ground-ring telegraphs and destructible dual shell turrets, plus seamless bot backfill."
+    },
+    {
+      "id": 8,
+      "domain": "Physics, Feel & Controls",
+      "decision": "Snappy Tactile Arcade Ballistics + Unified Tabletop Camera (Zero Pointer Lock): deterministic SDF physics & cursor aiming, bridge-collapse momentum, 4x4 Bayer camera-obstruction dithering, coyote-time jumps, and refined KB/M + Gamepad + Touch ergonomics."
+    },
+    {
+      "id": 9,
+      "domain": "UI/UX, HUD & Accessibility",
+      "decision": "Minimal + Diegetic AAA Studio HUD Overhaul: Live-3D asymmetric left-blade lobby, >=85% clear gameplay viewport, SVG-only icons (zero emojis), world-space cues, 3-beat first-60-second coach, shape-coded colorblind markers, native <dialog> modals, and comfort toggles."
+    },
+    {
+      "id": 10,
+      "domain": "Multiplayer & Networking",
+      "decision": "Solo + 2-4p PvP (FFA/2v2) + 2p Co-op Gauntlet on Authoritative WebSocket upgraded to Protocol v3 with Quick-Match + 4-letter codes, hardened reconnect, automatic host transfer, bot backfill, and smooth interpolation."
+    },
+    {
+      "id": 11,
+      "domain": "Performance & Asset Budgets",
+      "decision": "Desktop-First High-Fidelity WebGL2 (60-120 FPS): <=8 MB preloaded optimized GLBs (with lazy streaming for Boss/set-piece extras), 2K terrain detail & wind-swayed foliage cards, AdaptiveQualityGovernor scaling 3D DPR independently from crisp HTML UI, and graceful Low fallback."
+    },
+    {
+      "id": 12,
+      "domain": "QA, Verification & Publishing",
+      "decision": "Full AAA Verification Suite + Feature Branch/PR to Modified-Code-SAI/Critter-Siege: 100-seed bot/Boss balance gates, live browser 6-frame motion & visual reference parity checks, multi-tab WebSocket sync E2E tests, and GitHub Pages + Cloud Run readiness."
+    }
+  ],
+  "local_draco_decoder": {
+    "directory": "client/public/draco/",
+    "source": "node_modules/three/examples/jsm/libs/draco/gltf/",
+    "three_version": "0.180.0",
+    "files": {
+      "draco_decoder.js": 512465,
+      "draco_decoder.wasm": 192420,
+      "draco_wasm_wrapper.js": 58456
+    },
+    "total_bytes": 763341
+  },
+  "colab_pipeline": {
+    "manifest_path": "studio/colab_manifest.json",
+    "sync_script": "scripts/sync-colab-assets.mjs",
+    "inbox_folder_id": "1qARBK_Q4iYSH4n1QhoXdO33nkW9rHFJh",
+    "outputs_folder_id": "1p2SM1thjXLQKp2XWN-vD8g_7YzoAQrj3",
+    "inbox_uploads": {
+      "creature_ironback_boss": {
+        "json_drive_id": "1SGpYbfWR5ZTen7_KBSm8fdEJrzkumBYA",
+        "png_drive_id": "1ZkrkmIg0Kymot-0w9QAuMw3L4MWRa2j4",
+        "target_tris": 20000,
+        "target_height_m": 3.4
+      },
+      "prop_fortress_watchtower": {
+        "json_drive_id": "1PJ9mMMnqCb51DiLuwij61kaZcsNjsqJh",
+        "png_drive_id": "1mrkcZAvCySS8DXlg6FAz5NBZjIziYJgT",
+        "target_tris": 10000,
+        "target_height_m": 5.5
+      },
+      "prop_rope_bridge_post": {
+        "json_drive_id": "1U-rEUtKBrTyu0gdxF7b-p2zZQIAYZtPy",
+        "png_drive_id": "1jZPHGjtRD-hc-cCfZyG6GAiRaNGW0RwA",
+        "target_tris": 8000,
+        "target_height_m": 2.6
+      }
+    }
+  },
+  "glb_budgets": {
+    "optimizer_script": "scripts/optimize-draco-assets.mjs",
+    "fallback_builder_script": "scripts/build-aaa-models.mjs",
+    "active_repo_mode": "compat",
+    "active_repo_mode_notes": "Vertex welding + smooth normals on unwelded heroes, UNSIGNED_BYTE joints, UNSIGNED_SHORT normalized UVs, KHR_mesh_quantization INT8 normals, and Pillow JPEG q=82/86 texture optimization. Preserves uncompressed FLOAT32 WEIGHTS_0 and zero-external-decoder GLTFLoader compatibility so aaaCharacterRigging.test.ts and modelLoader.test.ts pass 100% prior to Wave 2 DRACOLoader adoption.",
+    "wave2_draco_upgrade_command": "node scripts/optimize-draco-assets.mjs --draco",
+    "wave2_test_compatibility_notes": "client/test/aaaCharacterRigging.test.ts reads raw uncompressed FLOAT32 WEIGHTS_0 directly from bin (lines 364-382) and calls new GLTFLoader() without DRACOLoader (line 149) on mole.glb, hedgehog.glb, armadillo.glb, and props/watchtower.glb. Before switching client/public/models/ to --draco mode, Wave 2 must wire DRACOLoader in modelLoader.ts and update aaaCharacterRigging.test.ts lines 149 & 364-382 to decode Draco buffers.",
+    "summary": {
+      "preloaded_budget_limit_mb": 8.0,
+      "all_models_goal_limit_mb": 7.5,
+      "before_9_existing_bytes": 9925492,
+      "before_12_total_bytes": 11500392,
+      "after_compat_preloaded_9_bytes": 3723436,
+      "after_compat_preloaded_9_mb": 3.551,
+      "after_compat_all_12_bytes": 4754792,
+      "after_compat_all_12_mb": 4.535,
+      "draco_benchmark_all_12_bytes": 1412672,
+      "draco_benchmark_all_12_mb": 1.347
+    },
+    "assets": [
+      {
+        "path": "client/public/models/armadillo.glb",
+        "tier": "preloaded_hero",
+        "before_bytes": 1456428,
+        "compat_bytes": 1047520,
+        "draco_benchmark_bytes": 274052,
+        "tris": 32412,
+        "animations": 7
+      },
+      {
+        "path": "client/public/models/badger.glb",
+        "tier": "preloaded_hero",
+        "before_bytes": 1601488,
+        "compat_bytes": 375000,
+        "draco_benchmark_bytes": 118500,
+        "tris": 8500,
+        "welded_verts": "25498->6251",
+        "animations": 7
+      },
+      {
+        "path": "client/public/models/glider_squirrel.glb",
+        "tier": "preloaded_hero",
+        "before_bytes": 1634288,
+        "compat_bytes": 405056,
+        "draco_benchmark_bytes": 137620,
+        "tris": 8500,
+        "welded_verts": "25496->6533",
+        "animations": 7
+      },
+      {
+        "path": "client/public/models/hedgehog.glb",
+        "tier": "preloaded_hero",
+        "before_bytes": 1364604,
+        "compat_bytes": 971276,
+        "draco_benchmark_bytes": 278404,
+        "tris": 29352,
+        "animations": 7
+      },
+      {
+        "path": "client/public/models/mole.glb",
+        "tier": "preloaded_hero",
+        "before_bytes": 1634296,
+        "compat_bytes": 394488,
+        "draco_benchmark_bytes": 132616,
+        "tris": 8500,
+        "welded_verts": "25492->6387",
+        "animations": 7
+      },
+      {
+        "path": "client/public/models/norway_rat.glb",
+        "tier": "preloaded_hero",
+        "before_bytes": 1599912,
+        "compat_bytes": 370136,
+        "draco_benchmark_bytes": 115552,
+        "tris": 8500,
+        "welded_verts": "25500->6168",
+        "animations": 7
+      },
+      {
+        "path": "client/public/models/ironback_boss.glb",
+        "tier": "lazy_stream_boss",
+        "before_bytes": 624948,
+        "compat_bytes": 425704,
+        "draco_benchmark_bytes": 108580,
+        "tris": 10320,
+        "height_m": 3.51,
+        "min_y": 0.0,
+        "named_nodes": ["body", "head", "turret_left", "turret_right", "rune_seams", "leg_fl", "leg_fr", "leg_bl", "leg_br"],
+        "animations": ["Idle", "Barrage", "Slam", "Stagger"]
+      },
+      {
+        "path": "client/public/models/props/watchtower.glb",
+        "tier": "preloaded_prop",
+        "before_bytes": 281048,
+        "compat_bytes": 57096,
+        "draco_benchmark_bytes": 48612,
+        "tris": 444
+      },
+      {
+        "path": "client/public/models/props/ruin_arch.glb",
+        "tier": "preloaded_prop",
+        "before_bytes": 177880,
+        "compat_bytes": 49308,
+        "draco_benchmark_bytes": 32456,
+        "tris": 928
+      },
+      {
+        "path": "client/public/models/props/gnarled_pine.glb",
+        "tier": "preloaded_prop",
+        "before_bytes": 179556,
+        "compat_bytes": 53556,
+        "draco_benchmark_bytes": 45516,
+        "tris": 352
+      },
+      {
+        "path": "client/public/models/props/fortress_watchtower.glb",
+        "tier": "lazy_stream_prop",
+        "before_bytes": 665160,
+        "compat_bytes": 442524,
+        "draco_benchmark_bytes": 76584,
+        "tris": 8808,
+        "height_m": 5.53,
+        "min_y": 0.0
+      },
+      {
+        "path": "client/public/models/props/rope_bridge_post.glb",
+        "tier": "lazy_stream_prop",
+        "before_bytes": 280784,
+        "compat_bytes": 163128,
+        "draco_benchmark_bytes": 44180,
+        "tris": 3984,
+        "height_m": 2.60,
+        "min_y": 0.0
+      }
+    ]
+  },
+  "foliage_sprite_cards": {
+    "resolution": "512x512",
+    "format": "RGBA8 PNG (2x supersampled, flush bottom-edge anchored y=511, 32-pass morphological RGB edge dilation into alpha=0)",
+    "total_bytes": 1176837,
+    "sprites": [
+      {
+        "path": "client/public/sprites/grass_tuft.png",
+        "bytes": 247228,
+        "bottom_row_opaque_px": 260,
+        "dilated_edges": true
+      },
+      {
+        "path": "client/public/sprites/fern_cluster.png",
+        "bytes": 319593,
+        "bottom_row_opaque_px": 122,
+        "dilated_edges": true
+      },
+      {
+        "path": "client/public/sprites/wildflower_tuft.png",
+        "bytes": 289105,
+        "bottom_row_opaque_px": 215,
+        "dilated_edges": true
+      },
+      {
+        "path": "client/public/sprites/pine_shrub.png",
+        "bytes": 320911,
+        "bottom_row_opaque_px": 183,
+        "dilated_edges": true
+      }
+    ]
+  }
+}

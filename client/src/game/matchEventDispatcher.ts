@@ -28,6 +28,7 @@ import type {
   KoComedyTriggerResult,
   ShotPlaybackController,
 } from "./shotPlaybackController.js";
+import type { BossAnimationName } from "../scene/bossRenderer.js";
 import type { CritterRigSync } from "../scene/critterRigSync.js";
 import type { VfxSystem } from "../scene/vfx.js";
 import type { HudController } from "../ui/hud.js";
@@ -41,6 +42,11 @@ interface ExtendedDispatcherVfx {
   spawnEvolutionBurst?: (pos: Vec3, color?: number) => void;
   spawnVictoryBurst?: (pos: Vec3, color?: number) => void;
   spawnKoBurst?: (pos: Vec3, color?: number) => void;
+  spawnRefractionShockwave?: (
+    pos: Vec3,
+    radius: number,
+    colorHex?: number,
+  ) => void;
 }
 
 interface ExtendedDispatcherRig {
@@ -102,6 +108,17 @@ export interface MatchEventStateRefs {
     subtitle: string,
     tone: CombatCalloutTone,
   ) => void;
+  onTerrainCarved?: (
+    ev: Extract<EngineEvent, { type: "TERRAIN_CARVED" }>,
+  ) => void;
+  onBridgeCollapsed?: (
+    ev: Extract<EngineEvent, { type: "BRIDGE_COLLAPSED" }>,
+  ) => void;
+  onBossAction?: (clip: BossAnimationName, holdDurationSec?: number) => void;
+  onGauntletStageCleared?: (
+    ev: Extract<EngineEvent, { type: "GAUNTLET_STAGE_CLEARED" }>,
+  ) => void;
+  onOnboardingAction?: (action: "move" | "fire" | "retreat_or_brace") => void;
 }
 
 /**
@@ -615,6 +632,183 @@ export class MatchEventDispatcher {
           this.ctx.hud.showToast(
             "Spectator Drone shifted the island wind!",
             "info",
+          );
+          break;
+        }
+        case "TERRAIN_CARVED": {
+          this.ctx.onTerrainCarved?.(ev);
+          break;
+        }
+        case "CRITTER_BRACED": {
+          const state = this.ctx.getMatchState();
+          const critter = state?.critters.find((c) => c.id === ev.playerId);
+          const pos = ev.position ?? critter?.position;
+          this.ctx.audio.playRetreatBraceLock?.(pos);
+          if (pos) {
+            this.ctx.spawnWorldPopup(
+              { x: pos.x, y: pos.y + 1.55, z: pos.z },
+              "BRACED!",
+              "shield",
+              "big",
+            );
+          }
+          const actorName = critter?.name ?? "Critter";
+          this.ctx.hud.pushCombatFeed(
+            `${actorName} braced (-40% KB / -20% splash)`,
+            "evo",
+          );
+          if (localId !== null && ev.playerId === localId) {
+            this.ctx.onOnboardingAction?.("retreat_or_brace");
+          }
+          break;
+        }
+        case "BRIDGE_COLLAPSED": {
+          this.ctx.audio.playBridgeCreakAndSnap?.(ev.position);
+          this.ctx.shotController.triggerHitStop?.(65);
+          (
+            this.ctx.vfx as unknown as ExtendedDispatcherVfx
+          ).spawnRefractionShockwave?.(ev.position, 3.6, 0xe8b464);
+          this.ctx.cameraRig.triggerShake(0.65, 0.32);
+          this.ctx.onVisualSoundCue?.("Bridge Collapsed", ev.position);
+          this.ctx.spawnWorldPopup(
+            { x: ev.position.x, y: ev.position.y + 1.6, z: ev.position.z },
+            "BRIDGE DROP!",
+            "event",
+            "big",
+          );
+          this.ctx.onBridgeCollapsed?.(ev);
+          this.ctx.hud.pushCombatFeed("ROPE BRIDGE COLLAPSED!", "hazard");
+          this.ctx.hud.showToast("ROPE BRIDGE COLLAPSED!", "error");
+          break;
+        }
+        case "BOSS_TELEGRAPH_UPDATED": {
+          const bossPos =
+            ev.telegraphs[0]?.position ??
+            this.ctx.getMatchState()?.boss?.position;
+          this.ctx.audio.playBossTelegraphWarning?.(bossPos, ev.phase);
+          this.ctx.onBossAction?.("Barrage");
+          const count = ev.telegraphs.length;
+          this.ctx.hud.showTurnBanner(
+            "INCOMING BARRAGE!",
+            `${count} strike zone${count === 1 ? "" : "s"} locked — Move clear!`,
+            "retreat",
+          );
+          this.ctx.hud.showToast(
+            `Ironback locked ${count} strike zone${count === 1 ? "" : "s"}!`,
+            "error",
+          );
+          this.ctx.onVisualSoundCue?.("Boss Telegraph", bossPos);
+          break;
+        }
+        case "BOSS_PHASE_CHANGED": {
+          const bossPos = this.ctx.getMatchState()?.boss?.position;
+          this.ctx.audio.playBossPhaseRoar?.(ev.phase, bossPos);
+          this.ctx.shotController.triggerHitStop?.(80);
+          if (bossPos) {
+            (
+              this.ctx.vfx as unknown as ExtendedDispatcherVfx
+            ).spawnRefractionShockwave?.(
+              bossPos,
+              5.2,
+              ev.phase === 3 ? 0xff2a3c : 0xff7b29,
+            );
+          }
+          this.ctx.cameraRig.triggerShake(0.95, 0.45);
+          this.ctx.triggerPostImpactPulse?.(0.75);
+          this.ctx.onBossAction?.("Slam");
+          this.ctx.onCombatCallout?.(
+            `PHASE ${ev.phase}!`,
+            ev.phase === 3 ? "CITADEL OVERDRIVE!" : "IRONBACK ENRAGED!",
+            "combo",
+          );
+          this.ctx.hud.pushCombatFeed(
+            `Ironback Dreadnought entered Phase ${ev.phase}!`,
+            "hazard",
+          );
+          this.ctx.onVisualSoundCue?.(`Boss Phase ${ev.phase}`, bossPos);
+          break;
+        }
+        case "BOSS_TURRET_BROKEN": {
+          const bossPos = this.ctx.getMatchState()?.boss?.position;
+          this.ctx.audio.playBossTurretBreak?.(bossPos);
+          this.ctx.shotController.triggerHitStop?.(85);
+          if (bossPos) {
+            (
+              this.ctx.vfx as unknown as ExtendedDispatcherVfx
+            ).spawnRefractionShockwave?.(bossPos, 4.4, 0xffd84a);
+            this.ctx.spawnWorldPopup(
+              { x: bossPos.x, y: bossPos.y + 2.6, z: bossPos.z },
+              "TURRET SHATTERED!",
+              "event",
+              "crit",
+            );
+          }
+          this.ctx.onBossAction?.("Stagger");
+          const sideLabel = ev.turret === "left" ? "Left" : "Right";
+          this.ctx.hud.pushCombatFeed(
+            `${sideLabel} Boss Turret shattered (+${Math.round(ev.bonusDamage)} DMG)!`,
+            "ko",
+          );
+          if (ev.bothBroken) {
+            this.ctx.onCombatCallout?.(
+              "CARAPACE EXPOSED!",
+              "Both turrets shattered · 1.35x DMG!",
+              "trickshot",
+            );
+            this.ctx.hud.showToast(
+              "Both turrets shattered! Carapace EXPOSED (1.35x DMG)!",
+              "success",
+            );
+          } else {
+            this.ctx.hud.showToast("TURRET SHATTERED!", "success");
+          }
+          break;
+        }
+        case "BOSS_DEFEATED": {
+          this.ctx.audio.playBossPhaseRoar?.(3, ev.position);
+          this.ctx.audio.playStinger("round_end", true);
+          this.ctx.shotController.triggerHitStop?.(90);
+          (
+            this.ctx.vfx as unknown as ExtendedDispatcherVfx
+          ).spawnVictoryBurst?.(ev.position, 0xfacc15);
+          (
+            this.ctx.vfx as unknown as ExtendedDispatcherVfx
+          ).spawnRefractionShockwave?.(ev.position, 6.4, 0xfacc15);
+          this.ctx.spawnWorldPopup(
+            { x: ev.position.x, y: ev.position.y + 2.8, z: ev.position.z },
+            "IRONBACK DEFEATED!",
+            "event",
+            "ko",
+          );
+          this.ctx.onCombatCallout?.(
+            "IRONBACK DEFEATED!",
+            "Archipelago Gauntlet Cleared!",
+            "ko",
+          );
+          this.ctx.hud.pushCombatFeed(
+            "IRONBACK DREADNOUGHT DEFEATED!",
+            "ko",
+          );
+          this.ctx.hud.showToast(
+            "VICTORY! Ironback Dreadnought defeated!",
+            "success",
+          );
+          break;
+        }
+        case "GAUNTLET_STAGE_CLEARED": {
+          this.ctx.audio.playStinger("round_end");
+          this.ctx.onGauntletStageCleared?.(ev);
+          this.ctx.hud.pushCombatFeed(
+            ev.runComplete
+              ? "Archipelago Gauntlet Completed!"
+              : `Stage ${ev.stageIndex}/${ev.maxStages} Cleared — Next Island Ready!`,
+            "evo",
+          );
+          this.ctx.hud.showToast(
+            ev.runComplete
+              ? "Archipelago Gauntlet Conquered!"
+              : `Stage ${ev.stageIndex}/${ev.maxStages} (${ev.stageTitle}) Cleared!`,
+            "success",
           );
           break;
         }

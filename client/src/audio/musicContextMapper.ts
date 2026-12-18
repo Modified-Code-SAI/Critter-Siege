@@ -1,7 +1,7 @@
 import { OVERDRIVE_TRIGGER_CYCLE, clamp } from "@critter/shared";
 import type { CritterState, MatchState, ThemeId } from "@critter/shared";
 import type { CameraMode } from "../game/cameraRig.js";
-import type { MusicGameplayContext, MusicMood } from "./musicTypes.js";
+import type { BossPhase, MusicGameplayContext, MusicMood } from "./musicTypes.js";
 
 /** Inputs sampled from client runtime state to derive adaptive music telemetry. */
 export interface MusicContextInput {
@@ -15,20 +15,42 @@ export interface MusicContextInput {
   readonly isShotFlight: boolean;
   readonly cameraMode: CameraMode;
   readonly overdriveActive?: boolean;
+  readonly bossPhase?: BossPhase;
+  readonly isGauntlet?: boolean;
+  readonly subterraneanEnclosed?: number;
 }
 
 /** Alias for {@link MusicContextInput} used by external callers. */
 export type MusicGameplayInput = MusicContextInput;
 
+interface OptionalBossMatchFields {
+  readonly bossPhase?: number;
+  readonly boss?: { readonly phase?: number; readonly alive?: boolean } | null;
+  readonly isGauntlet?: boolean;
+}
 
 function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
+function normalizeBossPhase(raw: unknown): BossPhase | undefined {
+  if (raw === 1 || raw === 2 || raw === 3) {
+    return raw;
+  }
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    const rounded = Math.round(raw);
+    if (rounded === 1 || rounded === 2 || rounded === 3) {
+      return rounded;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Pure gameplay-to-soundtrack telemetry mapper for Critter Siege.
- * Derives mood, Duel-safe 1v1 showdown state, flood progression, and
- * per-frame micro-moment signals without touching WebAudio or Three.js.
+ * Derives mood (including Boss Phase 1/2/3 & Gauntlet escalation), Duel-safe
+ * 1v1 showdown state, flood progression, and per-frame micro-moment signals
+ * without touching WebAudio or Three.js.
  */
 export function deriveMusicGameplayContext(
   input: MusicContextInput,
@@ -127,6 +149,31 @@ export function deriveMusicGameplayContext(
           state.overdriveGrantedRound >= round) ||
         roundCycle >= OVERDRIVE_TRIGGER_CYCLE;
 
+  const extendedState = state as MatchState & OptionalBossMatchFields;
+  const stateBossPhase =
+    extendedState.boss && extendedState.boss.alive === false
+      ? undefined
+      : normalizeBossPhase(
+          extendedState.boss?.phase ?? extendedState.bossPhase,
+        );
+  const bossPhase =
+    input.bossPhase !== undefined
+      ? normalizeBossPhase(input.bossPhase)
+      : stateBossPhase;
+
+  const isGauntlet =
+    input.isGauntlet !== undefined
+      ? Boolean(input.isGauntlet)
+      : Boolean(extendedState.isGauntlet) ||
+        Boolean(state.gauntlet) ||
+        state.mode === "gauntlet";
+
+  const subterraneanEnclosed =
+    input.subterraneanEnclosed !== undefined &&
+    Number.isFinite(input.subterraneanEnclosed)
+      ? clamp(input.subterraneanEnclosed, 0, 1)
+      : undefined;
+
   const waterLevel = finiteOr(state.waterLevel, 1.8);
   let floodIntensity = 0;
   if (state.phase === "FINAL_FLOOD") {
@@ -154,7 +201,7 @@ export function deriveMusicGameplayContext(
   if (state.phase === "MATCH_OVER") {
     const localWon =
       state.matchEndReason !== "flood_draw" &&
-      ((state.mode === "2v2" &&
+      (((state.mode === "2v2" || state.mode === "gauntlet") &&
         state.winnerTeam !== null &&
         localCritter?.team === state.winnerTeam) ||
         (state.mode === "ffa" &&
@@ -169,13 +216,18 @@ export function deriveMusicGameplayContext(
     state.phase === "DRAFT_IF_READY"
   ) {
     mood = "shop";
+  } else if (bossPhase !== undefined) {
+    mood =
+      bossPhase === 3 ? "boss_p3" : bossPhase === 2 ? "boss_p2" : "boss_p1";
   } else {
     const isLateRound =
       maxRounds <= 3
         ? round >= maxRounds
         : round >= Math.max(4, maxRounds - 1);
+    const gauntletEscalated = isGauntlet && round >= 3;
     const urgent =
       overdriveActive ||
+      gauntletEscalated ||
       (isMyTurn && state.phaseTimeRemainingSec <= 6) ||
       (Boolean(localCritter?.alive) && hpRatio < 0.35) ||
       isLateRound ||
@@ -201,6 +253,9 @@ export function deriveMusicGameplayContext(
     floodIntensity,
     isShowdown,
     ...(overdriveActive ? { overdriveActive: true } : {}),
+    ...(bossPhase !== undefined ? { bossPhase } : {}),
+    ...(isGauntlet ? { isGauntlet: true } : {}),
+    ...(subterraneanEnclosed !== undefined ? { subterraneanEnclosed } : {}),
   };
 }
 

@@ -18,6 +18,7 @@ import {
   SMOKE_SPRITE_POOL_CAPACITY_SW,
   clearInstancedPool,
   clearSpritePool,
+  countActivePoolSlots,
   createInstancedPool,
   createSpritePool,
   emitInstanceFromPool,
@@ -101,6 +102,53 @@ export interface VfxSystemOptions {
   readonly isSoftwareGl?: boolean;
 }
 
+export interface VelocitySparkBurstOptions {
+  readonly colorHex?: number;
+  readonly endColorHex?: number;
+  readonly speedMin?: number;
+  readonly speedRange?: number;
+  readonly gravity?: number;
+}
+
+/** Vertex shader for expanding radial blast refraction shockwave rings. */
+export const REFRACTION_SHOCKWAVE_VERTEX_SHADER = `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+/** Fragment shader rendering an annular chromatic shockwave distortion shimmer ring. */
+export const REFRACTION_SHOCKWAVE_FRAGMENT_SHADER = `
+uniform float uProgress;
+uniform vec3 uColor;
+uniform float uOpacity;
+varying vec2 vUv;
+
+void main() {
+  vec2 p = vUv * 2.0 - 1.0;
+  float r = length(p);
+  if (r > 1.0) discard;
+
+  float ringCenter = mix(0.28, 0.86, uProgress);
+  float ringWidth = mix(0.22, 0.08, uProgress);
+  float dist = abs(r - ringCenter);
+  float coreBand = smoothstep(ringWidth, 0.0, dist);
+  float chromaticOuter = smoothstep(ringWidth * 1.15, 0.0, abs(r - (ringCenter + 0.045)));
+  float chromaticInner = smoothstep(ringWidth * 1.15, 0.0, abs(r - (ringCenter - 0.045)));
+
+  float ripple = 0.78 + 0.22 * sin(atan(p.y, p.x) * 14.0 + uProgress * 9.0);
+  vec3 tint = uColor * coreBand * 1.15
+    + vec3(0.45, 0.90, 1.0) * chromaticOuter * 0.55
+    + vec3(1.0, 0.78, 0.36) * chromaticInner * 0.55;
+  float fade = (1.0 - uProgress) * (1.0 - uProgress * 0.4);
+  float alpha = clamp((coreBand * 0.75 + (chromaticOuter + chromaticInner) * 0.32) * ripple * fade * uOpacity, 0.0, 1.0);
+  if (alpha <= 0.005) discard;
+  gl_FragColor = vec4(tint, alpha);
+}
+`;
+
 const WORLD_SPAN_X = SDF_DIMS.nx * SDF_DIMS.voxelSize;
 const WORLD_SPAN_Y = SDF_DIMS.ny * SDF_DIMS.voxelSize;
 const WORLD_SPAN_Z = SDF_DIMS.nz * SDF_DIMS.voxelSize;
@@ -142,12 +190,25 @@ interface ScorchDecalSlot {
   emberMaxAge: number;
 }
 
+interface RefractionRingSlot {
+  active: boolean;
+  mesh: THREE.Mesh;
+  material: THREE.ShaderMaterial;
+  age: number;
+  maxAge: number;
+  startScale: number;
+  endScale: number;
+}
+
 const SCORCH_DECAL_POOL_CAPACITY_HW = 14;
 const SCORCH_DECAL_POOL_CAPACITY_SW = 6;
+const REFRACTION_POOL_CAPACITY_HW = 10;
+const REFRACTION_POOL_CAPACITY_SW = 5;
 
 /**
  * Stylized 3D VFX system for Critter Siege: pooled InstancedMesh jagged rock shards,
- * velocity-aligned glowing streak sparks, additive billboard blast flashes & comet halos,
+ * velocity-aligned glowing streak sparks, radial refraction shockwave distortion rings,
+ * deterministic 45–90ms hit-stop freeze frames, additive billboard blast flashes & comet halos,
  * soft billowing smoke/steam plumes, pooled crater scorch decals, continuous tapered 3D
  * projectile ribbon trails, zero-allocation dynamic shockwave/dome/beam pool, dynamic blast
  * illumination lights, round bokeh pollen motes, parachuting Evo Pods, wind ribbons, and pings.
@@ -158,6 +219,7 @@ export class VfxSystem {
   private readonly particleGroup: THREE.Group;
   private readonly poolGroup: THREE.Group;
   private readonly scorchDecalGroup: THREE.Group;
+  private readonly refractionRingGroup: THREE.Group;
   private readonly evoPodGroup: THREE.Group;
   private readonly windGroup: THREE.Group;
   private readonly pollenPoints: THREE.Points;
@@ -167,6 +229,7 @@ export class VfxSystem {
   private lastRibbonWindX = Number.NaN;
   private lastRibbonWindY = Number.NaN;
   private lastRibbonWindZ = Number.NaN;
+  private hitStopRemainingSec = 0;
 
   private readonly glowTexture: THREE.Texture;
   private readonly smokeTexture: THREE.Texture;
@@ -176,6 +239,9 @@ export class VfxSystem {
   private readonly scorchDecalGeo: THREE.CircleGeometry;
   private readonly scorchDecalSlots: ScorchDecalSlot[] = [];
   private scorchDecalCursor = 0;
+  private readonly refractionRingGeo: THREE.PlaneGeometry;
+  private readonly refractionSlots: RefractionRingSlot[] = [];
+  private refractionCursor = 0;
   private readonly sharedGeos: VfxSharedGeometries;
 
   private readonly dynamicPool: DynamicMeshFreePool;
@@ -279,6 +345,9 @@ export class VfxSystem {
     const scorchCap = isSoftwareGl
       ? SCORCH_DECAL_POOL_CAPACITY_SW
       : SCORCH_DECAL_POOL_CAPACITY_HW;
+    const refractionCap = isSoftwareGl
+      ? REFRACTION_POOL_CAPACITY_SW
+      : REFRACTION_POOL_CAPACITY_HW;
 
     this.group = new THREE.Group();
     this.group.name = "vfx_system";
@@ -295,6 +364,10 @@ export class VfxSystem {
     this.scorchDecalGroup.name = "vfx_scorch_decals";
     this.group.add(this.scorchDecalGroup);
 
+    this.refractionRingGroup = new THREE.Group();
+    this.refractionRingGroup.name = "vfx_refraction_rings";
+    this.group.add(this.refractionRingGroup);
+
     this.evoPodGroup = new THREE.Group();
     this.evoPodGroup.name = "vfx_evo_pods";
     this.group.add(this.evoPodGroup);
@@ -308,6 +381,38 @@ export class VfxSystem {
     this.bokehTexture = createBokehTexture();
     this.scorchDecalTexture = createScorchDecalTexture();
     this.softBeamFadeTexture = createSoftBeamFadeTexture();
+
+    this.refractionRingGeo = new THREE.PlaneGeometry(2.0, 2.0, 1, 1);
+    for (let i = 0; i < refractionCap; i++) {
+      const mat = new THREE.ShaderMaterial({
+        vertexShader: REFRACTION_SHOCKWAVE_VERTEX_SHADER,
+        fragmentShader: REFRACTION_SHOCKWAVE_FRAGMENT_SHADER,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        uniforms: {
+          uProgress: { value: 0 },
+          uColor: { value: new THREE.Color(0xffb84d) },
+          uOpacity: { value: 0.85 },
+        },
+      });
+      const mesh = new THREE.Mesh(this.refractionRingGeo, mat);
+      mesh.name = `vfx_refraction_ring_${i}`;
+      mesh.rotation.x = -Math.PI * 0.5;
+      mesh.visible = false;
+      mesh.renderOrder = 3;
+      this.refractionRingGroup.add(mesh);
+      this.refractionSlots.push({
+        active: false,
+        mesh,
+        material: mat,
+        age: 0,
+        maxAge: 0.42,
+        startScale: 0.5,
+        endScale: 4.0,
+      });
+    }
 
     this.scorchDecalGeo = new THREE.CircleGeometry(1.0, 22);
     for (let i = 0; i < scorchCap; i++) {
@@ -719,6 +824,129 @@ export class VfxSystem {
   }
 
   /**
+   * Trigger a deterministic 45–90 ms hit-stop freeze-frame holding transient VFX simulation
+   * (used on direct hits, sweet-spot launches, bridge collapses, boss turret breaks, and KOs).
+   */
+  public triggerHitStop(durationMs: number): void {
+    if (!Number.isFinite(durationMs) || durationMs <= 0) {
+      return;
+    }
+    const clampedSec = Math.max(45, Math.min(90, durationMs)) / 1000;
+    this.hitStopRemainingSec = Math.max(this.hitStopRemainingSec, clampedSec);
+  }
+
+  /** Return true while a hit-stop freeze-frame is currently pausing VFX playback. */
+  public isHitStopActive(): boolean {
+    return this.hitStopRemainingSec > 0;
+  }
+
+  /** Return remaining hit-stop freeze duration in milliseconds (0 when inactive). */
+  public getHitStopRemainingMs(): number {
+    return Math.round(this.hitStopRemainingSec * 1000);
+  }
+
+  /** Spawn a pooled expanding radial shockwave refraction distortion ring at `position`. */
+  public spawnRefractionShockwave(
+    position: Vec3,
+    radius: number,
+    colorHex = 0xffb84d,
+  ): void {
+    if (!isFiniteVec3(position) || this.refractionSlots.length === 0) {
+      return;
+    }
+    const safeRadius = Number.isFinite(radius)
+      ? Math.max(0.8, Math.min(12.0, radius))
+      : 2.0;
+    const slot =
+      this.refractionSlots[this.refractionCursor % this.refractionSlots.length];
+    this.refractionCursor =
+      (this.refractionCursor + 1) % this.refractionSlots.length;
+    if (!slot) {
+      return;
+    }
+
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = Math.min(0.55, 0.34 + safeRadius * 0.035);
+    slot.startScale = safeRadius * 0.36;
+    slot.endScale = safeRadius * 2.45;
+    slot.mesh.visible = true;
+    slot.mesh.position.set(position.x, position.y + 0.14, position.z);
+    slot.mesh.scale.setScalar(slot.startScale);
+
+    const progU = slot.material.uniforms.uProgress;
+    if (progU) progU.value = 0;
+    const colU = slot.material.uniforms.uColor;
+    if (colU && colU.value instanceof THREE.Color) {
+      colU.value.setHex(colorHex);
+    }
+    const opU = slot.material.uniforms.uOpacity;
+    if (opU) opU.value = 0.88;
+  }
+
+  /** Return count of currently expanding radial shockwave refraction distortion rings. */
+  public getActiveRefractionShockwaveCount(): number {
+    let count = 0;
+    for (const slot of this.refractionSlots) {
+      if (slot.active) count += 1;
+    }
+    return count;
+  }
+
+  /**
+   * Emit a pooled burst of high-speed velocity-stretched glowing needle-streak sparks
+   * (white-hot -> amber -> ember cooling) aligned dynamically along each spark's flight vector.
+   */
+  public spawnVelocitySparkBurst(
+    position: Vec3,
+    count = 16,
+    options?: VelocitySparkBurstOptions,
+  ): void {
+    if (!isFiniteVec3(position)) {
+      return;
+    }
+    const safeCount = Math.max(
+      4,
+      Math.round(
+        Math.min(48, Math.max(1, Number.isFinite(count) ? count : 16)) *
+          this.debrisMultiplier,
+      ),
+    );
+    const baseColor = options?.colorHex ?? 0xfff6cc;
+    const endColor = options?.endColorHex ?? 0xb91c1c;
+    spawnRadialSparkBurst(this.primCtx, {
+      x: position.x,
+      y: position.y + 0.18,
+      z: position.z,
+      count: safeCount,
+      offsetR: 0.14,
+      angleJitter: 0.48,
+      speedMin: options?.speedMin ?? 6.5,
+      speedRange: options?.speedRange ?? 8.5,
+      vyMin: 2.8,
+      vyRange: 5.5,
+      elevMin: 0.15,
+      elevRange: 0.95,
+      gravity: options?.gravity ?? 15.0,
+      drag: 1.45,
+      maxAgeMin: 0.28,
+      maxAgeRange: 0.34,
+      startScale: 1.15,
+      endScale: 0.1,
+      scaleVec: [0.52, 1.85, 0.52],
+      alignToVelocity: true,
+      colorAt: (i) =>
+        i % 3 === 0 ? 0xffffff : i % 2 === 0 ? baseColor : 0xffa726,
+      endColorAt: () => endColor,
+    });
+  }
+
+  /** Return count of currently active velocity-stretched sparks in the instanced spark pool. */
+  public getActiveSparkCount(): number {
+    return countActivePoolSlots(this.sparkPool);
+  }
+
+  /**
    * Spawn physical collapse debris (tumbling wooden timbers, foliage clusters, fractured
    * masonry stones, and dust bursts) for scenery props undermined by terrain carving.
    */
@@ -1035,6 +1263,9 @@ export class VfxSystem {
         endScale: safeRadius * 1.85,
         easeOut: true,
       });
+    }
+    if (safeRadius >= 1.2) {
+      this.spawnRefractionShockwave(position, safeRadius, accentColor);
     }
 
     // 3. Layered additive bloom flash sprites
@@ -1928,6 +2159,14 @@ export class VfxSystem {
     }
     this.scorchDecalCursor = 0;
 
+    for (const slot of this.refractionSlots) {
+      slot.active = false;
+      slot.age = 0;
+      slot.mesh.visible = false;
+    }
+    this.refractionCursor = 0;
+    this.hitStopRemainingSec = 0;
+
     clearInstancedPool(this.dodecaShardPool);
     clearInstancedPool(this.tetraShardPool);
     clearInstancedPool(this.sparkPool);
@@ -2813,6 +3052,7 @@ export class VfxSystem {
       0.9,
     );
     this.spawnScorchDecal(pos, safeRadius * 1.28, true);
+    this.spawnRefractionShockwave(pos, safeRadius * 1.35, 0xffe066);
 
     spawnFlashDome(this.primCtx, {
       x: pos.x,
@@ -4501,6 +4741,12 @@ export class VfxSystem {
     const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0;
     const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
 
+    // Deterministic 45–90 ms hit-stop freeze-frame pauses VFX particle/projectile motion cleanly
+    if (this.hitStopRemainingSec > 0) {
+      this.hitStopRemainingSec = Math.max(0, this.hitStopRemainingSec - safeDt);
+      return;
+    }
+
     if (safeDt > 0) {
       const pollenPos = this.pollenPoints.geometry.getAttribute("position");
       if (pollenPos instanceof THREE.BufferAttribute) {
@@ -4532,6 +4778,27 @@ export class VfxSystem {
         const frac = Math.min(1, slot.emberAge / slot.emberMaxAge);
         const emberGlow = Math.pow(1 - frac, 1.8) * (0.85 + 0.15 * Math.sin(t * 6.5));
         slot.emberMat.opacity = emberGlow > 0.01 ? emberGlow * 0.62 : 0;
+      }
+
+      // Advance expanding radial shockwave refraction distortion rings
+      for (const slot of this.refractionSlots) {
+        if (!slot.active) {
+          continue;
+        }
+        slot.age += safeDt;
+        if (slot.age >= slot.maxAge) {
+          slot.active = false;
+          slot.mesh.visible = false;
+          continue;
+        }
+        const frac = slot.age / slot.maxAge;
+        const ease = 1 - Math.pow(1 - frac, 3);
+        const s = slot.startScale + (slot.endScale - slot.startScale) * ease;
+        slot.mesh.scale.setScalar(s);
+        const progU = slot.material.uniforms.uProgress;
+        if (progU) {
+          progU.value = ease;
+        }
       }
     }
 
@@ -4744,6 +5011,14 @@ export class VfxSystem {
     this.scorchDecalGroup.clear();
     this.scorchDecalGeo.dispose();
 
+    for (const slot of this.refractionSlots) {
+      slot.material.dispose();
+    }
+    this.refractionSlots.length = 0;
+    this.refractionRingGroup.clear();
+    this.refractionRingGeo.dispose();
+    this.hitStopRemainingSec = 0;
+
     this.projectileRibbon.dispose();
 
     // Dispose all 4 particle InstancedMesh instance buffers & pooled materials (sharedGeos disposed once below)
@@ -4844,3 +5119,5 @@ export class VfxSystem {
     return this.pseudoSeed / 0x100000000;
   }
 }
+
+export { VfxSystem as VfxManager };

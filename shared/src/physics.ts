@@ -1,4 +1,6 @@
 import {
+  BOSS_TURRET_BREAK_STAGGER_DAMAGE,
+  BOSS_VULNERABLE_DAMAGE_MULT,
   GADGET_CATALOG,
   KO_SCENARIO_IDS,
   SPECIES_SKILL_CATALOG,
@@ -8,9 +10,11 @@ import { distToSegment3DScalars, isFiniteVec3 } from "./math.js";
 import type { SdfWorld } from "./sdf.js";
 import type {
   ApexId,
+  BossState,
   CarveOp,
   CritterHitResult,
   CritterState,
+  DestructibleBridgeState,
   EvoPodState,
   GadgetId,
   HardpointSlot,
@@ -58,6 +62,29 @@ export const DIRECT_HIT_RADIUS_M = 1.25;
 /** Precision damage multiplier granted when a shot is released inside the Perfect Launch sweet spot. */
 export const PERFECT_LAUNCH_DAMAGE_MULT = 1.1;
 
+/** Retreat Brace knockback velocity multiplier (-40% knockback velocity). */
+export const BRACE_KNOCKBACK_MULT = 0.6;
+/** Retreat Brace splash damage multiplier (-20% splash damage). */
+export const BRACE_SPLASH_DAMAGE_MULT = 0.8;
+/** Retreat Brace direct-hit damage multiplier (-10% direct-hit damage). */
+export const BRACE_DIRECT_DAMAGE_MULT = 0.9;
+
+/** Minimum explosion base damage required to collapse a rope bridge span immediately. */
+export const BRIDGE_COLLAPSE_DAMAGE_THRESHOLD = 30;
+/** Proximity radius (meters) from a bridge anchor or span midpoint within which an explosion collapses the bridge. */
+export const BRIDGE_COLLAPSE_PROXIMITY_M = 4.5;
+/** Extra downward momentum applied to critters dropped when a rope bridge collapses underfoot. */
+export const BRIDGE_DROP_EXTRA_VY = -4.5;
+
+/** Collision sphere radius (meters) of the Ironback Dreadnought's armored carapace body. */
+export const BOSS_BODY_RADIUS = 2.6;
+/** Vertical offset (meters) from Boss base feet to armored carapace center. */
+export const BOSS_BODY_CENTER_Y = 1.6;
+/** Weak-point hitbox sphere radius (meters) for each top-mounted Boss mortar turret. */
+export const BOSS_TURRET_RADIUS = 1.15;
+/** Bonus damage multiplier applied when striking an intact Boss mortar turret. */
+export const BOSS_TURRET_BONUS_MULT = 1.25;
+
 const DUEL_MIN_LAUNCH_SPEED = 9.0;
 const DUEL_MAX_LAUNCH_SPEED = 27.5;
 const GRAND_MIN_LAUNCH_SPEED = 11.0;
@@ -85,6 +112,7 @@ export interface ShotParams {
   species: SpeciesId;
   equipped: Partial<Record<HardpointSlot, MutationId>>;
   apex: ApexId | null;
+  knockbackScale?: number;
 }
 
 /** Normalize a 3D vector, returning null if zero-length or non-finite. */
@@ -118,6 +146,485 @@ export function computeFallDamage(
     (dropMeters - FALL_DAMAGE_THRESHOLD_M) * FALL_DAMAGE_PER_METER,
   );
   return Math.round(raw * (1 - clampedResist));
+}
+
+/** Apply Retreat Brace damage mitigation (-20% splash, -10% direct) when `braced === true`. */
+export function applyBraceDamageMitigation(
+  rawDamage: number,
+  braced: boolean | undefined,
+  isDirect: boolean,
+): number {
+  if (!braced || !Number.isFinite(rawDamage) || rawDamage <= 0) {
+    return rawDamage;
+  }
+  const mult = isDirect ? BRACE_DIRECT_DAMAGE_MULT : BRACE_SPLASH_DAMAGE_MULT;
+  return Math.round(rawDamage * mult);
+}
+
+/** Return Retreat Brace knockback velocity multiplier (0.6 when braced, 1.0 otherwise). */
+export function getBraceKnockbackMultiplier(
+  braced: boolean | undefined,
+): number {
+  return braced ? BRACE_KNOCKBACK_MULT : 1.0;
+}
+
+/** Deterministic deck Y height along a destructible rope bridge at parameter `t` in [0, 1]. */
+export function sampleBridgeDeckY(
+  bridge: Pick<DestructibleBridgeState, "start" | "end">,
+  t: number,
+): number {
+  const ct = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0));
+  const span = Math.hypot(
+    bridge.end.x - bridge.start.x,
+    bridge.end.z - bridge.start.z,
+  );
+  const sag = Math.min(0.45, span * 0.025);
+  return (
+    bridge.start.y +
+    (bridge.end.y - bridge.start.y) * ct -
+    4 * ct * (1 - ct) * sag
+  );
+}
+
+/** Result of sampling walkable deck support on an intact destructible rope bridge. */
+export interface BridgeSupportSample {
+  y: number;
+  t: number;
+  bridge: DestructibleBridgeState;
+}
+
+/**
+ * Sample deterministic walkable surface support at world XZ across all intact rope bridges.
+ * When `refY` is provided, only matches bridges within vertical standing range (`[deckY - 1.25, deckY + 2.4]`)
+ * so critters walking beneath a bridge in a canyon never snap upward onto the deck.
+ */
+export function sampleBridgeSupport(
+  x: number,
+  z: number,
+  bridges?: readonly DestructibleBridgeState[],
+  refY?: number,
+): BridgeSupportSample | null {
+  if (!bridges || bridges.length === 0 || !Number.isFinite(x) || !Number.isFinite(z)) {
+    return null;
+  }
+  let best: BridgeSupportSample | null = null;
+  for (const bridge of bridges) {
+    if (!bridge.intact) continue;
+    const dx = bridge.end.x - bridge.start.x;
+    const dz = bridge.end.z - bridge.start.z;
+    const lenSq = dx * dx + dz * dz;
+    if (lenSq < 1e-6) continue;
+    const rawT = ((x - bridge.start.x) * dx + (z - bridge.start.z) * dz) / lenSq;
+    if (rawT < -0.05 || rawT > 1.05) continue;
+    const ct = Math.max(0, Math.min(1, rawT));
+    const projX = bridge.start.x + dx * ct;
+    const projZ = bridge.start.z + dz * ct;
+    const perpDist = Math.hypot(x - projX, z - projZ);
+    if (perpDist > bridge.width * 0.5 + 0.35) continue;
+    const deckY = sampleBridgeDeckY(bridge, ct);
+    if (refY !== undefined && Number.isFinite(refY)) {
+      if (refY < deckY - 1.25 || refY > deckY + 2.4) continue;
+    }
+    if (!best || deckY > best.y) {
+      best = { y: deckY, t: ct, bridge };
+    }
+  }
+  return best;
+}
+
+/** Returns true when a critter position lies atop a specific rope bridge span. */
+export function isPositionOnBridge(
+  pos: Readonly<Vec3>,
+  bridge: Pick<DestructibleBridgeState, "start" | "end" | "width">,
+): boolean {
+  const dx = bridge.end.x - bridge.start.x;
+  const dz = bridge.end.z - bridge.start.z;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq < 1e-6) return false;
+  const rawT = ((pos.x - bridge.start.x) * dx + (pos.z - bridge.start.z) * dz) / lenSq;
+  if (rawT < -0.05 || rawT > 1.05) return false;
+  const ct = Math.max(0, Math.min(1, rawT));
+  const projX = bridge.start.x + dx * ct;
+  const projZ = bridge.start.z + dz * ct;
+  const perpDist = Math.hypot(pos.x - projX, pos.z - projZ);
+  if (perpDist > bridge.width * 0.5 + 0.55) return false;
+  const deckY = sampleBridgeDeckY(bridge, ct);
+  return Math.abs(pos.y - deckY) <= 2.0;
+}
+
+/**
+ * Evaluate whether a damaging explosion hits or immediately collapses an intact rope bridge
+ * (triggers collapse when blast deals >= 30 damage across the span OR lands <= 4.5m of an anchor/midpoint).
+ */
+export function evaluateImpactBridgeHit(
+  impact: Readonly<ImpactEvent>,
+  bridge: Readonly<DestructibleBridgeState>,
+): { hit: boolean; damage: number; collapses: boolean } {
+  if (!bridge.intact || (impact.baseDamage <= 0 && impact.carveOp === null)) {
+    return { hit: false, damage: 0, collapses: false };
+  }
+  const midX = (bridge.start.x + bridge.end.x) * 0.5;
+  const midY = sampleBridgeDeckY(bridge, 0.5);
+  const midZ = (bridge.start.z + bridge.end.z) * 0.5;
+  const distA = Math.hypot(
+    impact.position.x - bridge.start.x,
+    impact.position.y - bridge.start.y,
+    impact.position.z - bridge.start.z,
+  );
+  const distB = Math.hypot(
+    impact.position.x - bridge.end.x,
+    impact.position.y - bridge.end.y,
+    impact.position.z - bridge.end.z,
+  );
+  const distMid = Math.hypot(
+    impact.position.x - midX,
+    impact.position.y - midY,
+    impact.position.z - midZ,
+  );
+  const distSeg = distToSegment3DScalars(
+    impact.position.x,
+    impact.position.y,
+    impact.position.z,
+    bridge.start.x,
+    bridge.start.y,
+    bridge.start.z,
+    bridge.end.x,
+    bridge.end.y,
+    bridge.end.z,
+  );
+  const nearAnchorOrMid =
+    Math.min(distA, distB, distMid) <= BRIDGE_COLLAPSE_PROXIMITY_M;
+  const reach = Math.max(
+    BRIDGE_COLLAPSE_PROXIMITY_M,
+    impact.damageRadius,
+    impact.carveOp?.radius ?? 0,
+  );
+  if (!nearAnchorOrMid && distSeg > reach) {
+    return { hit: false, damage: 0, collapses: false };
+  }
+  const damage = Math.max(0, Math.round(impact.baseDamage));
+  const collapses =
+    nearAnchorOrMid ||
+    damage >= BRIDGE_COLLAPSE_DAMAGE_THRESHOLD ||
+    bridge.hp - damage <= 0;
+  return { hit: true, damage, collapses };
+}
+
+/** Deterministic world-space coordinates for the Ironback Dreadnought's dual top-mounted mortar turrets. */
+export function getBossTurretPositions(
+  boss: Pick<BossState, "position" | "yaw" | "radius">,
+): { left: Vec3; right: Vec3 } {
+  const fx = Math.sin(boss.yaw);
+  const fz = Math.cos(boss.yaw);
+  const rx = Math.cos(boss.yaw);
+  const rz = -Math.sin(boss.yaw);
+  const lateral = boss.radius * 0.58;
+  const forward = 0.2;
+  const turretY = boss.position.y + 2.65;
+  return {
+    left: {
+      x: Number((boss.position.x - rx * lateral + fx * forward).toFixed(4)),
+      y: Number(turretY.toFixed(4)),
+      z: Number((boss.position.z - rz * lateral + fz * forward).toFixed(4)),
+    },
+    right: {
+      x: Number((boss.position.x + rx * lateral + fx * forward).toFixed(4)),
+      y: Number(turretY.toFixed(4)),
+      z: Number((boss.position.z + rz * lateral + fz * forward).toFixed(4)),
+    },
+  };
+}
+
+/** Sweep a projectile step segment [prevPos, pos] against the Ironback Dreadnought's carapace & intact turrets. */
+export function findBossCollision(
+  boss: BossState | null | undefined,
+  prevPos: Vec3,
+  pos: Vec3,
+): { hitPos: Vec3; part: "body" | "left_turret" | "right_turret" } | null {
+  if (!boss || !boss.alive) {
+    return null;
+  }
+  const segX = pos.x - prevPos.x;
+  const segY = pos.y - prevPos.y;
+  const segZ = pos.z - prevPos.z;
+  const segLenSq = segX * segX + segY * segY + segZ * segZ;
+
+  const turrets = getBossTurretPositions(boss);
+  const spheres: Array<{
+    center: Vec3;
+    radius: number;
+    part: "body" | "left_turret" | "right_turret";
+  }> = [];
+  if (boss.leftTurretHp > 0) {
+    spheres.push({
+      center: turrets.left,
+      radius: BOSS_TURRET_RADIUS,
+      part: "left_turret",
+    });
+  }
+  if (boss.rightTurretHp > 0) {
+    spheres.push({
+      center: turrets.right,
+      radius: BOSS_TURRET_RADIUS,
+      part: "right_turret",
+    });
+  }
+  spheres.push({
+    center: {
+      x: boss.position.x,
+      y: boss.position.y + BOSS_BODY_CENTER_Y,
+      z: boss.position.z,
+    },
+    radius: boss.radius,
+    part: "body",
+  });
+
+  let bestPart: "body" | "left_turret" | "right_turret" | null = null;
+  let bestT = Infinity;
+
+  for (const s of spheres) {
+    const dist = distToSegment3DScalars(
+      s.center.x,
+      s.center.y,
+      s.center.z,
+      prevPos.x,
+      prevPos.y,
+      prevPos.z,
+      pos.x,
+      pos.y,
+      pos.z,
+    );
+    if (dist <= s.radius) {
+      const t =
+        segLenSq > 1e-10
+          ? Math.max(
+              0,
+              Math.min(
+                1,
+                ((s.center.x - prevPos.x) * segX +
+                  (s.center.y - prevPos.y) * segY +
+                  (s.center.z - prevPos.z) * segZ) /
+                  segLenSq,
+              ),
+            )
+          : 1;
+      const preferTurret =
+        Math.abs(t - bestT) <= 0.05 &&
+        bestPart === "body" &&
+        s.part !== "body";
+      if (t < bestT - 0.05 || preferTurret || bestPart === null) {
+        bestT = t;
+        bestPart = s.part;
+      }
+    }
+  }
+
+  if (!bestPart) {
+    return null;
+  }
+  return {
+    part: bestPart,
+    hitPos: {
+      x: prevPos.x + segX * bestT,
+      y: prevPos.y + segY * bestT,
+      z: prevPos.z + segZ * bestT,
+    },
+  };
+}
+
+/** Aggregated result of applying weapon/hazard impacts against the Ironback Dreadnought Boss. */
+export interface BossHitEvaluation {
+  totalBossDamage: number;
+  carapaceDamage: number;
+  leftTurretDamage: number;
+  rightTurretDamage: number;
+  hitLeftTurret: boolean;
+  hitRightTurret: boolean;
+  brokeLeftTurret: boolean;
+  brokeRightTurret: boolean;
+  staggerBonusDamage: number;
+  becameVulnerable: boolean;
+  defeated: boolean;
+}
+
+/**
+ * Evaluate and apply damaging impacts against the Ironback Dreadnought's dual turrets and carapace.
+ * Hitting an intact turret deals 1.25x bonus turret damage; breaking a turret inflicts 35 stagger
+ * damage and sets `staggeredTurns`; breaking both turrets exposes `boss.vulnerable = true` (1.35x carapace damage).
+ */
+export function applyImpactsToBoss(
+  boss: BossState,
+  impacts: readonly ImpactEvent[],
+  damageMult = 1.0,
+): BossHitEvaluation {
+  const result: BossHitEvaluation = {
+    totalBossDamage: 0,
+    carapaceDamage: 0,
+    leftTurretDamage: 0,
+    rightTurretDamage: 0,
+    hitLeftTurret: false,
+    hitRightTurret: false,
+    brokeLeftTurret: false,
+    brokeRightTurret: false,
+    staggerBonusDamage: 0,
+    becameVulnerable: false,
+    defeated: false,
+  };
+  if (!boss.alive || impacts.length === 0) {
+    return result;
+  }
+
+  const safeMult =
+    Number.isFinite(damageMult) && damageMult > 0 ? damageMult : 1.0;
+  const turrets = getBossTurretPositions(boss);
+  const bodyCenter: Vec3 = {
+    x: boss.position.x,
+    y: boss.position.y + BOSS_BODY_CENTER_Y,
+    z: boss.position.z,
+  };
+
+  for (const imp of impacts) {
+    if (imp.baseDamage <= 0 || imp.damageRadius <= 0) continue;
+
+    let hitAnyTurret = false;
+
+    // 1. Evaluate Left Turret weak point
+    if (boss.leftTurretHp > 0) {
+      const distL = Math.hypot(
+        imp.position.x - turrets.left.x,
+        imp.position.y - turrets.left.y,
+        imp.position.z - turrets.left.z,
+      );
+      const turretReach = imp.damageRadius + BOSS_TURRET_RADIUS;
+      if (distL <= turretReach) {
+        const directCore = DIRECT_HIT_RADIUS_M + BOSS_TURRET_RADIUS;
+        const falloff =
+          distL <= directCore
+            ? 1.0
+            : 0.35 +
+              0.65 *
+                Math.pow(
+                  1 -
+                    Math.max(
+                      0,
+                      Math.min(
+                        1,
+                        (distL - directCore) /
+                          Math.max(0.01, turretReach - directCore),
+                      ),
+                    ),
+                  2,
+                );
+        const tDmg = Math.max(
+          1,
+          Math.round(imp.baseDamage * falloff * safeMult * BOSS_TURRET_BONUS_MULT),
+        );
+        boss.leftTurretHp = Math.max(0, boss.leftTurretHp - tDmg);
+        result.leftTurretDamage += tDmg;
+        result.hitLeftTurret = true;
+        hitAnyTurret = true;
+        if (boss.leftTurretHp <= 0) {
+          result.brokeLeftTurret = true;
+          result.staggerBonusDamage += BOSS_TURRET_BREAK_STAGGER_DAMAGE;
+          boss.staggeredTurns = Math.max(boss.staggeredTurns, 1);
+        }
+      }
+    }
+
+    // 2. Evaluate Right Turret weak point
+    if (boss.rightTurretHp > 0) {
+      const distR = Math.hypot(
+        imp.position.x - turrets.right.x,
+        imp.position.y - turrets.right.y,
+        imp.position.z - turrets.right.z,
+      );
+      const turretReach = imp.damageRadius + BOSS_TURRET_RADIUS;
+      if (distR <= turretReach) {
+        const directCore = DIRECT_HIT_RADIUS_M + BOSS_TURRET_RADIUS;
+        const falloff =
+          distR <= directCore
+            ? 1.0
+            : 0.35 +
+              0.65 *
+                Math.pow(
+                  1 -
+                    Math.max(
+                      0,
+                      Math.min(
+                        1,
+                        (distR - directCore) /
+                          Math.max(0.01, turretReach - directCore),
+                      ),
+                    ),
+                  2,
+                );
+        const tDmg = Math.max(
+          1,
+          Math.round(imp.baseDamage * falloff * safeMult * BOSS_TURRET_BONUS_MULT),
+        );
+        boss.rightTurretHp = Math.max(0, boss.rightTurretHp - tDmg);
+        result.rightTurretDamage += tDmg;
+        result.hitRightTurret = true;
+        hitAnyTurret = true;
+        if (boss.rightTurretHp <= 0) {
+          result.brokeRightTurret = true;
+          result.staggerBonusDamage += BOSS_TURRET_BREAK_STAGGER_DAMAGE;
+          boss.staggeredTurns = Math.max(boss.staggeredTurns, 1);
+        }
+      }
+    }
+
+    // Check dual-turret break vulnerability state BEFORE carapace multiplier so breaking the 2nd turret exposes core!
+    if (boss.leftTurretHp <= 0 && boss.rightTurretHp <= 0 && !boss.vulnerable) {
+      boss.vulnerable = true;
+      result.becameVulnerable = true;
+    }
+
+    // 3. Evaluate main armored carapace body
+    const distBody = Math.hypot(
+      imp.position.x - bodyCenter.x,
+      imp.position.y - bodyCenter.y,
+      imp.position.z - bodyCenter.z,
+    );
+    const bodyReach = imp.damageRadius + boss.radius;
+    if (distBody <= bodyReach || hitAnyTurret) {
+      const directCore = DIRECT_HIT_RADIUS_M + boss.radius * 0.75;
+      const bodyFalloff =
+        distBody <= directCore || hitAnyTurret
+          ? 1.0
+          : 0.28 +
+            0.72 *
+              Math.pow(
+                1 -
+                  Math.max(
+                    0,
+                    Math.min(
+                      1,
+                      (distBody - directCore) /
+                        Math.max(0.01, bodyReach - directCore),
+                    ),
+                  ),
+                2,
+              );
+      const vulnMult = boss.vulnerable ? BOSS_VULNERABLE_DAMAGE_MULT : 1.0;
+      const cDmg = Math.max(
+        1,
+        Math.round(imp.baseDamage * bodyFalloff * safeMult * vulnMult),
+      );
+      result.carapaceDamage += cDmg;
+    }
+  }
+
+  result.totalBossDamage = result.carapaceDamage + result.staggerBonusDamage;
+  if (result.totalBossDamage > 0) {
+    boss.hp = Math.max(0, boss.hp - result.totalBossDamage);
+    if (boss.hp <= 0) {
+      boss.alive = false;
+      result.defeated = true;
+    }
+  }
+
+  return result;
 }
 
 function clampPower(power: number): number {
@@ -1203,6 +1710,7 @@ export function settleCritterPosition(
   startPos: Vec3,
   initialVel: Vec3,
   waterLevel: number,
+  bridges?: readonly DestructibleBridgeState[],
 ): { position: Vec3; drowned: boolean; fallDrop: number } {
   const safeWater = Number.isFinite(waterLevel) ? waterLevel : 0;
   if (!isFiniteVec3(startPos)) {
@@ -1219,7 +1727,7 @@ export function settleCritterPosition(
   const speed = Math.hypot(vel.x, vel.y, vel.z);
   let peakY = startPos.y;
 
-  // If stationary, check whether the floor beneath critter was carved away
+  // If stationary, check whether the floor beneath critter (terrain or intact rope bridge) supports them
   if (speed < 0.05) {
     if (pos.y <= safeWater) {
       return { position: pos, drowned: true, fallDrop: 0 };
@@ -1227,10 +1735,18 @@ export function settleCritterPosition(
     if (isSolidAfterCarves(world, carveOps, pos.x, pos.y - 0.35, pos.z)) {
       return { position: pos, drowned: false, fallDrop: 0 };
     }
+    const bridgeSup = sampleBridgeSupport(pos.x, pos.z, bridges, pos.y);
+    if (bridgeSup && Math.abs(pos.y - bridgeSup.y) <= 0.65) {
+      return {
+        position: { x: pos.x, y: bridgeSup.y, z: pos.z },
+        drowned: false,
+        fallDrop: 0,
+      };
+    }
   }
 
   // Lift slightly off ground if launching upward or sideways so we don't snag on starting voxel
-  if (speed >= 0.05) {
+  if (speed >= 0.05 && vel.y >= -0.5) {
     pos.y += 0.25;
     peakY = Math.max(peakY, pos.y);
   }
@@ -1257,6 +1773,19 @@ export function settleCritterPosition(
         drowned: true,
         fallDrop: 0,
       };
+    }
+
+    // Land cleanly on intact rope bridges while descending
+    if (vel.y <= 0 && bridges && bridges.length > 0) {
+      const bridgeSup = sampleBridgeSupport(nextX, nextZ, bridges, pos.y);
+      if (bridgeSup && pos.y >= bridgeSup.y - 0.35 && nextY <= bridgeSup.y + 0.12) {
+        const drowned = bridgeSup.y <= safeWater;
+        return {
+          position: { x: nextX, y: bridgeSup.y, z: nextZ },
+          drowned,
+          fallDrop: drowned ? 0 : Math.max(0, peakY - bridgeSup.y),
+        };
+      }
     }
 
     if (isSolidAfterCarves(world, carveOps, nextX, nextY, nextZ)) {
@@ -1335,6 +1864,8 @@ export function simulateShot(
   wind: Vec3,
   waterLevel: number,
   cushionedCritterIds?: ReadonlySet<string>,
+  bridges?: readonly DestructibleBridgeState[],
+  boss?: BossState | null,
 ): ShotSimulationResult {
   if (!isFiniteVec3(params.origin)) {
     return { path: [], durationSec: 0, impacts: [], carveOps: [], hits: [] };
@@ -1359,7 +1890,11 @@ export function simulateShot(
   const carveMult = shooterStats.carveMultiplier * mapCarveScale;
   const damageMult =
     (shooterApex === "apex_hybrid" ? 1.1 : 1.0) * (1 + shooterStats.damageBonus);
-  const kbBonusMult = 1 + shooterStats.knockbackBonus;
+  const kbScale =
+    params.knockbackScale !== undefined && Number.isFinite(params.knockbackScale)
+      ? Math.max(0.1, params.knockbackScale)
+      : 1.0;
+  const kbBonusMult = (1 + shooterStats.knockbackBonus) * kbScale;
   const safeWind = isFiniteVec3(wind) ? wind : { x: 0, y: 0, z: 0 };
 
   if (!gadget.turnEnding) {
@@ -1458,15 +1993,24 @@ export function simulateShot(
         isDirect && shooterStats.directHitBonus > 0
           ? 1 + shooterStats.directHitBonus
           : 1.0;
-      const damage = Math.round(
+      const rawDamage = Math.round(
         gadget.baseDamage *
           damageMult *
           closeRangeMult *
           directHitMult *
           falloff,
       );
+      const damage = applyBraceDamageMitigation(
+        rawDamage,
+        target.braced,
+        isDirect,
+      );
 
-      const kbScale = gadget.knockback * falloff * kbBonusMult;
+      const kbScale =
+        gadget.knockback *
+        falloff *
+        kbBonusMult *
+        getBraceKnockbackMultiplier(target.braced);
       const kbDir = safeNormalizeVec3({
         x: normDir.x,
         y: Math.max(0.35, normDir.y + 0.45),
@@ -1483,6 +2027,7 @@ export function simulateShot(
         target.position,
         knockbackVelocity,
         waterLevel,
+        bridges,
       );
       const fallDmg = computeFallDamage(settled.fallDrop);
       const combinedDamage = damage + fallDmg;
@@ -1537,6 +2082,7 @@ export function simulateShot(
           c.position,
           { x: 0, y: 0, z: 0 },
           waterLevel,
+          bridges,
         );
         const fallDmg = cushionedCritterIds?.has(c.id)
           ? 0
@@ -1646,6 +2192,7 @@ export function simulateShot(
       params.shooterId,
       t,
     );
+    const hitBoss = findBossCollision(boss, prevPos, pos);
     const hitSolid = world.isSolid(pos.x, pos.y, pos.z);
     const reachedSeekerTarget =
       seekerTarget !== null &&
@@ -1655,7 +2202,13 @@ export function simulateShot(
         pos.z - seekerTarget.z,
       ) <= 0.75;
 
-    if (params.gadgetId === "spore_burst" && hitSolid && !hitCritter && !bounced) {
+    if (
+      params.gadgetId === "spore_burst" &&
+      hitSolid &&
+      !hitCritter &&
+      !hitBoss &&
+      !bounced
+    ) {
       const surfPt = bisectSolidImpact(world, prevPos, pos);
       bounced = true;
       const normal = world.sampleNormal(surfPt.x, surfPt.y, surfPt.z);
@@ -1676,6 +2229,7 @@ export function simulateShot(
 
     if (
       hitCritter !== null ||
+      hitBoss !== null ||
       hitSolid ||
       reachedSeekerTarget ||
       (bounced && postBounceTime >= 0.55)
@@ -1684,11 +2238,13 @@ export function simulateShot(
       impactPos =
         hitCritter !== null
           ? { ...hitCritter.hitPos }
-          : hitSolid
-            ? bisectSolidImpact(world, prevPos, pos)
-            : { ...pos };
+          : hitBoss !== null
+            ? { ...hitBoss.hitPos }
+            : hitSolid
+              ? bisectSolidImpact(world, prevPos, pos)
+              : { ...pos };
       impactDir = safeNormalizeVec3(vel) ?? normDir;
-      hitTerrainForBore = hitSolid && hitCritter === null;
+      hitTerrainForBore = hitSolid && hitCritter === null && hitBoss === null;
       path.push({ ...impactPos });
       break;
     }
@@ -2247,7 +2803,7 @@ export function simulateShot(
           isDirect && shooterStats.directHitBonus > 0
             ? 1 + shooterStats.directHitBonus
             : 1.0;
-        const dmg = Math.round(
+        const rawDmg = Math.round(
           imp.baseDamage *
             falloff *
             overlapMult *
@@ -2257,13 +2813,18 @@ export function simulateShot(
             directHitMult *
             perfectMult,
         );
+        const dmg = applyBraceDamageMitigation(rawDmg, critter.braced, isDirect);
 
         if (isMultiHitSub && dmg > 0) {
           subHitCount += 1;
         }
         totalDamage += dmg;
 
-        const kbMag = Math.abs(imp.knockback) * falloff * kbBonusMult;
+        const kbMag =
+          Math.abs(imp.knockback) *
+          falloff *
+          kbBonusMult *
+          getBraceKnockbackMultiplier(critter.braced);
         if (kbMag > 0.01) {
           const rawDir: Vec3 = imp.isPull
             ? { x: -dx, y: Math.max(0.35, -dy + 0.4), z: -dz }
@@ -2295,6 +2856,7 @@ export function simulateShot(
           workingPos,
           pullVel,
           waterLevel,
+          bridges,
         );
         workingPos = pullSettled.position;
         drownedInPull = pullSettled.drowned;
@@ -2351,6 +2913,7 @@ export function simulateShot(
         workingPos,
         blastVel,
         waterLevel,
+        bridges,
       );
       const fallDmg =
         !affected && cushionedCritterIds?.has(critter.id)
@@ -2413,6 +2976,7 @@ export function simulateShot(
       critter.position,
       kbVel,
       waterLevel,
+      bridges,
     );
     const fallDmg =
       !affected && cushionedCritterIds?.has(critter.id)
@@ -2507,6 +3071,7 @@ export interface SpeciesSkillParams {
   species: SpeciesId;
   equipped: Partial<Record<HardpointSlot, MutationId>>;
   apex: ApexId | null;
+  knockbackScale?: number;
 }
 
 /** Complete deterministic simulation output for a species Signature Skill. */
@@ -2530,6 +3095,7 @@ interface SkillRadialResolveOptions {
   excludeShooter?: boolean;
   allowFullOverlap?: boolean;
   cushionedCritterIds?: ReadonlySet<string>;
+  bridges?: readonly DestructibleBridgeState[];
 }
 
 function resolveRadialSkillHits(
@@ -2605,7 +3171,7 @@ function resolveRadialSkillHits(
       const directHitMult =
         isDirect && opts.directHitBonus > 0 ? 1 + opts.directHitBonus : 1.0;
 
-      const dmg = Math.round(
+      const rawDmg = Math.round(
         imp.baseDamage *
           falloff *
           overlapMult *
@@ -2614,12 +3180,17 @@ function resolveRadialSkillHits(
           closeRangeMult *
           directHitMult,
       );
+      const dmg = applyBraceDamageMitigation(rawDmg, critter.braced, isDirect);
       if (imp.isSubSpore === true && dmg > 0) {
         subHitCount += 1;
       }
       totalDamage += dmg;
 
-      const kbMag = Math.abs(imp.knockback) * falloff * opts.kbBonusMult;
+      const kbMag =
+        Math.abs(imp.knockback) *
+        falloff *
+        opts.kbBonusMult *
+        getBraceKnockbackMultiplier(critter.braced);
       if (kbMag > 0.01) {
         const rawDir: Vec3 =
           dist < 0.05
@@ -2659,6 +3230,7 @@ function resolveRadialSkillHits(
       critter.position,
       kbVel,
       waterLevel,
+      opts.bridges,
     );
     const fallDmg =
       !affected && opts.cushionedCritterIds?.has(critter.id)
@@ -2717,6 +3289,8 @@ export function simulateSpeciesSkill(
   wind: Vec3,
   waterLevel: number,
   cushionedCritterIds?: ReadonlySet<string>,
+  bridges?: readonly DestructibleBridgeState[],
+  boss?: BossState | null,
 ): SpeciesSkillSimulationResult {
   const emptyResult: SpeciesSkillSimulationResult = {
     skillId: params.skillId,
@@ -2750,7 +3324,11 @@ export function simulateSpeciesSkill(
   const carveMult = shooterStats.carveMultiplier * mapCarveScale;
   const damageMult =
     (shooterApex === "apex_hybrid" ? 1.1 : 1.0) * (1 + shooterStats.damageBonus);
-  const kbBonusMult = 1 + shooterStats.knockbackBonus;
+  const kbScale =
+    params.knockbackScale !== undefined && Number.isFinite(params.knockbackScale)
+      ? Math.max(0.1, params.knockbackScale)
+      : 1.0;
+  const kbBonusMult = (1 + shooterStats.knockbackBonus) * kbScale;
   const power = clampPower(params.power ?? 0.72);
   const safeWind = isFiniteVec3(wind) ? wind : ZERO_WIND;
 
@@ -2764,6 +3342,7 @@ export function simulateSpeciesSkill(
     closeRangeMaxDistM: shooterStats.closeRangeMaxDistM,
     directHitBonus: shooterStats.directHitBonus,
     ...(cushionedCritterIds ? { cushionedCritterIds } : {}),
+    ...(bridges ? { bridges } : {}),
   };
 
   // --- 1. Tunnel Mole: Seismic Tunnel ---
@@ -2915,9 +3494,11 @@ export function simulateSpeciesSkill(
           shotDist <= shooterStats.closeRangeMaxDistM
             ? 1 + shooterStats.closeRangeDamageBonus
             : 1.0;
-        const dmg = Math.round(
+        const isDirect = segDist <= DIRECT_HIT_RADIUS_M;
+        const rawDmg = Math.round(
           skill.baseDamage * falloff * damageMult * closeRangeMult,
         );
+        const dmg = applyBraceDamageMitigation(rawDmg, target.braced, isDirect);
         const awayX = cx - midCenter.x;
         const awayZ = cz - midCenter.z;
         const awayLen = Math.hypot(awayX, awayZ);
@@ -2928,7 +3509,10 @@ export function simulateSpeciesSkill(
           y: 0.9,
           z: az * 0.45,
         }) ?? { x: 0, y: 1, z: 0 };
-        const kbMag = Math.min(MAX_KB_SPEED, skill.knockback * kbBonusMult);
+        const kbMag = Math.min(
+          MAX_KB_SPEED,
+          skill.knockback * kbBonusMult * getBraceKnockbackMultiplier(target.braced),
+        );
         const kbVel: Vec3 = {
           x: kbDir.x * kbMag,
           y: kbDir.y * kbMag,
@@ -2940,6 +3524,7 @@ export function simulateSpeciesSkill(
           target.position,
           kbVel,
           waterLevel,
+          bridges,
         );
         const totalDamage = dmg + computeFallDamage(settled.fallDrop);
         const newHp = settled.drowned
@@ -3096,8 +3681,10 @@ export function simulateSpeciesSkill(
           params.shooterId,
           t,
         );
-        if (critHit !== null) {
-          impactPt = { ...critHit.hitPos };
+        const bossHit = findBossCollision(boss, prevPos, pos);
+        const hitPos = critHit?.hitPos ?? bossHit?.hitPos ?? null;
+        if (hitPos !== null) {
+          impactPt = { ...hitPos };
           impactTime = Number(t.toFixed(4));
           subPath.push(impactPt);
           break;
@@ -3232,8 +3819,10 @@ export function simulateSpeciesSkill(
         params.shooterId,
         t,
       );
-      if (critHit !== null) {
-        impactPos = { ...critHit.hitPos };
+      const bossHit = findBossCollision(boss, prevPos, pos);
+      const hitPos = critHit?.hitPos ?? bossHit?.hitPos ?? null;
+      if (hitPos !== null) {
+        impactPos = { ...hitPos };
         impacted = true;
         path.push(impactPos);
         break;
@@ -3429,8 +4018,10 @@ export function simulateSpeciesSkill(
           params.shooterId,
           t,
         );
-        if (critHit !== null) {
-          impactPt = { ...critHit.hitPos };
+        const bossHit = findBossCollision(boss, prevPos, pos);
+        const hitPos = critHit?.hitPos ?? bossHit?.hitPos ?? null;
+        if (hitPos !== null) {
+          impactPt = { ...hitPos };
           impactTime = Number(t.toFixed(4));
           subPath.push(impactPt);
           break;
@@ -3592,7 +4183,11 @@ export function simulateSpeciesSkill(
           shotDist <= shooterStats.closeRangeMaxDistM
             ? 1 + shooterStats.closeRangeDamageBonus
             : 1.0;
-        const dmg = Math.round(skill.baseDamage * damageMult * closeRangeMult);
+        const isDirect = dist <= DIRECT_HIT_RADIUS_M;
+        const rawDmg = Math.round(
+          skill.baseDamage * damageMult * closeRangeMult,
+        );
+        const dmg = applyBraceDamageMitigation(rawDmg, target.braced, isDirect);
         const outX = target.position.x - nextPos.x;
         const outZ = target.position.z - nextPos.z;
         const outLen = Math.hypot(outX, outZ);
@@ -3603,7 +4198,10 @@ export function simulateSpeciesSkill(
           y: 0.55,
           z: hz * 0.75 + oz * 0.35,
         }) ?? { x: hx, y: 0.55, z: hz };
-        const kbMag = Math.min(MAX_KB_SPEED, skill.knockback * kbBonusMult);
+        const kbMag = Math.min(
+          MAX_KB_SPEED,
+          skill.knockback * kbBonusMult * getBraceKnockbackMultiplier(target.braced),
+        );
         pendingHits.push({
           target,
           kbVel: {
@@ -3612,7 +4210,7 @@ export function simulateSpeciesSkill(
             z: puntDir.z * kbMag,
           },
           damage: dmg,
-          directHit: dist <= DIRECT_HIT_RADIUS_M,
+          directHit: isDirect,
         });
         impacts.push({
           time: Number((0.4 + rolledDist / 20).toFixed(4)),
@@ -3685,6 +4283,7 @@ export function simulateSpeciesSkill(
       ph.target.position,
       ph.kbVel,
       waterLevel,
+      bridges,
     );
     const totalDamage = ph.damage + computeFallDamage(settled.fallDrop);
     const newHp = settled.drowned

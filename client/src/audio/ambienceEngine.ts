@@ -11,9 +11,13 @@ import type { StudioAudioBus } from "./musicEffects.js";
 import type { MusicGameplayContext } from "./musicTypes.js";
 
 const NOISE_DURATION_SEC = 3;
+const CAVERN_DRIP_DURATION_SEC = 4;
 const PINK_NOISE_LEFT_SEED = 0x53757266; // deterministic sky-island surf/wind seed (L)
 const PINK_NOISE_RIGHT_SEED = 0x57696e64; // deterministic sky-island surf/wind seed (R)
 const LOOP_CROSSFADE_SEC = 0.18;
+
+/** Enclosure threshold above which the subterranean cavern rumble & drip ambience layer engages. */
+export const CAVERN_AMBIENCE_THRESHOLD = 0.25;
 
 interface PinkStereoPcm {
   readonly left: Float32Array;
@@ -24,8 +28,12 @@ interface PinkStereoPcm {
 // Deterministic pink-weighted stereo PCM cached per sampleRate (zero Math.random())
 const PINK_PCM_CACHE = new Map<number, PinkStereoPcm>();
 
-// Per-AudioContext AudioBuffer cache keyed by sampleRate so buffers reuse cleanly & auto-GC
+// Deterministic cavern water-drip mono PCM cached per sampleRate
+const CAVERN_DRIP_PCM_CACHE = new Map<number, Float32Array>();
+
+// Per-AudioContext AudioBuffer caches keyed by sampleRate so buffers reuse cleanly & auto-GC
 const AUDIO_BUFFER_CACHE = new WeakMap<AudioContext, Map<number, AudioBuffer>>();
+const CAVERN_DRIP_BUFFER_CACHE = new WeakMap<AudioContext, Map<number, AudioBuffer>>();
 
 function safeStartBufferSource(
   source: AudioBufferSourceNode,
@@ -164,11 +172,101 @@ function getOrCreatePinkNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
 }
 
 /**
+ * Synthesize a deterministic 4-second cavern water-drip loop buffer containing sparse,
+ * pitch-rising resonant cave droplet plips with subtle echo reflections (zero Math.random()).
+ */
+function getOrCreateCavernDripPcm(sampleRate: number): Float32Array {
+  const cached = CAVERN_DRIP_PCM_CACHE.get(sampleRate);
+  if (cached) {
+    return cached;
+  }
+
+  const length = Math.max(512, Math.round(sampleRate * CAVERN_DRIP_DURATION_SEC));
+  const out = new Float32Array(length);
+
+  // [startSec, startHz, endHz, durationSec, amplitude]
+  const drops: ReadonlyArray<readonly [number, number, number, number, number]> = [
+    [0.42, 860, 1520, 0.055, 0.55],
+    [0.57, 820, 1340, 0.045, 0.18], // subtle cave reflection
+    [1.88, 1020, 1780, 0.048, 0.48],
+    [2.04, 960, 1540, 0.04, 0.15],
+    [3.15, 760, 1380, 0.06, 0.6],
+    [3.32, 720, 1210, 0.05, 0.2],
+  ];
+
+  for (const [startSec, f0, f1, durSec, amp] of drops) {
+    const startIdx = Math.floor(startSec * sampleRate);
+    const dropLen = Math.max(16, Math.floor(durSec * sampleRate));
+    let phase = 0;
+    for (let i = 0; i < dropLen; i++) {
+      const idx = startIdx + i;
+      if (idx >= length) break;
+      const u = i / dropLen;
+      const freq = f0 + (f1 - f0) * Math.pow(u, 0.72);
+      phase += (2 * Math.PI * freq) / sampleRate;
+      const env = Math.sin(Math.min(1, u * 6) * Math.PI * 0.5) * Math.exp(-5.4 * u);
+      out[idx] = (out[idx] ?? 0) + Math.sin(phase) * env * amp;
+    }
+  }
+
+  CAVERN_DRIP_PCM_CACHE.set(sampleRate, out);
+  return out;
+}
+
+function getOrCreateCavernDripBuffer(ctx: AudioContext): AudioBuffer | null {
+  const sampleRate = getSafeSampleRate(ctx);
+  let perCtxMap = CAVERN_DRIP_BUFFER_CACHE.get(ctx);
+  if (perCtxMap) {
+    const existing = perCtxMap.get(sampleRate);
+    if (existing) {
+      return existing;
+    }
+  }
+
+  const optionalCtx = ctx as Partial<AudioContext>;
+  if (typeof optionalCtx.createBuffer !== "function") {
+    return null;
+  }
+
+  const pcm = getOrCreateCavernDripPcm(sampleRate);
+  let buffer: AudioBuffer;
+  try {
+    buffer = optionalCtx.createBuffer(1, pcm.length, sampleRate);
+  } catch {
+    return null;
+  }
+  const ch0 = buffer.getChannelData(0);
+  ch0.set(pcm.subarray(0, ch0.length));
+
+  if (!perCtxMap) {
+    perCtxMap = new Map<number, AudioBuffer>();
+    CAVERN_DRIP_BUFFER_CACHE.set(ctx, perCtxMap);
+  }
+  perCtxMap.set(sampleRate, buffer);
+  return buffer;
+}
+
+export interface CavernLayerState {
+  readonly initialized: boolean;
+  readonly active: boolean;
+  readonly rumbleGain: number;
+  readonly dripGain: number;
+}
+
+export interface WindSwellState {
+  readonly gustRateHz: number;
+  readonly gustDepthHz: number;
+  readonly swellGainDepth: number;
+}
+
+/**
  * Procedural Living Island Ambience Engine:
- * Runs 3 continuous looped pink-noise soundscape layers into `bus.ambienceIn`:
+ * Runs 3 continuous looped pink-noise soundscape layers into `bus.ambienceIn`
+ * plus a lazy subterranean cavern rumble & water-drip layer when `subterraneanEnclosed > 0.25`:
  *   1. Ocean Surf — lowpassed surf with slow ~0.12 Hz breathing wave LFO
- *   2. Live Island Wind — resonant bandpass gusts tied to `windSpeed` & Drone Recon altitude
+ *   2. Live Island Wind — resonant bandpass gusts & wind-speed-scaled amplitude swells
  *   3. Storm & Final Deluge Wash — whisper-quiet early, swelling through late rounds & Final Flood
+ *   4. Subterranean Cavern Depth — low chamber rumble & resonant cave drips when underground
  */
 export class AmbienceEngine {
   private running = false;
@@ -189,12 +287,27 @@ export class AmbienceEngine {
   // Layer 2: Live Island Wind
   private windFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
+  private windGustLfo: OscillatorNode | null = null;
   private windGustDepth: GainNode | null = null;
+  private windSlowDepth: GainNode | null = null;
+  private windSwellGainDepth: GainNode | null = null;
 
   // Layer 3: Storm & Final Deluge Wash
   private stormBandFilter: BiquadFilterNode | null = null;
   private stormLowFilter: BiquadFilterNode | null = null;
   private stormGain: GainNode | null = null;
+
+  // Layer 4 (Lazy): Cavern-Depth Low Rumble & Subterranean Drips (subterraneanEnclosed > 0.25)
+  private cavernRumbleFilter: BiquadFilterNode | null = null;
+  private cavernRumbleGain: GainNode | null = null;
+  private cavernDripFilter: BiquadFilterNode | null = null;
+  private cavernDripGain: GainNode | null = null;
+  private cavernInitialized = false;
+  private cavernActive = false;
+
+  private lastGustRateHz = 0.19;
+  private lastGustDepthHz = 26;
+  private lastSwellGainDepth = 0.006;
 
   public start(bus: StudioAudioBus): void {
     if (this.disposed) {
@@ -247,7 +360,7 @@ export class AmbienceEngine {
       oceanLfo.connect(oceanLfoDepth);
       oceanLfoDepth.connect(oceanGain.gain);
 
-      // --- Layer 2: Live Island Wind (gusts tied to windSpeed & Drone Recon) ---
+      // --- Layer 2: Live Island Wind (gusts & swells tied to windSpeed & Drone Recon) ---
       const windSource = trackNode(ctx.createBufferSource());
       windSource.buffer = pinkBuffer;
       windSource.loop = true;
@@ -275,6 +388,10 @@ export class AmbienceEngine {
       const windSlowDepth = trackNode(ctx.createGain());
       setParamImmediate(windSlowDepth.gain, 16, now);
 
+      // Amplitude swell modulation scaled cleanly with wind speed (reuses windSlowLfo -> zero extra oscs)
+      const windSwellGainDepth = trackNode(ctx.createGain());
+      setParamImmediate(windSwellGainDepth.gain, 0.006, now);
+
       windSource.connect(windFilter);
       windFilter.connect(windGain);
       windGain.connect(bus.ambienceIn);
@@ -283,6 +400,8 @@ export class AmbienceEngine {
       windGustDepth.connect(windFilter.frequency);
       windSlowLfo.connect(windSlowDepth);
       windSlowDepth.connect(windFilter.frequency);
+      windSlowLfo.connect(windSwellGainDepth);
+      windSwellGainDepth.connect(windGain.gain);
 
       // --- Layer 3: Storm & Final Deluge Wash ---
       const stormSource = trackNode(ctx.createBufferSource());
@@ -325,7 +444,10 @@ export class AmbienceEngine {
       this.oceanLfoDepth = oceanLfoDepth;
       this.windFilter = windFilter;
       this.windGain = windGain;
+      this.windGustLfo = windGustLfo;
       this.windGustDepth = windGustDepth;
+      this.windSlowDepth = windSlowDepth;
+      this.windSwellGainDepth = windSwellGainDepth;
       this.stormBandFilter = stormBandFilter;
       this.stormLowFilter = stormLowFilter;
       this.stormGain = stormGain;
@@ -357,6 +479,16 @@ export class AmbienceEngine {
     const round = safeClamp(ctx.round, 1, 99, 1);
     const maxRounds = safeClamp(ctx.maxRounds, 1, 99, 5);
     const isDroneView = Boolean(ctx.isDroneView);
+    const enclosed = safeClamp(ctx.subterraneanEnclosed, 0, 1, 0);
+    const cavernActive = enclosed > CAVERN_AMBIENCE_THRESHOLD;
+    const cavernNorm = cavernActive
+      ? clamp(
+          (enclosed - CAVERN_AMBIENCE_THRESHOLD) / (1 - CAVERN_AMBIENCE_THRESHOLD),
+          0,
+          1,
+        )
+      : 0;
+    const surfaceDamp = 1 - cavernNorm * 0.32;
 
     const windNorm = windSpeed / 18;
     const waterNorm = waterLevel / 24;
@@ -401,7 +533,7 @@ export class AmbienceEngine {
                 stormFreqOffset: 0,
               };
 
-    // 1. Ocean Surf: deepens & rises with waterLevel / flood, pulls back subtly in Drone Recon
+    // 1. Ocean Surf: deepens & rises with waterLevel / flood, pulls back subtly in Drone Recon / caves
     const oceanPresence = clamp(waterNorm * 0.78 + floodIntensity * 0.42, 0, 1);
     const oceanFreqTarget = clamp(
       305 + oceanPresence * 205 + biomeProfile.oceanFreqOffset - (isDroneView ? 25 : 0),
@@ -419,7 +551,8 @@ export class AmbienceEngine {
       (0.12 + oceanPresence * 0.15) *
         oceanMoodScale *
         oceanDroneScale *
-        biomeProfile.oceanGainScale,
+        biomeProfile.oceanGainScale *
+        surfaceDamp,
       0.06,
       0.3,
     );
@@ -439,7 +572,7 @@ export class AmbienceEngine {
       setParamSmooth(this.oceanLfo.frequency, oceanLfoRateTarget, now, 0.6);
     }
 
-    // 2. Live Island Wind: scales with clamped windSpeed (0..18 m/s), biome resonance, & Drone Recon
+    // 2. Live Island Wind: scales frequency, gain, gust rate & amplitude swells cleanly with windSpeed
     const windBaseFreq = 320 + windNorm * 650 + biomeProfile.windFreqOffset;
     const windFreqTarget = clamp(
       windBaseFreq + (isDroneView ? 280 : 0),
@@ -454,18 +587,30 @@ export class AmbienceEngine {
     );
     const windMoodScale = ctx.mood === "shop" ? 0.82 : 1.0;
     const windGainTarget = clamp(
-      (0.024 + Math.pow(windNorm, 0.85) * 0.14) *
+      ((0.024 + Math.pow(windNorm, 0.85) * 0.14) *
         windMoodScale *
         biomeProfile.windGainScale +
-        (isDroneView ? 0.028 : 0),
+        (isDroneView ? 0.028 : 0)) *
+        surfaceDamp,
       0.015,
       0.22,
     );
+    const windGustRateTarget = clamp(0.14 + windNorm * 0.2 + (isDroneView ? 0.04 : 0), 0.12, 0.4);
     const windGustDepthTarget = clamp(
-      20 + windNorm * 56 + (isDroneView ? 18 : 0),
+      18 + windNorm * 78 + (isDroneView ? 18 : 0),
       15,
-      95,
+      115,
     );
+    const windSlowDepthTarget = clamp(12 + windNorm * 52, 10, 72);
+    const windSwellGainTarget = clamp(
+      Math.min(windGainTarget * 0.34, 0.004 + Math.pow(windNorm, 0.9) * 0.044),
+      0.003,
+      0.05,
+    );
+
+    this.lastGustRateHz = windGustRateTarget;
+    this.lastGustDepthHz = windGustDepthTarget;
+    this.lastSwellGainDepth = windSwellGainTarget;
 
     if (this.windFilter) {
       setParamSmooth(this.windFilter.frequency, windFreqTarget, now, 0.28);
@@ -474,11 +619,22 @@ export class AmbienceEngine {
     if (this.windGain) {
       setParamSmooth(this.windGain.gain, windGainTarget, now, 0.28);
     }
+    if (this.windGustLfo) {
+      setParamSmooth(this.windGustLfo.frequency, windGustRateTarget, now, 0.45);
+    }
     if (this.windGustDepth) {
       setParamSmooth(this.windGustDepth.gain, windGustDepthTarget, now, 0.35);
     }
+    if (this.windSlowDepth) {
+      setParamSmooth(this.windSlowDepth.gain, windSlowDepthTarget, now, 0.38);
+    }
+    if (this.windSwellGainDepth) {
+      setParamSmooth(this.windSwellGainDepth.gain, windSwellGainTarget, now, 0.35);
+    }
 
-    // 3. Storm & Final Deluge Wash: whisper-quiet early, rises late/intense, peaks in Final Flood
+    // 3. Storm & Final Deluge Wash: whisper-quiet early, rises late/intense/boss, peaks in Final Flood
+    const isBossMood =
+      ctx.mood === "boss_p1" || ctx.mood === "boss_p2" || ctx.mood === "boss_p3";
     let stormGainTarget: number;
     if (
       (ctx.mood === "lobby" || ctx.mood === "shop") &&
@@ -489,9 +645,16 @@ export class AmbienceEngine {
       stormGainTarget = clamp(0.115 + floodIntensity * 0.115, 0.09, 0.24);
     } else if (ctx.mood === "victory" || ctx.mood === "defeat") {
       stormGainTarget = clamp(0.003 + floodIntensity * 0.04, 0.002, 0.06);
-    } else if (ctx.mood === "intense" || isLateRound) {
+    } else if (ctx.mood === "intense" || isBossMood || isLateRound) {
       const lateBoost = isLateRound ? 0.024 : 0;
-      const intenseBoost = ctx.mood === "intense" ? 0.026 : 0;
+      const intenseBoost =
+        ctx.mood === "boss_p3"
+          ? 0.048
+          : ctx.mood === "boss_p2"
+            ? 0.036
+            : ctx.mood === "boss_p1" || ctx.mood === "intense"
+              ? 0.026
+              : 0;
       stormGainTarget = clamp(
         0.028 + lateBoost + intenseBoost + floodIntensity * 0.11 + windNorm * 0.015,
         0.02,
@@ -536,6 +699,50 @@ export class AmbienceEngine {
     if (this.stormGain) {
       setParamSmooth(this.stormGain.gain, stormGainTarget, now, 0.52);
     }
+
+    // 4. Lazy Subterranean Cavern Depth Rumble & Water-Drip Layer (subterraneanEnclosed > 0.25)
+    this.cavernActive = cavernActive;
+    if (cavernActive && !this.cavernInitialized) {
+      this.initCavernLayer(this.bus, now);
+    }
+    if (this.cavernInitialized) {
+      const rumbleGainTarget = cavernActive
+        ? clamp(0.022 + cavernNorm * 0.088, 0.02, 0.11)
+        : 0;
+      const rumbleFreqTarget = clamp(138 - cavernNorm * 46, 85, 145);
+      const dripGainTarget = cavernActive
+        ? clamp(0.014 + cavernNorm * 0.056, 0.012, 0.07)
+        : 0;
+
+      if (this.cavernRumbleFilter) {
+        setParamSmooth(this.cavernRumbleFilter.frequency, rumbleFreqTarget, now, 0.42);
+      }
+      if (this.cavernRumbleGain) {
+        setParamSmooth(this.cavernRumbleGain.gain, rumbleGainTarget, now, 0.35);
+      }
+      if (this.cavernDripGain) {
+        setParamSmooth(this.cavernDripGain.gain, dripGainTarget, now, 0.35);
+      }
+    }
+  }
+
+  /** Return current subterranean cavern rumble/drip layer state. */
+  public getCavernLayerState(): CavernLayerState {
+    return {
+      initialized: this.cavernInitialized,
+      active: this.cavernActive,
+      rumbleGain: this.cavernRumbleGain?.gain.value ?? 0,
+      dripGain: this.cavernDripGain?.gain.value ?? 0,
+    };
+  }
+
+  /** Return current wind-speed-scaled gust rate, filter modulation depth, and amplitude swell depth. */
+  public getWindSwellState(): WindSwellState {
+    return {
+      gustRateHz: this.lastGustRateHz,
+      gustDepthHz: this.lastGustDepthHz,
+      swellGainDepth: this.lastSwellGainDepth,
+    };
   }
 
   public stop(): void {
@@ -556,6 +763,90 @@ export class AmbienceEngine {
     this.stop();
     this.disposed = true;
     this.lastContext = null;
+  }
+
+  private initCavernLayer(bus: StudioAudioBus, now: number): void {
+    const ctx = bus.ctx;
+    const pinkBuffer = getOrCreatePinkNoiseBuffer(ctx);
+    const dripBuffer = getOrCreateCavernDripBuffer(ctx);
+    if (!pinkBuffer) {
+      return;
+    }
+
+    const createdSources: AudioBufferSourceNode[] = [];
+    const createdNodes: AudioNode[] = [];
+    const trackCavern = <T extends AudioNode>(node: T): T => {
+      createdNodes.push(node);
+      return node;
+    };
+
+    try {
+      // Deep low-pass subterranean chamber rumble
+      const rumbleSource = trackCavern(ctx.createBufferSource());
+      rumbleSource.buffer = pinkBuffer;
+      rumbleSource.loop = true;
+
+      const rumbleFilter = trackCavern(ctx.createBiquadFilter());
+      rumbleFilter.type = "lowpass";
+      setParamImmediate(rumbleFilter.frequency, 125, now);
+      setParamImmediate(rumbleFilter.Q, 1.85, now);
+
+      const rumbleGain = trackCavern(ctx.createGain());
+      setParamImmediate(rumbleGain.gain, 0, now);
+
+      rumbleSource.connect(rumbleFilter);
+      rumbleFilter.connect(rumbleGain);
+      rumbleGain.connect(bus.ambienceIn);
+      safeStartBufferSource(rumbleSource, now, 1.41);
+      createdSources.push(rumbleSource);
+
+      // Subtle resonant cave water-drip loop
+      let dripFilter: BiquadFilterNode | null = null;
+      let dripGain: GainNode | null = null;
+      if (dripBuffer) {
+        const dripSource = trackCavern(ctx.createBufferSource());
+        dripSource.buffer = dripBuffer;
+        dripSource.loop = true;
+
+        dripFilter = trackCavern(ctx.createBiquadFilter());
+        dripFilter.type = "bandpass";
+        setParamImmediate(dripFilter.frequency, 1180, now);
+        setParamImmediate(dripFilter.Q, 2.2, now);
+
+        dripGain = trackCavern(ctx.createGain());
+        setParamImmediate(dripGain.gain, 0, now);
+
+        dripSource.connect(dripFilter);
+        dripFilter.connect(dripGain);
+        dripGain.connect(bus.ambienceIn);
+        safeStartBufferSource(dripSource, now, 0.25);
+        createdSources.push(dripSource);
+      }
+
+      this.sources.push(...createdSources);
+      this.nodes.push(...createdNodes);
+      this.cavernRumbleFilter = rumbleFilter;
+      this.cavernRumbleGain = rumbleGain;
+      this.cavernDripFilter = dripFilter;
+      this.cavernDripGain = dripGain;
+      this.cavernInitialized = true;
+    } catch {
+      for (const src of createdSources) {
+        try {
+          src.stop();
+        } catch {
+          // Ignore stop errors on partial init
+        }
+      }
+      for (const node of createdNodes) {
+        try {
+          node.disconnect();
+        } catch {
+          // Ignore disconnect errors on partial init
+        }
+      }
+      this.cavernInitialized = false;
+    }
   }
 
   private cleanupGraph(): void {
@@ -591,10 +882,19 @@ export class AmbienceEngine {
     this.oceanLfoDepth = null;
     this.windFilter = null;
     this.windGain = null;
+    this.windGustLfo = null;
     this.windGustDepth = null;
+    this.windSlowDepth = null;
+    this.windSwellGainDepth = null;
     this.stormBandFilter = null;
     this.stormLowFilter = null;
     this.stormGain = null;
+    this.cavernRumbleFilter = null;
+    this.cavernRumbleGain = null;
+    this.cavernDripFilter = null;
+    this.cavernDripGain = null;
+    this.cavernInitialized = false;
+    this.cavernActive = false;
 
     this.bus = null;
     this.running = false;

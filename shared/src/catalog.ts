@@ -6,9 +6,14 @@ import type {
   CritterState,
   EmoteDefinition,
   EmoteId,
+  EnemyArchetypeDefinition,
+  EnemyArchetypeId,
   GadgetDefinition,
   GadgetId,
   GameMode,
+  GauntletStageSpec,
+  GuildId,
+  GuildLoreEntry,
   HardpointSlot,
   KoScenarioId,
   MapScale,
@@ -1065,7 +1070,7 @@ export function validateAndBuildStartingLoadout(
   };
 }
 
-/** Returns true when `b` is a valid enemy target of `a` under the given match mode (`ffa` or `2v2`). */
+/** Returns true when `b` is a valid enemy target of `a` under the given match mode (`ffa`, `2v2`, or `gauntlet`). */
 export function isEnemyCritter(
   a: Pick<CritterState, "id" | "team">,
   b: Pick<CritterState, "id" | "team">,
@@ -1074,7 +1079,12 @@ export function isEnemyCritter(
   if (a.id === b.id) {
     return false;
   }
-  if (mode === "2v2" && a.team !== null && b.team !== null && a.team === b.team) {
+  if (
+    (mode === "2v2" || mode === "gauntlet") &&
+    a.team !== null &&
+    b.team !== null &&
+    a.team === b.team
+  ) {
     return false;
   }
   return true;
@@ -1093,4 +1103,255 @@ export function computeGrappleReach(
 export function isUtilityGadget(gadgetId: GadgetId): boolean {
   const def = GADGET_CATALOG[gadgetId];
   return def !== undefined && !def.turnEnding;
+}
+
+/** Display name for the Stage 4 Archipelago Gauntlet final boss. */
+export const BOSS_NAME = "Ironback Dreadnought";
+/** Maximum HP of the Ironback Dreadnought in 1-player Solo Gauntlet. */
+export const BOSS_SOLO_MAX_HP = 420;
+/** Maximum HP of the Ironback Dreadnought in 2-player Co-op Gauntlet. */
+export const BOSS_COOP_MAX_HP = 640;
+/** Maximum HP of each destructible top-carapace mortar turret on the Ironback Dreadnought. */
+export const BOSS_TURRET_MAX_HP = 90;
+/** Bonus stagger damage dealt to the Boss carapace whenever a turret is destroyed. */
+export const BOSS_TURRET_BREAK_STAGGER_DAMAGE = 35;
+/** Incoming carapace damage multiplier once both Boss turrets are destroyed (`boss.vulnerable === true`). */
+export const BOSS_VULNERABLE_DAMAGE_MULT = 1.35;
+
+/** Total sequential island stages in an Archipelago Gauntlet run. */
+export const GAUNTLET_MAX_STAGES = 4;
+
+/** Ordered guild faction identifiers across the 4 sky-island biomes. */
+export const GUILD_IDS: readonly GuildId[] = [
+  "burrow_engineers",
+  "ridge_raiders",
+  "canopy_flyers",
+  "ironback_citadel",
+] as const;
+
+/** Concise optional Codex blurbs and 1-line Gauntlet stage headers per Guild (zero cutscene interruptions). */
+export const GUILD_LORE_CATALOG: Readonly<Record<GuildId, GuildLoreEntry>> = {
+  burrow_engineers: {
+    id: "burrow_engineers",
+    name: "Burrow Engineers",
+    homeBiome: "emerald_spire",
+    emblemColor: "#22c55e",
+    stageHeader: "Stage 1 — Emerald Spire: Burrow Vanguard",
+    codexBlurb:
+      "Master sapper-tunnelers who honeycomb emerald cliffs with blast shafts and rope spans.",
+  },
+  ridge_raiders: {
+    id: "ridge_raiders",
+    name: "Ridge Raiders",
+    homeBiome: "canyon_arch",
+    emblemColor: "#f97316",
+    stageHeader: "Stage 2 — Canyon Arch: Ridge Raiders",
+    codexBlurb:
+      "Redrock artillery corsairs famed for collapsing chasm bridges mid-crossing.",
+  },
+  canopy_flyers: {
+    id: "canopy_flyers",
+    name: "Canopy Flyers",
+    homeBiome: "twin_pillars",
+    emblemColor: "#38bdf8",
+    stageHeader: "Stage 3 — Twin Pillars: Canopy Sentinels",
+    codexBlurb:
+      "High-altitude sky-deck marksmen who dominate colonnade watchtowers and updraft lanes.",
+  },
+  ironback_citadel: {
+    id: "ironback_citadel",
+    name: "Ironback Citadel",
+    homeBiome: "mountain_spine",
+    emblemColor: "#eab308",
+    stageHeader: "Stage 4 — Mountain Spine: Ironback Citadel Finale",
+    codexBlurb:
+      "The armored summit guild commanded by the legendary Ironback Tortoise Dreadnought.",
+  },
+};
+
+/** Resolve the signature Guild faction associated with an island biome theme. */
+export function getGuildForTheme(theme: ThemeId): GuildId {
+  switch (theme) {
+    case "emerald_spire":
+      return "burrow_engineers";
+    case "canyon_arch":
+      return "ridge_raiders";
+    case "twin_pillars":
+      return "canopy_flyers";
+    case "mountain_spine":
+      return "ironback_citadel";
+  }
+}
+
+/** Ordered Elite Guild enemy archetype identifiers. */
+export const ENEMY_ARCHETYPE_IDS: readonly EnemyArchetypeId[] = [
+  "guild_sniper",
+  "guild_demolisher",
+  "guild_sapper",
+] as const;
+
+/** Distinct AI behavior, preferred loadout, mutation affinity, and visual badge metadata for Elite Guild squads. */
+export const ENEMY_ARCHETYPE_CATALOG: Readonly<
+  Record<EnemyArchetypeId, EnemyArchetypeDefinition>
+> = {
+  guild_sniper: {
+    id: "guild_sniper",
+    name: "Guild Sharpshooter",
+    title: "Canopy Marksman",
+    guild: "canopy_flyers",
+    defaultSpecies: "hedgehog",
+    preferredLoadout: ["gale_mortar", "seeker_firefly", "vine_grapple"],
+    preferredMutations: ["optic_visor", "twin_pod"],
+    accentColor: "#38bdf8",
+    badgeIcon: "crosshair",
+    preferHighGround: true,
+    preferBridgeDemolition: false,
+    preferBurrowFlank: false,
+    aggression: 0.72,
+    description:
+      "Claims high watchtower & ridge perches for pinpoint long-range artillery strikes.",
+  },
+  guild_demolisher: {
+    id: "guild_demolisher",
+    name: "Guild Demolisher",
+    title: "Ridge Breacher",
+    guild: "ridge_raiders",
+    defaultSpecies: "badger",
+    preferredLoadout: ["gale_mortar", "spore_burst", "quake_club"],
+    preferredMutations: ["rocket_pack", "predator_crest"],
+    accentColor: "#f97316",
+    badgeIcon: "bomb",
+    preferHighGround: false,
+    preferBridgeDemolition: true,
+    preferBurrowFlank: false,
+    aggression: 0.9,
+    description:
+      "Prioritizes destructible rope bridges and blast barrels to drop foes into the abyss.",
+  },
+  guild_sapper: {
+    id: "guild_sapper",
+    name: "Guild Sapper",
+    title: "Burrow Flanker",
+    guild: "burrow_engineers",
+    defaultSpecies: "mole",
+    preferredLoadout: ["gale_mortar", "burrow_bore", "quake_club"],
+    preferredMutations: ["burrow_claws", "spring_paws"],
+    accentColor: "#22c55e",
+    badgeIcon: "drill",
+    preferHighGround: false,
+    preferBridgeDemolition: false,
+    preferBurrowFlank: true,
+    aggression: 0.86,
+    description:
+      "Drills straight through rock barriers and closes distance for high-knockback scatter ambushes.",
+  },
+};
+
+/** Ordered 4-stage Archipelago Gauntlet progression spanning all 4 sculpted sky-island biomes. */
+export const GAUNTLET_STAGES: readonly GauntletStageSpec[] = [
+  {
+    stageIndex: 1,
+    theme: "emerald_spire",
+    guild: "burrow_engineers",
+    stageTitle: "Burrow Vanguard",
+    guildBanner: GUILD_LORE_CATALOG.burrow_engineers.stageHeader,
+    hasBoss: false,
+    enemies: [
+      { name: "Vanguard Sapper", species: "mole", archetype: "guild_sapper" },
+      {
+        name: "Spire Demolisher",
+        species: "badger",
+        archetype: "guild_demolisher",
+      },
+      {
+        name: "Emerald Lookout",
+        species: "hedgehog",
+        archetype: "guild_sniper",
+      },
+    ],
+  },
+  {
+    stageIndex: 2,
+    theme: "canyon_arch",
+    guild: "ridge_raiders",
+    stageTitle: "Ridge Raiders",
+    guildBanner: GUILD_LORE_CATALOG.ridge_raiders.stageHeader,
+    hasBoss: false,
+    enemies: [
+      {
+        name: "Canyon Demolisher",
+        species: "badger",
+        archetype: "guild_demolisher",
+      },
+      {
+        name: "Redrock Marksman",
+        species: "hedgehog",
+        archetype: "guild_sniper",
+      },
+      {
+        name: "Gorge Sapper",
+        species: "norway_rat",
+        archetype: "guild_sapper",
+      },
+    ],
+  },
+  {
+    stageIndex: 3,
+    theme: "twin_pillars",
+    guild: "canopy_flyers",
+    stageTitle: "Canopy Sentinels",
+    guildBanner: GUILD_LORE_CATALOG.canopy_flyers.stageHeader,
+    hasBoss: false,
+    enemies: [
+      {
+        name: "Sky-Deck Sniper",
+        species: "glider_squirrel",
+        archetype: "guild_sniper",
+      },
+      {
+        name: "Colonnade Marksman",
+        species: "hedgehog",
+        archetype: "guild_sniper",
+      },
+      {
+        name: "Pillar Demolisher",
+        species: "armadillo",
+        archetype: "guild_demolisher",
+      },
+    ],
+  },
+  {
+    stageIndex: 4,
+    theme: "mountain_spine",
+    guild: "ironback_citadel",
+    stageTitle: "Ironback Citadel Finale",
+    guildBanner: GUILD_LORE_CATALOG.ironback_citadel.stageHeader,
+    hasBoss: true,
+    enemies: [
+      {
+        name: "Citadel Sapper",
+        species: "mole",
+        archetype: "guild_sapper",
+      },
+      {
+        name: "Citadel Demolisher",
+        species: "armadillo",
+        archetype: "guild_demolisher",
+      },
+    ],
+  },
+] as const;
+
+/** Return the clamped 1..4 Archipelago Gauntlet stage specification. */
+export function getGauntletStageSpec(stageIndex: number): GauntletStageSpec {
+  const clamped = Number.isFinite(stageIndex)
+    ? Math.max(1, Math.min(GAUNTLET_MAX_STAGES, Math.floor(stageIndex)))
+    : 1;
+  const spec = GAUNTLET_STAGES[clamped - 1];
+  if (spec) return spec;
+  const fallback = GAUNTLET_STAGES[0];
+  if (!fallback) {
+    throw new Error("GAUNTLET_STAGES catalog is empty");
+  }
+  return fallback;
 }

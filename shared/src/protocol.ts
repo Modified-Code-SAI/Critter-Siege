@@ -29,11 +29,14 @@ import type {
   Vec3,
 } from "./types.js";
 
+/** Previous wire protocol version supported for compatibility diagnostics. */
+export const LEGACY_PROTOCOL_VERSION = 2;
+
 /**
  * Monotonic wire protocol version verified between the client (/health warmup)
  * and authoritative room server so client/server deployment drift is detected immediately.
  */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 /** Messages sent from browser clients to the authoritative room server. */
 export type ClientMessage =
@@ -176,6 +179,18 @@ export type ClientMessage =
     }
   | {
       type: "END_RETREAT";
+    }
+  | {
+      type: "RETREAT_BRACE";
+    }
+  | {
+      type: "GAUNTLET_ADVANCE";
+    }
+  | {
+      type: "QUICK_MATCH";
+      name: string;
+      species: SpeciesId;
+      mode?: GameMode;
     };
 
 /** Messages pushed from the authoritative room server to connected clients. */
@@ -190,6 +205,12 @@ export type ServerMessage =
     }
   | {
       type: "LOBBY_UPDATED";
+      lobby: LobbyState;
+    }
+  | {
+      type: "HOST_TRANSFERRED";
+      newHostId: string;
+      newHostName: string;
       lobby: LobbyState;
     }
   | {
@@ -243,7 +264,7 @@ export type ServerMessage =
 const THEME_SET = new Set<string>(THEME_IDS);
 const BOT_DIFFICULTY_SET = new Set<string>(BOT_DIFFICULTIES);
 const SLOT_SET = new Set<string>(HARDPOINT_SLOTS);
-const MODE_SET = new Set<string>(["ffa", "2v2"]);
+const MODE_SET = new Set<string>(["ffa", "2v2", "gauntlet"]);
 const TEAM_SET = new Set<string>(["A", "B"]);
 const MAP_SCALE_CHOICE_SET = new Set<string>(["auto", "duel", "grand"]);
 const MAP_SCALE_SET = new Set<string>(["duel", "grand"]);
@@ -277,6 +298,13 @@ const ENGINE_EVENT_TYPE_SET = new Set<string>([
   "CRITTER_ENGULFED",
   "VINE_GRAPPLED",
   "WIND_NUDGED",
+  "CRITTER_BRACED",
+  "BRIDGE_COLLAPSED",
+  "BOSS_TELEGRAPH_UPDATED",
+  "BOSS_PHASE_CHANGED",
+  "BOSS_TURRET_BROKEN",
+  "BOSS_DEFEATED",
+  "GAUNTLET_STAGE_CLEARED",
   "ROUND_ENDED",
   "MATCH_ENDED",
 ]);
@@ -991,6 +1019,26 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
       return { type: "REMATCH_LOBBY" };
     case "END_RETREAT":
       return { type: "END_RETREAT" };
+    case "RETREAT_BRACE":
+      return { type: "RETREAT_BRACE" };
+    case "GAUNTLET_ADVANCE":
+      return { type: "GAUNTLET_ADVANCE" };
+    case "QUICK_MATCH": {
+      const name = parseNonEmptyString(raw.name, 24);
+      const species = parseSpeciesId(raw.species);
+      if (!name || !species) return null;
+      const msg: Extract<ClientMessage, { type: "QUICK_MATCH" }> = {
+        type: "QUICK_MATCH",
+        name,
+        species,
+      };
+      if (raw.mode !== undefined) {
+        const mode = parseGameMode(raw.mode);
+        if (!mode) return null;
+        msg.mode = mode;
+      }
+      return msg;
+    }
     default:
       return null;
   }
@@ -1024,6 +1072,9 @@ const KNOWN_CLIENT_MESSAGE_TYPES = new Set<string>([
   "PING",
   "REMATCH_LOBBY",
   "END_RETREAT",
+  "RETREAT_BRACE",
+  "GAUNTLET_ADVANCE",
+  "QUICK_MATCH",
 ]);
 
 /**
@@ -1203,6 +1254,22 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
       }
       return {
         type: "LOBBY_UPDATED",
+        lobby: raw.lobby,
+      };
+    }
+    case "HOST_TRANSFERRED": {
+      if (
+        typeof raw.newHostId !== "string" ||
+        raw.newHostId.length === 0 ||
+        typeof raw.newHostName !== "string" ||
+        !isValidLobbyState(raw.lobby)
+      ) {
+        return null;
+      }
+      return {
+        type: "HOST_TRANSFERRED",
+        newHostId: raw.newHostId,
+        newHostName: raw.newHostName,
         lobby: raw.lobby,
       };
     }

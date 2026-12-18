@@ -7,7 +7,12 @@ export type MusicMood =
   | "shop"
   | "flood"
   | "victory"
-  | "defeat";
+  | "defeat"
+  | "boss_p1"
+  | "boss_p2"
+  | "boss_p3";
+
+export type BossPhase = 1 | 2 | 3;
 
 export type MusicStingerKind =
   | "ko"
@@ -32,6 +37,9 @@ export interface MusicGameplayContext {
   floodIntensity: number;
   isShowdown: boolean;
   overdriveActive?: boolean;
+  bossPhase?: BossPhase;
+  isGauntlet?: boolean;
+  subterraneanEnclosed?: number;
 }
 
 export interface StemMixTargets {
@@ -40,6 +48,8 @@ export interface StemMixTargets {
   cello: number;
   flute: number;
   percussion: number;
+  brass: number;
+  modalTension: number;
   chargeShimmer: number;
   filterHz: number;
   reverbWet: number;
@@ -60,6 +70,7 @@ export interface BiomePalette {
   readonly battleChords: readonly ChordVoicing[];
   readonly intenseChords: readonly ChordVoicing[];
   readonly floodChords: readonly ChordVoicing[];
+  readonly bossChords: readonly ChordVoicing[];
   readonly victoryChords: readonly ChordVoicing[];
   readonly defeatChords: readonly ChordVoicing[];
   readonly timbreBias: {
@@ -80,6 +91,9 @@ export interface PlannedStepEvent {
   readonly fluteVelocity: number;
   readonly celloMidi: number | null;
   readonly celloDurationSteps: number;
+  readonly brassMidi: number | null;
+  readonly brassDurationSteps: number;
+  readonly brassGain: number;
   readonly frameDrumGain: number;
   readonly shakerGain: number;
   readonly timpaniMidi: number | null;

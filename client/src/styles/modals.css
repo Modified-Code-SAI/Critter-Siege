@@ -1115,4 +1115,228 @@ input[type="range"].cs-settings-range:focus-visible {
   background: rgba(255, 255, 255, 0.02);
 }
 
+/* ── Native Accessible Shattered Archipelago Guild Codex <dialog> ──── */
+.cs-codex-dialog {
+  width: min(680px, calc(100vw - 28px));
+  max-height: min(86vh, 740px);
+  padding: 0;
+  border-radius: 18px;
+  border: 1.5px solid rgba(200, 156, 84, 0.54);
+  background: var(--glass-bg-strong);
+  color: var(--text-main);
+  box-shadow: inset 0 1px 0 rgba(245, 185, 66, 0.16),
+    0 24px 68px rgba(2, 8, 18, 0.8);
+  overflow: hidden;
+  pointer-events: auto;
+}
+
+.cs-codex-dialog:not([open]) {
+  display: none;
+}
+
+.cs-codex-shell {
+  display: flex;
+  flex-direction: column;
+  max-height: min(86vh, 740px);
+}
+
+.cs-codex-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 22px 12px;
+  border-bottom: 1px solid rgba(200, 156, 84, 0.24);
+}
+
+.cs-codex-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cs-codex-head-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: rgba(200, 156, 84, 0.16);
+  border: 1px solid rgba(200, 156, 84, 0.42);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cs-codex-title {
+  margin: 2px 0 0;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+  color: #fffdf7;
+}
+
+.cs-codex-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 22px;
+  overscroll-behavior: contain;
+}
+
+.cs-codex-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.cs-codex-card,
+.cs-codex-boss-dossier {
+  padding: 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: 3px solid var(--codex-accent, var(--brass, #c89c54));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cs-codex-card-head,
+.cs-codex-boss-hero {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cs-codex-crest,
+.cs-codex-boss-crest {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: rgba(9, 17, 28, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
+}
+
+.cs-codex-boss-crest {
+  width: 52px;
+  height: 52px;
+  border-color: rgba(245, 185, 66, 0.55);
+}
+
+.cs-codex-card-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.cs-codex-kicker {
+  font-family: var(--font-telemetry);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--brass-bright, #f5b942);
+}
+
+.cs-codex-card-name,
+.cs-codex-boss-name {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.cs-codex-boss-name {
+  font-family: var(--font-display);
+  font-size: 20px;
+}
+
+.cs-codex-stage-line {
+  margin: 0;
+  font-family: var(--font-telemetry);
+  font-size: 11px;
+  font-weight: 700;
+  color: #bae6fd;
+}
+
+.cs-codex-blurb {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: #dbe7f4;
+}
+
+.cs-codex-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cs-codex-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e2ecf8;
+}
+
+.cs-codex-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 8px;
+}
+
+.cs-codex-stat {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(9, 17, 28, 0.68);
+  border: 1px solid rgba(200, 156, 84, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cs-codex-stat span {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-dim);
+}
+
+.cs-codex-stat strong {
+  font-family: var(--font-telemetry);
+  font-size: 14px;
+  color: #fef08a;
+}
+
+.cs-codex-phase-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #e2ecf8;
+}
+
+.cs-codex-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 22px 15px;
+  border-top: 1px solid rgba(200, 156, 84, 0.22);
+}
+
+.cs-codex-note {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+
 

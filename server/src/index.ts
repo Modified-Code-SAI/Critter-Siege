@@ -6,13 +6,20 @@ import { fileURLToPath } from "node:url";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import {
   GAME_TITLE,
+  LEGACY_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
+  type GameMode,
   type PublicRoomSummary,
 } from "@critter/shared";
 import {
   RoomManager,
   type RoomManagerOptions,
 } from "./roomManager.js";
+
+export {
+  LEGACY_PROTOCOL_VERSION,
+  PROTOCOL_VERSION,
+};
 
 export {
   RoomManager,
@@ -493,10 +500,31 @@ export function resolveClientIp(
   return req.socket.remoteAddress ?? "unknown";
 }
 
+function parseRoomsModeFilter(
+  rawUrl: string | undefined,
+): { hasFilter: false } | { hasFilter: true; mode: GameMode | null } {
+  try {
+    const parsed = new URL(rawUrl ?? "/api/rooms", "http://localhost");
+    if (!parsed.searchParams.has("mode")) {
+      return { hasFilter: false };
+    }
+    const rawMode = parsed.searchParams.get("mode")?.trim().toLowerCase() ?? "";
+    if (rawMode === "") {
+      return { hasFilter: false };
+    }
+    if (rawMode === "ffa" || rawMode === "2v2" || rawMode === "gauntlet") {
+      return { hasFilter: true, mode: rawMode };
+    }
+    return { hasFilter: true, mode: null };
+  } catch {
+    return { hasFilter: false };
+  }
+}
+
 function createHttpHandler(
   startedAtMs: number,
   getActiveConnections: () => number,
-  getPublicRooms: () => PublicRoomSummary[],
+  getPublicRooms: (mode?: GameMode) => PublicRoomSummary[],
   fallbackHandler?: (req: IncomingMessage, res: ServerResponse) => void,
 ): (req: IncomingMessage, res: ServerResponse) => void {
   return (req: IncomingMessage, res: ServerResponse): void => {
@@ -548,10 +576,19 @@ function createHttpHandler(
     }
 
     if ((method === "GET" || method === "HEAD") && urlPath === "/api/rooms") {
-      const body = JSON.stringify({ ok: true, rooms: getPublicRooms() });
+      const filter = parseRoomsModeFilter(req.url);
+      const rooms = !filter.hasFilter
+        ? getPublicRooms()
+        : filter.mode !== null
+          ? getPublicRooms(filter.mode)
+          : [];
+      const body = JSON.stringify({ ok: true, rooms });
       res.writeHead(200, {
         ...baseHeaders,
+        "Access-Control-Expose-Headers":
+          "X-Uptime-Sec, X-Active-Connections, X-Protocol-Version",
         "Content-Length": String(Buffer.byteLength(body)),
+        "X-Protocol-Version": String(PROTOCOL_VERSION),
       });
       if (method === "HEAD") {
         res.end();
@@ -632,7 +669,7 @@ export function startServer(
     createHttpHandler(
       startedAtMs,
       () => wssRef?.clients.size ?? 0,
-      () => manager.listPublicRooms(),
+      (mode) => manager.listPublicRooms(mode),
       options?.fallbackHandler,
     ),
   );

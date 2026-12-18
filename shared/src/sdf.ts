@@ -1,12 +1,15 @@
 import { compactCarveLog } from "./carveCompactor.js";
+import { getGuildForTheme } from "./catalog.js";
 import { distToSegment3DScalars, isFiniteVec3 } from "./math.js";
 import type {
   CarveOp,
+  DestructibleBridgeState,
   HazardType,
   MapScale,
   SdfDimensions,
   ThemeId,
   Vec3,
+  WatchtowerAnchor,
 } from "./types.js";
 import { createSeededRng } from "./rng.js";
 
@@ -237,6 +240,46 @@ function sdStoneArch(
   const ny = distY / Math.max(0.2, thickness);
   const normDist = Math.sqrt(nx * nx + ny * ny);
   return (normDist - 1.0) * Math.min(width, thickness);
+}
+
+/**
+ * Vaulted flat-floor arched cave tunnel SDF between 3D endpoints A and B.
+ * Negative inside the carved cave passage, positive outside (use `smax(d, -sdArchedTunnel(...), k)`).
+ */
+function sdArchedTunnel(
+  px: number,
+  py: number,
+  pz: number,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  radius: number,
+): number {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const abz = bz - az;
+  const lenSq = abx * abx + aby * aby + abz * abz;
+  const t =
+    lenSq > 1e-8
+      ? Math.max(
+          0,
+          Math.min(
+            1,
+            ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / lenSq,
+          ),
+        )
+      : 0;
+  const cx = ax + abx * t;
+  const cy = ay + aby * t;
+  const cz = az + abz * t;
+  const horiz = Math.hypot(px - cx, pz - cz);
+  const dy = py - cy;
+  const floorCut = -(dy + radius * 0.55);
+  const archDist = Math.hypot(horiz, Math.max(0, dy) * 0.92) - radius;
+  return Math.max(archDist, floorCut);
 }
 
 /** Deterministic 3D smooth value noise sampler seeded via Mulberry32. */
@@ -561,7 +604,20 @@ function createThemeEvaluator(
     const spireTunnelR = isGrand ? 3.8 : 2.3;
     const spireTunX0 = wx(-0.34);
     const spireTunX1 = wx(0.34);
+    const spireTunZ0 = wz(-0.34);
+    const spireTunZ1 = wz(0.34);
     const spireTunK = isGrand ? 1.1 : 0.65;
+    const coveCaveR = isGrand ? 2.6 : 1.55;
+    const coveCaveLowY = coveTop + (isGrand ? 1.2 : 0.75);
+    const coveCaveMidY = tunnelY + (isGrand ? 1.4 : 0.85);
+    const nwCaveX0 = wx(-0.36);
+    const nwCaveZ0 = wz(-0.36);
+    const nwCaveX1 = wx(-0.14);
+    const nwCaveZ1 = wz(-0.14);
+    const seCaveX0 = wx(0.36);
+    const seCaveZ0 = wz(0.36);
+    const seCaveX1 = wx(0.14);
+    const seCaveZ1 = wz(0.14);
     const passX0 = wx(-0.2);
     const passX1 = wx(0.2);
     const passZ0 = wz(-0.2);
@@ -709,6 +765,72 @@ function createThemeEvaluator(
             spireTunnelR;
           d = smax(d, -spireTunnel, spireTunK);
         }
+        const cmNS = spireTunK - d > 0 ? spireTunK - d : 0;
+        const padNS = spireTunnelR + cmNS;
+        if (
+          Math.abs(y - tunnelY) <= padNS &&
+          Math.abs(x - cx) <= padNS &&
+          z >= spireTunZ0 - padNS &&
+          z <= spireTunZ1 + padNS
+        ) {
+          const spireTunnelNS = sdArchedTunnel(
+            x,
+            y,
+            z,
+            cx,
+            tunnelY,
+            spireTunZ0,
+            cx,
+            tunnelY,
+            spireTunZ1,
+            spireTunnelR * 0.92,
+          );
+          d = smax(d, -spireTunnelNS, spireTunK);
+        }
+        const cmCove = 0.65 - d > 0 ? 0.65 - d : 0;
+        const padCove = coveCaveR + cmCove;
+        if (y >= coveCaveLowY - padCove && y <= coveCaveMidY + padCove) {
+          if (
+            x >= nwCaveX0 - padCove &&
+            x <= nwCaveX1 + padCove &&
+            z >= nwCaveZ0 - padCove &&
+            z <= nwCaveZ1 + padCove
+          ) {
+            const nwCave = sdArchedTunnel(
+              x,
+              y,
+              z,
+              nwCaveX0,
+              coveCaveLowY,
+              nwCaveZ0,
+              nwCaveX1,
+              coveCaveMidY,
+              nwCaveZ1,
+              coveCaveR,
+            );
+            d = smax(d, -nwCave, 0.65);
+          }
+          if (
+            x >= seCaveX1 - padCove &&
+            x <= seCaveX0 + padCove &&
+            z >= seCaveZ1 - padCove &&
+            z <= seCaveZ0 + padCove
+          ) {
+            const seCave = sdArchedTunnel(
+              x,
+              y,
+              z,
+              seCaveX0,
+              coveCaveLowY,
+              seCaveZ0,
+              seCaveX1,
+              coveCaveMidY,
+              seCaveZ1,
+              coveCaveR,
+            );
+            d = smax(d, -seCave, 0.65);
+          }
+        }
       }
       {
         const cm = 0.65 - d > 0 ? 0.65 - d : 0;
@@ -789,6 +911,13 @@ function createThemeEvaluator(
     const alcoveK = isGrand ? 1.0 : 0.65;
     const alcoveLip =
       Math.max(alcoveRX, alcoveRY, alcoveRZ) / Math.min(alcoveRX, alcoveRY, alcoveRZ);
+    const canyonCaveR = isGrand ? 3.0 : 1.8;
+    const canyonCaveLowY = worldHeight * 0.23;
+    const canyonCaveMidY = worldHeight * 0.34;
+    const wCaveX1 = wx(CANYON_WEST_ALCOVE_U - 0.24);
+    const wCaveZ1 = wz(-0.14);
+    const eCaveX1 = wx(CANYON_EAST_ALCOVE_U + 0.24);
+    const eCaveZ1 = wz(0.14);
 
     const butteBotR = 0.24 * halfSpan;
     const butteTopR = 0.21 * halfSpan;
@@ -973,6 +1102,52 @@ function createThemeEvaluator(
           d = smin(d, sdStoneArch(x, y, z, sArchAx, sArchZ, sArchBx, sArchZ, archBaseY, sArchApex, archW, archT), kArch);
         }
       }
+      {
+        const cm = alcoveK - d > 0 ? alcoveK - d : 0;
+        const pad = canyonCaveR + cm;
+        if (y >= canyonCaveLowY - pad && y <= canyonCaveMidY + pad) {
+          if (
+            x >= Math.min(wAlcX, wCaveX1) - pad &&
+            x <= Math.max(wAlcX, wCaveX1) + pad &&
+            z >= Math.min(wAlcZ, wCaveZ1) - pad &&
+            z <= Math.max(wAlcZ, wCaveZ1) + pad
+          ) {
+            const wCave = sdArchedTunnel(
+              x,
+              y,
+              z,
+              wAlcX,
+              canyonCaveLowY,
+              wAlcZ,
+              wCaveX1,
+              canyonCaveMidY,
+              wCaveZ1,
+              canyonCaveR,
+            );
+            d = smax(d, -wCave, alcoveK);
+          }
+          if (
+            x >= Math.min(eAlcX, eCaveX1) - pad &&
+            x <= Math.max(eAlcX, eCaveX1) + pad &&
+            z >= Math.min(eAlcZ, eCaveZ1) - pad &&
+            z <= Math.max(eAlcZ, eCaveZ1) + pad
+          ) {
+            const eCave = sdArchedTunnel(
+              x,
+              y,
+              z,
+              eAlcX,
+              canyonCaveLowY,
+              eAlcZ,
+              eCaveX1,
+              canyonCaveMidY,
+              eCaveZ1,
+              canyonCaveR,
+            );
+            d = smax(d, -eCave, alcoveK);
+          }
+        }
+      }
 
       const radialNorm = Math.sqrt(u * u + v * v);
       const skirtCut =
@@ -1058,6 +1233,14 @@ function createThemeEvaluator(
     const neTunY = worldHeight * 0.27, neTunR = isGrand ? 3.25 : 2.0, neTunK = isGrand ? 0.85 : 0.55;
     const neTunAx = wx(SPINE_NE_TUN_A[0]), neTunAz = wz(SPINE_NE_TUN_A[1]);
     const neTunBx = wx(SPINE_NE_TUN_B[0]), neTunBz = wz(SPINE_NE_TUN_B[1]);
+
+    const spineCoreR = isGrand ? 2.9 : 1.75;
+    const swMidX = (swTunAx + swTunBx) * 0.5;
+    const swMidZ = (swTunAz + swTunBz) * 0.5;
+    const midMidX = (midTunAx + midTunBx) * 0.5;
+    const midMidZ = (midTunAz + midTunBz) * 0.5;
+    const neMidX = (neTunAx + neTunBx) * 0.5;
+    const neMidZ = (neTunAz + neTunBz) * 0.5;
 
     return (x: number, y: number, z: number): number => {
       const u = (x - cx) * invHalfSpan;
@@ -1172,6 +1355,51 @@ function createThemeEvaluator(
           d = smax(d, -neTunnel, neTunK);
         }
       }
+      {
+        const pad = spineCoreR + (midTunK - d > 0 ? midTunK - d : 0);
+        if (y >= swTunY - pad && y <= neTunY + pad) {
+          if (
+            x >= Math.min(swMidX, midMidX) - pad &&
+            x <= Math.max(swMidX, midMidX) + pad &&
+            z >= Math.min(swMidZ, midMidZ) - pad &&
+            z <= Math.max(swMidZ, midMidZ) + pad
+          ) {
+            const coreSW = sdArchedTunnel(
+              x,
+              y,
+              z,
+              swMidX,
+              swTunY,
+              swMidZ,
+              midMidX,
+              midTunY,
+              midMidZ,
+              spineCoreR,
+            );
+            d = smax(d, -coreSW, midTunK);
+          }
+          if (
+            x >= Math.min(midMidX, neMidX) - pad &&
+            x <= Math.max(midMidX, neMidX) + pad &&
+            z >= Math.min(midMidZ, neMidZ) - pad &&
+            z <= Math.max(midMidZ, neMidZ) + pad
+          ) {
+            const coreNE = sdArchedTunnel(
+              x,
+              y,
+              z,
+              midMidX,
+              midTunY,
+              midMidZ,
+              neMidX,
+              neTunY,
+              neMidZ,
+              spineCoreR,
+            );
+            d = smax(d, -coreNE, midTunK);
+          }
+        }
+      }
 
       const radialNorm = Math.sqrt(u * u + v * v);
       const skirtCut =
@@ -1258,6 +1486,11 @@ function createThemeEvaluator(
   const sRampAx = wx(-0.62), sRampAy = deck1TopY - 0.1 * hScale, sRampAz = wz(0.56);
   const sRampBx = wx(-0.56), sRampBy = westDeckTopY - 0.35 * hScale, sRampBz = wz(0.14);
   const rampK = unionK * 0.5;
+  const tpCaveY = worldHeight * 0.125;
+  const tpCaveR = isGrand ? 2.1 : 1.25;
+  const tpCaveK = isGrand ? 0.65 : 0.4;
+  const tpNwX0 = wx(-0.48), tpNwX1 = wx(-0.22), tpNwZ = wz(-0.4);
+  const tpSeX0 = wx(0.22), tpSeX1 = wx(0.48), tpSeZ = wz(0.4);
 
   return (x: number, y: number, z: number): number => {
     const u = (x - cx) * invHalfSpan;
@@ -1353,6 +1586,41 @@ function createThemeEvaluator(
       const m = (d + rampK > 0 ? d + rampK : 0) * rampLip;
       if (x >= sRampAx - rampW - m && x <= sRampBx + rampW + m && z >= sRampBz - rampW - m && z <= sRampAz + rampW + m) {
         d = smin(d, sdRampArch(x, y, z, sRampAx, sRampAy, sRampAz, sRampBx, sRampBy, sRampBz, rampW, rampT, rampLift), rampK);
+      }
+    }
+    {
+      const pad = tpCaveR + (tpCaveK - d > 0 ? tpCaveK - d : 0);
+      if (Math.abs(y - tpCaveY) <= pad) {
+        if (Math.abs(z - tpNwZ) <= pad && x >= tpNwX0 - pad && x <= tpNwX1 + pad) {
+          const nwVault = sdArchedTunnel(
+            x,
+            y,
+            z,
+            tpNwX0,
+            tpCaveY,
+            tpNwZ,
+            tpNwX1,
+            tpCaveY,
+            tpNwZ,
+            tpCaveR,
+          );
+          d = smax(d, -nwVault, tpCaveK);
+        }
+        if (Math.abs(z - tpSeZ) <= pad && x >= tpSeX0 - pad && x <= tpSeX1 + pad) {
+          const seVault = sdArchedTunnel(
+            x,
+            y,
+            z,
+            tpSeX0,
+            tpCaveY,
+            tpSeZ,
+            tpSeX1,
+            tpCaveY,
+            tpSeZ,
+            tpCaveR,
+          );
+          d = smax(d, -seVault, tpCaveK);
+        }
       }
     }
 
@@ -2969,6 +3237,438 @@ export class SdfWorld {
     );
 
     return placed.slice(0, isGrand ? 18 : 10);
+  }
+
+  /**
+   * Deterministically find 1-2 walkable destructible rope-bridge spans on Duel (60m)
+   * or 2-3 spans on Grand (144m), each firmly anchored on solid opposing cliff rims
+   * across a real chasm drop and guaranteed clear of spawn points.
+   */
+  public findBridgeSpans(
+    spawns: readonly Vec3[] = [],
+  ): DestructibleBridgeState[] {
+    const isGrand = this.mapScale === "grand";
+    const halfSpan = this.worldWidth * 0.44;
+    const targetCount = isGrand ? 3 : 2;
+    const minSpan = isGrand ? 8.5 : 5.2;
+    const maxSpan = isGrand ? 36.0 : 21.0;
+    const maxDeltaY = isGrand ? 6.0 : 4.2;
+    const spawnClearance = isGrand ? 4.2 : 3.0;
+    const bridgeWidth = isGrand ? 3.0 : 2.2;
+    const minBridgeSep = isGrand ? 11.0 : 7.0;
+    const margin = isGrand ? 6.0 : 3.5;
+
+    const wx = (u: number): number => this.centerX + u * halfSpan;
+    const wz = (v: number): number => this.centerZ + v * halfSpan;
+
+    const clearOfSpawns = (pt: Vec3): boolean => {
+      for (const sp of spawns) {
+        if (Math.hypot(pt.x - sp.x, pt.y - sp.y, pt.z - sp.z) < spawnClearance) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const refineAnchor = (targetX: number, targetZ: number): Vec3 | null => {
+      const searchStep = isGrand ? 2.0 : 1.25;
+      let best: Vec3 | null = null;
+      let bestScore = -Infinity;
+      for (let ox = -2; ox <= 2; ox++) {
+        for (let oz = -2; oz <= 2; oz++) {
+          const x = targetX + ox * searchStep;
+          const z = targetZ + oz * searchStep;
+          if (
+            x < margin ||
+            x > this.worldWidth - margin ||
+            z < margin ||
+            z > this.worldDepth - margin
+          ) {
+            continue;
+          }
+          const sy = this.getSurfaceY(x, z);
+          if (sy === null || sy < 3.0) continue;
+          if (
+            !this.isSolid(x, sy - 0.85, z) ||
+            this.sample(x, sy + 1.1, z) <= 0.05 ||
+            this.sample(x, sy + 2.0, z) <= 0.05
+          ) {
+            continue;
+          }
+          const n = this.sampleNormal(x, sy, z);
+          if (n.y < 0.5) continue;
+          const pt: Vec3 = { x, y: sy, z };
+          if (!clearOfSpawns(pt)) continue;
+          const distPenalty = Math.hypot(ox, oz) * 0.65;
+          const score = n.y * 4.0 + sy * 0.15 - distPenalty;
+          if (score > bestScore) {
+            bestScore = score;
+            best = pt;
+          }
+        }
+      }
+      return best;
+    };
+
+    const bridges: DestructibleBridgeState[] = [];
+
+    const tryAddBridge = (
+      a: Vec3,
+      b: Vec3,
+      requireStrictChasm: boolean,
+    ): boolean => {
+      const horizSpan = Math.hypot(b.x - a.x, b.z - a.z);
+      if (horizSpan < minSpan || horizSpan > maxSpan) {
+        return false;
+      }
+      if (Math.abs(a.y - b.y) > maxDeltaY) {
+        return false;
+      }
+
+      const midX = (a.x + b.x) * 0.5;
+      const midY = (a.y + b.y) * 0.5;
+      const midZ = (a.z + b.z) * 0.5;
+
+      // Ensure deck headroom is clear along the span and does not plow through a rock wall
+      for (const frac of [0.28, 0.5, 0.72]) {
+        const px = a.x + (b.x - a.x) * frac;
+        const py = a.y + (b.y - a.y) * frac;
+        const pz = a.z + (b.z - a.z) * frac;
+        if (this.isSolid(px, py + 0.9, pz) || this.isSolid(px, py + 1.8, pz)) {
+          return false;
+        }
+        for (const sp of spawns) {
+          if (Math.hypot(px - sp.x, py - sp.y, pz - sp.z) < spawnClearance * 0.85) {
+            return false;
+          }
+        }
+      }
+
+      // Verify the bridge actually spans a real drop / chasm below its deck
+      const midSurf = this.getSurfaceY(midX, midZ);
+      const dipThreshold = requireStrictChasm
+        ? isGrand
+          ? 2.0
+          : 1.35
+        : isGrand
+          ? 1.1
+          : 0.75;
+      const hasChasmDip =
+        !this.isSolid(midX, midY - dipThreshold, midZ) ||
+        midSurf === null ||
+        midSurf < midY - dipThreshold;
+      if (!hasChasmDip) {
+        return false;
+      }
+
+      // Avoid overlapping existing bridges
+      for (const existing of bridges) {
+        const exMidX = (existing.start.x + existing.end.x) * 0.5;
+        const exMidZ = (existing.start.z + existing.end.z) * 0.5;
+        if (Math.hypot(midX - exMidX, midZ - exMidZ) < minBridgeSep) {
+          return false;
+        }
+      }
+
+      const idx = bridges.length;
+      bridges.push({
+        id: `bridge-${this.theme}-${idx + 1}`,
+        start: {
+          x: Number(a.x.toFixed(3)),
+          y: Number(a.y.toFixed(3)),
+          z: Number(a.z.toFixed(3)),
+        },
+        end: {
+          x: Number(b.x.toFixed(3)),
+          y: Number(b.y.toFixed(3)),
+          z: Number(b.z.toFixed(3)),
+        },
+        width: bridgeWidth,
+        hp: 60,
+        maxHp: 60,
+        intact: true,
+        seed: (this.seed ^ Math.imul(idx + 1, 0x9e3779b1)) >>> 0,
+      });
+      return true;
+    };
+
+    // Pass 1: Biome-curated chasm crossings (normalized u,v pairs)
+    const curatedPairs: ReadonlyArray<readonly [number, number, number, number]> =
+      this.theme === "canyon_arch"
+        ? [
+            [-0.36, -0.02, 0.36, 0.02],
+            [-0.4, -0.64, 0.4, -0.64],
+            [-0.4, 0.64, 0.4, 0.64],
+            [-0.36, 0.22, 0.36, 0.22],
+            [-0.36, -0.22, 0.36, -0.22],
+          ]
+        : this.theme === "twin_pillars"
+          ? [
+              [-0.44, -0.58, 0.44, -0.58],
+              [-0.44, 0.58, 0.44, 0.58],
+              [-0.42, -0.28, 0.42, -0.28],
+              [-0.42, 0.28, 0.42, 0.28],
+            ]
+          : this.theme === "mountain_spine"
+            ? [
+                [-0.56, -0.36, -0.58, 0.32],
+                [0.56, 0.36, 0.58, -0.32],
+                [-0.48, -0.44, -0.14, -0.18],
+                [0.48, 0.44, 0.14, 0.18],
+                [-0.54, 0.38, -0.16, 0.22],
+                [0.54, -0.38, 0.16, -0.22],
+              ]
+            : [
+                // emerald_spire: bridge quadrant ledges across lower coves & central spire moat
+                [-0.52, -0.36, -0.18, -0.16],
+                [0.52, 0.36, 0.18, 0.16],
+                [0.52, -0.36, 0.18, -0.16],
+                [-0.52, 0.36, -0.18, 0.16],
+                [-0.48, -0.22, -0.48, 0.22],
+                [0.48, -0.22, 0.48, 0.22],
+              ];
+
+    for (const [uA, vA, uB, vB] of curatedPairs) {
+      if (bridges.length >= targetCount) break;
+      const anchorA = refineAnchor(wx(uA), wz(vA));
+      const anchorB = refineAnchor(wx(uB), wz(vB));
+      if (anchorA && anchorB) {
+        tryAddBridge(anchorA, anchorB, true);
+      }
+    }
+
+    // Pass 2: Deterministic procedural chasm scanner fallback if fewer than targetCount found
+    if (bridges.length < targetCount) {
+      const rng = createSeededRng(this.seed ^ 0x6b41c2);
+      const scanStep = isGrand ? 6.5 : 4.0;
+      const rimPoints: Array<{ pos: Vec3; jitter: number }> = [];
+      for (let x = margin; x <= this.worldWidth - margin; x += scanStep) {
+        for (let z = margin; z <= this.worldDepth - margin; z += scanStep) {
+          const sy = this.getSurfaceY(x, z);
+          if (sy === null || sy < 3.5) continue;
+          if (!this.isSolid(x, sy - 0.85, z)) continue;
+          const n = this.sampleNormal(x, sy, z);
+          if (n.y < 0.58) continue;
+          const pt: Vec3 = { x, y: sy, z };
+          if (!clearOfSpawns(pt)) continue;
+          rimPoints.push({ pos: pt, jitter: rng() });
+        }
+      }
+      rimPoints.sort((a, b) => b.pos.y - a.pos.y + (b.jitter - a.jitter) * 2.0);
+      const limited = rimPoints.slice(0, 48);
+      for (const strict of [true, false]) {
+        if (bridges.length >= targetCount) break;
+        for (let i = 0; i < limited.length && bridges.length < targetCount; i++) {
+          const a = limited[i];
+          if (!a) continue;
+          for (let j = i + 1; j < limited.length && bridges.length < targetCount; j++) {
+            const b = limited[j];
+            if (!b) continue;
+            tryAddBridge(a.pos, b.pos, strict);
+          }
+        }
+      }
+    }
+
+    return bridges;
+  }
+
+  /**
+   * Deterministically place 1-2 elevated Fortress Watchtower anchors on stable flat
+   * summit/mid terraces, clear of spawns and with unobstructed open sky above.
+   */
+  public findWatchtowerAnchors(
+    spawns: readonly Vec3[] = [],
+  ): WatchtowerAnchor[] {
+    const isGrand = this.mapScale === "grand";
+    const halfSpan = this.worldWidth * 0.44;
+    const guild = getGuildForTheme(this.theme);
+    const spawnClearance = isGrand ? 5.5 : 4.0;
+    const minTowerSep = isGrand ? 22.0 : 12.0;
+    const footOff = isGrand ? 2.1 : 1.25;
+    const margin = isGrand ? 8.0 : 4.5;
+    const step = isGrand ? 3.5 : 2.0;
+    const minElevation = this.worldHeight * 0.28;
+    const rng = createSeededRng(this.seed ^ 0x3e91a7);
+
+    const preferredZones: ReadonlyArray<readonly [number, number]> =
+      this.theme === "canyon_arch"
+        ? [
+            [-0.62, 0.02],
+            [0.62, -0.02],
+          ]
+        : this.theme === "twin_pillars"
+          ? [
+              [-0.44, -0.04],
+              [0.44, 0.04],
+            ]
+          : this.theme === "mountain_spine"
+            ? [
+                [-0.52, -0.5],
+                [0.52, 0.5],
+                [0.0, 0.0],
+              ]
+            : [
+                // emerald_spire: central spire summit & elevated bastion terraces
+                [0.0, 0.0],
+                [0.35, -0.35],
+                [-0.35, 0.35],
+              ];
+
+    interface TowerCandidate {
+      pos: Vec3;
+      score: number;
+    }
+    const candidates: TowerCandidate[] = [];
+
+    for (let x = margin; x <= this.worldWidth - margin; x += step) {
+      for (let z = margin; z <= this.worldDepth - margin; z += step) {
+        const sy = this.getSurfaceY(x, z);
+        if (sy === null || sy < minElevation) continue;
+        const n = this.sampleNormal(x, sy, z);
+        if (n.y < 0.7) continue;
+
+        // Solid foundation pad (never hangs in midair)
+        if (
+          !this.isSolid(x, sy - 1.0, z) ||
+          !this.isSolid(x + footOff, sy - 1.2, z) ||
+          !this.isSolid(x - footOff, sy - 1.2, z) ||
+          !this.isSolid(x, sy - 1.2, z + footOff) ||
+          !this.isSolid(x, sy - 1.2, z - footOff)
+        ) {
+          continue;
+        }
+
+        // Open headroom for ~5.5m watchtower structure
+        if (
+          this.isSolid(x, sy + 1.4, z) ||
+          this.isSolid(x, sy + 3.0, z) ||
+          this.isSolid(x, sy + 4.8, z)
+        ) {
+          continue;
+        }
+
+        let tooCloseToSpawn = false;
+        for (const sp of spawns) {
+          if (Math.hypot(x - sp.x, sy - sp.y, z - sp.z) < spawnClearance) {
+            tooCloseToSpawn = true;
+            break;
+          }
+        }
+        if (tooCloseToSpawn) continue;
+
+        const u = (x - this.centerX) / halfSpan;
+        const v = (z - this.centerZ) / halfSpan;
+        let zoneBonus = 0;
+        for (const [zu, zv] of preferredZones) {
+          const dZone = Math.hypot(u - zu, v - zv);
+          zoneBonus = Math.max(zoneBonus, Math.max(0, 1.0 - dZone * 2.4) * 14.0);
+        }
+
+        const score = sy * 1.15 + n.y * 5.0 + zoneBonus + rng() * 0.4;
+        candidates.push({ pos: { x, y: sy, z }, score });
+      }
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+
+    const anchors: WatchtowerAnchor[] = [];
+    for (const cand of candidates) {
+      if (anchors.length >= 2) break;
+      const farFromPlaced = anchors.every(
+        (existing) =>
+          Math.hypot(
+            cand.pos.x - existing.position.x,
+            cand.pos.z - existing.position.z,
+          ) >= minTowerSep,
+      );
+      if (!farFromPlaced) continue;
+      const yaw = Math.atan2(
+        this.centerX - cand.pos.x,
+        this.centerZ - cand.pos.z,
+      );
+      anchors.push({
+        id: `watchtower-${this.theme}-${anchors.length + 1}`,
+        position: {
+          x: Number(cand.pos.x.toFixed(3)),
+          y: Number(cand.pos.y.toFixed(3)),
+          z: Number(cand.pos.z.toFixed(3)),
+        },
+        yaw: Number(yaw.toFixed(4)),
+        guild,
+      });
+    }
+
+    return anchors;
+  }
+
+  /**
+   * Deterministically locate an elevated, well-supported citadel plateau for the
+   * Ironback Tortoise Dreadnought boss, separated cleanly from hero spawn points.
+   */
+  public findBossSpawnPoint(heroSpawns: readonly Vec3[] = []): Vec3 {
+    const isGrand = this.mapScale === "grand";
+    const margin = isGrand ? 10.0 : 6.0;
+    const step = isGrand ? 3.5 : 2.0;
+    const footOff = isGrand ? 2.4 : 1.6;
+    const minHeroSep = isGrand ? 26.0 : 15.0;
+
+    let best: Vec3 | null = null;
+    let bestScore = -Infinity;
+
+    for (let x = margin; x <= this.worldWidth - margin; x += step) {
+      for (let z = margin; z <= this.worldDepth - margin; z += step) {
+        const sy = this.getSurfaceY(x, z);
+        if (sy === null || sy < this.worldHeight * 0.25) continue;
+        const n = this.sampleNormal(x, sy, z);
+        if (n.y < 0.62) continue;
+        if (
+          !this.isSolid(x, sy - 1.2, z) ||
+          !this.isSolid(x + footOff, sy - 1.4, z) ||
+          !this.isSolid(x - footOff, sy - 1.4, z) ||
+          !this.isSolid(x, sy - 1.4, z + footOff) ||
+          !this.isSolid(x, sy - 1.4, z - footOff)
+        ) {
+          continue;
+        }
+        if (this.isSolid(x, sy + 2.0, z) || this.isSolid(x, sy + 4.0, z)) {
+          continue;
+        }
+        let minDist = Infinity;
+        for (const h of heroSpawns) {
+          const d = Math.hypot(x - h.x, sy - h.y, z - h.z);
+          if (d < minDist) minDist = d;
+        }
+        if (heroSpawns.length > 0 && minDist < minHeroSep) continue;
+
+        const centerDist = Math.hypot(x - this.centerX, z - this.centerZ);
+        const centerBonus = Math.max(0, 1.0 - centerDist / (this.worldWidth * 0.35)) * 18.0;
+        const score =
+          sy * 0.9 +
+          centerBonus +
+          n.y * 6.0 +
+          Math.min(minDist, isGrand ? 55.0 : 28.0) * 0.25;
+        if (score > bestScore) {
+          bestScore = score;
+          best = { x, y: sy, z };
+        }
+      }
+    }
+
+    if (best) {
+      return {
+        x: Number(best.x.toFixed(3)),
+        y: Number(best.y.toFixed(3)),
+        z: Number(best.z.toFixed(3)),
+      };
+    }
+
+    const fallbackY = this.getSurfaceY(this.centerX, this.centerZ) ?? this.worldHeight * 0.45;
+    return {
+      x: this.centerX,
+      y: Number(fallbackY.toFixed(3)),
+      z: this.centerZ,
+    };
   }
 
   /** Return a shallow copy of all applied carve operations. */

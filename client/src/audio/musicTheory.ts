@@ -25,6 +25,9 @@ export const MOOD_TARGET_BPM: Readonly<Record<MusicMood, number>> = {
   flood: 114,
   victory: 80,
   defeat: 68,
+  boss_p1: 106,
+  boss_p2: 116,
+  boss_p3: 126,
 };
 
 function transpose(base: number, intervals: readonly number[]): readonly number[] {
@@ -129,6 +132,14 @@ const BIOME_PALETTES: Readonly<Record<ThemeId, BiomePalette>> = {
       makeChord("Gm(maj9)", 43, 43, OPEN_M_MAJ9, 55, PLUCK_TENSE, D_PHRYGIAN_FLUTE),
       makeChord("Abmaj7#11", 44, 44, OPEN_MAJ7_SHARP11, 56, PLUCK_LYDIAN, D_PHRYGIAN_FLUTE),
     ],
+    bossChords: [
+      makeChord("Dm11(boss)", 38, 50, OPEN_M11, 62, PLUCK_TENSE, D_PHRYGIAN_FLUTE),
+      makeChord("Ebmaj7#11(boss)", 39, 51, OPEN_MAJ7_SHARP11, 63, PLUCK_TENSE, D_PHRYGIAN_FLUTE),
+      makeChord("A7b9sus4(boss)", 45, 45, OPEN_7B9SUS4, 57, PLUCK_TENSE, D_PHRYGIAN_FLUTE),
+      makeChord("Gm(maj9)(boss)", 43, 43, OPEN_M_MAJ9, 55, PLUCK_TENSE, D_PHRYGIAN_FLUTE),
+      makeChord("Bbmaj7#11(boss)", 46, 46, OPEN_MAJ7_SHARP11, 58, PLUCK_LYDIAN, D_AEOLIAN_FLUTE),
+      makeChord("C7b9sus4(boss)", 36, 48, OPEN_7B9SUS4, 60, PLUCK_TENSE, D_PHRYGIAN_FLUTE),
+    ],
     victoryChords: [
       makeChord("Dmaj9", 38, 50, OPEN_MAJ9, 62, PLUCK_MAJ9, D_LYDIAN_FLUTE),
       makeChord("Gmaj9", 43, 43, OPEN_MAJ9, 55, PLUCK_MAJ9, D_LYDIAN_FLUTE),
@@ -187,6 +198,14 @@ const BIOME_PALETTES: Readonly<Record<ThemeId, BiomePalette>> = {
       makeChord("Bbmaj7#11", 46, 46, OPEN_MAJ7_SHARP11, 58, PLUCK_LYDIAN, A_PHRYGIAN_FLUTE),
       makeChord("Cm(maj9)", 36, 48, OPEN_M_MAJ9, 60, PLUCK_TENSE, A_PHRYGIAN_FLUTE),
       makeChord("Ebmaj7#11", 39, 51, OPEN_MAJ7_SHARP11, 63, PLUCK_LYDIAN, A_PHRYGIAN_FLUTE),
+    ],
+    bossChords: [
+      makeChord("Am11(boss)", 45, 45, OPEN_M11, 57, PLUCK_TENSE, A_PHRYGIAN_FLUTE),
+      makeChord("Bbmaj7#11(boss)", 46, 46, OPEN_MAJ7_SHARP11, 58, PLUCK_TENSE, A_PHRYGIAN_FLUTE),
+      makeChord("E7b9sus4(boss)", 40, 40, OPEN_7B9SUS4, 52, PLUCK_TENSE, A_PHRYGIAN_FLUTE),
+      makeChord("Dm(maj9)(boss)", 38, 50, OPEN_M_MAJ9, 62, PLUCK_TENSE, A_PHRYGIAN_FLUTE),
+      makeChord("Fmaj7#11(boss)", 41, 41, OPEN_MAJ7_SHARP11, 53, PLUCK_LYDIAN, A_AEOLIAN_FLUTE),
+      makeChord("G7b9sus4(boss)", 43, 43, OPEN_7B9SUS4, 55, PLUCK_TENSE, A_PHRYGIAN_FLUTE),
     ],
     victoryChords: [
       makeChord("Amaj9", 45, 45, OPEN_MAJ9, 57, PLUCK_MAJ9, A_LYDIAN_FLUTE),
@@ -247,6 +266,14 @@ const BIOME_PALETTES: Readonly<Record<ThemeId, BiomePalette>> = {
       makeChord("Abm9", 44, 44, OPEN_M9, 56, PLUCK_TENSE, F_PHRYGIAN_FLUTE),
       makeChord("Bbm(maj9)", 46, 46, OPEN_M_MAJ9, 58, PLUCK_TENSE, F_PHRYGIAN_FLUTE),
     ],
+    bossChords: [
+      makeChord("Fm11(boss)", 41, 41, OPEN_M11, 53, PLUCK_TENSE, F_PHRYGIAN_FLUTE),
+      makeChord("Gbmaj7#11(boss)", 42, 42, OPEN_MAJ7_SHARP11, 54, PLUCK_TENSE, F_PHRYGIAN_FLUTE),
+      makeChord("C7b9sus4(boss)", 36, 48, OPEN_7B9SUS4, 60, PLUCK_TENSE, F_PHRYGIAN_FLUTE),
+      makeChord("Bbm(maj9)(boss)", 46, 46, OPEN_M_MAJ9, 58, PLUCK_TENSE, F_PHRYGIAN_FLUTE),
+      makeChord("Dbmaj7#11(boss)", 37, 49, OPEN_MAJ7_SHARP11, 61, PLUCK_LYDIAN, F_AEOLIAN_FLUTE),
+      makeChord("Eb7b9sus4(boss)", 39, 51, OPEN_7B9SUS4, 63, PLUCK_TENSE, F_PHRYGIAN_FLUTE),
+    ],
     victoryChords: [
       makeChord("Fmaj9", 41, 41, OPEN_MAJ9, 53, PLUCK_MAJ9, F_LYDIAN_FLUTE),
       makeChord("Gadd9", 43, 43, OPEN_ADD9, 55, PLUCK_MAJ9, F_LYDIAN_FLUTE),
@@ -306,6 +333,14 @@ const BIOME_PALETTES: Readonly<Record<ThemeId, BiomePalette>> = {
       makeChord("Bbm(maj9)", 46, 46, OPEN_M_MAJ9, 58, PLUCK_TENSE, G_PHRYGIAN_FLUTE),
       makeChord("Dbmaj7#11", 37, 49, OPEN_MAJ7_SHARP11, 61, PLUCK_LYDIAN, G_PHRYGIAN_FLUTE),
     ],
+    bossChords: [
+      makeChord("Gm11(boss)", 43, 43, OPEN_M11, 55, PLUCK_TENSE, G_PHRYGIAN_FLUTE),
+      makeChord("Abmaj7#11(boss)", 44, 44, OPEN_MAJ7_SHARP11, 56, PLUCK_TENSE, G_PHRYGIAN_FLUTE),
+      makeChord("D7b9sus4(boss)", 38, 50, OPEN_7B9SUS4, 62, PLUCK_TENSE, G_PHRYGIAN_FLUTE),
+      makeChord("Cm(maj9)(boss)", 36, 48, OPEN_M_MAJ9, 60, PLUCK_TENSE, G_PHRYGIAN_FLUTE),
+      makeChord("Ebmaj7#11(boss)", 39, 51, OPEN_MAJ7_SHARP11, 63, PLUCK_LYDIAN, G_AEOLIAN_FLUTE),
+      makeChord("F7b9sus4(boss)", 41, 41, OPEN_7B9SUS4, 53, PLUCK_TENSE, G_PHRYGIAN_FLUTE),
+    ],
     victoryChords: [
       makeChord("Gmaj9", 43, 43, OPEN_MAJ9, 55, PLUCK_MAJ9, G_LYDIAN_FLUTE),
       makeChord("Cmaj9", 36, 48, OPEN_MAJ9, 60, PLUCK_MAJ9, G_LYDIAN_FLUTE),
@@ -334,6 +369,8 @@ interface MoodStemDefaults {
   readonly cello: number;
   readonly flute: number;
   readonly percussion: number;
+  readonly brass: number;
+  readonly modalTension: number;
   readonly filterHz: number;
   readonly reverbWet: number;
 }
@@ -345,6 +382,8 @@ const MOOD_STEM_DEFAULTS: Readonly<Record<MusicMood, MoodStemDefaults>> = {
     cello: 0.44,
     flute: 0.62,
     percussion: 0,
+    brass: 0,
+    modalTension: 0.08,
     filterHz: 11800,
     reverbWet: 0.44,
   },
@@ -354,6 +393,8 @@ const MOOD_STEM_DEFAULTS: Readonly<Record<MusicMood, MoodStemDefaults>> = {
     cello: 0.36,
     flute: 0.4,
     percussion: 0,
+    brass: 0,
+    modalTension: 0.05,
     filterHz: 1350,
     reverbWet: 0.48,
   },
@@ -363,6 +404,8 @@ const MOOD_STEM_DEFAULTS: Readonly<Record<MusicMood, MoodStemDefaults>> = {
     cello: 0.68,
     flute: 0.72,
     percussion: 0.68,
+    brass: 0.18,
+    modalTension: 0.32,
     filterHz: 14800,
     reverbWet: 0.32,
   },
@@ -372,6 +415,8 @@ const MOOD_STEM_DEFAULTS: Readonly<Record<MusicMood, MoodStemDefaults>> = {
     cello: 0.84,
     flute: 0.78,
     percussion: 0.86,
+    brass: 0.44,
+    modalTension: 0.62,
     filterHz: 16000,
     reverbWet: 0.28,
   },
@@ -381,6 +426,8 @@ const MOOD_STEM_DEFAULTS: Readonly<Record<MusicMood, MoodStemDefaults>> = {
     cello: 0.92,
     flute: 0.74,
     percussion: 0.94,
+    brass: 0.56,
+    modalTension: 0.78,
     filterHz: 16600,
     reverbWet: 0.36,
   },
@@ -390,6 +437,8 @@ const MOOD_STEM_DEFAULTS: Readonly<Record<MusicMood, MoodStemDefaults>> = {
     cello: 0.62,
     flute: 0.86,
     percussion: 0.22,
+    brass: 0.46,
+    modalTension: 0.1,
     filterHz: 14600,
     reverbWet: 0.46,
   },
@@ -399,8 +448,43 @@ const MOOD_STEM_DEFAULTS: Readonly<Record<MusicMood, MoodStemDefaults>> = {
     cello: 0.76,
     flute: 0.54,
     percussion: 0,
+    brass: 0.12,
+    modalTension: 0.44,
     filterHz: 7800,
     reverbWet: 0.54,
+  },
+  boss_p1: {
+    pad: 0.82,
+    pluck: 0.66,
+    cello: 0.78,
+    flute: 0.62,
+    percussion: 0.76,
+    brass: 0.64,
+    modalTension: 0.68,
+    filterHz: 15600,
+    reverbWet: 0.34,
+  },
+  boss_p2: {
+    pad: 0.87,
+    pluck: 0.72,
+    cello: 0.87,
+    flute: 0.68,
+    percussion: 0.86,
+    brass: 0.8,
+    modalTension: 0.82,
+    filterHz: 16500,
+    reverbWet: 0.31,
+  },
+  boss_p3: {
+    pad: 0.93,
+    pluck: 0.78,
+    cello: 0.95,
+    flute: 0.74,
+    percussion: 0.96,
+    brass: 0.95,
+    modalTension: 0.96,
+    filterHz: 17500,
+    reverbWet: 0.28,
   },
 };
 
@@ -439,6 +523,7 @@ export function getChordForBar(
 ): ChordVoicing {
   const palette = getBiomePalette(theme);
   let progression: readonly ChordVoicing[];
+  let barOffset = 0;
   switch (mood) {
     case "lobby":
     case "shop":
@@ -453,6 +538,18 @@ export function getChordForBar(
     case "flood":
       progression = palette.floodChords;
       break;
+    case "boss_p1":
+      progression = palette.bossChords;
+      barOffset = 0;
+      break;
+    case "boss_p2":
+      progression = palette.bossChords;
+      barOffset = 1;
+      break;
+    case "boss_p3":
+      progression = palette.bossChords;
+      barOffset = 2;
+      break;
     case "victory":
       progression = palette.victoryChords;
       break;
@@ -466,7 +563,53 @@ export function getChordForBar(
   if (fallback === undefined) {
     throw new Error("Biome palette must define at least one calm chord.");
   }
-  return atSafe(progression, safeBar, fallback);
+  return atSafe(progression, safeBar + barOffset, fallback);
+}
+
+/**
+ * Compute normalized modal tension (0 = calm Lydian/open, 1 = peak Phrygian/b9 dreadnought climax)
+ * from mood, boss phase, Gauntlet escalation, Overdrive, flood intensity, and player HP pressure.
+ */
+export function computeModalTension(ctx: MusicGameplayContext): number {
+  const base = MOOD_STEM_DEFAULTS[ctx.mood] ?? MOOD_STEM_DEFAULTS.lobby;
+  const hpRatio = safeClamp(ctx.hpRatio, 0, 1, 1);
+  const floodIntensity = safeClamp(ctx.floodIntensity, 0, 1, 0);
+  const round = safeClamp(ctx.round, 1, 99, 1);
+  const maxRounds = safeClamp(ctx.maxRounds, 1, 99, 5);
+  const roundProgress =
+    maxRounds > 1 ? clamp((round - 1) / (maxRounds - 1), 0, 1) : 0;
+
+  let tension = base.modalTension;
+  const isBossMood =
+    ctx.mood === "boss_p1" || ctx.mood === "boss_p2" || ctx.mood === "boss_p3";
+  const isActiveCombat =
+    ctx.mood === "battle" ||
+    ctx.mood === "intense" ||
+    ctx.mood === "flood" ||
+    isBossMood;
+
+  if (isActiveCombat) {
+    tension += roundProgress * 0.08;
+    if (hpRatio < 0.4) {
+      tension += ((0.4 - hpRatio) / 0.4) * 0.1;
+    }
+    if (ctx.isShowdown) {
+      tension += 0.08;
+    }
+    if (ctx.overdriveActive) {
+      tension += 0.1;
+    }
+    if (ctx.isGauntlet) {
+      tension += 0.09;
+    }
+    if (!isBossMood && ctx.bossPhase !== undefined) {
+      const p = safeClamp(ctx.bossPhase, 1, 3, 1);
+      tension += 0.06 * p;
+    }
+    tension += floodIntensity * 0.12;
+  }
+
+  return clamp(tension, 0, 1);
 }
 
 export function computeStemMixTargets(ctx: MusicGameplayContext): StemMixTargets {
@@ -488,22 +631,33 @@ export function computeStemMixTargets(ctx: MusicGameplayContext): StemMixTargets
   let cello = base.cello * (0.85 + 0.15 * palette.timbreBias.cello);
   let flute = base.flute * (0.85 + 0.15 * palette.timbreBias.flute);
   let percussion = base.percussion * (0.85 + 0.15 * palette.timbreBias.percussion);
+  let brass = base.brass * (0.88 + 0.12 * palette.timbreBias.cello);
+  const modalTension = computeModalTension(ctx);
   let filterHz = base.filterHz;
   let reverbWet = base.reverbWet + windNorm * 0.04;
 
+  const isBossMood =
+    ctx.mood === "boss_p1" || ctx.mood === "boss_p2" || ctx.mood === "boss_p3";
   const isActiveCombat =
-    ctx.mood === "battle" || ctx.mood === "intense" || ctx.mood === "flood";
+    ctx.mood === "battle" ||
+    ctx.mood === "intense" ||
+    ctx.mood === "flood" ||
+    isBossMood;
 
   if (isActiveCombat) {
     cello += roundProgress * 0.1;
     if (percussion > 0) {
       percussion += roundProgress * 0.12;
     }
+    if (brass > 0) {
+      brass += roundProgress * 0.08;
+    }
 
     if (hpRatio < 0.4) {
       const lowHpUrgency = (0.4 - hpRatio) / 0.4;
       cello += lowHpUrgency * 0.14;
       pad += lowHpUrgency * 0.05;
+      brass += lowHpUrgency * 0.08;
     }
 
     if (ctx.isShowdown) {
@@ -511,6 +665,7 @@ export function computeStemMixTargets(ctx: MusicGameplayContext): StemMixTargets
       if (percussion > 0) {
         percussion += 0.1;
       }
+      brass += 0.1;
       filterHz += 600;
     }
 
@@ -520,6 +675,7 @@ export function computeStemMixTargets(ctx: MusicGameplayContext): StemMixTargets
       if (percussion > 0) {
         percussion += floodIntensity * 0.12;
       }
+      brass += floodIntensity * 0.09;
       reverbWet += floodIntensity * 0.06;
     }
 
@@ -528,7 +684,17 @@ export function computeStemMixTargets(ctx: MusicGameplayContext): StemMixTargets
       if (percussion > 0) {
         percussion += 0.14;
       }
+      brass += 0.14;
       filterHz += 900;
+    }
+
+    if (ctx.isGauntlet) {
+      cello += 0.06;
+      if (percussion > 0) {
+        percussion += 0.08;
+      }
+      brass += 0.12;
+      filterHz += 450;
     }
   }
 
@@ -536,6 +702,7 @@ export function computeStemMixTargets(ctx: MusicGameplayContext): StemMixTargets
   if (!ctx.isMyTurn) {
     flute *= 0.62;
     percussion *= 0.72;
+    brass *= 0.85;
     filterHz *= 0.88;
   }
 
@@ -552,6 +719,7 @@ export function computeStemMixTargets(ctx: MusicGameplayContext): StemMixTargets
   if (ctx.isShotFlight) {
     percussion *= 0.38;
     pluck *= 0.78;
+    brass *= 0.76;
     pad *= 1.08;
     reverbWet += 0.18;
   }
@@ -560,13 +728,15 @@ export function computeStemMixTargets(ctx: MusicGameplayContext): StemMixTargets
   if (ctx.isDroneView) {
     percussion *= 0.52;
     cello *= 0.84;
+    brass *= 0.74;
     pad *= 1.06;
     reverbWet += 0.14;
   }
 
-  // Shop guarantees warm low-pass intimacy and zero percussion
+  // Shop guarantees warm low-pass intimacy and zero percussion/brass
   if (ctx.mood === "shop") {
     percussion = 0;
+    brass = 0;
     filterHz = Math.min(filterHz, 1350);
   }
 
@@ -576,6 +746,8 @@ export function computeStemMixTargets(ctx: MusicGameplayContext): StemMixTargets
     cello: clamp(cello, 0, 1),
     flute: clamp(flute, 0, 1),
     percussion: clamp(percussion, 0, 1),
+    brass: clamp(brass, 0, 1),
+    modalTension: clamp(modalTension, 0, 1),
     chargeShimmer: clamp(chargeShimmer, 0, 1),
     filterHz: clamp(filterHz, 600, 18000),
     reverbWet: clamp(reverbWet, 0.08, 0.85),
@@ -599,6 +771,12 @@ interface CelloNoteSlot {
   readonly durationSteps: number;
 }
 
+interface BrassNoteSlot {
+  readonly midi: number;
+  readonly durationSteps: number;
+  readonly gain: number;
+}
+
 interface PercussionSlot {
   readonly frameDrumGain: number;
   readonly shakerGain: number;
@@ -611,6 +789,7 @@ interface CachedBarPlan {
   readonly fluteByStep: ReadonlyArray<FluteNoteSlot | null>;
   readonly pluckByStep: ReadonlyArray<PluckNoteSlot | null>;
   readonly celloByStep: ReadonlyArray<CelloNoteSlot | null>;
+  readonly brassByStep: ReadonlyArray<BrassNoteSlot | null>;
   readonly percByStep: readonly PercussionSlot[];
   readonly humanizeByStep: readonly number[];
 }
@@ -741,6 +920,7 @@ export class GenerativePhrasePlanner {
     const pluck = bar.pluckByStep[safeStep] ?? null;
     const flute = bar.fluteByStep[safeStep] ?? null;
     const cello = bar.celloByStep[safeStep] ?? null;
+    const brass = bar.brassByStep[safeStep] ?? null;
     const perc = bar.percByStep[safeStep] ?? SILENT_PERC;
     const humanizeSec = clamp(
       bar.humanizeByStep[safeStep] ?? 0,
@@ -766,6 +946,9 @@ export class GenerativePhrasePlanner {
       fluteVelocity: flute ? clamp(flute.velocity, 0, 1) : 0,
       celloMidi: cello ? cello.midi : null,
       celloDurationSteps: cello ? cello.durationSteps : 0,
+      brassMidi: brass ? brass.midi : null,
+      brassDurationSteps: brass ? brass.durationSteps : 0,
+      brassGain: brass ? clamp(brass.gain, 0, 1) : 0,
       frameDrumGain,
       shakerGain,
       timpaniMidi: timpaniGain > 0 ? perc.timpaniMidi : null,
@@ -788,6 +971,9 @@ export class GenerativePhrasePlanner {
       STEPS_PER_BAR,
     ).fill(null);
     const celloByStep: Array<CelloNoteSlot | null> = new Array<CelloNoteSlot | null>(
+      STEPS_PER_BAR,
+    ).fill(null);
+    const brassByStep: Array<BrassNoteSlot | null> = new Array<BrassNoteSlot | null>(
       STEPS_PER_BAR,
     ).fill(null);
     const percByStep: PercussionSlot[] = new Array<PercussionSlot>(
@@ -814,11 +1000,15 @@ export class GenerativePhrasePlanner {
     // 5. Organic earthy percussion (frame drum, shaker, timpani)
     this.populatePercussion(percByStep, chord, mood, barIndex);
 
+    // 6. Dramatic orchestral brass (pure deterministic bar/step math — zero RNG side effects)
+    this.populateBrass(brassByStep, chord, mood, barIndex);
+
     return {
       key,
       fluteByStep,
       pluckByStep,
       celloByStep,
+      brassByStep,
       percByStep,
       humanizeByStep,
     };
@@ -882,7 +1072,13 @@ export class GenerativePhrasePlanner {
         barMod4 === 2 ||
         barMod8 === 7 ||
         (this.consecutiveFluteBars >= 2 && this.rng() < 0.45);
-    } else if (mood === "intense" || mood === "flood") {
+    } else if (
+      mood === "intense" ||
+      mood === "flood" ||
+      mood === "boss_p1" ||
+      mood === "boss_p2" ||
+      mood === "boss_p3"
+    ) {
       isRestBar =
         barMod4 === 3 || (this.consecutiveFluteBars >= 3 && this.rng() < 0.4);
     } else {
@@ -946,8 +1142,14 @@ export class GenerativePhrasePlanner {
       this.lastFluteScaleIdx = nextIdx;
 
       const midi = atSafe(chord.melodyScale, nextIdx, fallbackMidi);
+      const isBoss =
+        mood === "boss_p1" || mood === "boss_p2" || mood === "boss_p3";
       const baseVel =
-        mood === "victory" ? 0.78 : mood === "intense" || mood === "flood" ? 0.74 : 0.66;
+        mood === "victory"
+          ? 0.78
+          : mood === "intense" || mood === "flood" || isBoss
+            ? 0.74
+            : 0.66;
       const archBoost = i === 0 ? 0.06 : -0.02;
       const velocity = clamp(
         baseVel + archBoost + (this.rng() - 0.5) * 0.14,
@@ -1015,6 +1217,9 @@ export class GenerativePhrasePlanner {
 
     const isFlood = mood === "flood";
     const isIntense = mood === "intense";
+    const isBoss1 = mood === "boss_p1";
+    const isBoss2 = mood === "boss_p2";
+    const isBoss3 = mood === "boss_p3";
 
     for (let step = 0; step < STEPS_PER_BAR; step++) {
       let frameDrumGain = 0;
@@ -1022,7 +1227,50 @@ export class GenerativePhrasePlanner {
       let timpaniMidi: number | null = null;
       let timpaniGain = 0;
 
-      if (isFlood) {
+      if (isBoss3) {
+        // Phase 3 climax: relentless dreadnought war-drum drive + pounding timpani ostinato
+        if (step % 4 === 0) {
+          frameDrumGain = step === 0 ? 0.96 : 0.78;
+        } else if (step % 2 === 0) {
+          frameDrumGain = 0.56;
+        } else if (step === 3 || step === 11 || step === 15) {
+          frameDrumGain = 0.42;
+        }
+        shakerGain = step % 2 === 0 ? 0.48 : 0.28;
+        if (step === 0 || step === 6 || step === 8 || step === 12 || step === 14) {
+          timpaniMidi =
+            step === 8 || step === 14 ? chord.rootMidi + 7 : chord.rootMidi;
+          timpaniGain = step === 0 ? 0.94 : step === 8 ? 0.78 : 0.6;
+        }
+      } else if (isBoss2) {
+        // Phase 2 escalation: driving syncopated siege drums + beat 1 & 3 timpani
+        if (step % 4 === 0) {
+          frameDrumGain = step === 0 ? 0.9 : 0.68;
+        } else if (step === 6 || step === 10 || step === 14) {
+          frameDrumGain = 0.5;
+        }
+        if (step % 2 === 0) {
+          shakerGain = step % 4 === 2 ? 0.46 : 0.28;
+        }
+        if (step === 0 || step === 8 || (step === 14 && barIndex % 2 === 1)) {
+          timpaniMidi = step === 8 ? chord.rootMidi + 7 : chord.rootMidi;
+          timpaniGain = step === 0 ? 0.86 : 0.62;
+        }
+      } else if (isBoss1) {
+        // Phase 1 march: heavy ominous dreadnought pulse + thunderous downbeat timpani
+        if (step === 0 || step === 4 || step === 8 || step === 12) {
+          frameDrumGain = step === 0 ? 0.84 : 0.58;
+        } else if (step === 10 || step === 14) {
+          frameDrumGain = 0.44;
+        }
+        if (step % 2 === 0) {
+          shakerGain = step % 4 === 2 ? 0.36 : 0.2;
+        }
+        if (step === 0 || step === 8) {
+          timpaniMidi = step === 8 ? chord.rootMidi + 7 : chord.rootMidi;
+          timpaniGain = step === 0 ? 0.8 : 0.54;
+        }
+      } else if (isFlood) {
         if (step === 0 || step === 4 || step === 8 || step === 12) {
           frameDrumGain = step === 0 ? 0.85 : 0.64;
         } else if (step === 6 || step === 10 || step === 14) {
@@ -1080,6 +1328,84 @@ export class GenerativePhrasePlanner {
           timpaniGain: clamp(timpaniGain, 0, 1),
         };
       }
+    }
+  }
+
+  private populateBrass(
+    brassByStep: Array<BrassNoteSlot | null>,
+    chord: ChordVoicing,
+    mood: MusicMood,
+    barIndex: number,
+  ): void {
+    if (mood === "lobby" || mood === "shop" || mood === "defeat") {
+      return;
+    }
+
+    const barMod2 = ((barIndex % 2) + 2) % 2;
+    const barMod4 = ((barIndex % 4) + 4) % 4;
+    const lowRoot = chord.rootMidi;
+    const fifth = chord.rootMidi + 7;
+    const tenseMinorSecond = chord.rootMidi + 1;
+
+    if (mood === "boss_p3") {
+      // Relentless low-brass dreadnought stabs & menacing b2/5th accents
+      brassByStep[0] = { midi: lowRoot, durationSteps: 5, gain: 0.92 };
+      brassByStep[6] = {
+        midi: barMod2 === 0 ? fifth : tenseMinorSecond + 12,
+        durationSteps: 4,
+        gain: 0.76,
+      };
+      brassByStep[12] = { midi: lowRoot + 12, durationSteps: 4, gain: 0.84 };
+      return;
+    }
+
+    if (mood === "boss_p2") {
+      // Heavy driving horn swells on beat 1 and syncopated beat 3.5
+      brassByStep[0] = { midi: lowRoot, durationSteps: 7, gain: 0.84 };
+      brassByStep[10] = {
+        midi: barMod2 === 0 ? fifth : lowRoot + 12,
+        durationSteps: 6,
+        gain: 0.72,
+      };
+      return;
+    }
+
+    if (mood === "boss_p1") {
+      // Ominous sustained dreadnought horn call on downbeats
+      brassByStep[0] = { midi: lowRoot, durationSteps: 10, gain: 0.74 };
+      if (barMod2 === 1) {
+        brassByStep[12] = { midi: fifth, durationSteps: 4, gain: 0.58 };
+      }
+      return;
+    }
+
+    if (mood === "flood") {
+      brassByStep[0] = { midi: lowRoot, durationSteps: 8, gain: 0.66 };
+      if (barMod2 === 1) {
+        brassByStep[8] = { midi: fifth, durationSteps: 6, gain: 0.56 };
+      }
+      return;
+    }
+
+    if (mood === "intense") {
+      if (barMod2 === 0) {
+        brassByStep[0] = { midi: lowRoot, durationSteps: 8, gain: 0.58 };
+      } else {
+        brassByStep[8] = { midi: fifth, durationSteps: 6, gain: 0.5 };
+      }
+      return;
+    }
+
+    if (mood === "victory") {
+      if (barMod2 === 0) {
+        brassByStep[0] = { midi: lowRoot + 12, durationSteps: 8, gain: 0.62 };
+      }
+      return;
+    }
+
+    // battle: occasional warm noble horn swell every 4 bars
+    if (barMod4 === 0) {
+      brassByStep[0] = { midi: lowRoot + 12, durationSteps: 8, gain: 0.42 };
     }
   }
 }
