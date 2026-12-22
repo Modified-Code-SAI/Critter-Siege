@@ -26,3 +26,5 @@ vitest.config.ts
 server.ts
 metadata.json
 .agents/
+AGENTS.md
+.gitattributes

@@ -1,0 +1,17 @@
+# Enforce LF line endings for all text files so Windows checkouts and worktrees
+# match Linux CI (GitHub Actions / Docker / Cloud Run) without phantom diffs.
+* text=auto eol=lf
+
+# Explicitly mark binary assets.
+*.glb binary
+*.mp3 binary
+*.ogg binary
+*.wav binary
+*.webp binary
+*.webm binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.wasm binary
+*.woff2 binary

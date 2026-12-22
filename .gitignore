@@ -1,7 +1,9 @@
 node_modules/
 dist/
 .superpowers/
-.agents/
+.agents/*
+!.agents/environment.json
+!.agents/skills/
 *.tsbuildinfo
 __pycache__/
 *.pyc
