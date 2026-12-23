@@ -1,4 +1,4 @@
-/* Critter Siege — Touch Controls, Responsive Breakpoints (Descending Cascade) & Motion Queries */
+/* Critter Siege — Touch Controls, Responsive Breakpoints (390x844 Mobile, 1280x720, Deck, Ultrawide) & Motion Queries */
 
 /* ── Touch / Coarse-Pointer Virtual Controls Overlay ─────────────── */
 .cs-touch-layer {
@@ -35,8 +35,8 @@
   width: 108px;
   height: 108px;
   border-radius: 50%;
-  background: rgba(9, 20, 36, 0.56);
-  border: 2px solid rgba(77, 244, 255, 0.45);
+  background: rgba(14, 18, 27, 0.72);
+  border: 2px solid rgba(212, 161, 78, 0.56);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -46,9 +46,9 @@
   width: 46px;
   height: 46px;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, #a5f3fc 0%, #0ea5e9 85%);
-  border: 2px solid #ffffff;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  background: radial-gradient(circle at 35% 35%, #f0cb7e 0%, var(--brass) 85%);
+  border: 2px solid #f4f1ea;
+  box-shadow: 0 4px 14px rgba(8, 10, 16, 0.55);
   will-change: transform;
 }
 
@@ -75,45 +75,46 @@
   min-height: 48px;
   padding: 8px 14px;
   border-radius: 16px;
-  border: 1.5px solid rgba(255, 255, 255, 0.34);
-  background: rgba(9, 22, 40, 0.78);
-  color: #ffffff;
-  font-size: 11.5px;
+  border: 1.5px solid rgba(244, 239, 228, 0.38);
+  background: rgba(14, 18, 27, 0.88);
+  color: var(--ink-parchment);
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.06em;
   cursor: pointer;
   touch-action: none;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 6px 18px rgba(8, 10, 16, 0.48);
 }
 
 .cs-touch-btn-sm {
-  min-height: 38px;
+  min-height: 44px;
   padding: 6px 12px;
-  font-size: 10.5px;
+  font-size: 12px;
 }
 
 .cs-touch-btn-jump {
-  border-color: rgba(52, 211, 153, 0.7);
-  background: rgba(6, 78, 59, 0.78);
+  border-color: var(--emerald);
+  background: rgba(14, 48, 38, 0.90);
 }
 
 .cs-touch-btn-fire {
   min-width: 78px;
   min-height: 58px;
   border-radius: 999px;
-  border-color: rgba(251, 191, 36, 0.85);
-  background: linear-gradient(135deg, rgba(249, 115, 22, 0.88) 0%, rgba(225, 29, 72, 0.88) 100%);
+  border-color: var(--brass-bright);
+  background: linear-gradient(135deg, #f0cb7e 0%, var(--brass) 100%);
+  color: #0e121b;
   font-size: 13px;
 }
 
 .cs-touch-btn.cs-touch-pressed {
   transform: scale(0.94);
-  filter: brightness(1.18);
+  filter: brightness(1.14);
 }
 
 .cs-touch-btn.cs-touch-cancelling {
   border-color: var(--alert-danger);
-  background: rgba(127, 29, 29, 0.9);
+  background: rgba(127, 29, 29, 0.92);
   color: #fecdd3;
   transform: scale(0.92);
 }
@@ -126,7 +127,7 @@
 @media (max-width: 1180px) {
   .cs-top-stack {
     width: min(560px, calc(100vw - 24px));
-    top: 56px;
+    top: 82px;
   }
 
   .cs-tutorial-banner {
@@ -156,7 +157,7 @@
 @media (max-width: 900px) {
   .cs-standings-panel {
     width: 196px;
-    top: 58px;
+    top: 62px;
     right: 10px;
   }
   .cs-standings-panel.cs-standings-narrow-hidden {
@@ -169,20 +170,20 @@
     top: auto;
   }
   .cs-toast.cs-toast-in-match {
-    top: auto;
-    bottom: 158px;
+    top: 62px;
+    bottom: auto;
     right: 12px;
     left: auto;
   }
   .cs-broadcast-ticker {
-    bottom: 166px;
+    bottom: 174px;
     padding: 7px 10px;
     gap: 8px;
     flex-direction: column;
     align-items: flex-start;
   }
   .cs-bt-text {
-    font-size: 11.5px;
+    font-size: 12px;
   }
   .cs-power-bar-label {
     display: none;
@@ -201,12 +202,12 @@
     height: 52px;
     min-width: 112px;
     padding: 0 12px;
-    font-size: 11.5px;
+    font-size: 12px;
   }
   .cs-armory-pill-btn {
     height: 52px;
     padding: 0 10px;
-    font-size: 11px;
+    font-size: 12px;
   }
   .cs-loadout-drawer {
     width: min(340px, calc(100vw - 44px));
@@ -214,8 +215,7 @@
 }
 
 @media (max-width: 760px) {
-  .cs-lobby-layer {
-    align-items: flex-start;
+  .cs-lobby-safezone {
     padding: 12px;
     overflow-y: auto;
   }
@@ -245,28 +245,107 @@
   }
 }
 
+/* ── Mobile Portrait 390x844 Layout Overhaul (Zero Overlaps, Clean Collapse) ── */
 @media (max-width: 640px) {
   .cs-top-bar {
-    flex-wrap: wrap;
-    row-gap: 6px;
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    gap: 6px;
     padding: calc(8px + env(safe-area-inset-top, 0px))
       calc(10px + env(safe-area-inset-right, 0px)) 8px
       calc(10px + env(safe-area-inset-left, 0px));
   }
 
+  .cs-top-center-stack {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .cs-turn-pill {
+    max-width: calc(100vw - 116px);
+    flex-wrap: wrap;
+    row-gap: 4px;
+    column-gap: 6px;
+    padding: 5px 9px;
+    border-radius: 14px;
+    white-space: normal;
+  }
+
+  .cs-top-right-controls {
+    position: relative;
+    flex-shrink: 0;
+    gap: 6px;
+  }
+
+  .cs-top-right-controls .cs-top-utils-toggle {
+    display: inline-flex;
+  }
+
+  .cs-top-right-controls:not(.cs-top-right-expanded) > button:not(.cs-top-utils-toggle):not([data-ref="mute"]) {
+    display: none;
+  }
+
+  .cs-top-right-controls.cs-top-right-expanded {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: 210px;
+    padding: 6px;
+    border-radius: 14px;
+    background: rgba(14, 18, 27, 0.94);
+    border: 1px solid rgba(212, 161, 78, 0.42);
+  }
+
+  .cs-top-stack {
+    top: 86px;
+    width: calc(100vw - 16px);
+  }
+
+  .cs-onboarding-coach {
+    top: 104px;
+    bottom: auto;
+    left: 10px;
+    max-width: calc(100vw - 134px);
+    padding: 6px 9px;
+    gap: 6px;
+  }
+
+  .cs-standings-panel {
+    top: 104px;
+    right: 10px;
+    width: auto;
+    min-width: 0;
+  }
+
+  .cs-standings-toggle {
+    min-width: 44px;
+    min-height: 44px;
+    gap: 5px;
+    padding: 8px 10px;
+    justify-content: center;
+  }
+
+  .cs-standings-mobile-label {
+    display: inline;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: #f6e7c1;
+  }
+
+  .cs-standings-mobile-label::after {
+    content: "RANK";
+  }
+
   .cs-left-blade {
     width: 100%;
     max-width: 100%;
-    clip-path: none;
     border-radius: 14px;
   }
 
-  .cs-mode-blade-list {
-    grid-template-columns: 1fr;
-  }
-
   .cs-species-strip {
+    display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
+    overflow-x: visible;
   }
 
   .cs-boss-hud {
@@ -279,18 +358,115 @@
     gap: 5px;
   }
 
+  .cs-bottom-left {
+    display: none;
+  }
+
   .cs-bottom-center {
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    width: 100%;
+    padding: 0 6px env(safe-area-inset-bottom, 4px);
+    gap: 6px;
+  }
+
+  .cs-dock-row {
+    max-width: calc(100vw - 12px);
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    justify-content: center;
+    scrollbar-width: none;
+    padding: 2px 2px 4px;
+    gap: 4px;
+  }
+
+  .cs-gadget-dock {
+    padding: 3px;
+    gap: 3px;
+  }
+
+  .cs-dock-row::-webkit-scrollbar {
+    display: none;
   }
 
   .cs-dock-slot {
     width: 44px;
-    height: 46px;
+    height: 48px;
+    flex-shrink: 0;
+    justify-content: center;
+    padding: 4px 2px;
+  }
+
+  .cs-dock-slot .cs-slot-label {
+    display: none;
+  }
+
+  .cs-dock-slot .cs-slot-svg {
+    width: 24px;
+    height: 24px;
+  }
+
+  .cs-dock-slot.cs-slot-empty,
+  .cs-dock-slot.cs-slot-open {
+    display: none;
+  }
+
+  .cs-slot-key,
+  .cs-armory-pill-btn kbd,
+  .cs-standings-toggle kbd {
+    display: none;
+  }
+
+  .cs-species-skill-btn {
+    min-width: 76px;
+    max-width: 108px;
+    width: auto;
+    height: 48px;
+    padding: 3px 6px;
+    line-height: 1.1;
+    flex-shrink: 0;
+    justify-content: center;
+    gap: 1px;
+  }
+
+  .cs-species-skill-btn .cs-slot-svg,
+  .cs-species-skill-btn .cs-slot-svg svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .cs-species-skill-btn .cs-slot-charges {
+    top: 2px;
+    right: 4px;
+  }
+
+  .cs-species-skill-btn .cs-slot-label {
+    font-size: 12px;
+    line-height: 1.15;
+    white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cs-drone-marker {
+    padding: 3px 8px;
+    font-size: 12px;
+  }
+
+  .cs-armory-sep,
+  .cs-armory-swords-icon {
+    display: none;
   }
 
   .cs-armory-pill-btn {
-    height: 46px;
-    padding: 0 9px;
+    height: 48px;
+    padding: 0 8px;
+    gap: 4px;
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+
+  .cs-hold-fire-btn {
+    display: none !important;
   }
 
   .cs-hold-fire-btn,
@@ -298,7 +474,8 @@
     height: 46px;
     min-width: 96px;
     padding: 0 10px;
-    font-size: 11px;
+    font-size: 12px;
+    flex-shrink: 0;
   }
 
   .cs-brace-meta {
@@ -310,43 +487,70 @@
   }
 
   .cs-touch-stick-zone {
-    left: 12px;
-    bottom: 224px;
-    width: 108px;
-    height: 108px;
+    left: 10px;
+    bottom: 162px;
+    width: 104px;
+    height: 104px;
   }
 
   .cs-touch-stick-base {
-    width: 94px;
-    height: 94px;
+    width: 92px;
+    height: 92px;
   }
 
   .cs-touch-actions {
-    right: 12px;
-    bottom: 148px;
+    right: 10px;
+    bottom: 162px;
     gap: 8px;
+  }
+
+  .cs-broadcast-ticker {
+    bottom: 278px;
+    max-width: calc(100vw - 20px);
+  }
+
+  .cs-toast.cs-toast-in-match {
+    top: 66px;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    max-width: calc(100vw - 24px);
   }
 }
 
-/* Coarse-pointer touch ergonomics: enforce >= 44px minimum tap targets (WCAG 2.5.5) */
+/* Coarse-pointer touch ergonomics: enforce >= 44x44px minimum tap targets on ALL controls (WCAG 2.5.5) */
 @media (pointer: coarse) {
   .cs-look-hint-pill {
     display: none !important;
   }
 
   .cs-mini-icon-btn,
+  .cs-mini-pill-btn,
+  .cs-host-act-btn,
   .cs-tutorial-btn,
+  .cs-title-cmd,
+  .cs-back-title-btn,
   .cs-blade-mode-btn,
   .cs-chip-btn,
+  .cs-swatch,
+  .cs-sp-unlock,
   .cs-shop-toggle,
   .cs-settings-tab,
   .cs-close-btn,
   .cs-coach-dismiss,
+  .cs-standings-toggle,
   .cs-dock-slot,
+  .cs-arc-mode-btn,
+  .cs-armory-pill-btn,
   .cs-retreat-brace-btn,
   .cs-end-retreat-btn {
     min-height: 44px;
     min-width: 44px;
+  }
+
+  .cs-swatch {
+    width: 44px;
+    height: 44px;
   }
 }
 
@@ -365,11 +569,12 @@
   }
 }
 
-/* Respect OS reduced-motion preferences with properly scoped overrides (no global * hack) */
+/* Respect OS reduced-motion preferences with properly scoped overrides (strictly 1 rule across CSS bundle) */
 @media (prefers-reduced-motion: reduce) {
   .cs-toast,
   .cs-modal-card,
   .cs-shop-drawer,
+  .cs-dock-wrap,
   .cs-timer-warn,
   .cs-timer-urgent,
   .cs-flood-alert,
@@ -385,6 +590,8 @@
   }
 
   .cs-btn,
+  .cs-title-cmd,
+  .cs-title-cmd-ptr,
   .cs-blade-mode-btn,
   .cs-sp-tile,
   .cs-draft-card,
@@ -398,4 +605,3 @@
     transition: none;
   }
 }
-

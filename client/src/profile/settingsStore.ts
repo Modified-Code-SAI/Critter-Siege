@@ -35,7 +35,32 @@ export const AIM_CONTROL_MODES: readonly AimControlMode[] = [
   "keyboard",
 ] as const;
 
-/** All user-remappable gameplay keyboard, mouse, and wheel actions (36 total). */
+/** Supported subtitle/caption size tiers in Accessibility settings. */
+export type SubtitleSize = "sm" | "md" | "lg";
+
+/** Ordered catalog of supported subtitle size tiers. */
+export const SUBTITLE_SIZES: readonly SubtitleSize[] = [
+  "sm",
+  "md",
+  "lg",
+] as const;
+
+/** Supported studio dynamic-range mastering presets in Audio settings. */
+export type AudioDynamicRangePreset =
+  | "home_theater"
+  | "tv"
+  | "headphones"
+  | "night";
+
+/** Ordered catalog of supported audio dynamic-range presets. */
+export const AUDIO_DYNAMIC_RANGE_PRESETS: readonly AudioDynamicRangePreset[] = [
+  "home_theater",
+  "tv",
+  "headphones",
+  "night",
+] as const;
+
+/** All user-remappable gameplay keyboard, mouse, and wheel actions (38 total). */
 export type BindableAction =
   // Movement (6)
   | "moveForward"
@@ -53,12 +78,13 @@ export type BindableAction =
   | "toggleArc"
   | "toggleArcAlt"
   | "cancelAim"
-  // Firing & Abilities (13)
+  // Firing & Abilities (14)
   | "fire"
   | "fireAlt"
   | "speciesSkill"
   | "useUtility"
   | "retreatBurrow"
+  | "retreatBrace"
   | "endRetreat"
   | "slot1"
   | "slot2"
@@ -67,7 +93,7 @@ export type BindableAction =
   | "slot5"
   | "slot6"
   | "slot7"
-  // Camera & UI (9)
+  // Camera & UI (10)
   | "orbitCamera"
   | "orbitLeft"
   | "orbitRight"
@@ -76,9 +102,10 @@ export type BindableAction =
   | "overviewZoom"
   | "droneNudge"
   | "openArmory"
+  | "toggleTutorial"
   | "pause";
 
-/** Ordered list of all 36 remappable actions for UI rendering and sanitization. */
+/** Ordered list of all 38 remappable actions for UI rendering and sanitization. */
 export const BINDABLE_ACTIONS: readonly BindableAction[] = [
   // Movement (6)
   "moveForward",
@@ -96,12 +123,13 @@ export const BINDABLE_ACTIONS: readonly BindableAction[] = [
   "toggleArc",
   "toggleArcAlt",
   "cancelAim",
-  // Firing & Abilities (13)
+  // Firing & Abilities (14)
   "fire",
   "fireAlt",
   "speciesSkill",
   "useUtility",
   "retreatBurrow",
+  "retreatBrace",
   "endRetreat",
   "slot1",
   "slot2",
@@ -110,7 +138,7 @@ export const BINDABLE_ACTIONS: readonly BindableAction[] = [
   "slot5",
   "slot6",
   "slot7",
-  // Camera & UI (9)
+  // Camera & UI (10)
   "orbitCamera",
   "orbitLeft",
   "orbitRight",
@@ -119,6 +147,7 @@ export const BINDABLE_ACTIONS: readonly BindableAction[] = [
   "overviewZoom",
   "droneNudge",
   "openArmory",
+  "toggleTutorial",
   "pause",
 ] as const;
 
@@ -143,6 +172,7 @@ export interface KeybindMap extends Record<BindableAction, string> {
   speciesSkill: string;
   useUtility: string;
   retreatBurrow: string;
+  retreatBrace: string;
   endRetreat: string;
   slot1: string;
   slot2: string;
@@ -159,6 +189,7 @@ export interface KeybindMap extends Record<BindableAction, string> {
   overviewZoom: string;
   droneNudge: string;
   openArmory: string;
+  toggleTutorial: string;
   pause: string;
 }
 
@@ -180,12 +211,13 @@ export const DEFAULT_KEYBINDS: Readonly<KeybindMap> = Object.freeze({
   toggleArc: "KeyC",
   toggleArcAlt: "Mouse1",
   cancelAim: "Mouse2",
-  // Firing & Abilities (13)
+  // Firing & Abilities (14)
   fire: "Mouse0",
   fireAlt: "Enter",
   speciesSkill: "KeyV",
   useUtility: "KeyG",
   retreatBurrow: "KeyF",
+  retreatBrace: "KeyB",
   endRetreat: "KeyX",
   slot1: "Digit1",
   slot2: "Digit2",
@@ -194,20 +226,21 @@ export const DEFAULT_KEYBINDS: Readonly<KeybindMap> = Object.freeze({
   slot5: "Digit5",
   slot6: "Digit6",
   slot7: "Digit7",
-  // Camera & UI (9)
+  // Camera & UI (10)
   orbitCamera: "Mouse2",
   orbitLeft: "KeyQ",
   orbitRight: "KeyE",
   zoomIn: "WheelUp",
   zoomOut: "WheelDown",
   overviewZoom: "Tab",
-  droneNudge: "KeyN",
+  droneNudge: "KeyX",
   openArmory: "KeyB",
+  toggleTutorial: "F1",
   pause: "KeyP",
 });
 
 /**
- * Extended fallback key-code pool so all 36 actions can always receive a unique
+ * Extended fallback key-code pool so all 38 actions can always receive a unique
  * non-colliding code even when arbitrary custom bindings occupy default slots.
  */
 const SPARE_KEY_CODES: readonly string[] = [
@@ -219,10 +252,14 @@ const SPARE_KEY_CODES: readonly string[] = [
     "KeyK",
     "KeyL",
     "KeyM",
+    "KeyN",
     "KeyO",
     "KeyR",
     "KeyU",
     "KeyY",
+    "F2",
+    "F3",
+    "F4",
     "Digit8",
     "Digit9",
     "Digit0",
@@ -248,6 +285,8 @@ export interface UserSettings {
   fov: number;
   screenShakeScale: number;
   reducedEffects: boolean;
+  /** Disable UI transitions, keyframe pulses, and title lobby sway/parallax (default false). */
+  reducedMotion: boolean;
   /** Toggle tilt-shift diorama / motion blur post-processing (default true). */
   dioramaBlurEnabled: boolean;
   /** Reduce valley mist haze & lift deep shadow brightness for visual clarity (default false). */
@@ -255,7 +294,10 @@ export interface UserSettings {
   masterVolume: number;
   sfxVolume: number;
   musicVolume: number;
+  ambienceVolume: number;
+  uiVolume: number;
   announcerVolume: number;
+  audioDynamicRange: AudioDynamicRangePreset;
   spatialAudioEnabled: boolean;
   aimControlMode: AimControlMode;
   targetSnapAssist: boolean;
@@ -267,6 +309,8 @@ export interface UserSettings {
   uiScale: number;
   highContrastHud: boolean;
   visualSoundCues: boolean;
+  subtitleSize: SubtitleSize;
+  subtitleOpacity: number;
   /** Pair team/enemy/boss markers & telegraphs with distinct geometric shapes (circle, triangle, diamond, square) + cross-hatched danger accents. */
   shapeCodedMarkers: boolean;
 }
@@ -277,8 +321,10 @@ const SENSITIVITY_MIN = 0.3;
 const SENSITIVITY_MAX = 2.5;
 const DEADZONE_MIN = 0.05;
 const DEADZONE_MAX = 0.35;
-const UI_SCALE_MIN = 0.85;
-const UI_SCALE_MAX = 1.25;
+const UI_SCALE_MIN = 0.8;
+const UI_SCALE_MAX = 1.5;
+const SUBTITLE_OPACITY_MIN = 0.4;
+const SUBTITLE_OPACITY_MAX = 1.0;
 
 const SAFE_KEY_CODE_RE = /^[A-Za-z0-9_]{1,32}$/;
 
@@ -325,14 +371,33 @@ export function isAimControlMode(value: unknown): value is AimControlMode {
   return value === "cursor" || value === "drag" || value === "keyboard";
 }
 
+/** Type guard verifying an unknown value is a supported SubtitleSize. */
+export function isSubtitleSize(value: unknown): value is SubtitleSize {
+  return value === "sm" || value === "md" || value === "lg";
+}
+
+/** Type guard verifying an unknown value is a supported AudioDynamicRangePreset. */
+export function isAudioDynamicRangePreset(
+  value: unknown,
+): value is AudioDynamicRangePreset {
+  return (
+    value === "home_theater" ||
+    value === "tv" ||
+    value === "headphones" ||
+    value === "night"
+  );
+}
+
 /** Return true if `code` is a valid non-empty keyboard, mouse, or wheel binding string. */
 export function isValidKeyCode(code: unknown): code is string {
   return typeof code === "string" && SAFE_KEY_CODE_RE.test(code.trim());
 }
 
 /**
- * Contextual sharing allowlist: `cancelAim` (active only while stretching a shot) and
- * `orbitCamera` (active when idle) may share `"Mouse2"` without clobbering each other.
+ * Contextual sharing allowlist:
+ * - `cancelAim` (while stretching) & `orbitCamera` (when idle) share `Mouse2`
+ * - `retreatBrace` (RETREAT) & `openArmory` (ACTIVE/DRAFT) share `KeyB`
+ * - `droneNudge` (KO Spectator) & `endRetreat` (RETREAT) share `KeyX`
  */
 function canShareKeybind(
   a: BindableAction,
@@ -340,11 +405,28 @@ function canShareKeybind(
   code: string,
 ): boolean {
   if (a === b) return true;
-  return (
+  if (
     code === "Mouse2" &&
     ((a === "cancelAim" && b === "orbitCamera") ||
       (a === "orbitCamera" && b === "cancelAim"))
-  );
+  ) {
+    return true;
+  }
+  if (
+    code === "KeyB" &&
+    ((a === "retreatBrace" && b === "openArmory") ||
+      (a === "openArmory" && b === "retreatBrace"))
+  ) {
+    return true;
+  }
+  if (
+    code === "KeyX" &&
+    ((a === "droneNudge" && b === "endRetreat") ||
+      (a === "endRetreat" && b === "droneNudge"))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /** Format a key, mouse, or wheel code (e.g. `"KeyW"`, `"Mouse0"`, `"WheelUp"`) into a clean label. */
@@ -407,6 +489,9 @@ export function formatKeyCodeLabel(code: string): string {
     case "Backquote":
       return "`";
     default: {
+      if (/^F([1-9]|1[0-2])$/.test(trimmed)) {
+        return trimmed;
+      }
       const mouseMatch = /^Mouse(\d+)$/.exec(trimmed);
       if (mouseMatch && mouseMatch[1] !== undefined) {
         return `Mouse ${Number(mouseMatch[1]) + 1}`;
@@ -425,12 +510,16 @@ export function createDefaultSettings(
     fov: 62,
     screenShakeScale: 1.0,
     reducedEffects: false,
+    reducedMotion: false,
     dioramaBlurEnabled: true,
     fogReliefEnabled: false,
     masterVolume: 0.85,
     sfxVolume: 0.9,
     musicVolume: 0.65,
+    ambienceVolume: 0.8,
+    uiVolume: 0.85,
     announcerVolume: 0.95,
+    audioDynamicRange: "home_theater",
     spatialAudioEnabled: true,
     aimControlMode: "cursor",
     targetSnapAssist: true,
@@ -442,7 +531,9 @@ export function createDefaultSettings(
     uiScale: 1.0,
     highContrastHud: false,
     visualSoundCues: false,
-    shapeCodedMarkers: false,
+    subtitleSize: "md",
+    subtitleOpacity: 0.85,
+    shapeCodedMarkers: true,
   };
 }
 
@@ -575,6 +666,10 @@ function sanitizeSettingsRecord(
       typeof raw.reducedEffects === "boolean"
         ? raw.reducedEffects
         : base.reducedEffects,
+    reducedMotion:
+      typeof raw.reducedMotion === "boolean"
+        ? raw.reducedMotion
+        : base.reducedMotion,
     dioramaBlurEnabled:
       typeof raw.dioramaBlurEnabled === "boolean"
         ? raw.dioramaBlurEnabled
@@ -586,12 +681,17 @@ function sanitizeSettingsRecord(
     masterVolume: clampFinite(raw.masterVolume, 0, 1, base.masterVolume),
     sfxVolume: clampFinite(raw.sfxVolume, 0, 1, base.sfxVolume),
     musicVolume: clampFinite(raw.musicVolume, 0, 1, base.musicVolume),
+    ambienceVolume: clampFinite(raw.ambienceVolume, 0, 1, base.ambienceVolume),
+    uiVolume: clampFinite(raw.uiVolume, 0, 1, base.uiVolume),
     announcerVolume: clampFinite(
       raw.announcerVolume,
       0,
       1,
       base.announcerVolume,
     ),
+    audioDynamicRange: isAudioDynamicRangePreset(raw.audioDynamicRange)
+      ? raw.audioDynamicRange
+      : base.audioDynamicRange,
     spatialAudioEnabled:
       typeof raw.spatialAudioEnabled === "boolean"
         ? raw.spatialAudioEnabled
@@ -632,6 +732,15 @@ function sanitizeSettingsRecord(
       typeof raw.visualSoundCues === "boolean"
         ? raw.visualSoundCues
         : base.visualSoundCues,
+    subtitleSize: isSubtitleSize(raw.subtitleSize)
+      ? raw.subtitleSize
+      : base.subtitleSize,
+    subtitleOpacity: clampFinite(
+      raw.subtitleOpacity,
+      SUBTITLE_OPACITY_MIN,
+      SUBTITLE_OPACITY_MAX,
+      base.subtitleOpacity,
+    ),
     shapeCodedMarkers:
       typeof raw.shapeCodedMarkers === "boolean"
         ? raw.shapeCodedMarkers

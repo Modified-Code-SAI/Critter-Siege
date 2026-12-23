@@ -123,6 +123,7 @@ export class RemoteStateInterpolator {
   private readonly maxHistoryPerCritter: number;
   private readonly tracks = new Map<string, PoseSample[]>();
   private activeWorldKey: string | null = null;
+  private clockOffsetMs: number | null = null;
 
   public constructor(options?: RemoteStateInterpolatorOptions) {
     this.interpolationDelayMs = Math.max(
@@ -145,13 +146,28 @@ export class RemoteStateInterpolator {
     );
   }
 
-  /** Record all critter poses from an authoritative `MatchState` snapshot. */
-  public pushSnapshot(state: MatchState, receivedAtMs: number): void {
+  /** Record all critter poses from an authoritative `MatchState` snapshot (skew-safe when `serverTimeMs` is supplied). */
+  public pushSnapshot(
+    state: MatchState,
+    receivedAtMs: number,
+    serverTimeMs?: number,
+  ): void {
     const worldKey = `${state.matchId}:${state.round}:${state.theme}`;
     if (this.activeWorldKey !== null && this.activeWorldKey !== worldKey) {
       this.tracks.clear();
     }
     this.activeWorldKey = worldKey;
+
+    let sampleTimeMs = receivedAtMs;
+    if (typeof serverTimeMs === "number" && Number.isFinite(serverTimeMs)) {
+      const measuredOffset = serverTimeMs - receivedAtMs;
+      if (this.clockOffsetMs === null) {
+        this.clockOffsetMs = measuredOffset;
+      } else {
+        this.clockOffsetMs += (measuredOffset - this.clockOffsetMs) * 0.12;
+      }
+      sampleTimeMs = serverTimeMs - this.clockOffsetMs;
+    }
 
     const liveIds = new Set<string>();
     for (const critter of state.critters) {
@@ -164,7 +180,7 @@ export class RemoteStateInterpolator {
           yaw: critter.yaw,
           pitch: critter.pitch,
         },
-        receivedAtMs,
+        sampleTimeMs,
         critter.alive,
       );
     }

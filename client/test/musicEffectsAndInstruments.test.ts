@@ -328,16 +328,16 @@ function freqMatchesAllowedPitchClassOrOvertones(
 }
 
 describe("musicEffects — StudioAudioBus", () => {
-  it("builds full spatial bus with stereo 2.1s convolution IR, stereo ping-pong delay, and glue compressor", () => {
+  it("builds full spatial bus with stereo 2.1s convolution IR and stereo ping-pong delay (master compressor lives in StudioMixGraph)", () => {
     const harness = createMockAudioContext(true);
     const bus = createStudioAudioBus(harness.ctx);
 
     expect(bus.hasConvolver).toBe(true);
     expect(bus.hasDelay).toBe(true);
-    expect(bus.hasCompressor).toBe(true);
+    expect(bus.hasCompressor).toBe(false);
     expect(harness.convolvers.length).toBe(1);
     expect(harness.delays.length).toBeGreaterThanOrEqual(2);
-    expect(harness.compressors.length).toBe(1);
+    expect(harness.compressors.length).toBe(0);
 
     // Verify deterministic 2.1s stereo impulse response buffer properties
     const ir = harness.buffers[0];

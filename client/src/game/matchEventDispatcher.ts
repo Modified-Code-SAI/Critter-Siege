@@ -114,6 +114,12 @@ export interface MatchEventStateRefs {
   onBridgeCollapsed?: (
     ev: Extract<EngineEvent, { type: "BRIDGE_COLLAPSED" }>,
   ) => void;
+  onWatchtowerCollapsed?: (
+    ev: Extract<EngineEvent, { type: "WATCHTOWER_COLLAPSED" }>,
+  ) => void;
+  onBossStrikeResolved?: (
+    ev: Extract<EngineEvent, { type: "BOSS_STRIKE_RESOLVED" }>,
+  ) => void;
   onBossAction?: (clip: BossAnimationName, holdDurationSec?: number) => void;
   onGauntletStageCleared?: (
     ev: Extract<EngineEvent, { type: "GAUNTLET_STAGE_CLEARED" }>,
@@ -679,6 +685,63 @@ export class MatchEventDispatcher {
           this.ctx.onBridgeCollapsed?.(ev);
           this.ctx.hud.pushCombatFeed("ROPE BRIDGE COLLAPSED!", "hazard");
           this.ctx.hud.showToast("ROPE BRIDGE COLLAPSED!", "error");
+          break;
+        }
+        case "WATCHTOWER_COLLAPSED": {
+          this.ctx.audio.playBridgeCreakAndSnap?.(ev.position);
+          this.ctx.shotController.triggerHitStop?.(70);
+          (
+            this.ctx.vfx as unknown as ExtendedDispatcherVfx
+          ).spawnRefractionShockwave?.(ev.position, 4.2, 0xf59e0b);
+          this.ctx.cameraRig.triggerShake(0.75, 0.35);
+          this.ctx.onVisualSoundCue?.("Watchtower Collapsed", ev.position);
+          this.ctx.spawnWorldPopup(
+            { x: ev.position.x, y: ev.position.y + 1.8, z: ev.position.z },
+            "TOWER DROP!",
+            "event",
+            "big",
+          );
+          this.ctx.onWatchtowerCollapsed?.(ev);
+          this.ctx.hud.pushCombatFeed("FORTRESS WATCHTOWER COLLAPSED!", "hazard");
+          this.ctx.hud.showToast("WATCHTOWER COLLAPSED!", "error");
+          break;
+        }
+        case "BOSS_STRIKE_RESOLVED": {
+          const hasSlam = ev.strikes.some((s) => s.kind === "seismic_slam");
+          this.ctx.onBossAction?.(hasSlam ? "Slam" : "Barrage", 0.9);
+          for (const strike of ev.strikes) {
+            this.ctx.vfx.spawnExplosion(strike.origin, 0.75, false);
+            this.ctx.audio.playLaunch("gale_mortar", strike.origin);
+            const rad = strike.carveOp?.radius ?? strike.radius ?? 3.0;
+            this.ctx.vfx.spawnExplosion(strike.target, rad, false);
+            this.ctx.audio.playExplosion(rad, strike.target);
+            (
+              this.ctx.vfx as unknown as ExtendedDispatcherVfx
+            ).spawnRefractionShockwave?.(strike.target, rad * 1.15, 0xff5a2a);
+            const curState = this.ctx.getMatchState();
+            for (const cid of strike.hitCritterIds) {
+              this.ctx.rigSync.get(cid)?.triggerHitFlash(1.1);
+              const victim = curState?.critters.find((c) => c.id === cid);
+              const popPos = victim?.position ?? strike.target;
+              this.ctx.spawnWorldPopup(
+                { x: popPos.x, y: popPos.y + 1.6, z: popPos.z },
+                `-${Math.round(strike.damage)}`,
+                "damage",
+                strike.damage >= 45 ? "big" : "normal",
+              );
+              if (localId && cid === localId) {
+                this.ctx.hud.triggerDamageVignette?.(
+                  Math.min(1, 0.55 + strike.damage / 90),
+                );
+              }
+            }
+          }
+          if (ev.strikes.length > 0) {
+            this.ctx.cameraRig.triggerShake(0.85, 0.42);
+            this.ctx.shotController.triggerHitStop?.(60);
+            this.ctx.onImpactRumble?.(0.78, 0.58, 220);
+          }
+          this.ctx.onBossStrikeResolved?.(ev);
           break;
         }
         case "BOSS_TELEGRAPH_UPDATED": {

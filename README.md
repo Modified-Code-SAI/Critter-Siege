@@ -40,6 +40,16 @@ Run the full verification suite (typecheck, lint, Vitest unit tests, production 
 npm run verify
 ```
 
+### QA & Supply-Chain Verification
+
+```bash
+npm run qa:balance     # 100-seed deterministic bot skirmish, restart-leak & 50-seed Gauntlet/Boss balance gate
+npm run qa:e2e         # Live browser visual, motion, mobile (390x844) & multi-tab WebSocket E2E runner
+npm audit --omit=dev   # Audit production runtime dependencies
+```
+
+> CI workflows use 40-character SHA-pinned GitHub Actions and `npm ci --ignore-scripts`. See [`LICENSE`](./LICENSE) and [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) for license and AI/3D provenance notices.
+
 ## Online Friend Play (GitHub Pages + Remote WebSocket)
 
 GitHub Pages serves the static 3D client. To host online 4-letter rooms for friends anywhere:
@@ -82,11 +92,11 @@ gcloud run deploy critter-siege-server \
   --allow-unauthenticated
 ```
 
-After deploying, verify the server's wire protocol version matches the client (`/health` should include `"protocolVersion":2`):
+After deploying, verify the server's wire protocol version matches the client (`/health` should include `"protocolVersion":3`):
 
 ```bash
 curl -s https://<your-cloud-run-service>.run.app/health
 ```
 
-> **Keeping client & server in sync:** GitHub Pages redeploys the static client automatically on every push to `main`, while Cloud Run must be redeployed whenever server or `shared` protocol changes land. If the lobby displays `Server outdated (legacy)`, re-run the `gcloud run deploy` command above to restore full v2 features (Ready Up, Signature Skills, Public Room Browser, Emotes, Team Pings, and Rematch).
+> **Keeping client & server in sync:** GitHub Pages redeploys the static client automatically on every push to `main`, while Cloud Run must be redeployed whenever server or `shared` protocol changes land. If the lobby displays `Server outdated (legacy)`, re-run the `gcloud run deploy` command above to restore full v3 features (4-Stage Archipelago Gauntlet & Co-op Boss, destructible rope bridges & watchtowers, Retreat Brace, Ready Up, Signature Skills, Public Room Browser, Emotes, Team Pings, and Rematch).
 

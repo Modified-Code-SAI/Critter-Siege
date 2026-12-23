@@ -724,22 +724,30 @@ describe("AAA Studio UI/UX Overhaul — Left-Blade Lobby, Minimal HUD, Gauntlet 
       hud.showLobby(makeProfile(), makeSelection(), null);
       const lobby = dom.root.children[0];
       expect(lobby?.querySelector('[data-ref="lobby-blade"]')).not.toBeNull();
+      expect(lobby?.querySelector('[data-lobby-beat="title"]')).not.toBeNull();
+      expect(lobby?.querySelector('[data-ref="player-name"]')).toBeNull();
       expect(lobby?.querySelector('[data-mode-cta="skirmish"]')).not.toBeNull();
       expect(lobby?.querySelector('[data-mode-cta="gauntlet"]')).not.toBeNull();
       expect(lobby?.querySelector('[data-mode-cta="online"]')).not.toBeNull();
       expect(lobby?.querySelector('[data-mode-cta="daily"]')).not.toBeNull();
-      expect(lobby?.querySelector(".cs-species-strip")).not.toBeNull();
 
+      // Entering Beat 2 Squad & Island Staging reveals the species strip and launch CTA
       lobby?.querySelector('[data-mode-cta="skirmish"]')?.dispatch("click");
+      expect(lobby?.querySelector(".cs-species-strip")).not.toBeNull();
+      lobby?.querySelector('[data-action="play-sandbox"]')?.dispatch("click");
       expect(onPlaySandbox).toHaveBeenCalledTimes(1);
 
+      lobby?.querySelector('[data-action="back-to-title"]')?.dispatch("click");
       lobby?.querySelector('[data-mode-cta="gauntlet"]')?.dispatch("click");
+      lobby?.querySelector('[data-action="start-gauntlet"]')?.dispatch("click");
       expect(onStartGauntlet).toHaveBeenCalledTimes(1);
 
+      lobby?.querySelector('[data-action="back-to-title"]')?.dispatch("click");
       lobby?.querySelector('[data-action="quick-match"]')?.dispatch("click");
       expect(onQuickMatch).toHaveBeenCalledTimes(1);
 
       lobby?.querySelector('[data-mode-cta="daily"]')?.dispatch("click");
+      lobby?.querySelector('[data-action="play-daily-puzzle"]')?.dispatch("click");
       expect(onPlayDailyPuzzle).toHaveBeenCalledTimes(1);
 
       expect(hud.isCodexOpen()).toBe(false);
@@ -1091,12 +1099,12 @@ describe("AAA Studio UI/UX Overhaul — Left-Blade Lobby, Minimal HUD, Gauntlet 
 
       expect(hud.recordOnboardingAction("move")).toBe(true);
       expect(coachEl?.querySelector('[data-ref="coach-label"]')?.textContent).toBe(
-        "2. POINT & HOLD TO FIRE",
+        "2. AIM & HOLD TO FIRE",
       );
 
       expect(hud.recordOnboardingAction("fire")).toBe(true);
       expect(coachEl?.querySelector('[data-ref="coach-label"]')?.textContent).toBe(
-        "3. RETREAT OR BRACE",
+        "3. RETREAT OR BRACE (B)",
       );
 
       expect(hud.recordOnboardingAction("retreat_or_brace")).toBe(true);
@@ -1182,7 +1190,7 @@ describe("AAA Studio UI/UX Overhaul — Left-Blade Lobby, Minimal HUD, Gauntlet 
 
       expect(store.get().dioramaBlurEnabled).toBe(true);
       expect(store.get().fogReliefEnabled).toBe(false);
-      expect(store.get().shapeCodedMarkers).toBe(false);
+      expect(store.get().shapeCodedMarkers).toBe(true);
 
       const modal = new SettingsModal(dom.root as unknown as HTMLElement, {
         store,
@@ -1201,23 +1209,23 @@ describe("AAA Studio UI/UX Overhaul — Left-Blade Lobby, Minimal HUD, Gauntlet 
         blurCheck.dispatch("change");
         fogCheck.checked = true;
         fogCheck.dispatch("change");
-        shapeCheck.checked = true;
+        shapeCheck.checked = false;
         shapeCheck.dispatch("change");
       }
 
       expect(store.get().dioramaBlurEnabled).toBe(false);
       expect(store.get().fogReliefEnabled).toBe(true);
-      expect(store.get().shapeCodedMarkers).toBe(true);
+      expect(store.get().shapeCodedMarkers).toBe(false);
       expect(dom.doc.documentElement.getAttribute("data-diorama-blur")).toBe("0");
       expect(dom.doc.documentElement.getAttribute("data-fog-relief")).toBe("1");
-      expect(dom.doc.documentElement.getAttribute("data-shape-markers")).toBe("1");
+      expect(dom.doc.documentElement.getAttribute("data-shape-markers")).toBe("0");
 
       // Reload from storage verifies persistence & sanitization
       expect(storage.map.has(SETTINGS_STORAGE_KEY)).toBe(true);
       const reloaded = new SettingsStore(storage, "high").get();
       expect(reloaded.dioramaBlurEnabled).toBe(false);
       expect(reloaded.fogReliefEnabled).toBe(true);
-      expect(reloaded.shapeCodedMarkers).toBe(true);
+      expect(reloaded.shapeCodedMarkers).toBe(false);
 
       // Reset defaults restores comfort settings
       const reset = store.resetDefaults();
@@ -1225,11 +1233,11 @@ describe("AAA Studio UI/UX Overhaul — Left-Blade Lobby, Minimal HUD, Gauntlet 
       applyAccessibilitySettingsToDom(reset, dom.doc as unknown as Document);
       expect(dom.doc.documentElement.getAttribute("data-diorama-blur")).toBe("1");
       expect(dom.doc.documentElement.getAttribute("data-fog-relief")).toBe("0");
-      expect(dom.doc.documentElement.getAttribute("data-shape-markers")).toBe("0");
+      expect(dom.doc.documentElement.getAttribute("data-shape-markers")).toBe("1");
 
       modal.dispose();
 
-      // Verify Modern Web Guidance typography, focus ring, scoped reduced-motion, and 44px coarse pointer targets
+      // Verify self-hosted SIL OFL 1.1 fonts, CSP, focus ring, scoped reduced-motion, and 44px coarse pointer targets
       const indexHtml = readFileSync(resolve(process.cwd(), "client/index.html"), "utf8");
       const baseCss = readFileSync(resolve(process.cwd(), "client/src/styles/base.css"), "utf8");
       const lobbyCss = readFileSync(resolve(process.cwd(), "client/src/styles/lobby.css"), "utf8");
@@ -1238,12 +1246,14 @@ describe("AAA Studio UI/UX Overhaul — Left-Blade Lobby, Minimal HUD, Gauntlet 
         "utf8",
       );
 
-      expect(indexHtml).toContain("Chakra+Petch");
-      expect(indexHtml).toContain("Fredoka");
-      expect(indexHtml).toContain("Plus+Jakarta+Sans");
+      expect(indexHtml).not.toContain("fonts.googleapis.com");
+      expect(indexHtml).toContain("Content-Security-Policy");
+      expect(baseCss).toContain("fredoka-latin.woff2");
+      expect(baseCss).toContain("plus-jakarta-sans-latin.woff2");
+      expect(baseCss).toContain("chakra-petch-600-latin.woff2");
       expect(baseCss).toContain("--font-telemetry");
       expect(baseCss).toContain("outline: 3px solid var(--brass-bright);");
-      expect(lobbyCss).toContain("clamp(320px, 28vw, 392px)");
+      expect(lobbyCss).toContain("min(504px, calc(100vw - 32px))");
       expect(responsiveCss).toContain("@media (pointer: coarse)");
       expect(responsiveCss).toContain("min-height: 44px;");
       expect(responsiveCss).not.toContain("animation-duration: 0.01ms !important");

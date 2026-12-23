@@ -509,7 +509,7 @@ describe("CameraRig", () => {
     windowBus.dispatch("keydown", { code: "Digit3", repeat: false } as unknown as Event);
     windowBus.dispatch("keydown", { code: "Digit7", repeat: false } as unknown as Event);
     windowBus.dispatch("keydown", { code: "KeyF", repeat: false } as unknown as Event);
-    windowBus.dispatch("keydown", { code: "KeyN", repeat: false } as unknown as Event);
+    windowBus.dispatch("keydown", { code: "KeyX", repeat: false } as unknown as Event);
     windowBus.dispatch("keydown", { code: "KeyG", repeat: false } as unknown as Event);
     expect(selectedIndices).toEqual([2, 6]);
     expect(burrowCalls).toBe(1);

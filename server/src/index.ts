@@ -45,6 +45,81 @@ export const DEFAULT_TRUST_PROXY_HOPS = 1;
 /** Default idle timeout (ms) before closing unauthenticated WebSocket sockets that never join a room. */
 export const DEFAULT_IDLE_UNAUTH_SOCKET_MS = 30_000;
 
+const DEFAULT_ALLOWED_WS_ORIGINS: readonly string[] = [
+  "https://modified-code-sai.github.io",
+  "http://localhost:*",
+  "http://127.0.0.1:*",
+];
+
+const ROOMS_HTTP_CACHE_TTL_MS = 1_000;
+const ROOMS_HTTP_RATE_WINDOW_MS = 10_000;
+const ROOMS_HTTP_RATE_LIMIT = 30;
+
+const HIGH_COST_WS_MESSAGE_TYPES = new Set<string>([
+  "CREATE_ROOM",
+  "JOIN_ROOM",
+  "QUICK_MATCH",
+  "QUICK_PLAY",
+  "FIRE_ACTION",
+  "SPECIES_SKILL",
+]);
+
+function parseAllowedWsOrigins(
+  explicitOrigins?: readonly string[],
+): readonly string[] {
+  if (explicitOrigins && explicitOrigins.length > 0) {
+    return explicitOrigins;
+  }
+  const envRaw = process.env.ALLOWED_WS_ORIGINS;
+  if (envRaw && envRaw.trim().length > 0) {
+    const parsed = envRaw
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    if (parsed.length > 0) {
+      return parsed;
+    }
+  }
+  return DEFAULT_ALLOWED_WS_ORIGINS;
+}
+
+function isOriginAllowed(
+  originHeader: string | undefined,
+  allowlist: readonly string[],
+  allowMissingOrigin: boolean,
+): boolean {
+  if (!originHeader || originHeader.trim().length === 0) {
+    return allowMissingOrigin;
+  }
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(originHeader.trim());
+  } catch {
+    return false;
+  }
+  const normalized = `${parsedOrigin.protocol}//${parsedOrigin.host}`.toLowerCase();
+  const hostnameOnly = `${parsedOrigin.protocol}//${parsedOrigin.hostname}`.toLowerCase();
+  for (const pattern of allowlist) {
+    const lower = pattern.toLowerCase();
+    if (lower === "*") return true;
+    if (lower.endsWith(":*")) {
+      const prefix = lower.slice(0, -2);
+      if (hostnameOnly === prefix || normalized.startsWith(`${prefix}:`)) {
+        return true;
+      }
+    } else if (normalized === lower) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractMessageTypeWeight(rawPayload: string): number {
+  const match = /"type"\s*:\s*"([A-Z0-9_]+)"/.exec(rawPayload);
+  const type = match?.[1] ?? "";
+  return HIGH_COST_WS_MESSAGE_TYPES.has(type) ? 4 : 1;
+}
+
 /** Options accepted by startServer, extending RoomManagerOptions with keepalive, hardening, and HTTP fallback settings. */
 export interface StartServerOptions extends RoomManagerOptions {
   heartbeatIntervalMs?: number;
@@ -54,6 +129,8 @@ export interface StartServerOptions extends RoomManagerOptions {
   idleUnauthSocketTimeoutMs?: number;
   trustProxy?: boolean;
   trustProxyHops?: number;
+  allowedWsOrigins?: readonly string[];
+  allowMissingOrigin?: boolean;
   host?: string;
   fallbackHandler?: (req: IncomingMessage, res: ServerResponse) => void;
   onClose?: () => Promise<void> | void;
@@ -525,11 +602,35 @@ function createHttpHandler(
   startedAtMs: number,
   getActiveConnections: () => number,
   getPublicRooms: (mode?: GameMode) => PublicRoomSummary[],
+  getPublicRoomsVersion: () => number,
+  trustProxy: boolean,
+  trustProxyHops: number,
   fallbackHandler?: (req: IncomingMessage, res: ServerResponse) => void,
 ): (req: IncomingMessage, res: ServerResponse) => void {
+  const roomsCache = new Map<string, { body: string; expiresAtMs: number }>();
+  const roomsRateCounters = new Map<
+    string,
+    { count: number; windowStartMs: number }
+  >();
+
   return (req: IncomingMessage, res: ServerResponse): void => {
     const method = req.method ?? "GET";
     const urlPath = (req.url ?? "/").split("?")[0];
+
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob: data:; connect-src 'self' blob: https: ws: wss:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+    );
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader(
+      "Permissions-Policy",
+      "camera=(), microphone=(), geolocation=()",
+    );
+    res.setHeader(
+      "Strict-Transport-Security",
+      "max-age=31536000; includeSubDomains",
+    );
 
     const baseHeaders: Record<string, string> = {
       "Content-Type": "application/json; charset=utf-8",
@@ -576,13 +677,68 @@ function createHttpHandler(
     }
 
     if ((method === "GET" || method === "HEAD") && urlPath === "/api/rooms") {
+      const nowMs = Date.now();
+      const clientIp = resolveClientIp(req, trustProxy, trustProxyHops);
+      const rateEntry = roomsRateCounters.get(clientIp);
+      if (
+        !rateEntry ||
+        nowMs - rateEntry.windowStartMs >= ROOMS_HTTP_RATE_WINDOW_MS
+      ) {
+        if (roomsRateCounters.size > 4096) {
+          roomsRateCounters.clear();
+        }
+        roomsRateCounters.set(clientIp, { count: 1, windowStartMs: nowMs });
+      } else {
+        rateEntry.count += 1;
+        if (rateEntry.count > ROOMS_HTTP_RATE_LIMIT) {
+          const retryAfterSec = Math.max(
+            1,
+            Math.ceil(
+              (ROOMS_HTTP_RATE_WINDOW_MS - (nowMs - rateEntry.windowStartMs)) /
+                1000,
+            ),
+          );
+          const errBody = JSON.stringify({
+            ok: false,
+            error: "Too many /api/rooms requests. Slow down.",
+          });
+          res.writeHead(429, {
+            ...baseHeaders,
+            "Retry-After": String(retryAfterSec),
+            "Content-Length": String(Buffer.byteLength(errBody)),
+          });
+          if (method === "HEAD") {
+            res.end();
+          } else {
+            res.end(errBody);
+          }
+          return;
+        }
+      }
+
       const filter = parseRoomsModeFilter(req.url);
-      const rooms = !filter.hasFilter
-        ? getPublicRooms()
+      const filterTag = !filter.hasFilter
+        ? "all"
         : filter.mode !== null
-          ? getPublicRooms(filter.mode)
-          : [];
-      const body = JSON.stringify({ ok: true, rooms });
+          ? filter.mode
+          : "invalid";
+      const cacheKey = `${filterTag}|${getPublicRoomsVersion()}`;
+      const cached = roomsCache.get(cacheKey);
+      let body: string;
+      if (cached && cached.expiresAtMs > nowMs) {
+        body = cached.body;
+      } else {
+        const rooms = !filter.hasFilter
+          ? getPublicRooms()
+          : filter.mode !== null
+            ? getPublicRooms(filter.mode)
+            : [];
+        body = JSON.stringify({ ok: true, rooms });
+        roomsCache.set(cacheKey, {
+          body,
+          expiresAtMs: nowMs + ROOMS_HTTP_CACHE_TTL_MS,
+        });
+      }
       res.writeHead(200, {
         ...baseHeaders,
         "Access-Control-Expose-Headers":
@@ -664,12 +820,22 @@ export function startServer(
     ),
   );
 
+  const allowedWsOrigins = parseAllowedWsOrigins(options?.allowedWsOrigins);
+  const allowMissingOrigin =
+    options?.allowMissingOrigin ??
+    (process.env.ALLOW_MISSING_WS_ORIGIN === "true" ||
+      process.env.NODE_ENV === "test" ||
+      process.env.VITEST === "true");
+
   let wssRef: WebSocketServer | null = null;
   const server = http.createServer(
     createHttpHandler(
       startedAtMs,
       () => wssRef?.clients.size ?? 0,
       (mode) => manager.listPublicRooms(mode),
+      () => manager.publicRoomsVersion,
+      trustProxy,
+      trustProxyHops,
       options?.fallbackHandler,
     ),
   );
@@ -677,6 +843,15 @@ export function startServer(
     server,
     path: "/ws",
     maxPayload,
+    verifyClient: (info, done) => {
+      const rawOrigin = info.req.headers.origin;
+      const origin = Array.isArray(rawOrigin) ? rawOrigin[0] : rawOrigin;
+      if (isOriginAllowed(origin, allowedWsOrigins, allowMissingOrigin)) {
+        done(true);
+      } else {
+        done(false, 403, "WebSocket origin not allowed.");
+      }
+    },
   });
   wss.on("error", () => {
     // Server bind/listen errors are handled and rejected via http.Server's error listener
@@ -757,8 +932,9 @@ export function startServer(
       idleUnauthTimers.add(idleTimer);
     }
 
-    let rateWindowStartMs = Date.now();
-    let rateWindowCount = 0;
+    const bucketCapacity = maxMessagesPerSecond;
+    let tokens = bucketCapacity;
+    let lastRefillMs = Date.now();
 
     aliveSockets.set(ws, true);
     ws.on("pong", () => {
@@ -766,35 +942,38 @@ export function startServer(
     });
     ws.on("message", (data) => {
       const nowMs = Date.now();
-      if (nowMs - rateWindowStartMs >= 1000) {
-        rateWindowStartMs = nowMs;
-        rateWindowCount = 1;
-      } else {
-        rateWindowCount += 1;
-        if (rateWindowCount > maxMessagesPerSecond) {
-          if (ws.readyState === ws.OPEN) {
-            try {
-              ws.send(
-                JSON.stringify({
-                  type: "ERROR",
-                  code: "RATE_LIMITED",
-                  message: "Message rate limit exceeded.",
-                }),
-              );
-            } catch {
-              // Ignore send error before closing
-            }
-          }
+      const elapsedSec = Math.max(0, (nowMs - lastRefillMs) / 1000);
+      lastRefillMs = nowMs;
+      tokens = Math.min(
+        bucketCapacity,
+        tokens + elapsedSec * maxMessagesPerSecond,
+      );
+      const rawText = rawDataToString(data);
+      const msgCost = extractMessageTypeWeight(rawText);
+      if (tokens < msgCost) {
+        if (ws.readyState === ws.OPEN) {
           try {
-            ws.close(1008, "Message rate limit exceeded.");
+            ws.send(
+              JSON.stringify({
+                type: "ERROR",
+                code: "RATE_LIMITED",
+                message: "Message rate limit exceeded.",
+              }),
+            );
           } catch {
-            // Ignore close errors
+            // Ignore send error before closing
           }
-          return;
         }
+        try {
+          ws.close(1008, "Message rate limit exceeded.");
+        } catch {
+          // Ignore close errors
+        }
+        return;
       }
+      tokens -= msgCost;
       try {
-        manager.handleMessage(ws, rawDataToString(data), clientIp);
+        manager.handleMessage(ws, rawText, clientIp);
       } catch (err: unknown) {
         console.error("Unhandled error in RoomManager.handleMessage:", err);
         if (ws.readyState === ws.OPEN) {

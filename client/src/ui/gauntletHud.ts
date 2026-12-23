@@ -12,6 +12,13 @@ import {
   type MatchState,
   type MutationId,
 } from "@critter/shared";
+import { t } from "../i18n/index.js";
+import {
+  trapTab,
+  type DocumentLike,
+  type FocusableElementLike,
+  type LayerAndFocusManager,
+} from "./focusLayerManager.js";
 import {
   getBossSvgIcon,
   getBossTurretSvgIcon,
@@ -46,34 +53,63 @@ function escapeHtml(text: string): string {
     .replaceAll("'", "&#39;");
 }
 
+interface BossDomRefs {
+  bossId: string;
+  shapeEl: HTMLElement | null;
+  phaseEl: HTMLElement | null;
+  exposedEl: HTMLElement | null;
+  telegraphEl: HTMLElement | null;
+  hpTextEl: HTMLElement | null;
+  trackEl: HTMLElement | null;
+  trailEl: HTMLElement | null;
+  fillEl: HTMLElement | null;
+  leftWrapEl: HTMLElement | null;
+  leftTrackFillEl: HTMLElement | null;
+  leftValEl: HTMLElement | null;
+  rightWrapEl: HTMLElement | null;
+  rightTrackFillEl: HTMLElement | null;
+  rightValEl: HTMLElement | null;
+}
+
 /**
  * Archipelago Gauntlet & Stage 4 Ironback Dreadnought Boss HUD Controller.
  * Renders:
- * 1. Clean 1-line top-center Gauntlet Stage Header (`STAGE 1/4 · BURROW VANGUARD` .. `STAGE 4/4 · IRONBACK CITADEL`) with persistent mutation pips.
- * 2. Stage 4 Ironback Dreadnought multi-segment carapace HP bar (66%/33% phase markers), twin Left/Right Shell Turret mini-bars (`EXPOSED 1.35x` when both shattered), and incoming telegraph turn counter badge.
- * 3. Between-stage non-bloated `"ADVANCE TO NEXT ISLAND"` card summarizing carried mutations & coins.
+ * 1. Clean 1-line top-center Gauntlet Stage Header + visual 4-Island progression strip with persistent mutation pips.
+ * 2. Stage 4 Ironback Dreadnought multi-segment carapace HP bar updated IN-PLACE for smooth 150ms->250ms delayed damage trails.
+ * 3. Between-stage accessible modal dialog gating `"ADVANCE TO NEXT ISLAND"` strictly to the host with zero pending drafts.
  */
 export class GauntletHudController {
   private readonly stageHeaderEl: HTMLDivElement;
   private readonly bossHudEl: HTMLDivElement;
   private readonly clearCardLayerEl: HTMLDivElement;
   private readonly onAdvance: (() => void) | undefined;
+  private readonly focusManager: LayerAndFocusManager | undefined;
+  private readonly doc: Document;
 
   private lastHeaderSig = "";
   private lastBossSig = "";
   private lastClearSig = "";
   private lastBossHpPct = 100;
+  private bossRefs: BossDomRefs | null = null;
   private explicitStageCleared = false;
   private explicitSummary: GauntletStageClearedSummary | null = null;
+  private clearDialogOpen = false;
+  private previousFocusEl: HTMLElement | null = null;
+  private readonly clearKeyHandler: (ev: KeyboardEvent) => void;
   private disposed = false;
 
   public constructor(
     topStackParent: HTMLElement,
     gameLayerParent: HTMLElement,
-    options: { onAdvance?: () => void } = {},
+    options: {
+      onAdvance?: () => void;
+      focusManager?: LayerAndFocusManager;
+    } = {},
   ) {
     this.onAdvance = options.onAdvance;
+    this.focusManager = options.focusManager;
     const doc = topStackParent.ownerDocument ?? document;
+    this.doc = doc;
 
     this.stageHeaderEl = doc.createElement("div");
     this.stageHeaderEl.className = "cs-gauntlet-header cs-glass cs-hidden";
@@ -90,7 +126,26 @@ export class GauntletHudController {
     this.clearCardLayerEl = doc.createElement("div");
     this.clearCardLayerEl.className = "cs-gauntlet-clear-layer cs-hidden";
     this.clearCardLayerEl.setAttribute("data-ref", "gauntlet-clear-card");
+    this.clearCardLayerEl.setAttribute("role", "dialog");
+    this.clearCardLayerEl.setAttribute("aria-modal", "true");
+    this.clearCardLayerEl.setAttribute(
+      "aria-labelledby",
+      "cs-gauntlet-clear-title",
+    );
+    this.clearCardLayerEl.tabIndex = -1;
     gameLayerParent.appendChild(this.clearCardLayerEl);
+
+    this.clearKeyHandler = (ev: KeyboardEvent) => {
+      if (!this.clearDialogOpen) return;
+      if (ev.key === "Tab") {
+        trapTab(
+          ev,
+          this.clearCardLayerEl as unknown as FocusableElementLike,
+          this.doc as unknown as DocumentLike,
+        );
+      }
+    };
+    this.clearCardLayerEl.addEventListener("keydown", this.clearKeyHandler);
   }
 
   /** Explicitly toggle the between-stage `"ADVANCE TO NEXT ISLAND"` card (e.g. on `GAUNTLET_STAGE_CLEARED` event). */
@@ -101,9 +156,19 @@ export class GauntletHudController {
     this.explicitStageCleared = cleared;
     this.explicitSummary = cleared ? (summary ?? null) : null;
     if (!cleared) {
-      this.clearCardLayerEl.classList.add("cs-hidden");
+      this.closeClearDialog();
       this.lastClearSig = "";
     }
+  }
+
+  /** Return whether the Stage 4 Ironback Dreadnought boss status bar is currently visible. */
+  public isBossHudVisible(): boolean {
+    return !this.bossHudEl.classList.contains("cs-hidden");
+  }
+
+  /** Return whether the top Gauntlet stage progression banner is currently visible. */
+  public isStageHeaderVisible(): boolean {
+    return !this.stageHeaderEl.classList.contains("cs-hidden");
   }
 
   /** Reset cached Gauntlet/Boss HUD state when returning to lobby or starting a new match. */
@@ -114,9 +179,11 @@ export class GauntletHudController {
     this.lastBossSig = "";
     this.lastClearSig = "";
     this.lastBossHpPct = 100;
+    this.bossRefs = null;
+    this.bossHudEl.innerHTML = "";
     this.stageHeaderEl.classList.add("cs-hidden");
     this.bossHudEl.classList.add("cs-hidden");
-    this.clearCardLayerEl.classList.add("cs-hidden");
+    this.closeClearDialog();
   }
 
   /** Update Stage Header, Boss Carapace/Turret/Telegraph HUD, and Stage Clear card from authoritative MatchState. */
@@ -127,6 +194,7 @@ export class GauntletHudController {
       shapeCodedMarkers?: boolean;
       gauntletStageCleared?: boolean;
       shotPlaybackActive?: boolean;
+      isHost?: boolean;
     } = {},
   ): void {
     if (this.disposed) return;
@@ -142,6 +210,7 @@ export class GauntletHudController {
       localCritter,
       Boolean(options.gauntletStageCleared || this.explicitStageCleared),
       Boolean(options.shotPlaybackActive),
+      options.isHost ?? true,
     );
   }
 
@@ -149,6 +218,8 @@ export class GauntletHudController {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.closeClearDialog();
+    this.clearCardLayerEl.removeEventListener("keydown", this.clearKeyHandler);
     this.stageHeaderEl.remove();
     this.bossHudEl.remove();
     this.clearCardLayerEl.remove();
@@ -204,6 +275,24 @@ export class GauntletHudController {
     }
     this.lastHeaderSig = sig;
 
+    const archipelagoStripHtml = Array.from({ length: maxStages }, (_, idx) => {
+      const stageNum = idx + 1;
+      const spec = getGauntletStageSpec(stageNum);
+      const nodeGuild = getGuildForTheme(spec.theme);
+      const stateCls =
+        stageNum < stageIndex
+          ? "cs-island-cleared"
+          : stageNum === stageIndex
+            ? "cs-island-active"
+            : "cs-island-upcoming";
+      return `
+        <span class="cs-arch-island-node ${stateCls}" data-arch-stage="${stageNum}" title="${escapeHtml(spec.stageTitle)} (${escapeHtml(spec.theme)})">
+          ${getGuildSvgIcon(nodeGuild, 14)}
+          <span class="cs-arch-island-num">${stageNum}</span>
+        </span>
+      `;
+    }).join('<span class="cs-arch-island-link" aria-hidden="true"></span>');
+
     const mutPipsHtml =
       mutations.length > 0
         ? `<div class="cs-gauntlet-mut-pips" data-ref="gauntlet-mut-pips">${mutations
@@ -216,9 +305,82 @@ export class GauntletHudController {
 
     this.stageHeaderEl.innerHTML = `
       <span class="cs-gauntlet-guild-crest">${getGuildSvgIcon(guildId, 18)}</span>
-      <span class="cs-gauntlet-stage-text" data-ref="gauntlet-stage-text">STAGE ${stageIndex}/${maxStages} · ${escapeHtml(stageTitle)}</span>
+      <span class="cs-gauntlet-stage-text" data-ref="gauntlet-stage-text">${escapeHtml(
+        t("gauntlet.stage_header", {
+          stage: stageIndex,
+          max: maxStages,
+          title: stageTitle,
+        }),
+      )}</span>
+      <div class="cs-arch-strip" data-ref="gauntlet-arch-strip" aria-label="4-Island Archipelago Progress">${archipelagoStripHtml}</div>
       ${mutPipsHtml}
     `;
+  }
+
+  private ensureBossDom(boss: BossState): BossDomRefs {
+    if (this.bossRefs && this.bossRefs.bossId === boss.id) {
+      return this.bossRefs;
+    }
+
+    const maxHp = Math.max(1, Math.ceil(boss.maxHp));
+    this.bossHudEl.innerHTML = `
+      <div class="cs-boss-head">
+        <div class="cs-boss-identity">
+          <span class="cs-boss-icon">${getBossSvgIcon(20)}</span>
+          <span class="cs-shape-marker cs-shape-danger cs-hidden" data-ref="boss-shape-marker">${getShapeMarkerSvg("square", { size: 14, color: "#fb7185", danger: true, title: "Boss Threat Marker" })}</span>
+          <span class="cs-boss-name">${escapeHtml(boss.name.toUpperCase())}</span>
+          <span class="cs-boss-phase-pill" data-ref="boss-phase-pill" data-phase="1">PHASE 1</span>
+          <span class="cs-boss-exposed-badge cs-hidden" data-ref="boss-vulnerable-badge"></span>
+        </div>
+        <div class="cs-boss-right-meta">
+          <span class="cs-boss-telegraph-badge cs-boss-telegraph-idle" data-ref="boss-telegraph-badge"></span>
+          <span class="cs-boss-hp-num" data-ref="boss-hp-text"></span>
+        </div>
+      </div>
+      <div class="cs-boss-hp-track" data-ref="boss-hp-track" role="progressbar" aria-label="${escapeHtml(boss.name)} Carapace HP" aria-valuemin="0" aria-valuemax="${maxHp}" aria-valuenow="${maxHp}">
+        <div class="cs-boss-hp-trail hp-trail-fill cs-hp-ghost-snap" data-ref="boss-hp-trail" style="width:100.0%"></div>
+        <div class="cs-boss-hp-fill" data-ref="boss-hp-fill" data-phase="1" style="width:100.0%"></div>
+        <span class="cs-boss-phase-tick" data-phase-marker="66" style="left:66%" aria-hidden="true"></span>
+        <span class="cs-boss-phase-tick" data-phase-marker="33" style="left:33%" aria-hidden="true"></span>
+      </div>
+      <div class="cs-boss-turrets-row">
+        <div class="cs-boss-turret" data-ref="boss-turret-left">
+          <span class="cs-turret-icon">${getBossTurretSvgIcon(true, 14)}</span>
+          <span class="cs-turret-label">${escapeHtml(t("gauntlet.boss.turret_left"))}</span>
+          <div class="cs-turret-track"><div class="cs-turret-fill" data-ref="boss-turret-left-fill" style="width:100.0%"></div></div>
+          <span class="cs-turret-val" data-ref="boss-turret-left-val"></span>
+        </div>
+        <div class="cs-boss-turret" data-ref="boss-turret-right">
+          <span class="cs-turret-icon">${getBossTurretSvgIcon(true, 14)}</span>
+          <span class="cs-turret-label">${escapeHtml(t("gauntlet.boss.turret_right"))}</span>
+          <div class="cs-turret-track"><div class="cs-turret-fill" data-ref="boss-turret-right-fill" style="width:100.0%"></div></div>
+          <span class="cs-turret-val" data-ref="boss-turret-right-val"></span>
+        </div>
+      </div>
+    `;
+
+    this.bossRefs = {
+      bossId: boss.id,
+      shapeEl: this.bossHudEl.querySelector('[data-ref="boss-shape-marker"]'),
+      phaseEl: this.bossHudEl.querySelector('[data-ref="boss-phase-pill"]'),
+      exposedEl: this.bossHudEl.querySelector('[data-ref="boss-vulnerable-badge"]'),
+      telegraphEl: this.bossHudEl.querySelector('[data-ref="boss-telegraph-badge"]'),
+      hpTextEl: this.bossHudEl.querySelector('[data-ref="boss-hp-text"]'),
+      trackEl: this.bossHudEl.querySelector('[data-ref="boss-hp-track"]'),
+      trailEl: this.bossHudEl.querySelector('[data-ref="boss-hp-trail"]'),
+      fillEl: this.bossHudEl.querySelector('[data-ref="boss-hp-fill"]'),
+      leftWrapEl: this.bossHudEl.querySelector('[data-ref="boss-turret-left"]'),
+      leftTrackFillEl: this.bossHudEl.querySelector(
+        '[data-ref="boss-turret-left-fill"]',
+      ),
+      leftValEl: this.bossHudEl.querySelector('[data-ref="boss-turret-left-val"]'),
+      rightWrapEl: this.bossHudEl.querySelector('[data-ref="boss-turret-right"]'),
+      rightTrackFillEl: this.bossHudEl.querySelector(
+        '[data-ref="boss-turret-right-fill"]',
+      ),
+      rightValEl: this.bossHudEl.querySelector('[data-ref="boss-turret-right-val"]'),
+    };
+    return this.bossRefs;
   }
 
   private syncBossHud(
@@ -264,58 +426,109 @@ export class GauntletHudController {
     this.lastBossHpPct = hpPct;
     this.lastBossSig = sig;
 
-    const shapeBadgeHtml = shapeCodedMarkers
-      ? `<span class="cs-shape-marker cs-shape-danger" data-ref="boss-shape-marker">${getShapeMarkerSvg("square", { size: 14, color: "#fb7185", danger: true, title: "Boss Threat Marker" })}</span>`
-      : "";
+    const refs = this.ensureBossDom(boss);
 
-    const exposedBadgeHtml = boss.vulnerable
-      ? `<span class="cs-boss-exposed-badge" data-ref="boss-vulnerable-badge">EXPOSED ${BOSS_VULNERABLE_DAMAGE_MULT}x</span>`
-      : "";
-
-    const telegraphBadgeHtml = nextTelegraph
-      ? `<span class="cs-boss-telegraph-badge cs-shape-danger" data-ref="boss-telegraph-badge">
-           ${escapeHtml(TELEGRAPH_LABELS[nextTelegraph.kind])} · ${telegraphs.length}× · ${minTurns === 0 ? "IMPACT!" : `${minTurns}T`}
-         </span>`
-      : `<span class="cs-boss-telegraph-badge cs-boss-telegraph-idle" data-ref="boss-telegraph-badge">CHARGING VOLLEY</span>`;
+    if (refs.shapeEl) {
+      refs.shapeEl.classList.toggle("cs-hidden", !shapeCodedMarkers);
+    }
+    if (refs.phaseEl) {
+      refs.phaseEl.setAttribute("data-phase", String(boss.phase));
+      refs.phaseEl.textContent = `PHASE ${boss.phase}`;
+    }
+    if (refs.exposedEl) {
+      refs.exposedEl.classList.toggle("cs-hidden", !boss.vulnerable);
+      if (boss.vulnerable) {
+        refs.exposedEl.textContent = t("gauntlet.boss.exposed", {
+          mult: BOSS_VULNERABLE_DAMAGE_MULT,
+        });
+      }
+    }
+    if (refs.telegraphEl) {
+      if (nextTelegraph) {
+        refs.telegraphEl.classList.add("cs-shape-danger");
+        refs.telegraphEl.classList.remove("cs-boss-telegraph-idle");
+        refs.telegraphEl.textContent = `${TELEGRAPH_LABELS[nextTelegraph.kind]} · ${telegraphs.length}× · ${minTurns === 0 ? "IMPACT!" : `${minTurns}T`}`;
+      } else {
+        refs.telegraphEl.classList.remove("cs-shape-danger");
+        refs.telegraphEl.classList.add("cs-boss-telegraph-idle");
+        refs.telegraphEl.textContent = t("gauntlet.boss.charging");
+      }
+    }
+    if (refs.hpTextEl) {
+      refs.hpTextEl.textContent = `${hp}/${maxHp}`;
+    }
+    if (refs.trackEl) {
+      refs.trackEl.setAttribute("aria-valuemax", String(maxHp));
+      refs.trackEl.setAttribute("aria-valuenow", String(hp));
+    }
+    const widthPctStr = `${hpPct.toFixed(1)}%`;
+    if (refs.trailEl) {
+      refs.trailEl.classList.toggle("cs-hp-ghost-snap", hpPct >= prevPct);
+      refs.trailEl.style.width = widthPctStr;
+    }
+    if (refs.fillEl) {
+      refs.fillEl.setAttribute("data-phase", String(boss.phase));
+      refs.fillEl.style.width = widthPctStr;
+    }
 
     const leftBroken = leftHp <= 0;
     const rightBroken = rightHp <= 0;
+    if (refs.leftWrapEl) {
+      refs.leftWrapEl.classList.toggle("cs-turret-broken", leftBroken);
+    }
+    if (refs.leftTrackFillEl) {
+      refs.leftTrackFillEl.style.width = `${leftPct.toFixed(1)}%`;
+    }
+    if (refs.leftValEl) {
+      refs.leftValEl.textContent = leftBroken
+        ? t("gauntlet.boss.turret_broken")
+        : String(leftHp);
+    }
+    if (refs.rightWrapEl) {
+      refs.rightWrapEl.classList.toggle("cs-turret-broken", rightBroken);
+    }
+    if (refs.rightTrackFillEl) {
+      refs.rightTrackFillEl.style.width = `${rightPct.toFixed(1)}%`;
+    }
+    if (refs.rightValEl) {
+      refs.rightValEl.textContent = rightBroken
+        ? t("gauntlet.boss.turret_broken")
+        : String(rightHp);
+    }
+  }
 
-    this.bossHudEl.innerHTML = `
-      <div class="cs-boss-head">
-        <div class="cs-boss-identity">
-          <span class="cs-boss-icon">${getBossSvgIcon(20)}</span>
-          ${shapeBadgeHtml}
-          <span class="cs-boss-name">${escapeHtml(boss.name.toUpperCase())}</span>
-          <span class="cs-boss-phase-pill" data-phase="${boss.phase}">PHASE ${boss.phase}</span>
-          ${exposedBadgeHtml}
-        </div>
-        <div class="cs-boss-right-meta">
-          ${telegraphBadgeHtml}
-          <span class="cs-boss-hp-num" data-ref="boss-hp-text">${hp}/${maxHp}</span>
-        </div>
-      </div>
-      <div class="cs-boss-hp-track" role="progressbar" aria-label="${escapeHtml(boss.name)} Carapace HP" aria-valuemin="0" aria-valuemax="${maxHp}" aria-valuenow="${hp}">
-        <div class="cs-boss-hp-trail hp-trail-fill ${hpPct >= prevPct ? "cs-hp-ghost-snap" : ""}" data-ref="boss-hp-trail" style="width:${hpPct.toFixed(1)}%"></div>
-        <div class="cs-boss-hp-fill" data-ref="boss-hp-fill" data-phase="${boss.phase}" style="width:${hpPct.toFixed(1)}%"></div>
-        <span class="cs-boss-phase-tick" data-phase-marker="66" style="left:66%" aria-hidden="true"></span>
-        <span class="cs-boss-phase-tick" data-phase-marker="33" style="left:33%" aria-hidden="true"></span>
-      </div>
-      <div class="cs-boss-turrets-row">
-        <div class="cs-boss-turret ${leftBroken ? "cs-turret-broken" : ""}" data-ref="boss-turret-left">
-          <span class="cs-turret-icon">${getBossTurretSvgIcon(!leftBroken, 14)}</span>
-          <span class="cs-turret-label">L TURRET</span>
-          <div class="cs-turret-track"><div class="cs-turret-fill" style="width:${leftPct.toFixed(1)}%"></div></div>
-          <span class="cs-turret-val">${leftBroken ? "BROKEN" : `${leftHp}`}</span>
-        </div>
-        <div class="cs-boss-turret ${rightBroken ? "cs-turret-broken" : ""}" data-ref="boss-turret-right">
-          <span class="cs-turret-icon">${getBossTurretSvgIcon(!rightBroken, 14)}</span>
-          <span class="cs-turret-label">R TURRET</span>
-          <div class="cs-turret-track"><div class="cs-turret-fill" style="width:${rightPct.toFixed(1)}%"></div></div>
-          <span class="cs-turret-val">${rightBroken ? "BROKEN" : `${rightHp}`}</span>
-        </div>
-      </div>
-    `;
+  private openClearDialog(): void {
+    if (this.clearDialogOpen) return;
+    this.clearDialogOpen = true;
+    const active = this.doc.activeElement;
+    this.previousFocusEl =
+      active && typeof (active as HTMLElement).focus === "function"
+        ? (active as HTMLElement)
+        : null;
+    this.clearCardLayerEl.classList.remove("cs-hidden");
+    if (this.focusManager) {
+      this.focusManager.push({
+        id: "gauntlet-clear-dialog",
+        el: this.clearCardLayerEl as unknown as FocusableElementLike,
+        modal: true,
+        autofocusSelector: '[data-action="gauntlet-advance"]',
+      });
+    }
+  }
+
+  private closeClearDialog(): void {
+    this.clearCardLayerEl.classList.add("cs-hidden");
+    if (!this.clearDialogOpen) return;
+    this.clearDialogOpen = false;
+    if (this.focusManager) {
+      this.focusManager.pop("gauntlet-clear-dialog");
+    } else if (
+      this.previousFocusEl &&
+      typeof this.previousFocusEl.focus === "function"
+    ) {
+      this.previousFocusEl.focus();
+    }
+    this.previousFocusEl = null;
   }
 
   private syncStageClearCard(
@@ -324,16 +537,14 @@ export class GauntletHudController {
     localCritter: CritterState | null,
     stageClearedFlag: boolean,
     shotPlaybackActive: boolean,
+    isHost: boolean,
   ): void {
     const canAdvanceFromState =
       gauntlet !== null &&
       !gauntlet.runComplete &&
       gauntlet.stageIndex < gauntlet.maxStages;
 
-    // Auto-detect between-stage clear when all Team B enemies are down during ROUND_DRAFT with no local draft pending
-    const hasPendingLocalDraft =
-      localCritter !== null &&
-      matchState.pendingDrafts.some((d) => d.playerId === localCritter.id);
+    const noPendingDrafts = matchState.pendingDrafts.length === 0;
     const enemySquadAllDown =
       matchState.mode === "gauntlet" &&
       matchState.critters.some((c) => c.team === "B") &&
@@ -344,7 +555,7 @@ export class GauntletHudController {
       canAdvanceFromState &&
       matchState.phase === "ROUND_DRAFT" &&
       enemySquadAllDown &&
-      !hasPendingLocalDraft;
+      noPendingDrafts;
 
     const showCard =
       !shotPlaybackActive &&
@@ -353,7 +564,7 @@ export class GauntletHudController {
       (this.explicitSummary !== null || canAdvanceFromState);
 
     if (!showCard) {
-      this.clearCardLayerEl.classList.add("cs-hidden");
+      this.closeClearDialog();
       this.lastClearSig = "";
       return;
     }
@@ -380,9 +591,10 @@ export class GauntletHudController {
           ? (gauntlet?.persistentCoins[localCritter.id] ?? localCritter.coins)
           : 0),
     );
+    const canClickAdvance = Boolean(isHost && noPendingDrafts);
 
-    const sig = `${clearedIdx}/${maxStages}|${clearedTitle}|${nextTitle}|${mutations.join(",")}|${coins}`;
-    this.clearCardLayerEl.classList.remove("cs-hidden");
+    const sig = `${clearedIdx}/${maxStages}|${clearedTitle}|${nextTitle}|${mutations.join(",")}|${coins}|h${isHost ? 1 : 0}|d${noPendingDrafts ? 1 : 0}`;
+    this.openClearDialog();
     if (sig === this.lastClearSig) {
       return;
     }
@@ -398,26 +610,49 @@ export class GauntletHudController {
             .join("")
         : `<span class="cs-gauntlet-carry-empty">Starter Evo Ready</span>`;
 
+    const actionHtml = canClickAdvance
+      ? `<button type="button" class="cs-btn cs-btn-primary cs-gauntlet-advance-btn" data-action="gauntlet-advance">${escapeHtml(t("gauntlet.clear.advance"))}</button>`
+      : `<div class="cs-gauntlet-wait-banner" data-ref="gauntlet-wait-status">${escapeHtml(
+          !noPendingDrafts
+            ? t("gauntlet.clear.waiting_draft")
+            : t("gauntlet.clear.waiting_host"),
+        )}</div>`;
+
     this.clearCardLayerEl.innerHTML = `
       <div class="cs-gauntlet-clear-card cs-glass">
-        <div class="cs-kicker">STAGE ${clearedIdx}/${maxStages} CLEARED · ${escapeHtml(clearedTitle.toUpperCase())}</div>
-        <h2 class="cs-gauntlet-clear-title">NEXT: STAGE ${nextIdx}/${maxStages} · ${escapeHtml(nextTitle)}</h2>
+        <div class="cs-kicker">${escapeHtml(
+          t("gauntlet.clear.kicker", {
+            stage: clearedIdx,
+            max: maxStages,
+            title: clearedTitle.toUpperCase(),
+          }),
+        )}</div>
+        <h2 class="cs-gauntlet-clear-title" id="cs-gauntlet-clear-title">${escapeHtml(
+          t("gauntlet.clear.next", {
+            next: nextIdx,
+            max: maxStages,
+            title: nextTitle,
+          }),
+        )}</h2>
         <div class="cs-gauntlet-carry-row">
           <div class="cs-gauntlet-carry-muts">${mutChipsHtml}</div>
           <span class="cs-coin-badge">${getUiIcon("coin", 14)}<strong>${coins}</strong></span>
         </div>
-        <button type="button" class="cs-btn cs-btn-primary cs-gauntlet-advance-btn" data-action="gauntlet-advance">
-          ADVANCE TO NEXT ISLAND
-        </button>
+        ${actionHtml}
       </div>
     `;
 
     const advanceBtn = this.clearCardLayerEl.querySelector<HTMLButtonElement>(
       '[data-action="gauntlet-advance"]',
     );
-    advanceBtn?.addEventListener("click", () => {
-      this.setStageCleared(false);
-      this.onAdvance?.();
-    });
+    if (advanceBtn) {
+      advanceBtn.addEventListener("click", () => {
+        this.setStageCleared(false);
+        this.onAdvance?.();
+      });
+      if (typeof advanceBtn.focus === "function") {
+        advanceBtn.focus();
+      }
+    }
   }
 }

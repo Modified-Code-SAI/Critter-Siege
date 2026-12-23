@@ -3,10 +3,19 @@ import {
   SPECIES_IDS,
   THEME_IDS,
   createSeededRng,
+  type GadgetId,
   type MatchConfig,
   type SpeciesId,
   type ThemeId,
+  type Vec3,
 } from "@critter/shared";
+
+export type DailyPuzzleMedal = "gold" | "silver" | "bronze" | "none";
+
+export interface DailyPuzzleResult {
+  medal: DailyPuzzleMedal;
+  essenceBonus: number;
+}
 
 export interface DailySiegePuzzleSpec {
   dateKey: string;
@@ -14,6 +23,11 @@ export interface DailySiegePuzzleSpec {
   title: string;
   playerSpecies: SpeciesId;
   theme: ThemeId;
+  fixedWind?: Vec3;
+  puzzleLoadout?: GadgetId[];
+  turnParGold?: number;
+  turnParSilver?: number;
+  turnParBronze?: number;
   matchConfig: MatchConfig;
 }
 
@@ -37,6 +51,13 @@ const PUZZLE_NOUNS = [
   "Apex Duel",
 ] as const;
 
+const PUZZLE_LOADOUT_KITS: ReadonlyArray<readonly GadgetId[]> = [
+  ["gale_mortar", "vine_grapple", "burrow_bore", "spore_burst"],
+  ["gale_mortar", "quake_club", "vine_grapple", "seeker_firefly"],
+  ["gale_mortar", "quake_club", "burrow_bore", "mend_brew"],
+  ["gale_mortar", "vine_grapple", "spore_burst", "seeker_firefly"],
+];
+
 function hashUtcDateKey(dateKey: string): number {
   let h = 2166136261;
   for (let i = 0; i < dateKey.length; i++) {
@@ -55,8 +76,38 @@ function pickFrom<T>(arr: readonly T[], rng: () => number, fallback: T): T {
 }
 
 /**
- * Generates a deterministic daily trick-shot skirmish configuration for a UTC YYYY-MM-DD key
- * using `@critter/shared`'s Mulberry32 PRNG, requiring zero backend compute on GitHub Pages.
+ * Evaluate Turn-Par medal and Siege Essence payout for a completed Daily Siege Puzzle.
+ */
+export function evaluateDailyPuzzleMedal(
+  won: boolean,
+  turnsTaken: number,
+  spec: Pick<
+    DailySiegePuzzleSpec,
+    "turnParGold" | "turnParSilver" | "turnParBronze"
+  >,
+): DailyPuzzleResult {
+  if (!won || !Number.isFinite(turnsTaken) || turnsTaken <= 0) {
+    return { medal: "none", essenceBonus: 0 };
+  }
+  const parGold = spec.turnParGold ?? 3;
+  const parSilver = spec.turnParSilver ?? 5;
+  const parBronze = spec.turnParBronze ?? 7;
+  if (turnsTaken <= parGold) {
+    return { medal: "gold", essenceBonus: 45 };
+  }
+  if (turnsTaken <= parSilver) {
+    return { medal: "silver", essenceBonus: 25 };
+  }
+  if (turnsTaken <= parBronze) {
+    return { medal: "bronze", essenceBonus: 12 };
+  }
+  return { medal: "bronze", essenceBonus: 8 };
+}
+
+/**
+ * Generates a deterministic daily artillery puzzle configuration for a UTC YYYY-MM-DD key
+ * using `@critter/shared`'s Mulberry32 PRNG, with fixed crosswind, curated puzzle kit,
+ * and Gold/Silver/Bronze Turn-Par thresholds requiring zero backend compute.
  */
 export function buildDailySiegePuzzle(
   utcDateKey = new Date().toISOString().slice(0, 10),
@@ -83,6 +134,29 @@ export function buildDailySiegePuzzle(
   const noun = pickFrom(PUZZLE_NOUNS, rng, "Bastion");
   const title = `${adj} ${noun}`;
 
+  const windAngle = rng() * Math.PI * 2;
+  const windMag = Number((1.4 + rng() * 1.4).toFixed(2));
+  const fixedWind: Vec3 = {
+    x: Number((Math.cos(windAngle) * windMag).toFixed(3)),
+    y: 0,
+    z: Number((Math.sin(windAngle) * windMag).toFixed(3)),
+  };
+  const defaultKit: readonly GadgetId[] = [
+    "gale_mortar",
+    "vine_grapple",
+    "burrow_bore",
+    "spore_burst",
+  ];
+  const kitTemplate = pickFrom(
+    PUZZLE_LOADOUT_KITS,
+    rng,
+    PUZZLE_LOADOUT_KITS[0] ?? defaultKit,
+  );
+  const puzzleLoadout: GadgetId[] = [...kitTemplate];
+  const turnParGold = 3;
+  const turnParSilver = 5;
+  const turnParBronze = 7;
+
   const matchConfig: MatchConfig = {
     matchId: `daily-${utcDateKey}`,
     roomCode: "DALY",
@@ -91,6 +165,8 @@ export function buildDailySiegePuzzle(
     mode: "ffa",
     mapScale: "duel",
     maxRounds: 1,
+    startingCoins: 180,
+    fixedWind,
     players: [
       {
         id: "p1",
@@ -98,6 +174,7 @@ export function buildDailySiegePuzzle(
         species: playerSpecies,
         color: PLAYER_COLOR_PALETTE[0] ?? "#f97316",
         isBot: false,
+        startingLoadout: puzzleLoadout,
       },
       {
         id: "daily-bot-1",
@@ -122,6 +199,11 @@ export function buildDailySiegePuzzle(
     title,
     playerSpecies,
     theme,
+    fixedWind,
+    puzzleLoadout,
+    turnParGold,
+    turnParSilver,
+    turnParBronze,
     matchConfig,
   };
 }

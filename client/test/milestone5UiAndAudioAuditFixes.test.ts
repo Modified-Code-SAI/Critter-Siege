@@ -504,18 +504,18 @@ describe("Milestone 5 — CSS Extraction, HUD Accessibility & Perf, and WebAudio
         );
         const profile = makeDefaultProfile();
 
-        // 1. Opening drawer with empty code, typing 4 chars, then toggling close stays closed
+        // 1. Entering Beat 2 Staging online drawer with empty code, typing 4 chars, then toggling close stays closed
         hud.showLobby(profile, makeDefaultSelection(""), null);
         expect(hud.hasLobbyDrawerOpen()).toBe(false);
         const lobbyLayer = dom.root.children.find((c) =>
           c.classList.contains("cs-lobby-layer"),
         );
-        const openMpBtn = lobbyLayer?.querySelector('[data-action="toggle-mp"]');
-        openMpBtn?.dispatch("click", { stopPropagation: () => undefined } as unknown as Event);
+        const enterOnlineBtn = lobbyLayer?.querySelector('[data-mode-cta="online"]');
+        enterOnlineBtn?.dispatch("click", { stopPropagation: () => undefined } as unknown as Event);
         expect(hud.hasLobbyDrawerOpen()).toBe(true);
 
-        // User types 4 chars then clicks Multiplayer to close -> must close cleanly
-        const closeMpBtn = lobbyLayer?.querySelector('[data-action="toggle-mp"]');
+        // User types 4 chars then clicks Back to Title to close -> must close cleanly
+        const closeMpBtn = lobbyLayer?.querySelector('[data-action="back-to-title"]');
         closeMpBtn?.dispatch("click", { stopPropagation: () => undefined } as unknown as Event);
         hud.showLobby(profile, makeDefaultSelection("ABCD"), null);
         expect(hud.hasLobbyDrawerOpen()).toBe(false);
@@ -618,13 +618,13 @@ describe("Milestone 5 — CSS Extraction, HUD Accessibility & Perf, and WebAudio
         const player = audio.createAnnouncerAudioPlayer();
 
         // While suspended, play() must NOT start a BufferSource or stick isPlaying() = true
-        player.play("/audio/test.mp3");
+        player.play("/audio/test.ogg");
         expect(player.isPlaying?.()).toBe(false);
         expect(mock.startedSources).toHaveLength(0);
 
         // Transition to running, trigger fetch, then dispose -> AbortSignal must abort
         mock.ctx.setState("running");
-        player.play("/audio/test2.mp3");
+        player.play("/audio/test2.ogg");
         expect(capturedSignal).toBeDefined();
         expect(capturedSignal?.aborted).toBe(false);
         player.dispose?.();

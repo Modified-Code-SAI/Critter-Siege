@@ -27,6 +27,7 @@ import type {
   SpeciesSkillId,
   TrickshotTag,
   Vec3,
+  WatchtowerAnchor,
 } from "./types.js";
 
 export type {
@@ -307,6 +308,117 @@ export function evaluateImpactBridgeHit(
     nearAnchorOrMid ||
     damage >= BRIDGE_COLLAPSE_DAMAGE_THRESHOLD ||
     bridge.hp - damage <= 0;
+  return { hit: true, damage, collapses };
+}
+
+/** Walkable elevated deck height above watchtower base anchor in meters. */
+export const WATCHTOWER_DECK_HEIGHT_M = 5.5;
+/** Walkable circular deck radius of a Fortress Watchtower in meters. */
+export const WATCHTOWER_DECK_RADIUS_M = 1.85;
+/** Minimum explosion base damage required to collapse a Fortress Watchtower immediately. */
+export const WATCHTOWER_COLLAPSE_DAMAGE_THRESHOLD = 28;
+/** Proximity radius (meters) within which an explosion collapses a Fortress Watchtower. */
+export const WATCHTOWER_COLLAPSE_PROXIMITY_M = 4.2;
+/** Extra downward velocity applied to critters dropped when a watchtower collapses underfoot. */
+export const WATCHTOWER_DROP_EXTRA_VY = -5.0;
+
+/** Result of sampling walkable deck support on an intact Fortress Watchtower. */
+export interface WatchtowerSupportSample {
+  y: number;
+  watchtower: WatchtowerAnchor;
+}
+
+/**
+ * Sample deterministic walkable surface support at world XZ across all intact Fortress Watchtowers.
+ * Matches only when `refY` (if supplied) is within `[deckY - 1.25, deckY + 2.4]` so critters
+ * walking beneath or near the watchtower base do not snap upward onto the upper deck.
+ */
+export function sampleWatchtowerSupport(
+  x: number,
+  z: number,
+  watchtowers?: readonly WatchtowerAnchor[],
+  refY?: number,
+): WatchtowerSupportSample | null {
+  if (
+    !watchtowers ||
+    watchtowers.length === 0 ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(z)
+  ) {
+    return null;
+  }
+  let best: WatchtowerSupportSample | null = null;
+  for (const wt of watchtowers) {
+    if (wt.intact === false) continue;
+    const horizDist = Math.hypot(x - wt.position.x, z - wt.position.z);
+    if (horizDist > WATCHTOWER_DECK_RADIUS_M) continue;
+    const deckY = wt.position.y + WATCHTOWER_DECK_HEIGHT_M;
+    if (refY !== undefined && Number.isFinite(refY)) {
+      if (refY < deckY - 1.25 || refY > deckY + 2.4) continue;
+    }
+    if (!best || deckY > best.y) {
+      best = { y: deckY, watchtower: wt };
+    }
+  }
+  return best;
+}
+
+/** Returns true when a critter position lies atop a specific Fortress Watchtower deck. */
+export function isPositionOnWatchtower(
+  pos: Readonly<Vec3>,
+  wt: Readonly<WatchtowerAnchor>,
+): boolean {
+  if (wt.intact === false) return false;
+  const horizDist = Math.hypot(pos.x - wt.position.x, pos.z - wt.position.z);
+  if (horizDist > WATCHTOWER_DECK_RADIUS_M + 0.35) return false;
+  const deckY = wt.position.y + WATCHTOWER_DECK_HEIGHT_M;
+  return Math.abs(pos.y - deckY) <= 2.0;
+}
+
+/**
+ * Evaluate whether a damaging explosion hits or collapses an intact Fortress Watchtower.
+ */
+export function evaluateImpactWatchtowerHit(
+  impact: Readonly<ImpactEvent>,
+  wt: Readonly<WatchtowerAnchor>,
+): { hit: boolean; damage: number; collapses: boolean } {
+  if (
+    wt.intact === false ||
+    (impact.baseDamage <= 0 && impact.carveOp === null)
+  ) {
+    return { hit: false, damage: 0, collapses: false };
+  }
+  const baseDist = Math.hypot(
+    impact.position.x - wt.position.x,
+    impact.position.y - wt.position.y,
+    impact.position.z - wt.position.z,
+  );
+  const deckY = wt.position.y + WATCHTOWER_DECK_HEIGHT_M;
+  const segDist = distToSegment3DScalars(
+    impact.position.x,
+    impact.position.y,
+    impact.position.z,
+    wt.position.x,
+    wt.position.y,
+    wt.position.z,
+    wt.position.x,
+    deckY,
+    wt.position.z,
+  );
+  const reach = Math.max(
+    WATCHTOWER_COLLAPSE_PROXIMITY_M,
+    impact.damageRadius,
+    impact.carveOp?.radius ?? 0,
+  );
+  if (segDist > reach && baseDist > reach) {
+    return { hit: false, damage: 0, collapses: false };
+  }
+  const damage = Math.max(0, Math.round(impact.baseDamage));
+  const curHp = wt.hp ?? 70;
+  const collapses =
+    baseDist <= WATCHTOWER_COLLAPSE_PROXIMITY_M ||
+    damage >= WATCHTOWER_COLLAPSE_DAMAGE_THRESHOLD ||
+    curHp - damage <= 0;
   return { hit: true, damage, collapses };
 }
 
@@ -1704,6 +1816,46 @@ export function simulateAimLandingPoint(
  * Settle a knocked or airborne critter along a deterministic gravity trajectory,
  * resolving floor landing via binary search, fall drop height, and water/out-of-bounds drowning.
  */
+function downsampleKnockbackPath(
+  rawPoints: readonly Vec3[],
+  minPoints = 6,
+  maxPoints = 12,
+): Vec3[] {
+  if (rawPoints.length === 0) {
+    return [];
+  }
+  if (rawPoints.length === 1) {
+    const p = rawPoints[0];
+    return p ? [{ ...p }] : [];
+  }
+  if (rawPoints.length >= minPoints && rawPoints.length <= maxPoints) {
+    return rawPoints.map((p) => ({
+      x: Number(p.x.toFixed(3)),
+      y: Number(p.y.toFixed(3)),
+      z: Number(p.z.toFixed(3)),
+    }));
+  }
+  const targetCount = rawPoints.length < minPoints ? minPoints : maxPoints;
+  const result: Vec3[] = [];
+  const lastIdx = rawPoints.length - 1;
+  for (let i = 0; i < targetCount; i++) {
+    const t = i / (targetCount - 1);
+    const fIdx = t * lastIdx;
+    const i0 = Math.floor(fIdx);
+    const i1 = Math.min(lastIdx, i0 + 1);
+    const frac = fIdx - i0;
+    const a = rawPoints[i0];
+    const b = rawPoints[i1];
+    if (!a || !b) continue;
+    result.push({
+      x: Number((a.x + (b.x - a.x) * frac).toFixed(3)),
+      y: Number((a.y + (b.y - a.y) * frac).toFixed(3)),
+      z: Number((a.z + (b.z - a.z) * frac).toFixed(3)),
+    });
+  }
+  return result;
+}
+
 export function settleCritterPosition(
   world: SdfWorld,
   carveOps: readonly CarveOp[],
@@ -1711,7 +1863,15 @@ export function settleCritterPosition(
   initialVel: Vec3,
   waterLevel: number,
   bridges?: readonly DestructibleBridgeState[],
-): { position: Vec3; drowned: boolean; fallDrop: number } {
+  watchtowers?: readonly WatchtowerAnchor[],
+): {
+  position: Vec3;
+  drowned: boolean;
+  fallDrop: number;
+  path?: Vec3[];
+  flightSec?: number;
+  bounced?: boolean;
+} {
   const safeWater = Number.isFinite(waterLevel) ? waterLevel : 0;
   if (!isFiniteVec3(startPos)) {
     return {
@@ -1727,7 +1887,7 @@ export function settleCritterPosition(
   const speed = Math.hypot(vel.x, vel.y, vel.z);
   let peakY = startPos.y;
 
-  // If stationary, check whether the floor beneath critter (terrain or intact rope bridge) supports them
+  // If stationary, check whether the floor beneath critter (terrain, bridge, or watchtower) supports them
   if (speed < 0.05) {
     if (pos.y <= safeWater) {
       return { position: pos, drowned: true, fallDrop: 0 };
@@ -1743,6 +1903,14 @@ export function settleCritterPosition(
         fallDrop: 0,
       };
     }
+    const towerSup = sampleWatchtowerSupport(pos.x, pos.z, watchtowers, pos.y);
+    if (towerSup && Math.abs(pos.y - towerSup.y) <= 0.65) {
+      return {
+        position: { x: pos.x, y: towerSup.y, z: pos.z },
+        drowned: false,
+        fallDrop: 0,
+      };
+    }
   }
 
   // Lift slightly off ground if launching upward or sideways so we don't snag on starting voxel
@@ -1751,10 +1919,42 @@ export function settleCritterPosition(
     peakY = Math.max(peakY, pos.y);
   }
 
+  const rawPath: Vec3[] = [{ ...startPos }];
   const dt = 0.04;
   const maxSteps = world.mapScale === "grand" ? 200 : 160;
+  let bounced = false;
+  let elapsedSec = 0;
+
+  const finalizeFlight = (
+    endPos: Vec3,
+    drowned: boolean,
+    fallDrop: number,
+  ): {
+    position: Vec3;
+    drowned: boolean;
+    fallDrop: number;
+    path?: Vec3[];
+    flightSec?: number;
+    bounced?: boolean;
+  } => {
+    rawPath.push({ ...endPos });
+    const hasArc = rawPath.length >= 2 && (speed >= 0.05 || elapsedSec > dt);
+    return {
+      position: endPos,
+      drowned,
+      fallDrop,
+      ...(hasArc
+        ? {
+            path: downsampleKnockbackPath(rawPath, 6, 12),
+            flightSec: Number(Math.max(0.16, elapsedSec).toFixed(3)),
+            bounced,
+          }
+        : {}),
+    };
+  };
 
   for (let i = 0; i < maxSteps; i++) {
+    elapsedSec += dt;
     vel.y -= GRAVITY * dt;
     const nextX = pos.x + vel.x * dt;
     const nextY = pos.y + vel.y * dt;
@@ -1768,11 +1968,11 @@ export function settleCritterPosition(
       nextY <= safeWater ||
       isOutOfBounds(world, { x: nextX, y: nextY, z: nextZ })
     ) {
-      return {
-        position: { x: nextX, y: Math.min(nextY, safeWater), z: nextZ },
-        drowned: true,
-        fallDrop: 0,
-      };
+      return finalizeFlight(
+        { x: nextX, y: Math.min(nextY, safeWater), z: nextZ },
+        true,
+        0,
+      );
     }
 
     // Land cleanly on intact rope bridges while descending
@@ -1780,11 +1980,24 @@ export function settleCritterPosition(
       const bridgeSup = sampleBridgeSupport(nextX, nextZ, bridges, pos.y);
       if (bridgeSup && pos.y >= bridgeSup.y - 0.35 && nextY <= bridgeSup.y + 0.12) {
         const drowned = bridgeSup.y <= safeWater;
-        return {
-          position: { x: nextX, y: bridgeSup.y, z: nextZ },
+        return finalizeFlight(
+          { x: nextX, y: bridgeSup.y, z: nextZ },
           drowned,
-          fallDrop: drowned ? 0 : Math.max(0, peakY - bridgeSup.y),
-        };
+          drowned ? 0 : Math.max(0, peakY - bridgeSup.y),
+        );
+      }
+    }
+
+    // Land cleanly on intact watchtower decks while descending
+    if (vel.y <= 0 && watchtowers && watchtowers.length > 0) {
+      const towerSup = sampleWatchtowerSupport(nextX, nextZ, watchtowers, pos.y);
+      if (towerSup && pos.y >= towerSup.y - 0.35 && nextY <= towerSup.y + 0.12) {
+        const drowned = towerSup.y <= safeWater;
+        return finalizeFlight(
+          { x: nextX, y: towerSup.y, z: nextZ },
+          drowned,
+          drowned ? 0 : Math.max(0, peakY - towerSup.y),
+        );
       }
     }
 
@@ -1794,6 +2007,7 @@ export function settleCritterPosition(
         if (isSolidAfterCarves(world, carveOps, nextX, pos.y, nextZ)) {
           vel.x *= -0.25;
           vel.z *= -0.25;
+          bounced = true;
           if (isSolidAfterCarves(world, carveOps, pos.x, nextY, pos.z)) {
             let lo = nextY;
             let hi = pos.y;
@@ -1806,13 +2020,14 @@ export function settleCritterPosition(
               }
             }
             const drowned = hi <= safeWater;
-            return {
-              position: { x: pos.x, y: hi, z: pos.z },
+            return finalizeFlight(
+              { x: pos.x, y: hi, z: pos.z },
               drowned,
-              fallDrop: drowned ? 0 : Math.max(0, peakY - hi),
-            };
+              drowned ? 0 : Math.max(0, peakY - hi),
+            );
           }
           pos.y = nextY;
+          rawPath.push({ ...pos });
           continue;
         }
         let lo = nextY;
@@ -1826,29 +2041,91 @@ export function settleCritterPosition(
           }
         }
         const drowned = hi <= safeWater;
-        return {
-          position: { x: nextX, y: hi, z: nextZ },
+        return finalizeFlight(
+          { x: nextX, y: hi, z: nextZ },
           drowned,
-          fallDrop: drowned ? 0 : Math.max(0, peakY - hi),
-        };
+          drowned ? 0 : Math.max(0, peakY - hi),
+        );
       }
       // Hit ceiling or wall while rising: damp velocity and continue falling
       vel.x *= -0.25;
       vel.z *= -0.25;
       vel.y = Math.min(0, -vel.y * 0.2);
+      bounced = true;
       continue;
     }
 
     pos.x = nextX;
     pos.y = nextY;
     pos.z = nextZ;
+    rawPath.push({ ...pos });
   }
 
   const drowned = pos.y <= safeWater;
-  return {
-    position: pos,
+  return finalizeFlight(
+    pos,
     drowned,
-    fallDrop: drowned ? 0 : Math.max(0, peakY - pos.y),
+    drowned ? 0 : Math.max(0, peakY - pos.y),
+  );
+}
+
+/**
+ * Helper computing damage after round-shield absorption and fall-damage resistance,
+ * and attaching parabolic knockback arc fields onto a CritterHitResult.
+ */
+function finalizeHitResult(
+  target: CritterState,
+  combatDamage: number,
+  kbVel: Vec3,
+  settled: ReturnType<typeof settleCritterPosition>,
+  opts?: {
+    directHit?: boolean;
+    perfectLaunch?: boolean;
+    isCushioned?: boolean;
+    hpBase?: number;
+  },
+): CritterHitResult {
+  const targetStats = computeCritterStats(target.species, target.equipped);
+  const shieldLeft = target.roundShieldRemaining ?? 0;
+  const shieldedCombatDamage =
+    shieldLeft > 0 && combatDamage > 0
+      ? Math.max(1, Math.round(combatDamage * 0.5))
+      : combatDamage;
+  const fallDmg = opts?.isCushioned
+    ? 0
+    : computeFallDamage(settled.fallDrop, targetStats.fallDamageResist);
+  const totalDamage = shieldedCombatDamage + fallDmg;
+  const hpBase = opts?.hpBase ?? target.hp;
+  const newHp = settled.drowned ? 0 : Math.max(0, hpBase - totalDamage);
+  const knockedOut = newHp <= 0 || settled.drowned;
+  return {
+    critterId: target.id,
+    damage: totalDamage,
+    ...(opts?.directHit ? { directHit: true } : {}),
+    ...(opts?.perfectLaunch ? { perfectLaunch: true } : {}),
+    knockbackVelocity: kbVel,
+    ...(settled.path && settled.path.length >= 2
+      ? {
+          knockbackPath: settled.path,
+          ...(settled.flightSec !== undefined
+            ? { knockbackFlightSec: settled.flightSec }
+            : {}),
+          ...(settled.bounced !== undefined ? { bounced: settled.bounced } : {}),
+        }
+      : {}),
+    newPosition: settled.position,
+    newHp,
+    drowned: settled.drowned,
+    knockedOut,
+    ...(knockedOut
+      ? {
+          koScenario: pickDeterministicKoScenario(
+            settled.drowned,
+            target.id,
+            settled.position,
+          ),
+        }
+      : {}),
   };
 }
 
@@ -1866,6 +2143,7 @@ export function simulateShot(
   cushionedCritterIds?: ReadonlySet<string>,
   bridges?: readonly DestructibleBridgeState[],
   boss?: BossState | null,
+  watchtowers?: readonly WatchtowerAnchor[],
 ): ShotSimulationResult {
   if (!isFiniteVec3(params.origin)) {
     return { path: [], durationSec: 0, impacts: [], carveOps: [], hits: [] };
@@ -2006,10 +2284,12 @@ export function simulateShot(
         isDirect,
       );
 
+      const targetStats = computeCritterStats(target.species, target.equipped);
       const kbScale =
         gadget.knockback *
         falloff *
         kbBonusMult *
+        (1 - targetStats.knockbackResist) *
         getBraceKnockbackMultiplier(target.braced);
       const kbDir = safeNormalizeVec3({
         x: normDir.x,
@@ -2028,33 +2308,14 @@ export function simulateShot(
         knockbackVelocity,
         waterLevel,
         bridges,
+        watchtowers,
       );
-      const fallDmg = computeFallDamage(settled.fallDrop);
-      const combinedDamage = damage + fallDmg;
-      const newHp = settled.drowned
-        ? 0
-        : Math.max(0, target.hp - combinedDamage);
-      const knockedOut = newHp <= 0 || settled.drowned;
       hitCritterIds.add(target.id);
-      hits.push({
-        critterId: target.id,
-        damage: combinedDamage,
-        ...(isDirect ? { directHit: true } : {}),
-        knockbackVelocity,
-        newPosition: settled.position,
-        newHp,
-        drowned: settled.drowned,
-        knockedOut,
-        ...(knockedOut
-          ? {
-              koScenario: pickDeterministicKoScenario(
-                settled.drowned,
-                target.id,
-                settled.position,
-              ),
-            }
-          : {}),
-      });
+      hits.push(
+        finalizeHitResult(target, damage, knockbackVelocity, settled, {
+          directHit: isDirect,
+        }),
+      );
     }
 
     // Post-carve floor settling for surviving critters whose footing was carved away by quake_club
@@ -2083,30 +2344,13 @@ export function simulateShot(
           { x: 0, y: 0, z: 0 },
           waterLevel,
           bridges,
+          watchtowers,
         );
-        const fallDmg = cushionedCritterIds?.has(c.id)
-          ? 0
-          : computeFallDamage(settled.fallDrop);
-        const newHp = settled.drowned ? 0 : Math.max(0, c.hp - fallDmg);
-        const knockedOut = newHp <= 0 || settled.drowned;
-        hits.push({
-          critterId: c.id,
-          damage: fallDmg,
-          knockbackVelocity: { x: 0, y: 0, z: 0 },
-          newPosition: settled.position,
-          newHp,
-          drowned: settled.drowned,
-          knockedOut,
-          ...(knockedOut
-            ? {
-                koScenario: pickDeterministicKoScenario(
-                  settled.drowned,
-                  c.id,
-                  settled.position,
-                ),
-              }
-            : {}),
-        });
+        hits.push(
+          finalizeHitResult(c, 0, { x: 0, y: 0, z: 0 }, settled, {
+            isCushioned: Boolean(cushionedCritterIds?.has(c.id)),
+          }),
+        );
       }
     }
 
@@ -2744,6 +2988,7 @@ export function simulateShot(
 
   for (const critter of critters) {
     if (!critter.alive) continue;
+    const targetStats = computeCritterStats(critter.species, critter.equipped);
     const perfectMult = params.perfectLaunch ? PERFECT_LAUNCH_DAMAGE_MULT : 1.0;
     let totalDamage = 0;
     let affected = false;
@@ -2824,6 +3069,7 @@ export function simulateShot(
           Math.abs(imp.knockback) *
           falloff *
           kbBonusMult *
+          (1 - targetStats.knockbackResist) *
           getBraceKnockbackMultiplier(critter.braced);
         if (kbMag > 0.01) {
           const rawDir: Vec3 = imp.isPull
@@ -2857,11 +3103,15 @@ export function simulateShot(
           pullVel,
           waterLevel,
           bridges,
+          watchtowers,
         );
         workingPos = pullSettled.position;
         drownedInPull = pullSettled.drowned;
         if (!drownedInPull) {
-          totalDamage += computeFallDamage(pullSettled.fallDrop);
+          totalDamage += computeFallDamage(
+            pullSettled.fallDrop,
+            targetStats.fallDamageResist,
+          );
         }
       }
 
@@ -2869,18 +3119,18 @@ export function simulateShot(
         // Still evaluate Stage-2 nova so Water Rescue targets take full singularity blast damage
         const stage2Vel: Vec3 = { x: 0, y: 0, z: 0 };
         evalImpactsAt(workingPos, blastImpacts, stage2Vel);
-        hits.push({
-          critterId: critter.id,
-          damage: totalDamage,
-          ...(critterDirectHit ? { directHit: true } : {}),
-          ...(params.perfectLaunch && affected ? { perfectLaunch: true } : {}),
-          knockbackVelocity: pullVel,
-          newPosition: workingPos,
-          newHp: 0,
-          drowned: true,
-          knockedOut: true,
-          koScenario: pickDeterministicKoScenario(true, critter.id, workingPos),
-        });
+        hits.push(
+          finalizeHitResult(
+            critter,
+            totalDamage,
+            pullVel,
+            { position: workingPos, drowned: true, fallDrop: 0 },
+            {
+              directHit: critterDirectHit,
+              perfectLaunch: params.perfectLaunch === true && affected,
+            },
+          ),
+        );
         continue;
       }
 
@@ -2914,34 +3164,21 @@ export function simulateShot(
         blastVel,
         waterLevel,
         bridges,
+        watchtowers,
       );
-      const fallDmg =
-        !affected && cushionedCritterIds?.has(critter.id)
-          ? 0
-          : computeFallDamage(settled.fallDrop);
-      totalDamage += fallDmg;
-      const newHp = settled.drowned ? 0 : Math.max(0, critter.hp - totalDamage);
-      const knockedOut = newHp <= 0 || settled.drowned;
-      hits.push({
-        critterId: critter.id,
-        damage: totalDamage,
-        ...(critterDirectHit ? { directHit: true } : {}),
-        ...(params.perfectLaunch && affected ? { perfectLaunch: true } : {}),
-        knockbackVelocity: blasted ? blastVel : pullVel,
-        newPosition: settled.position,
-        newHp,
-        drowned: settled.drowned,
-        knockedOut,
-        ...(knockedOut
-          ? {
-              koScenario: pickDeterministicKoScenario(
-                settled.drowned,
-                critter.id,
-                settled.position,
-              ),
-            }
-          : {}),
-      });
+      hits.push(
+        finalizeHitResult(
+          critter,
+          totalDamage,
+          blasted ? blastVel : pullVel,
+          settled,
+          {
+            directHit: critterDirectHit,
+            perfectLaunch: params.perfectLaunch === true && affected,
+            isCushioned: !affected && Boolean(cushionedCritterIds?.has(critter.id)),
+          },
+        ),
+      );
       continue;
     }
 
@@ -2977,34 +3214,15 @@ export function simulateShot(
       kbVel,
       waterLevel,
       bridges,
+      watchtowers,
     );
-    const fallDmg =
-      !affected && cushionedCritterIds?.has(critter.id)
-        ? 0
-        : computeFallDamage(settled.fallDrop);
-    totalDamage += fallDmg;
-    const newHp = settled.drowned ? 0 : Math.max(0, critter.hp - totalDamage);
-    const knockedOut = newHp <= 0 || settled.drowned;
-    hits.push({
-      critterId: critter.id,
-      damage: totalDamage,
-      ...(critterDirectHit ? { directHit: true } : {}),
-      ...(params.perfectLaunch && affected ? { perfectLaunch: true } : {}),
-      knockbackVelocity: kbVel,
-      newPosition: settled.position,
-      newHp,
-      drowned: settled.drowned,
-      knockedOut,
-      ...(knockedOut
-        ? {
-            koScenario: pickDeterministicKoScenario(
-              settled.drowned,
-              critter.id,
-              settled.position,
-            ),
-          }
-        : {}),
-    });
+    hits.push(
+      finalizeHitResult(critter, totalDamage, kbVel, settled, {
+        directHit: critterDirectHit,
+        perfectLaunch: params.perfectLaunch === true && affected,
+        isCushioned: !affected && Boolean(cushionedCritterIds?.has(critter.id)),
+      }),
+    );
   }
 
   const primaryImpactPos = impacts[0]?.position ?? impactPos;
@@ -3096,6 +3314,7 @@ interface SkillRadialResolveOptions {
   allowFullOverlap?: boolean;
   cushionedCritterIds?: ReadonlySet<string>;
   bridges?: readonly DestructibleBridgeState[];
+  watchtowers?: readonly WatchtowerAnchor[];
 }
 
 function resolveRadialSkillHits(
@@ -3121,6 +3340,7 @@ function resolveRadialSkillHits(
     if (!critter.alive) continue;
     if (opts.excludeShooter && critter.id === opts.shooterId) continue;
 
+    const targetStats = computeCritterStats(critter.species, critter.equipped);
     let totalDamage = 0;
     let affected = false;
     let critterDirectHit = false;
@@ -3190,6 +3410,7 @@ function resolveRadialSkillHits(
         Math.abs(imp.knockback) *
         falloff *
         opts.kbBonusMult *
+        (1 - targetStats.knockbackResist) *
         getBraceKnockbackMultiplier(critter.braced);
       if (kbMag > 0.01) {
         const rawDir: Vec3 =
@@ -3231,33 +3452,14 @@ function resolveRadialSkillHits(
       kbVel,
       waterLevel,
       opts.bridges,
+      opts.watchtowers,
     );
-    const fallDmg =
-      !affected && opts.cushionedCritterIds?.has(critter.id)
-        ? 0
-        : computeFallDamage(settled.fallDrop);
-    totalDamage += fallDmg;
-    const newHp = settled.drowned ? 0 : Math.max(0, critter.hp - totalDamage);
-    const knockedOut = newHp <= 0 || settled.drowned;
-    hits.push({
-      critterId: critter.id,
-      damage: totalDamage,
-      ...(critterDirectHit ? { directHit: true } : {}),
-      knockbackVelocity: kbVel,
-      newPosition: settled.position,
-      newHp,
-      drowned: settled.drowned,
-      knockedOut,
-      ...(knockedOut
-        ? {
-            koScenario: pickDeterministicKoScenario(
-              settled.drowned,
-              critter.id,
-              settled.position,
-            ),
-          }
-        : {}),
-    });
+    hits.push(
+      finalizeHitResult(critter, totalDamage, kbVel, settled, {
+        directHit: critterDirectHit,
+        isCushioned: !affected && Boolean(opts.cushionedCritterIds?.has(critter.id)),
+      }),
+    );
   }
 
   return hits;
@@ -3291,6 +3493,7 @@ export function simulateSpeciesSkill(
   cushionedCritterIds?: ReadonlySet<string>,
   bridges?: readonly DestructibleBridgeState[],
   boss?: BossState | null,
+  watchtowers?: readonly WatchtowerAnchor[],
 ): SpeciesSkillSimulationResult {
   const emptyResult: SpeciesSkillSimulationResult = {
     skillId: params.skillId,
@@ -3343,6 +3546,7 @@ export function simulateSpeciesSkill(
     directHitBonus: shooterStats.directHitBonus,
     ...(cushionedCritterIds ? { cushionedCritterIds } : {}),
     ...(bridges ? { bridges } : {}),
+    ...(watchtowers ? { watchtowers } : {}),
   };
 
   // --- 1. Tunnel Mole: Seismic Tunnel ---
@@ -3509,9 +3713,13 @@ export function simulateSpeciesSkill(
           y: 0.9,
           z: az * 0.45,
         }) ?? { x: 0, y: 1, z: 0 };
+        const targetStats = computeCritterStats(target.species, target.equipped);
         const kbMag = Math.min(
           MAX_KB_SPEED,
-          skill.knockback * kbBonusMult * getBraceKnockbackMultiplier(target.braced),
+          skill.knockback *
+            kbBonusMult *
+            (1 - targetStats.knockbackResist) *
+            getBraceKnockbackMultiplier(target.braced),
         );
         const kbVel: Vec3 = {
           x: kbDir.x * kbMag,
@@ -3525,31 +3733,13 @@ export function simulateSpeciesSkill(
           kbVel,
           waterLevel,
           bridges,
+          watchtowers,
         );
-        const totalDamage = dmg + computeFallDamage(settled.fallDrop);
-        const newHp = settled.drowned
-          ? 0
-          : Math.max(0, target.hp - totalDamage);
-        const knockedOut = newHp <= 0 || settled.drowned;
-        hits.push({
-          critterId: target.id,
-          damage: totalDamage,
-          ...(segDist <= DIRECT_HIT_RADIUS_M ? { directHit: true } : {}),
-          knockbackVelocity: kbVel,
-          newPosition: settled.position,
-          newHp,
-          drowned: settled.drowned,
-          knockedOut,
-          ...(knockedOut
-            ? {
-                koScenario: pickDeterministicKoScenario(
-                  settled.drowned,
-                  target.id,
-                  settled.position,
-                ),
-              }
-            : {}),
-        });
+        hits.push(
+          finalizeHitResult(target, dmg, kbVel, settled, {
+            directHit: segDist <= DIRECT_HIT_RADIUS_M,
+          }),
+        );
       }
     }
 
@@ -3580,30 +3770,14 @@ export function simulateSpeciesSkill(
         target.position,
         { x: 0, y: 0, z: 0 },
         waterLevel,
+        bridges,
+        watchtowers,
       );
-      const fallDmg = cushionedCritterIds?.has(target.id)
-        ? 0
-        : computeFallDamage(settled.fallDrop);
-      const newHp = settled.drowned ? 0 : Math.max(0, target.hp - fallDmg);
-      const knockedOut = newHp <= 0 || settled.drowned;
-      hits.push({
-        critterId: target.id,
-        damage: fallDmg,
-        knockbackVelocity: { x: 0, y: 0, z: 0 },
-        newPosition: settled.position,
-        newHp,
-        drowned: settled.drowned,
-        knockedOut,
-        ...(knockedOut
-          ? {
-              koScenario: pickDeterministicKoScenario(
-                settled.drowned,
-                target.id,
-                settled.position,
-              ),
-            }
-          : {}),
-      });
+      hits.push(
+        finalizeHitResult(target, 0, { x: 0, y: 0, z: 0 }, settled, {
+          isCushioned: Boolean(cushionedCritterIds?.has(target.id)),
+        }),
+      );
     }
 
     const casterSettled = settleCritterPosition(
@@ -4277,38 +4451,26 @@ export function simulateSpeciesSkill(
 
   const hits: CritterHitResult[] = [];
   for (const ph of pendingHits) {
+    const targetStats = computeCritterStats(ph.target.species, ph.target.equipped);
+    const resistedKb: Vec3 = {
+      x: ph.kbVel.x * (1 - targetStats.knockbackResist),
+      y: ph.kbVel.y * (1 - targetStats.knockbackResist),
+      z: ph.kbVel.z * (1 - targetStats.knockbackResist),
+    };
     const settled = settleCritterPosition(
       world,
       carveOps,
       ph.target.position,
-      ph.kbVel,
+      resistedKb,
       waterLevel,
       bridges,
+      watchtowers,
     );
-    const totalDamage = ph.damage + computeFallDamage(settled.fallDrop);
-    const newHp = settled.drowned
-      ? 0
-      : Math.max(0, ph.target.hp - totalDamage);
-    const knockedOut = newHp <= 0 || settled.drowned;
-    hits.push({
-      critterId: ph.target.id,
-      damage: totalDamage,
-      ...(ph.directHit ? { directHit: true } : {}),
-      knockbackVelocity: ph.kbVel,
-      newPosition: settled.position,
-      newHp,
-      drowned: settled.drowned,
-      knockedOut,
-      ...(knockedOut
-        ? {
-            koScenario: pickDeterministicKoScenario(
-              settled.drowned,
-              ph.target.id,
-              settled.position,
-            ),
-          }
-        : {}),
-    });
+    hits.push(
+      finalizeHitResult(ph.target, ph.damage, resistedKb, settled, {
+        directHit: ph.directHit,
+      }),
+    );
   }
 
   for (const target of critters) {
@@ -4337,30 +4499,14 @@ export function simulateSpeciesSkill(
       target.position,
       { x: 0, y: 0, z: 0 },
       waterLevel,
+      bridges,
+      watchtowers,
     );
-    const fallDmg = cushionedCritterIds?.has(target.id)
-      ? 0
-      : computeFallDamage(settled.fallDrop);
-    const newHp = settled.drowned ? 0 : Math.max(0, target.hp - fallDmg);
-    const knockedOut = newHp <= 0 || settled.drowned;
-    hits.push({
-      critterId: target.id,
-      damage: fallDmg,
-      knockbackVelocity: { x: 0, y: 0, z: 0 },
-      newPosition: settled.position,
-      newHp,
-      drowned: settled.drowned,
-      knockedOut,
-      ...(knockedOut
-        ? {
-            koScenario: pickDeterministicKoScenario(
-              settled.drowned,
-              target.id,
-              settled.position,
-            ),
-          }
-        : {}),
-    });
+    hits.push(
+      finalizeHitResult(target, 0, { x: 0, y: 0, z: 0 }, settled, {
+        isCushioned: Boolean(cushionedCritterIds?.has(target.id)),
+      }),
+    );
   }
 
   const casterSettled = settleCritterPosition(

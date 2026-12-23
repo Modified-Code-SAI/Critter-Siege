@@ -84,18 +84,28 @@ import {
   getMutationSvgIcon,
   getSlotSvgIcon,
   getSpeciesSkillSvgIcon,
+  getStandingsUiIcon,
   getUiIcon,
 } from "./icons.js";
 import {
   bindLobbyBladeEvents,
   LOBBY_SPECIES_META,
   renderLobbyBladeHtml,
+  type TitleStageMode,
 } from "./lobbyBlade.js";
 import {
   OnboardingCoach,
   type OnboardingBeatId,
   type OnboardingCoachState,
 } from "./onboardingCoach.js";
+import { applyPlanFitToRoot } from "./hudFitPlanner.js";
+import {
+  createLayerAndFocusManager,
+  type DocumentLike,
+  type LayerAndFocusManager,
+  type WindowLike,
+} from "./focusLayerManager.js";
+import { t } from "../i18n/index.js";
 
 export type {
   CodexTabId,
@@ -394,6 +404,7 @@ export interface HudFrameState {
   canRetreatBrace?: boolean;
   shapeCodedMarkers?: boolean;
   gauntletStageCleared?: boolean;
+  isOnlineHost?: boolean;
 }
 
 /** Local lobby selection state managed between HudController and main.ts. */
@@ -423,12 +434,20 @@ const SPECIES_BADGE_META = LOBBY_SPECIES_META;
 export const MUTATION_STAT_CHIPS: Record<MutationId, readonly [string, string]> = {
   glider_wings: ["Glide Wings", "+60% Air Control"],
   rocket_pack: ["+25% Mobility", "+15% Knockback"],
+  wind_vane: ["Wind Reader", "-30% Wind Drift"],
+  amber_shell: ["+22% Blast Armor", "+15 Max HP"],
   spring_paws: ["+24% Jump", "+12% Move Speed"],
   strider_spurs: ["+20% Mobility", "+25% Retreat · Slope Cling"],
+  moss_cleats: ["Slope Grip", "+15% Move Speed"],
+  mag_greaves: ["Blast Anchor", "-35% Knockback"],
   twin_pod: ["+12% Blast Dmg", "+1 Mini Dart"],
   burrow_claws: ["+30% Carve", "[F] Foxhole"],
+  scatter_rack: ["+2 Mini Clusters", "Wide Splash"],
+  plasma_core: ["+18% Energy Dmg", "15% Arc Burn"],
   optic_visor: ["Steady Charge", "Longer Guide · +25% Carve"],
   predator_crest: ["+14% Weapon Dmg", "+15% Carve Radius"],
+  echo_crown: ["+15% Skill Power", "-1T Cooldown"],
+  iron_horn: ["+20% Direct Impact", "+18% Knockback"],
 };
 
 const GADGET_SHORT_LABEL: Record<StandardGadgetId | OverdriveGadgetId, string> = {
@@ -677,6 +696,8 @@ export class HudController {
   private readonly onboardingCoach: OnboardingCoach;
   private readonly contextPrompt: ContextPromptController;
   private readonly codexDialog: CodexDialog;
+  private readonly focusManager: LayerAndFocusManager;
+  private readonly detachFocusManager: (() => void) | null = null;
 
   private readonly broadcastTickerEl: HTMLDivElement;
   private readonly broadcastTagEl: HTMLSpanElement;
@@ -713,16 +734,20 @@ export class HudController {
   >();
 
   private keybinds: KeybindMap = { ...DEFAULT_KEYBINDS };
-  private shapeCodedMarkers = false;
+  private shapeCodedMarkers = true;
+  private uiScaleSetting = 1;
+  private stagingOpen = false;
+  private selectedTitleMode: TitleStageMode = "skirmish";
   private rulesExpanded = false;
   private multiplayerOpen = false;
   private autoOpenedInviteDrawer = false;
   private shopOpen = false;
-  private backupOpen = false;
-  private exportedCodePreview = "";
   private publicRooms: PublicRoomSummary[] = [];
   private publicRoomsError: string | null = null;
   private multiplayerError: string | null = null;
+  private topUtilsExpanded = false;
+  private topRightControlsEl: HTMLDivElement | null = null;
+  private topUtilsToggleBtnEl: HTMLButtonElement | null = null;
   private warmupStatus: {
     state: "idle" | "waking" | "ready" | "offline" | "mismatch";
     detail: string;
@@ -786,10 +811,23 @@ export class HudController {
     this.lobbyLayer.className = "cs-lobby-layer";
     this.root.appendChild(this.lobbyLayer);
 
-    // 2. In-Game HUD Layer
+    // 2. In-Game HUD Layer (clamped to centered 16:9 safe zone on ultrawides while canvas/scrims stay edge-to-edge)
     this.gameLayer = document.createElement("div");
     this.gameLayer.className = "cs-game-layer cs-hidden";
+    this.gameLayer.setAttribute("data-aaa-hud-safezone", "true");
     this.root.appendChild(this.gameLayer);
+
+    this.focusManager = createLayerAndFocusManager({
+      documentRef:
+        typeof document !== "undefined"
+          ? (document as unknown as DocumentLike)
+          : null,
+      windowRef:
+        typeof window !== "undefined"
+          ? (window as unknown as WindowLike)
+          : null,
+    });
+    this.detachFocusManager = this.focusManager.attach();
 
     // Subtle GPU-composited screen-edge damage flash & critical low-HP vignette
     this.damageVignetteEl = document.createElement("div");
@@ -824,10 +862,11 @@ export class HudController {
         </div>
       </div>
 
-      <div class="cs-top-right-controls">
-        <button type="button" class="cs-glass cs-tutorial-btn" data-ref="tutorial-toggle" title="Toggle Tutorial &amp; Shot Coach (T)" aria-label="Toggle Tutorial Coach" aria-pressed="true">
+      <div class="cs-top-right-controls" data-ref="top-right-controls">
+        <button type="button" class="cs-glass cs-mini-icon-btn cs-top-utils-toggle" data-ref="top-utils-toggle" title="Toggle HUD Utility Drawer" aria-label="Toggle HUD Controls" aria-expanded="false"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="3" y1="4.5" x2="13" y2="4.5"/><line x1="3" y1="8" x2="13" y2="8"/><line x1="3" y1="11.5" x2="13" y2="11.5"/></svg></button>
+        <button type="button" class="cs-glass cs-tutorial-btn" data-ref="tutorial-toggle" title="Toggle Tutorial &amp; Shot Coach (F1)" aria-label="Toggle Tutorial Coach" aria-pressed="true">
           ${getUiIcon("tutorial", 15)}
-          <kbd>T</kbd>
+          <kbd data-ref="tutorial-kbd">F1</kbd>
         </button>
         <button type="button" class="cs-glass cs-mini-icon-btn cs-emote-btn" data-ref="emote-toggle" title="Quick Emotes &amp; Team Ping (H)" aria-label="Quick Emotes">${getEmoteUiIcon(16)}</button>
         <button type="button" class="cs-glass cs-mini-icon-btn cs-help-btn" data-ref="help-toggle" title="Controls Quick Guide (?)" aria-label="Controls Quick Guide">${getUiIcon("help", 17)}</button>
@@ -856,6 +895,21 @@ export class HudController {
     this.compassRivalEl = topBar.querySelector('[data-ref="compass-rival"]') as HTMLDivElement;
     this.compassPodEl = topBar.querySelector('[data-ref="compass-pod"]') as HTMLDivElement;
 
+    this.topRightControlsEl = topBar.querySelector('[data-ref="top-right-controls"]') as HTMLDivElement;
+    this.topUtilsToggleBtnEl = topBar.querySelector('[data-ref="top-utils-toggle"]') as HTMLButtonElement;
+    this.topUtilsToggleBtnEl?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.topUtilsExpanded = !this.topUtilsExpanded;
+      this.topRightControlsEl?.classList.toggle(
+        "cs-top-right-expanded",
+        this.topUtilsExpanded,
+      );
+      this.topUtilsToggleBtnEl?.setAttribute(
+        "aria-expanded",
+        this.topUtilsExpanded ? "true" : "false",
+      );
+    });
+
     this.tutorialToggleBtnEl = topBar.querySelector('[data-ref="tutorial-toggle"]') as HTMLButtonElement;
     this.emoteToggleBtnEl = topBar.querySelector('[data-ref="emote-toggle"]') as HTMLButtonElement;
     this.helpBtnEl = topBar.querySelector('[data-ref="help-toggle"]') as HTMLButtonElement;
@@ -876,11 +930,12 @@ export class HudController {
       this.gameLayer,
       {
         onAdvance: () => this.callbacks.onGauntletAdvance?.(),
+        focusManager: this.focusManager,
       },
     );
 
-    // 3-Beat First-60-Second Interactive Coach Pill
-    this.onboardingCoach = new OnboardingCoach(this.topStackEl);
+    // 3-Beat First-60-Second Interactive Coach Pill (mounted on gameLayer so top-stack transform never traps fixed pos)
+    this.onboardingCoach = new OnboardingCoach(this.gameLayer);
 
     // Non-blocking Round 5 Cataclysm Flood Alert Banner
     this.floodAlertEl = document.createElement("div");
@@ -1066,6 +1121,8 @@ export class HudController {
       <div class="cs-standings-head" data-ref="standings-head">
         <span class="cs-standings-title cs-hidden" data-ref="standings-title">R1/5</span>
         <button type="button" class="cs-standings-toggle" data-ref="standings-toggle" title="Toggle Standings (L)" aria-label="Toggle Standings">
+          <span class="cs-standings-icon" aria-hidden="true">${getStandingsUiIcon(15)}</span>
+          <span class="cs-standings-mobile-label" aria-hidden="true"></span>
           <kbd>L</kbd>
           <span data-ref="standings-chevron">▸</span>
         </button>
@@ -1276,7 +1333,7 @@ export class HudController {
         <div class="cs-power-bar-head">
           <div class="cs-power-controls">
             <span class="cs-power-wind-rel" data-ref="power-wind-rel">
-              <span class="cs-wind-rel-arrow" data-ref="power-wind-arrow">▲</span>
+              <span class="cs-wind-rel-arrow" data-ref="power-wind-arrow"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M8 1.5L13 9.5H9.6V14.5H6.4V9.5H3L8 1.5Z" fill="currentColor"/></svg></span>
               <span class="cs-wind-rel-text" data-ref="power-wind-text">CALM</span>
             </span>
             <span class="cs-power-bar-label" data-ref="power-bar-label">HOLD LMB · FIRE</span>
@@ -1309,7 +1366,7 @@ export class HudController {
           <span class="cs-slot-label" data-ref="species-skill-label">SKILL</span>
         </button>
         <button type="button" class="cs-armory-pill-btn cs-glass" data-ref="armory-btn" title="Open Tactical Armory (B)">
-          ${getUiIcon("coin", 16)}<span data-ref="armory-coins">0</span><span class="cs-armory-sep">·</span>${getUiIcon("armory", 15)}<span>Armory</span><kbd data-ref="armory-kbd">B</kbd>
+          ${getUiIcon("coin", 16)}<span data-ref="armory-coins">0</span><span class="cs-armory-sep">·</span><span class="cs-armory-swords-icon" aria-hidden="true">${getUiIcon("armory", 15)}</span><span>Armory</span><kbd data-ref="armory-kbd">B</kbd>
         </button>
         <button type="button" tabindex="-1" class="cs-hold-fire-btn cs-hidden" data-ref="hold-fire" title="Hold to Stretch Shot, Release to Fire (Hold LMB / Enter)">
           ${getUiIcon("fire", 18)}<span data-ref="hold-fire-label">HOLD FIRE</span>
@@ -1590,6 +1647,7 @@ export class HudController {
 
     this.onWindowResizeBound = () => {
       this.cachedBannerRectDirty = true;
+      this.applyResponsivePlanFit();
     };
     this.onModalKeyDownBound = (event: KeyboardEvent) => {
       this.handleModalFocusTrapKeyDown(event);
@@ -1599,9 +1657,34 @@ export class HudController {
       window.addEventListener("keydown", this.onModalKeyDownBound);
     }
 
+    this.applyResponsivePlanFit();
     this.updateMuteIcon(false);
     this.updateMusicMuteIcon(false);
     this.updateNarratorMuteIcon(false);
+  }
+
+  /** Set the user's HUD UI scale (0.8..1.5) and re-run deterministic planFit layout. */
+  public setUiScale(scale: number): void {
+    const safe = Number.isFinite(scale) ? Math.max(0.8, Math.min(1.5, scale)) : 1;
+    if (Math.abs(safe - this.uiScaleSetting) < 0.001) {
+      return;
+    }
+    this.uiScaleSetting = safe;
+    this.applyResponsivePlanFit();
+  }
+
+  /** Apply deterministic planFit scaling & centered 16:9 ultrawide safe-zone variables onto `#hud-root`. */
+  public applyResponsivePlanFit(): void {
+    const win =
+      typeof window !== "undefined"
+        ? window
+        : { innerWidth: 1280, innerHeight: 720 };
+    applyPlanFitToRoot(this.root, this.gameLayer, {
+      viewportW: win.innerWidth || 1280,
+      viewportH: win.innerHeight || 720,
+      uiScale: this.uiScaleSetting,
+      textScale: 1,
+    });
   }
 
   /** Synchronize custom user keybindings across HUD `<kbd>` badges, Quick Controls card, and Pause footer. */
@@ -1619,6 +1702,17 @@ export class HudController {
       this.endRetreatBtnKbdEl.textContent = endRetreatKey;
     }
     this.endRetreatBtnEl.title = `Finish retreating early (${endRetreatKey})`;
+    const tutorialKey = formatKeyCodeLabel(this.keybinds.toggleTutorial);
+    const tutKbd = this.tutorialToggleBtnEl.querySelector('[data-ref="tutorial-kbd"]');
+    if (tutKbd) {
+      tutKbd.textContent = tutorialKey;
+    }
+    this.tutorialToggleBtnEl.title = `Toggle Tutorial & Shot Coach (${tutorialKey})`;
+    const moveKeys = `${formatKeyCodeLabel(this.keybinds.moveForward)}${formatKeyCodeLabel(this.keybinds.moveLeft)}${formatKeyCodeLabel(this.keybinds.moveBack)}${formatKeyCodeLabel(this.keybinds.moveRight)}`;
+    this.onboardingCoach.setKeybinds({
+      moveKeyLabel: moveKeys,
+      retreatBraceKeyLabel: formatKeyCodeLabel(this.keybinds.retreatBrace),
+    });
     const pauseKey = formatKeyCodeLabel(this.keybinds.pause);
     this.pauseBtnEl.title = `Pause / Match Menu (${pauseKey} / Esc)`;
     this.lastArcMode = null;
@@ -2247,6 +2341,15 @@ export class HudController {
     }, 3000);
   }
 
+  /** Immediately clear any active toast banner (e.g. when WebSocket connects or match begins). */
+  public hideToast(): void {
+    if (this.toastTimer !== null) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    this.toastEl.classList.add("cs-hidden");
+  }
+
   /** Gently pulse the HOLD TO FIRE button when the user quick-taps a ballistic weapon. */
   public pulseFireButtonHint(): void {
     this.holdFireBtnEl.classList.remove("cs-fire-hint-pulse");
@@ -2470,17 +2573,17 @@ export class HudController {
     if (!clean) {
       return;
     }
-    const glyph =
+    const glyphSvg =
       tone === "ko"
-        ? "×"
+        ? `<svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`
         : tone === "hazard"
-          ? "▲"
+          ? `<svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><polygon points="6,1.5 11,10.5 1,10.5" fill="currentColor"/></svg>`
           : tone === "evo"
-            ? "◆"
-            : "✦";
+            ? `<svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><polygon points="6,1 11,6 6,11 1,6" fill="currentColor"/></svg>`
+            : `<svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><circle cx="6" cy="6" r="3.4" fill="currentColor"/></svg>`;
     const row = document.createElement("div");
     row.className = `cs-cf-row cs-cf-${tone}`;
-    row.innerHTML = `<span class="cs-cf-glyph" aria-hidden="true">${glyph}</span><span class="cs-cf-text">${escapeHtml(clean)}</span>`;
+    row.innerHTML = `<span class="cs-cf-glyph" aria-hidden="true">${glyphSvg}</span><span class="cs-cf-text">${escapeHtml(clean)}</span>`;
     this.combatFeedEl.appendChild(row);
 
     while (this.combatFeedEl.children.length > 4) {
@@ -2587,6 +2690,7 @@ export class HudController {
 
   /** Reset all transient match-only timers, popups, banners, combat feed rows, modals, and cached DOM signatures. */
   public resetMatchUi(): void {
+    this.hideToast();
     this.lastMatchState = null;
     this.lastLocalPlayerId = null;
     this.lastHudHpPct = 100;
@@ -2724,12 +2828,16 @@ export class HudController {
       onlineLobby.mode === "online" &&
       onlineLobby.roomCode !== null;
     if (isOnlineRoom) {
+      this.stagingOpen = true;
+      this.selectedTitleMode = "online";
       this.multiplayerOpen = true;
     } else if (
       selection.joinCodeInput.length === 4 &&
       !this.autoOpenedInviteDrawer
     ) {
       this.autoOpenedInviteDrawer = true;
+      this.stagingOpen = true;
+      this.selectedTitleMode = "online";
       this.multiplayerOpen = true;
     }
 
@@ -2740,10 +2848,10 @@ export class HudController {
       publicRooms: this.publicRooms,
       publicRoomsError: this.publicRoomsError,
       multiplayerError: this.multiplayerError,
+      stagingOpen: this.stagingOpen,
+      selectedTitleMode: this.selectedTitleMode,
       multiplayerOpen: this.multiplayerOpen,
       shopOpen: this.shopOpen,
-      backupOpen: this.backupOpen,
-      exportedCodePreview: this.exportedCodePreview,
       loadoutOpen: this.loadoutOpen,
       rulesExpanded: this.rulesExpanded,
       warmupStatus: this.warmupStatus,
@@ -2755,12 +2863,11 @@ export class HudController {
     this.renderLobbyDom(profile, selection, onlineLobby);
   }
 
-  /** Return true when any secondary lobby drawer (Multiplayer, Shop, Backup, or Loadout) is currently open. */
+  /** Return true when any secondary lobby drawer (Multiplayer, Shop, or Loadout) is currently open. */
   public hasLobbyDrawerOpen(): boolean {
     return (
       this.multiplayerOpen ||
       this.shopOpen ||
-      this.backupOpen ||
       this.loadoutOpen
     );
   }
@@ -2841,20 +2948,20 @@ export class HudController {
       const phaseLabel =
         matchState.phase === "RETREAT"
           ? isMyTurn
-            ? "RETREAT!"
-            : "RETREAT"
+            ? t("hud.phase.retreat_mine")
+            : t("hud.phase.retreat")
           : matchState.phase === "RESOLVING"
-            ? "IN FLIGHT"
+            ? t("hud.phase.resolving")
             : matchState.phase === "ROUND_DRAFT" ||
                 matchState.phase === "DRAFT_IF_READY"
-              ? "EVO DRAFT"
+              ? t("hud.phase.draft")
               : matchState.phase === "FINAL_FLOOD"
-                ? "FINAL FLOOD"
+                ? t("hud.phase.final_flood")
                 : matchState.phase === "MATCH_OVER"
-                  ? "FINISH"
+                  ? t("hud.phase.finish")
                   : isMyTurn
-                    ? "YOUR TURN"
-                    : "RIVAL";
+                    ? t("hud.phase.your_turn")
+                    : t("hud.phase.rival");
       this.topPhaseEl.textContent = phaseLabel;
       this.topPhaseEl.dataset.tone =
         matchState.phase === "FINAL_FLOOD"
@@ -2900,9 +3007,13 @@ export class HudController {
 
       this.topActiveEl.textContent = activeCritter ? activeCritter.name : "—";
 
-      const worldWindRad = Math.atan2(matchState.wind.x, -matchState.wind.z);
       const camYawRad = frame.cameraYawRad ?? 0;
-      const screenWindDeg = ((worldWindRad - camYawRad) * 180) / Math.PI;
+      const fwdX = Math.sin(camYawRad);
+      const fwdZ = Math.cos(camYawRad);
+      const windFwd = matchState.wind.x * fwdX + matchState.wind.z * fwdZ;
+      const windRight = matchState.wind.x * -fwdZ + matchState.wind.z * fwdX;
+      const rawWindDeg = (Math.atan2(windRight, windFwd) * 180) / Math.PI;
+      const screenWindDeg = Math.abs(rawWindDeg) < 0.05 ? 0 : rawWindDeg;
       this.windArrowEl.style.transform = `rotate(${screenWindDeg.toFixed(1)}deg)`;
       this.windArrowEl.style.opacity = windSpeed < 0.15 ? "0.35" : "1";
       this.windSpeedEl.textContent = `${windSpeed.toFixed(1)}`;
@@ -3059,25 +3170,36 @@ export class HudController {
                     ? "RIGHT"
                     : "LEFT"
             }`;
-      const windRelSig = `${gadgetWindAffected ? 1 : 0}|${relDeg}|${windDirLabel}`;
+      const unifiedDeg =
+        absDeg <= 35 ? 0 : absDeg >= 145 ? 180 : relDeg > 0 ? 90 : -90;
+      const windRelSig = `${gadgetWindAffected ? 1 : 0}|${unifiedDeg}|${windDirLabel}`;
       if (windRelSig !== this.lastWindRelSig) {
         this.lastWindRelSig = windRelSig;
         this.powerWindRelEl.classList.toggle(
           "cs-wind-immune",
           !gadgetWindAffected,
         );
-        this.powerWindArrowEl.style.transform = `rotate(${relDeg}deg)`;
+        this.powerWindArrowEl.style.transform = `rotate(${unifiedDeg}deg)`;
         this.powerWindTextEl.textContent = windDirLabel;
       }
+      this.windArrowEl.style.transform = `rotate(${unifiedDeg.toFixed(1)}deg)`;
 
       const effectiveArcMode: BallisticArcMode = frame.arcMode ?? "direct";
       if (this.lastArcMode !== effectiveArcMode) {
         this.lastArcMode = effectiveArcMode;
         const isLob = effectiveArcMode === "lob";
         const arcKey = formatKeyCodeLabel(this.keybinds.toggleArc);
-        this.arcModeBtnEl.textContent = isLob
-          ? `HIGH LOB · ${arcKey}`
-          : `FLAT · ${arcKey}`;
+        const isTouchNarrow =
+          typeof window !== "undefined" &&
+          (window.innerWidth <= 640 ||
+            Boolean(window.matchMedia?.("(pointer: coarse)")?.matches));
+        this.arcModeBtnEl.textContent = isTouchNarrow
+          ? isLob
+            ? "HIGH LOB"
+            : "FLAT"
+          : isLob
+            ? `HIGH LOB · ${arcKey}`
+            : `FLAT · ${arcKey}`;
         this.arcModeBtnEl.title = `Switch Flat Direct vs High Lob Arc (Press ${arcKey} or Middle-Click)`;
         this.arcModeBtnEl.classList.toggle("cs-arc-lob", isLob);
         this.arcModeBtnEl.setAttribute("aria-pressed", isLob ? "true" : "false");
@@ -3229,7 +3351,7 @@ export class HudController {
           (matchState.mode === "2v2" || matchState.mode === "gauntlet") &&
           localCritter.team
         ) {
-          this.blTeamEl.textContent = `T${localCritter.team}`;
+          this.blTeamEl.textContent = `TEAM ${localCritter.team}`;
           this.blTeamEl.classList.remove("cs-hidden");
         } else {
           this.blTeamEl.classList.add("cs-hidden");
@@ -3261,7 +3383,7 @@ export class HudController {
         const evoCirc = 88;
         this.blEvoCircleEl.style.strokeDashoffset = `${(evoCirc * (1 - evoFrac)).toFixed(1)}`;
         this.blEvoTextEl.textContent = localCritter.pendingEvoDraft
-          ? "★"
+          ? "UP"
           : `${evoPctRound}`;
       }
 
@@ -3367,6 +3489,7 @@ export class HudController {
       shapeCodedMarkers: effectiveShapeMarkers,
       gauntletStageCleared: frame.gauntletStageCleared,
       shotPlaybackActive: Boolean(frame.shotPlaybackActive),
+      isHost: frame.isOnlineHost ?? true,
     });
 
     // Mutation Draft Modal, Anytime Armory Modal & Match Over Summary Modal
@@ -3564,9 +3687,13 @@ export class HudController {
       );
     }
 
+    const coachState = this.onboardingCoach.getState();
+    const turn1CoachBlockingLegacy =
+      matchState.turnNumber <= 1 && !coachState.completed && !coachState.dismissed;
     const hideForOverlay =
       !enabled ||
       !tutState ||
+      turn1CoachBlockingLegacy ||
       this.armoryOpen ||
       this.pauseOpen ||
       this.lastChipcamActive ||
@@ -3771,6 +3898,8 @@ export class HudController {
     this.onboardingCoach.dispose();
     this.contextPrompt.dispose();
     this.codexDialog.dispose();
+    this.detachFocusManager?.();
+    this.focusManager.clear();
     this.droneMarkerEntries.clear();
     this.seenDroneMarkerIds.clear();
     this.activeModalEl = null;
@@ -3844,7 +3973,18 @@ export class HudController {
 
     const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
     const vh = typeof window !== "undefined" ? window.innerHeight : 900;
-    const safeMinY = 146;
+    const bossHudVisible = this.gauntletHud.isBossHudVisible();
+    const stageHeaderVisible = this.gauntletHud.isStageHeaderVisible();
+    const isNarrowMobile = vw <= 540;
+    const safeMinY = bossHudVisible
+      ? 268
+      : stageHeaderVisible
+        ? isNarrowMobile
+          ? 236
+          : 168
+        : isNarrowMobile
+          ? 216
+          : 146;
     const safeMaxY = Math.max(safeMinY, vh - 178);
     const safeMinX = Math.min(182, vw * 0.45);
 
@@ -3887,14 +4027,22 @@ export class HudController {
       if (!m || !Number.isFinite(m.screenX) || !Number.isFinite(m.screenY)) {
         continue;
       }
+      if (bossHudVisible && m.isBoss && m.bossPart === "carapace") {
+        continue;
+      }
       seen.add(m.id);
       const isSpotlightRival = !m.isLocal && m.id === nearestRivalId;
       const pillHeight = isSpotlightRival ? 78 : 46;
+      const hideBossPartDist = Boolean(m.isBoss && m.bossPart !== "carapace");
+      const estChars =
+        m.name.length +
+        (m.team ? 8 : 0) +
+        (m.distanceMeters !== null && !hideBossPartDist ? 5 : 0) +
+        (m.openingGuarded ? 6 : 0) +
+        7;
       const halfW = m.isLocal
-        ? 108
-        : m.openingGuarded
-          ? 148
-          : 124;
+        ? Math.max(112, Math.min(170, 56 + estChars * 4.5))
+        : Math.max(132, Math.min(205, 58 + estChars * 4.7));
       const rightPad = this.standingsOpen && m.screenY < 320 ? 396 : 168;
       const safeMaxX = Math.max(safeMinX, vw - rightPad);
       const drawX = Math.max(safeMinX, Math.min(safeMaxX, m.screenX));
@@ -3920,19 +4068,114 @@ export class HudController {
       });
     }
 
-    // 3-pass pairwise AABB de-overlap (<= 4 markers) so rival badges never touch or stack on top of each other
+    // Guaranteed non-overlapping multi-row horizontal sweep-packing for top-row/offscreen markers,
+    // followed by 3-pass vertical AABB de-overlap for free markers (top markers never collide with each other or STAGE banner)
     if (layoutItems.length > 1) {
-      layoutItems.sort((a, b) => a.drawY - b.drawY || a.drawX - b.drawX);
+      const topItems = layoutItems.filter(
+        (it) => it.marker.offscreen || it.drawY <= it.minY + 12,
+      );
+      const freeItems = layoutItems.filter(
+        (it) => !(it.marker.offscreen || it.drawY <= it.minY + 12),
+      );
+
+      if (topItems.length > 0) {
+        const gapX = 12;
+        const rowGapY = 54;
+        const rowLeft = Math.max(16, safeMinX - 110);
+        const rowRight = Math.min(
+          vw - 16,
+          Math.max(safeMinX + 240, vw - (this.standingsOpen ? 396 : 24)),
+        );
+        const usableW = Math.max(240, rowRight - rowLeft);
+
+        topItems.sort((a, b) => a.drawX - b.drawX);
+        const rows: Array<typeof topItems> = [];
+        let curRow: typeof topItems = [];
+        let curW = 0;
+        for (const it of topItems) {
+          const itemW = it.halfW * 2;
+          const needed = curRow.length === 0 ? itemW : curW + gapX + itemW;
+          if (curRow.length > 0 && needed > usableW) {
+            rows.push(curRow);
+            curRow = [it];
+            curW = itemW;
+          } else {
+            curRow.push(it);
+            curW = needed;
+          }
+        }
+        if (curRow.length > 0) {
+          rows.push(curRow);
+        }
+
+        for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+          const row = rows[rowIdx];
+          if (!row || row.length === 0) continue;
+          let rowBaseY = safeMinY;
+          for (const it of row) {
+            rowBaseY = Math.max(rowBaseY, it.minY);
+          }
+          const targetY = Math.min(safeMaxY, rowBaseY + rowIdx * rowGapY);
+          for (const it of row) {
+            it.drawY = targetY;
+          }
+
+          const first = row[0];
+          if (!first) continue;
+          first.drawX = Math.max(
+            rowLeft + first.halfW,
+            Math.min(rowRight - first.halfW, first.drawX),
+          );
+          for (let i = 1; i < row.length; i++) {
+            const prev = row[i - 1];
+            const curr = row[i];
+            if (!prev || !curr) continue;
+            curr.drawX = Math.max(
+              curr.drawX,
+              prev.drawX + prev.halfW + curr.halfW + gapX,
+            );
+          }
+          const last = row[row.length - 1];
+          if (!last) continue;
+          if (last.drawX > rowRight - last.halfW) {
+            last.drawX = rowRight - last.halfW;
+            for (let i = row.length - 2; i >= 0; i--) {
+              const curr = row[i + 1];
+              const prev = row[i];
+              if (!curr || !prev) continue;
+              prev.drawX = Math.min(
+                prev.drawX,
+                curr.drawX - curr.halfW - prev.halfW - gapX,
+              );
+            }
+          }
+        }
+      }
+
       for (let pass = 0; pass < 3; pass++) {
-        for (let i = 0; i < layoutItems.length; i++) {
-          const a = layoutItems[i];
+        // Push free items down if they collide with any fixed top-row item
+        for (const f of freeItems) {
+          for (const t of topItems) {
+            const overlapX = t.halfW + f.halfW + 10 - Math.abs(f.drawX - t.drawX);
+            if (overlapX <= 0) continue;
+            const minSepY = f.height + 16;
+            const dy = f.drawY - t.drawY;
+            if (dy > -t.height - 10 && dy < minSepY) {
+              f.drawY = Math.min(safeMaxY, t.drawY + minSepY);
+            }
+          }
+        }
+        // Pairwise vertical AABB de-overlap among free items only
+        freeItems.sort((a, b) => a.drawY - b.drawY || a.drawX - b.drawX);
+        for (let i = 0; i < freeItems.length; i++) {
+          const a = freeItems[i];
           if (!a) continue;
-          for (let j = i + 1; j < layoutItems.length; j++) {
-            const b = layoutItems[j];
+          for (let j = i + 1; j < freeItems.length; j++) {
+            const b = freeItems[j];
             if (!b) continue;
             const overlapX = a.halfW + b.halfW + 10 - Math.abs(b.drawX - a.drawX);
             if (overlapX <= 0) continue;
-            const minSepY = b.height + 10;
+            const minSepY = b.height + 18;
             const dy = b.drawY - a.drawY;
             if (dy < minSepY) {
               const pushY = minSepY - dy;
@@ -3978,7 +4221,9 @@ export class HudController {
       const el = entry.el;
 
       const accentColor = m.isLocal ? "#facc15" : sanitizeCssColor(m.color);
-      const nextClass = `cs-drone-marker${m.isLocal ? " cs-dm-local" : " cs-dm-clickable"}${m.isActiveTurn ? " cs-dm-active" : ""}${m.offscreen ? " cs-dm-offscreen" : ""}${isSpotlightRival ? " cs-dm-spotlight" : ""}`;
+      const isClampedBottom = !m.offscreen && m.screenY > safeMaxY + 24;
+      const isEdgeIndicator = m.offscreen || isClampedBottom;
+      const nextClass = `cs-drone-marker${m.isLocal ? " cs-dm-local" : " cs-dm-clickable"}${m.isActiveTurn ? " cs-dm-active" : ""}${isEdgeIndicator ? " cs-dm-offscreen" : ""}${isSpotlightRival ? " cs-dm-spotlight" : ""}`;
       if (entry.lastClass !== nextClass) {
         entry.lastClass = nextClass;
         el.className = nextClass;
@@ -4027,7 +4272,7 @@ export class HudController {
       const critterRef = matchState?.critters.find((c) => c.id === m.id);
       const isBraced = Boolean(critterRef?.braced);
       const hpVal = Math.max(0, Math.ceil(m.hp));
-      const sig = `${m.isLocal ? 1 : 0}|${m.isActiveTurn ? 1 : 0}|${m.openingGuarded ? 1 : 0}|${isBraced ? 1 : 0}|${shapeCodedMarkers ? 1 : 0}|${m.offscreen ? 1 : 0}|${isSpotlightRival ? spotlightLabel : ""}|${m.name}|${m.speciesName}|${hpVal}|${m.team ?? ""}|${m.distanceMeters ?? ""}`;
+      const sig = `${m.isLocal ? 1 : 0}|${m.isActiveTurn ? 1 : 0}|${m.openingGuarded ? 1 : 0}|${isBraced ? 1 : 0}|${shapeCodedMarkers ? 1 : 0}|${m.offscreen ? 1 : 0}|${isSpotlightRival ? spotlightLabel : ""}|${m.name}|${m.speciesName}|${hpVal}|${m.team ?? ""}|${m.distanceMeters ?? ""}|${m.bossPart ?? ""}`;
       if (entry.lastSig !== sig) {
         entry.lastSig = sig;
         el.dataset.sig = sig;
@@ -4060,15 +4305,15 @@ export class HudController {
                 });
               })()
             : "";
-        const indicator = m.offscreen
-          ? `<div class="cs-dm-arrow" aria-hidden="true">➤</div>`
+        const indicator = isEdgeIndicator
+          ? `<div class="cs-dm-arrow" aria-hidden="true"><svg viewBox="0 0 12 12" width="11" height="11"><path d="M2 2l8 4-8 4 2-4z" fill="currentColor"/></svg></div>`
           : `<div class="cs-dm-pin" aria-hidden="true"></div>`;
 
         if (m.isLocal) {
           el.innerHTML = `
             <div class="cs-dm-pill">
               ${shapeTag}
-              <span class="cs-dm-star">★ YOU · ${escapeHtml(m.name)}</span>
+              <span class="cs-dm-star">YOU · ${escapeHtml(m.name)}</span>
               ${braceTag}
               ${guardTag}
               ${turnDot}
@@ -4081,7 +4326,7 @@ export class HudController {
             ? `<span class="cs-dm-team">TEAM ${escapeHtml(m.team)}</span>`
             : "";
           const distTag =
-            m.distanceMeters !== null
+            m.distanceMeters !== null && !(m.isBoss && m.bossPart !== "carapace")
               ? `<span class="cs-dm-dist">${m.distanceMeters}m</span>`
               : "";
           const pointerTag = isSpotlightRival
@@ -4329,12 +4574,12 @@ export class HudController {
       selection,
       onlineLobby,
       flags: {
+        stagingOpen: this.stagingOpen,
+        selectedTitleMode: this.selectedTitleMode,
         rulesExpanded: this.rulesExpanded,
         multiplayerOpen: this.multiplayerOpen,
         shopOpen: this.shopOpen,
-        backupOpen: this.backupOpen,
         loadoutOpen: this.loadoutOpen,
-        exportedCodePreview: this.exportedCodePreview,
         publicRooms: this.publicRooms,
         publicRoomsError: this.publicRoomsError,
         multiplayerError: this.multiplayerError,
@@ -4353,9 +4598,7 @@ export class HudController {
         `[data-ref="${savedInputState.ref}"]`,
       );
       if (restored) {
-        if (savedInputState.ref !== "profile-export-code") {
-          restored.value = savedInputState.value;
-        }
+        restored.value = savedInputState.value;
         if (typeof restored.focus === "function") {
           restored.focus();
         }
@@ -4382,16 +4625,42 @@ export class HudController {
       remainingStartCoins: rendered.remainingStartCoins,
       callbacks: this.callbacks,
       actions: {
+        onEnterStaging: (mode) => {
+          this.stagingOpen = true;
+          this.selectedTitleMode = mode;
+          if (mode === "online") {
+            this.autoOpenedInviteDrawer = true;
+            this.multiplayerOpen = true;
+            this.shopOpen = false;
+            this.loadoutOpen = false;
+            this.callbacks.onRefreshPublicRooms?.();
+          } else {
+            this.multiplayerOpen = false;
+          }
+          if (mode === "gauntlet") {
+            this.callbacks.onGameModeChange("gauntlet");
+          }
+          this.lastLobbySig = "";
+          this.showLobby(profile, selection, onlineLobby);
+        },
+        onBackToTitle: () => {
+          this.stagingOpen = false;
+          this.multiplayerOpen = false;
+          this.shopOpen = false;
+          this.loadoutOpen = false;
+          this.lastLobbySig = "";
+          this.showLobby(profile, selection, onlineLobby);
+        },
         onToggleRules: () => {
           this.rulesExpanded = !this.rulesExpanded;
           this.lastLobbySig = "";
           this.showLobby(profile, selection, onlineLobby);
         },
         onToggleLoadout: () => {
+          this.stagingOpen = true;
           this.loadoutOpen = !this.loadoutOpen;
           if (this.loadoutOpen) {
             this.shopOpen = false;
-            this.backupOpen = false;
           }
           this.lastLobbySig = "";
           this.showLobby(profile, selection, onlineLobby);
@@ -4403,6 +4672,8 @@ export class HudController {
         },
         onToggleMultiplayer: () => {
           this.autoOpenedInviteDrawer = true;
+          this.stagingOpen = true;
+          this.selectedTitleMode = "online";
           this.multiplayerOpen = !this.multiplayerOpen;
           if (this.multiplayerOpen) {
             this.callbacks.onRefreshPublicRooms?.();
@@ -4413,10 +4684,10 @@ export class HudController {
           this.showLobby(profile, selection, onlineLobby);
         },
         onToggleShop: () => {
+          this.stagingOpen = true;
           this.shopOpen = !this.shopOpen;
           if (this.shopOpen) {
             this.loadoutOpen = false;
-            this.backupOpen = false;
           }
           this.lastLobbySig = "";
           this.showLobby(profile, selection, onlineLobby);
@@ -4426,28 +4697,8 @@ export class HudController {
           this.lastLobbySig = "";
           this.showLobby(profile, selection, onlineLobby);
         },
-        onToggleBackup: () => {
-          this.backupOpen = !this.backupOpen;
-          if (this.backupOpen) {
-            this.shopOpen = false;
-            this.loadoutOpen = false;
-            if (this.callbacks.onExportProfileCode) {
-              this.exportedCodePreview = this.callbacks.onExportProfileCode();
-            }
-          }
-          this.lastLobbySig = "";
-          this.showLobby(profile, selection, onlineLobby);
-        },
-        onCloseBackup: () => {
-          this.backupOpen = false;
-          this.lastLobbySig = "";
-          this.showLobby(profile, selection, onlineLobby);
-        },
         onOpenCodexDialog: () => {
           this.openCodex();
-        },
-        onExportCodePreview: (code: string) => {
-          this.exportedCodePreview = code;
         },
         onShowToast: (message, tone) => {
           this.showToast(message, tone);
@@ -5333,7 +5584,7 @@ export class HudController {
             ? `
               <div class="cs-rankup-row">
                 <span>Rank ${breakdown.rankAfter.level} · ${escapeHtml(breakdown.rankAfter.title)}${breakdown.xpEarned ? ` (+${breakdown.xpEarned} XP)` : ""}</span>
-                ${rankUp ? `<span class="cs-rankup-badge">★ RANK UP!</span>` : `<span>${Math.round(breakdown.rankAfter.progress * 100)}%</span>`}
+                ${rankUp ? `<span class="cs-rankup-badge">RANK UP!</span>` : `<span>${Math.round(breakdown.rankAfter.progress * 100)}%</span>`}
               </div>
             `
             : "";

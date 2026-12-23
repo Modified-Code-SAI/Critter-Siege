@@ -12,10 +12,14 @@ export * from "./physics.js";
 export * from "./ballisticSolver.js";
 export {
   BARREL_DAMAGE,
+  GEYSER_LAUNCH_HEIGHT,
+  GRAND_GEYSER_LAUNCH_HEIGHT,
   SPARK_MINE_DAMAGE,
   THORN_DAMAGE,
   resolveBridgeCollapseFromImpacts,
+  resolveWatchtowerCollapseFromImpacts,
   type BridgeCollapseParams,
+  type WatchtowerCollapseParams,
 } from "./hazards.js";
 export * from "./matchEngine.js";
 export * from "./botAi.js";

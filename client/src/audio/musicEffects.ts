@@ -33,9 +33,9 @@ export interface StudioAudioBus {
   dispose(): void;
 }
 
-const BASE_MUSIC_GAIN = 0.26;
-const AMBIENCE_UNMUTED_GAIN = 0.86;
-const AMBIENCE_MUSIC_MUTED_GAIN = 0.58;
+const BASE_MUSIC_GAIN = 0.22;
+const AMBIENCE_UNMUTED_GAIN = 0.78;
+const AMBIENCE_MUSIC_MUTED_GAIN = 0.62;
 const DEFAULT_FILTER_HZ = 14000;
 const DEFAULT_REVERB_WET = 0.36;
 const VALLEY_IR_DURATION_SEC = 2.1;
@@ -178,9 +178,11 @@ function getOrCreateValleyImpulseResponse(
 export function createStudioAudioBus(
   ctx: AudioContext,
   destination?: AudioNode | null,
+  ambienceDestination?: AudioNode | null,
 ): StudioAudioBus {
   const optionalCtx = ctx as Partial<AudioContext>;
   const targetOut = destination ?? ctx.destination;
+  const targetAmbienceOut = ambienceDestination ?? targetOut;
   const ownedNodes: AudioNode[] = [];
 
   const track = <T extends AudioNode>(node: T): T => {
@@ -226,9 +228,13 @@ export function createStudioAudioBus(
   musicToneFilter.connect(duckGain);
   duckGain.connect(musicMuteGain);
 
-  // 2. Ambience -> partial duck -> ambience mute (independent of music mute)
-  ambienceIn.connect(ambienceDuckGain);
-  ambienceDuckGain.connect(ambienceMuteGain);
+  // 2. Ambience -> independent gain directly to ambienceDestination (decoupled from music sidechain ducking when isolated)
+  if (ambienceDestination) {
+    ambienceIn.connect(ambienceMuteGain);
+  } else {
+    ambienceIn.connect(ambienceDuckGain);
+    ambienceDuckGain.connect(ambienceMuteGain);
+  }
 
   // 3. Optional Stereo Convolution Reverb (2.1s valley IR)
   let hasConvolver = false;
@@ -377,28 +383,10 @@ export function createStudioAudioBus(
     delayFallbackTrim.connect(musicToneFilter);
   }
 
-  // 5. Optional Warm Glue Dynamics Compressor ahead of destination
-  let hasCompressor = false;
-  let outputStage: AudioNode = targetOut;
-  if (typeof optionalCtx.createDynamicsCompressor === "function") {
-    try {
-      const compressor = track(optionalCtx.createDynamicsCompressor());
-      setParamValue(compressor.threshold, -14);
-      setParamValue(compressor.knee, 18);
-      setParamValue(compressor.ratio, 3.2);
-      setParamValue(compressor.attack, 0.014);
-      setParamValue(compressor.release, 0.22);
-      compressor.connect(targetOut);
-      outputStage = compressor;
-      hasCompressor = true;
-    } catch {
-      hasCompressor = false;
-      outputStage = targetOut;
-    }
-  }
-
-  musicMuteGain.connect(outputStage);
-  ambienceMuteGain.connect(outputStage);
+  // Master compression & true-peak soft-clipping live in StudioMixGraph (no redundant compressor here)
+  const hasCompressor = false;
+  musicMuteGain.connect(targetOut);
+  ambienceMuteGain.connect(targetAmbienceOut);
 
   let musicMuted = false;
   let masterMuted = false;

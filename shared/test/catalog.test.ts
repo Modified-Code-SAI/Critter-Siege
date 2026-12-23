@@ -69,11 +69,11 @@ describe("Critter Siege catalogs & stats", () => {
       starter: true,
       unlockCost: 0,
       baseHp: 150,
-      moveSpeed: 4.2,
+      moveSpeed: 4.05,
       jumpImpulse: 10.8,
       podMagnetRadius: 2.3,
       airControl: 0.4,
-      coinBonusMult: 1.2,
+      coinBonusMult: 1.12,
       knockbackResist: 0,
       meleeThorns: 0,
       skillId: "scrap_barrage",
@@ -151,7 +151,7 @@ describe("Critter Siege catalogs & stats", () => {
     }
   });
 
-  it("maps all 8 offensive & mobility mutations to the 4 hardpoint slots", () => {
+  it("maps all 16 mutations to the 4 hardpoint slots (4 per slot)", () => {
     const slotCounts: Record<HardpointSlot, number> = {
       back: 0,
       legs: 0,
@@ -163,12 +163,12 @@ describe("Critter Siege catalogs & stats", () => {
       slotCounts[mut.slot] += 1;
     }
 
-    expect(Object.keys(MUTATION_CATALOG)).toHaveLength(8);
+    expect(Object.keys(MUTATION_CATALOG)).toHaveLength(16);
     expect(slotCounts).toEqual({
-      back: 2,
-      legs: 2,
-      offense: 2,
-      crest: 2,
+      back: 4,
+      legs: 4,
+      offense: 4,
+      crest: 4,
     });
 
     expect(MUTATION_CATALOG.glider_wings.slot).toBe("back");
@@ -181,8 +181,8 @@ describe("Critter Siege catalogs & stats", () => {
     expect(MUTATION_CATALOG.predator_crest.slot).toBe("crest");
   });
 
-  it("computes Apex synergies for all 4 named pairs, hybrid fallback, and null", () => {
-    expect(Object.keys(APEX_CATALOG)).toHaveLength(5);
+  it("computes Apex synergies for all 8 named pairs, hybrid fallback, and null", () => {
+    expect(Object.keys(APEX_CATALOG)).toHaveLength(9);
 
     expect(computeApexSynergy({})).toBeNull();
     expect(
@@ -277,7 +277,7 @@ describe("Critter Siege catalogs & stats", () => {
     });
     expect(skySniper.maxHp).toBe(150);
     expect(skySniper.enablesGlide).toBe(true);
-    expect(skySniper.fallDamageResist).toBe(0);
+    expect(skySniper.fallDamageResist).toBe(0.5);
     expect(skySniper.bonusMiniDart).toBe(true);
     expect(skySniper.extendedTrajectory).toBe(true);
     expect(skySniper.mobilityBonus).toBe(65);
@@ -290,7 +290,7 @@ describe("Critter Siege catalogs & stats", () => {
   it("initializes default gadget charges and optional bonus lobby gadget", () => {
     const standardCharges = createDefaultGadgetCharges();
     expect(standardCharges.gale_mortar).toBeNull();
-    expect(standardCharges.vine_grapple).toBe(6);
+    expect(standardCharges.vine_grapple).toBe(3);
     expect(standardCharges.seeker_firefly).toBe(1);
     expect(standardCharges.gravity_mine).toBe(0);
 
@@ -431,10 +431,10 @@ describe("Critter Siege catalogs & stats", () => {
     });
 
     expect(GADGET_CATALOG.vine_grapple).toMatchObject({
-      chargesPerRound: 6,
-      startingCharges: 6,
-      shopCost: 30,
-      refillCost: 15,
+      chargesPerRound: 3,
+      startingCharges: 3,
+      shopCost: 45,
+      refillCost: 20,
       turnEnding: false,
       windAffected: false,
       baseDamage: 0,
@@ -557,11 +557,11 @@ describe("Critter Siege catalogs & stats", () => {
       "vine_grapple",
     ];
     expect(defaultKit.loadout).toEqual(expectedDefault);
-    expect(defaultKit.remainingCoins).toBe(45);
+    expect(defaultKit.remainingCoins).toBe(30);
     expect(defaultKit.mendBrewPurchased).toBe(0);
     expect(defaultKit.gadgetCharges.gale_mortar).toBeNull();
     expect(defaultKit.gadgetCharges.quake_club).toBeNull();
-    expect(defaultKit.gadgetCharges.vine_grapple).toBe(6);
+    expect(defaultKit.gadgetCharges.vine_grapple).toBe(3);
     expect(defaultKit.gadgetCharges.mend_brew).toBe(0);
     for (const oid of OVERDRIVE_GADGET_IDS) {
       expect(defaultKit.gadgetCharges[oid]).toBe(0);
@@ -581,19 +581,18 @@ describe("Critter Siege catalogs & stats", () => {
     const customKit = validateAndBuildStartingLoadout([
       "quake_club", // 25 -> 75 left
       "quake_club", // duplicate ignored
-      "vine_grapple", // 30 -> 45 left
-      "mend_brew", // 35 -> 10 left (1 pre-bought charge)
-      "seeker_firefly", // 70 > 10 -> skipped
+      "vine_grapple", // 45 -> 30 left
+      "mend_brew", // 35 > 30 -> skipped
+      "seeker_firefly", // 70 > 30 -> skipped
     ]);
     expect(customKit.loadout).toEqual([
       "gale_mortar",
       "quake_club",
       "vine_grapple",
-      "mend_brew",
     ]);
-    expect(customKit.remainingCoins).toBe(10);
-    expect(customKit.mendBrewPurchased).toBe(1);
-    expect(customKit.gadgetCharges.mend_brew).toBe(1);
+    expect(customKit.remainingCoins).toBe(30);
+    expect(customKit.mendBrewPurchased).toBe(0);
+    expect(customKit.gadgetCharges.mend_brew).toBe(0);
     // Subsequent rounds reset Mend Brew to 0 (no free round-start refill!)
     expect(createRoundLoadoutCharges(customKit.loadout).mend_brew).toBe(0);
     expect(customKit.gadgetCharges.seeker_firefly).toBe(0);

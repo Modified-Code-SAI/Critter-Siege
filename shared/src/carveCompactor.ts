@@ -14,6 +14,13 @@ export function isCarveSubsumedBySphere(
   if (outer.shape !== "sphere" || inner.radius > outer.radius) {
     return false;
   }
+  const dx = Math.abs(outer.center.x - inner.center.x);
+  const dy = Math.abs(outer.center.y - inner.center.y);
+  const dz = Math.abs(outer.center.z - inner.center.z);
+  const maxAllowedDelta = outer.radius - inner.radius;
+  if (dx > maxAllowedDelta || dy > maxAllowedDelta || dz > maxAllowedDelta) {
+    return false;
+  }
   if (inner.shape === "sphere") {
     const dist = vec3Distance(outer.center, inner.center);
     if (dist <= 1e-6 && inner.radius <= outer.radius) {
@@ -44,17 +51,36 @@ export function compactCarveLog(carveLog: readonly CarveOp[]): CarveOp[] {
   if (carveLog.length <= 1) {
     return carveLog.slice();
   }
+  let maxSphereRadius = -1;
+  let sphereCount = 0;
+  for (let i = 0; i < carveLog.length; i++) {
+    const op = carveLog[i];
+    if (op && op.shape === "sphere") {
+      sphereCount += 1;
+      if (op.radius > maxSphereRadius) {
+        maxSphereRadius = op.radius;
+      }
+    }
+  }
+  if (sphereCount === 0) {
+    return carveLog.slice();
+  }
+
   const kept: CarveOp[] = [];
   for (let i = 0; i < carveLog.length; i++) {
     const candidate = carveLog[i];
     if (!candidate) {
       continue;
     }
+    if (candidate.radius > maxSphereRadius) {
+      kept.push(candidate);
+      continue;
+    }
     let engulfed = false;
     for (let j = 0; j < carveLog.length; j++) {
       if (j === i) continue;
       const other = carveLog[j];
-      if (!other || !isCarveSubsumedBySphere(other, candidate)) {
+      if (!other || other.shape !== "sphere" || !isCarveSubsumedBySphere(other, candidate)) {
         continue;
       }
       // On mutual equality (identical spheres), drop only the later copy (j < i keeps first)

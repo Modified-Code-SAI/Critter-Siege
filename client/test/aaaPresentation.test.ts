@@ -52,8 +52,10 @@ describe("Milestone 1: AAA Presentation Pass", () => {
         expect(preset).toBe(GRAPHICS_PRESETS[tier]);
       }
 
-      expect(GRAPHICS_PRESETS.low.postProcessingEnabled).toBe(false);
+      expect(GRAPHICS_PRESETS.low.postProcessingEnabled).toBe(true);
       expect(GRAPHICS_PRESETS.low.bloomEnabled).toBe(false);
+      expect(GRAPHICS_PRESETS.low.cinematicGradeEnabled).toBe(true);
+      expect(GRAPHICS_PRESETS.low.ditherEnabled).toBe(true);
       expect(GRAPHICS_PRESETS.low.shadowsEnabled).toBe(false);
       expect(GRAPHICS_PRESETS.low.shadowMapSize).toBe(512);
       expect(GRAPHICS_PRESETS.low.maxPixelRatio).toBe(1);
@@ -80,10 +82,9 @@ describe("Milestone 1: AAA Presentation Pass", () => {
 
       for (const tier of ["medium", "high", "ultra"] as const) {
         const p = GRAPHICS_PRESETS[tier];
-        expect(p.bloomThreshold).toBeGreaterThanOrEqual(0.86);
-        expect(p.bloomThreshold).toBeLessThanOrEqual(0.9);
-        expect(p.bloomStrength).toBeGreaterThanOrEqual(0.28);
-        expect(p.bloomStrength).toBeLessThanOrEqual(0.42);
+        expect(p.bloomThreshold).toBeCloseTo(0.95, 2);
+        expect(p.bloomStrength).toBeGreaterThanOrEqual(0.08);
+        expect(p.bloomStrength).toBeLessThanOrEqual(0.18);
       }
     });
 
@@ -222,12 +223,16 @@ describe("Milestone 1: AAA Presentation Pass", () => {
       pool.trigger(12, 2, 12, 0xc084fc, 9.0, 18, 0.5);
       expect(pool.getActiveLightCount()).toBe(4);
 
-      // Lowering budget immediately turns off excess lights
+      // Lowering budget immediately parks excess lights in the constant pool (visible=true, intensity=0, y=-50)
       pool.setMaxLights(2);
       expect(pool.getMaxLights()).toBe(2);
       expect(pool.getActiveLightCount()).toBe(2);
-      expect(pool.lights[2]?.visible).toBe(false);
-      expect(pool.lights[3]?.visible).toBe(false);
+      expect(pool.lights[2]?.visible).toBe(true);
+      expect(pool.lights[2]?.intensity).toBe(0);
+      expect(pool.lights[2]?.position.y).toBe(-50);
+      expect(pool.lights[3]?.visible).toBe(true);
+      expect(pool.lights[3]?.intensity).toBe(0);
+      expect(pool.lights[3]?.position.y).toBe(-50);
 
       // Floor clamping to 1
       pool.setMaxLights(0);

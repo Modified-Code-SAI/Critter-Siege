@@ -55,7 +55,7 @@ export interface InstancedParticlePool {
 
 export interface PooledSpriteSlot {
   active: boolean;
-  sprite: THREE.Sprite;
+  position: THREE.Vector3;
   velocity: THREE.Vector3;
   gravity: number;
   drag: number;
@@ -63,15 +63,23 @@ export interface PooledSpriteSlot {
   maxAge: number;
   startScale: number;
   endScale: number;
+  scale: number;
   baseOpacity: number;
+  opacity: number;
+  rotation: number;
   rotationSpeed: number;
   easeOut: boolean;
   hasColorLerp: boolean;
   startColor: THREE.Color;
   endColor: THREE.Color;
+  color: THREE.Color;
 }
 
 export interface SpriteParticlePool {
+  mesh: THREE.InstancedMesh;
+  posAttr: THREE.InstancedBufferAttribute;
+  dataAttr: THREE.InstancedBufferAttribute;
+  colorAttr: THREE.InstancedBufferAttribute;
   slots: PooledSpriteSlot[];
   cursor: number;
 }
@@ -108,14 +116,23 @@ export function disposeObjectTree(root: THREE.Object3D): void {
   const geos = new Set<THREE.BufferGeometry>();
   const mats = new Set<THREE.Material>();
   const skeletons = new Set<THREE.Skeleton>();
+  const addGeo = (geo: THREE.BufferGeometry): void => {
+    if (geo.userData?.isSharedPropAsset !== true) {
+      geos.add(geo);
+    }
+  };
   const addMat = (material: THREE.Material | THREE.Material[]): void => {
     if (Array.isArray(material)) {
       for (const item of material) {
-        mats.add(item);
+        if (item.userData?.isSharedPropAsset !== true) {
+          mats.add(item);
+        }
       }
       return;
     }
-    mats.add(material);
+    if (material.userData?.isSharedPropAsset !== true) {
+      mats.add(material);
+    }
   };
 
   const walk = (node: THREE.Object3D): void => {
@@ -130,14 +147,14 @@ export function disposeObjectTree(root: THREE.Object3D): void {
     }
     if (node instanceof THREE.InstancedMesh) {
       node.dispose();
-      geos.add(node.geometry);
+      addGeo(node.geometry);
       addMat(node.material);
     } else if (
       node instanceof THREE.Mesh ||
       node instanceof THREE.Line ||
       node instanceof THREE.Points
     ) {
-      geos.add(node.geometry);
+      addGeo(node.geometry);
       addMat(node.material);
     } else if (node instanceof THREE.Sprite) {
       // Never dispose Three.js's shared static THREE.Sprite._geometry
@@ -287,14 +304,23 @@ export function applyCritterRimShader(
     shader.uniforms.uHitFlashColor = uniforms.uHitFlashColor;
     shader.fragmentShader =
       `uniform vec3 uRimColor;\nuniform float uRimStrength;\nuniform float uRimPower;\nuniform float uHitFlash;\nuniform vec3 uHitFlashColor;\n` +
-      shader.fragmentShader.replace(
-        "#include <opaque_fragment>",
-        `float rimDot = clamp( 1.0 - max( dot( normalize( normal ), normalize( vViewPosition ) ), 0.0 ), 0.0, 1.0 );
-float rim = pow( rimDot, uRimPower ) * uRimStrength;
+      shader.fragmentShader
+        .replace(
+          "#include <roughnessmap_fragment>",
+          `#include <roughnessmap_fragment>\nroughnessFactor = max( roughnessFactor, 0.88 );`,
+        )
+        .replace(
+          "#include <metalnessmap_fragment>",
+          `#include <metalnessmap_fragment>\nmetalnessFactor = min( metalnessFactor, 0.04 );`,
+        )
+        .replace(
+          "#include <opaque_fragment>",
+          `float rimDot = clamp( 1.0 - max( dot( normalize( normal ), normalize( vViewPosition ) ), 0.0 ), 0.0, 1.0 );
+float rim = pow( max( 1e-4, rimDot ), uRimPower ) * uRimStrength;
 outgoingLight += uRimColor * rim;
 outgoingLight = mix( outgoingLight, uHitFlashColor * 1.45, clamp( uHitFlash, 0.0, 0.88 ) );
 #include <opaque_fragment>`,
-      );
+        );
   };
   return uniforms;
 }

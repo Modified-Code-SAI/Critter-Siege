@@ -1,24 +1,183 @@
-import { clamp } from "@critter/shared";
+import { clamp, createSeededRng } from "@critter/shared";
 import type { Vec3 } from "@critter/shared";
+import type { AudioDynamicRangePreset } from "../profile/settingsStore.js";
 import {
   anchorAndCancelParam,
   createSoftClipCurve,
   expRamp,
   getSafeCurrentTime,
+  getSafeSampleRate,
   safeClamp,
   setParamImmediate,
   setParamSmooth,
   setParamValue,
 } from "./audioUtils.js";
 
-/** Default world SFX bus scalar ahead of master/sfx user volumes. */
-export const BASE_WORLD_SFX_GAIN = 0.45;
+/** Default world SFX bus scalar ahead of master/sfx user volumes (calibrated for -24 +/- 2 LKFS). */
+export const BASE_WORLD_SFX_GAIN = 0.38;
 
-/** Default crisp UI/cockpit foley bus scalar ahead of master/sfx user volumes. */
-export const BASE_UI_SFX_GAIN = 0.45;
+/** Default crisp UI/cockpit foley bus scalar ahead of master/ui user volumes. */
+export const BASE_UI_SFX_GAIN = 0.4;
+
+/** Default isolated island ambience bus scalar ahead of master/ambience user volumes. */
+export const BASE_AMBIENCE_GAIN = 0.34;
+
+/** True-peak brickwall soft-clipping ceiling (-1.0 dBTP linear = 0.891, -2.0 dBTP target = 0.794). */
+export const TRUE_PEAK_CEILING_LINEAR = 0.891;
+export const TRUE_PEAK_TARGET_LINEAR = 0.794;
 
 /** Maximum subterranean cavern reverb/echo wet send level on worldBus. */
 export const CAVERN_REVERB_MAX_WET = 0.28;
+
+/** Studio dynamic-range compressor & gain calibration presets. */
+export interface DynamicRangePresetSpec {
+  readonly id: AudioDynamicRangePreset;
+  readonly label: string;
+  readonly thresholdDb: number;
+  readonly kneeDb: number;
+  readonly ratio: number;
+  readonly attackSec: number;
+  readonly releaseSec: number;
+  readonly makeupGain: number;
+}
+
+export const DYNAMIC_RANGE_PRESETS: Readonly<
+  Record<AudioDynamicRangePreset, DynamicRangePresetSpec>
+> = {
+  home_theater: {
+    id: "home_theater",
+    label: "Home Theater",
+    thresholdDb: -10,
+    kneeDb: 6,
+    ratio: 2.2,
+    attackSec: 0.02,
+    releaseSec: 0.32,
+    makeupGain: 1.0,
+  },
+  tv: {
+    id: "tv",
+    label: "TV Speakers",
+    thresholdDb: -16,
+    kneeDb: 6,
+    ratio: 3.2,
+    attackSec: 0.012,
+    releaseSec: 0.24,
+    makeupGain: 1.12,
+  },
+  headphones: {
+    id: "headphones",
+    label: "Headphones 3D",
+    thresholdDb: -14,
+    kneeDb: 6,
+    ratio: 2.6,
+    attackSec: 0.015,
+    releaseSec: 0.28,
+    makeupGain: 1.04,
+  },
+  night: {
+    id: "night",
+    label: "Night Mode",
+    thresholdDb: -22,
+    kneeDb: 4,
+    ratio: 5.5,
+    attackSec: 0.006,
+    releaseSec: 0.18,
+    makeupGain: 1.28,
+  },
+};
+
+const CAVERN_IR_CACHE = new WeakMap<AudioContext, AudioBuffer>();
+
+/** Generate a deterministic 2.2s stereo cavern impulse response buffer (cached per AudioContext). */
+function getOrCreateCavernImpulseResponse(
+  ctx: AudioContext,
+): AudioBuffer | null {
+  const cached = CAVERN_IR_CACHE.get(ctx);
+  if (cached) return cached;
+  const optionalCtx = ctx as Partial<AudioContext>;
+  if (typeof optionalCtx.createBuffer !== "function") {
+    return null;
+  }
+  const sr = getSafeSampleRate(ctx);
+  const length = Math.max(256, Math.round(sr * 2.2));
+  let buf: AudioBuffer;
+  try {
+    buf = optionalCtx.createBuffer(2, length, sr);
+  } catch {
+    return null;
+  }
+  const left = buf.getChannelData(0);
+  const right = buf.getChannelData(1);
+  if (!left || !right || left.length === 0 || right.length === 0) {
+    return null;
+  }
+  const rngL = createSeededRng(0x43415645);
+  const rngR = createSeededRng(0x4543484f);
+
+  // Discrete early stone cavern slap reflections (30ms..110ms)
+  const taps: ReadonlyArray<readonly [number, number, number]> = [
+    [0.032, 0.42, 0.28],
+    [0.048, -0.26, 0.39],
+    [0.071, 0.29, -0.24],
+    [0.096, -0.18, -0.22],
+  ];
+  for (const [sec, gL, gR] of taps) {
+    const idx = Math.floor(sec * sr);
+    if (idx < length) {
+      left[idx] = (left[idx] ?? 0) + gL;
+      right[idx] = (right[idx] ?? 0) + gR;
+    }
+  }
+
+  let lpL = 0;
+  let lpR = 0;
+  let peak = 0;
+  const predelay = Math.floor(0.025 * sr);
+  for (let i = predelay; i < length; i++) {
+    const u = (i - predelay) / Math.max(1, length - predelay);
+    const env = Math.exp(-3.4 * u);
+    const nL = rngL() * 2 - 1;
+    const nR = rngR() * 2 - 1;
+    lpL += 0.18 * (nL * env - lpL);
+    lpR += 0.18 * (nR * env - lpR);
+    left[i] = (left[i] ?? 0) + lpL * 0.52;
+    right[i] = (right[i] ?? 0) + lpR * 0.52;
+    peak = Math.max(peak, Math.abs(left[i] ?? 0), Math.abs(right[i] ?? 0));
+  }
+  if (peak > 1e-4) {
+    const scale = 0.62 / peak;
+    for (let i = 0; i < length; i++) {
+      left[i] = (left[i] ?? 0) * scale;
+      right[i] = (right[i] ?? 0) * scale;
+    }
+  }
+  CAVERN_IR_CACHE.set(ctx, buf);
+  return buf;
+}
+
+/**
+ * Create a smooth soft-clipping brickwall limiter WaveShaper curve whose output never
+ * exceeds `TRUE_PEAK_CEILING_LINEAR` (0.891 = -1.0 dBTP) and knee-tames above -2.0 dBTP.
+ */
+export function createTruePeakLimiterCurve(samples = 513): Float32Array {
+  const n = Math.max(17, samples | 1);
+  const curve = new Float32Array(n);
+  const knee = TRUE_PEAK_TARGET_LINEAR;
+  const ceiling = TRUE_PEAK_CEILING_LINEAR;
+  const span = ceiling - knee;
+  for (let i = 0; i < n; i++) {
+    const x = (i * 2) / (n - 1) - 1;
+    const ax = Math.abs(x);
+    if (ax <= knee) {
+      curve[i] = x;
+    } else {
+      const excess = (ax - knee) / Math.max(1e-4, span);
+      const shaped = knee + span * Math.tanh(excess);
+      curve[i] = Math.sign(x) * Math.min(ceiling, shaped);
+    }
+  }
+  return curve;
+}
 
 /**
  * Effective speed of sound in Critter Siege arena world units per second,
@@ -49,6 +208,8 @@ export interface StudioMixGraphOptions {
   readonly masterVolume?: number;
   readonly sfxVolume?: number;
   readonly uiVolume?: number;
+  readonly ambienceVolume?: number;
+  readonly dynamicRangePreset?: AudioDynamicRangePreset;
   readonly muted?: boolean;
 }
 
@@ -187,6 +348,8 @@ export function applyPannerPosition(
 export class StudioMixGraph {
   public readonly ctx: AudioContext | null;
   public readonly sharedSafetyLimiter: DynamicsCompressorNode | null = null;
+  public readonly brickwallLimiter: WaveShaperNode | null = null;
+  public readonly masterMakeupGain: GainNode | null = null;
   public readonly outputBus: AudioNode | null = null;
   public readonly worldBus: GainNode | null = null;
   public readonly worldDriveNode: WaveShaperNode | null = null;
@@ -195,10 +358,13 @@ export class StudioMixGraph {
   public readonly musicBus: GainNode | null = null;
   public readonly musicDuckGain: GainNode | null = null;
   public readonly announcerBus: GainNode | null = null;
+  public readonly ambienceBus: GainNode | null = null;
 
   private masterVolume: number;
   private sfxVolume: number;
   private uiVolume: number;
+  private ambienceVolume: number;
+  private dynamicRangePreset: AudioDynamicRangePreset;
   private muted: boolean;
   private cavernWet = 0;
   private disposed = false;
@@ -215,6 +381,8 @@ export class StudioMixGraph {
     this.masterVolume = safeClamp(options?.masterVolume, 0, 1, 1.0);
     this.sfxVolume = safeClamp(options?.sfxVolume, 0, 1, 1.0);
     this.uiVolume = safeClamp(options?.uiVolume, 0, 1, 1.0);
+    this.ambienceVolume = safeClamp(options?.ambienceVolume, 0, 1, 0.8);
+    this.dynamicRangePreset = options?.dynamicRangePreset ?? "home_theater";
     this.muted = Boolean(options?.muted);
 
     if (!ctx) {
@@ -222,23 +390,40 @@ export class StudioMixGraph {
     }
 
     const optionalCtx = ctx as Partial<AudioContext>;
+    const presetSpec =
+      DYNAMIC_RANGE_PRESETS[this.dynamicRangePreset] ??
+      DYNAMIC_RANGE_PRESETS.home_theater;
 
-    // 1. Shared master safety limiter (prevents clipping across stacked blasts + brass + announcer)
+    // 1. Shared master safety limiter + brickwall true-peak shaper (-2.0 dBTP target, -1.0 dBTP ceiling)
+    let brickwall: WaveShaperNode | null = null;
+    if (typeof optionalCtx.createWaveShaper === "function") {
+      try {
+        brickwall = optionalCtx.createWaveShaper();
+        brickwall.curve = createTruePeakLimiterCurve(513) as Float32Array<ArrayBuffer>;
+        brickwall.oversample = "2x";
+        brickwall.connect(ctx.destination);
+      } catch {
+        brickwall = null;
+      }
+    }
+    this.brickwallLimiter = brickwall;
+    const postLimiterTarget: AudioNode = brickwall ?? ctx.destination;
+
     let limiter: DynamicsCompressorNode | null = null;
     if (typeof optionalCtx.createDynamicsCompressor === "function") {
       try {
         limiter = optionalCtx.createDynamicsCompressor();
-        setParamValue(limiter.threshold, -2);
-        setParamValue(limiter.knee, 6);
-        setParamValue(limiter.ratio, 10);
-        setParamValue(limiter.attack, 0.003);
-        setParamValue(limiter.release, 0.12);
-        limiter.connect(ctx.destination);
+        setParamValue(limiter.threshold, presetSpec.thresholdDb);
+        setParamValue(limiter.knee, presetSpec.kneeDb);
+        setParamValue(limiter.ratio, presetSpec.ratio);
+        setParamValue(limiter.attack, presetSpec.attackSec);
+        setParamValue(limiter.release, presetSpec.releaseSec);
+        limiter.connect(postLimiterTarget);
       } catch {
         limiter = null;
       }
     }
-    const outputBus: AudioNode = limiter ?? ctx.destination;
+    const outputBus: AudioNode = limiter ?? postLimiterTarget;
     this.sharedSafetyLimiter = limiter;
     this.outputBus = outputBus;
 
@@ -284,13 +469,21 @@ export class StudioMixGraph {
     setParamValue(announcerBus.gain, this.muted ? 0 : 1.0);
     announcerBus.connect(outputBus);
     this.announcerBus = announcerBus;
+
+    // 6. Isolated Ambience Bus (direct to outputBus — decoupled from music sidechain ducking)
+    const ambienceBus = ctx.createGain();
+    setParamValue(ambienceBus.gain, this.computeAmbienceGain());
+    ambienceBus.connect(outputBus);
+    this.ambienceBus = ambienceBus;
   }
 
-  /** Update master, world SFX, UI, and mute levels smoothly across all buses. */
+  /** Update master, world SFX, UI, ambience, dynamic-range preset, and mute levels smoothly across all buses. */
   public setLevels(params: {
     readonly masterVolume?: number;
     readonly sfxVolume?: number;
     readonly uiVolume?: number;
+    readonly ambienceVolume?: number;
+    readonly dynamicRangePreset?: AudioDynamicRangePreset;
     readonly muted?: boolean;
   }): void {
     if (this.disposed) {
@@ -304,6 +497,17 @@ export class StudioMixGraph {
     }
     if (params.uiVolume !== undefined) {
       this.uiVolume = safeClamp(params.uiVolume, 0, 1, this.uiVolume);
+    }
+    if (params.ambienceVolume !== undefined) {
+      this.ambienceVolume = safeClamp(
+        params.ambienceVolume,
+        0,
+        1,
+        this.ambienceVolume,
+      );
+    }
+    if (params.dynamicRangePreset !== undefined) {
+      this.setDynamicRangePreset(params.dynamicRangePreset);
     }
     if (params.muted !== undefined) {
       this.muted = Boolean(params.muted);
@@ -319,6 +523,14 @@ export class StudioMixGraph {
     if (this.uiBus) {
       setParamSmooth(this.uiBus.gain, this.computeUiGain(), now, 0.015);
     }
+    if (this.ambienceBus) {
+      setParamSmooth(
+        this.ambienceBus.gain,
+        this.computeAmbienceGain(),
+        now,
+        0.025,
+      );
+    }
     if (this.announcerBus) {
       setParamSmooth(this.announcerBus.gain, this.muted ? 0 : 1.0, now, 0.015);
     }
@@ -326,6 +538,37 @@ export class StudioMixGraph {
       const targetWet = this.muted ? 0 : this.cavernWet * CAVERN_REVERB_MAX_WET;
       setParamSmooth(this.cavernSend.gain, targetWet, now, 0.05);
     }
+  }
+
+  /** Switch between the 4 studio dynamic-range mastering presets (Home Theater, TV, Headphones, Night). */
+  public setDynamicRangePreset(preset: AudioDynamicRangePreset): void {
+    if (this.disposed || !(preset in DYNAMIC_RANGE_PRESETS)) {
+      return;
+    }
+    this.dynamicRangePreset = preset;
+    const spec = DYNAMIC_RANGE_PRESETS[preset];
+    if (this.sharedSafetyLimiter && this.ctx) {
+      const now = getSafeCurrentTime(this.ctx);
+      setParamSmooth(this.sharedSafetyLimiter.threshold, spec.thresholdDb, now, 0.05);
+      setParamSmooth(this.sharedSafetyLimiter.knee, spec.kneeDb, now, 0.05);
+      setParamSmooth(this.sharedSafetyLimiter.ratio, spec.ratio, now, 0.05);
+      setParamSmooth(this.sharedSafetyLimiter.attack, spec.attackSec, now, 0.05);
+      setParamSmooth(this.sharedSafetyLimiter.release, spec.releaseSec, now, 0.05);
+    }
+    if (this.ctx) {
+      const now = getSafeCurrentTime(this.ctx);
+      if (this.worldBus) {
+        setParamSmooth(this.worldBus.gain, this.computeWorldGain(), now, 0.03);
+      }
+      if (this.ambienceBus) {
+        setParamSmooth(this.ambienceBus.gain, this.computeAmbienceGain(), now, 0.03);
+      }
+    }
+  }
+
+  /** Return the active dynamic-range mastering preset. */
+  public getDynamicRangePreset(): AudioDynamicRangePreset {
+    return this.dynamicRangePreset;
   }
 
   /**
@@ -615,7 +858,9 @@ export class StudioMixGraph {
       this.musicBus,
       this.musicDuckGain,
       this.announcerBus,
+      this.ambienceBus,
       this.sharedSafetyLimiter,
+      this.brickwallLimiter,
     ];
     this.cavernSend = null;
     this.cavernNodes = [];
@@ -635,15 +880,30 @@ export class StudioMixGraph {
     if (this.muted) {
       return 0;
     }
-    return clamp(BASE_WORLD_SFX_GAIN * this.masterVolume * this.sfxVolume, 0, 1);
+    const makeup =
+      DYNAMIC_RANGE_PRESETS[this.dynamicRangePreset]?.makeupGain ?? 1.0;
+    return clamp(
+      BASE_WORLD_SFX_GAIN * this.masterVolume * this.sfxVolume * makeup,
+      0,
+      1,
+    );
   }
 
   private computeUiGain(): number {
     if (this.muted) {
       return 0;
     }
+    return clamp(BASE_UI_SFX_GAIN * this.masterVolume * this.uiVolume, 0, 1);
+  }
+
+  private computeAmbienceGain(): number {
+    if (this.muted) {
+      return 0;
+    }
+    const makeup =
+      DYNAMIC_RANGE_PRESETS[this.dynamicRangePreset]?.makeupGain ?? 1.0;
     return clamp(
-      BASE_UI_SFX_GAIN * this.masterVolume * this.sfxVolume * this.uiVolume,
+      BASE_AMBIENCE_GAIN * this.masterVolume * this.ambienceVolume * makeup,
       0,
       1,
     );
@@ -655,9 +915,6 @@ export class StudioMixGraph {
     outputBus: AudioNode,
   ): void {
     const optionalCtx = ctx as Partial<AudioContext>;
-    if (typeof optionalCtx.createDelay !== "function") {
-      return;
-    }
     const created: AudioNode[] = [];
     try {
       const send = ctx.createGain();
@@ -666,6 +923,40 @@ export class StudioMixGraph {
         send.gain,
         this.muted ? 0 : this.cavernWet * CAVERN_REVERB_MAX_WET,
       );
+
+      // Prefer lazy stereo cavern convolution IR; fall back to damped delay network in minimal mocks
+      if (typeof optionalCtx.createConvolver === "function") {
+        const ir = getOrCreateCavernImpulseResponse(ctx);
+        if (ir) {
+          const preHp = ctx.createBiquadFilter();
+          preHp.type = "highpass";
+          setParamValue(preHp.frequency, 130);
+          setParamValue(preHp.Q, 0.7);
+          const convolver = optionalCtx.createConvolver();
+          convolver.normalize = true;
+          convolver.buffer = ir;
+          const dampLp = ctx.createBiquadFilter();
+          dampLp.type = "lowpass";
+          setParamValue(dampLp.frequency, 2800);
+          setParamValue(dampLp.Q, 0.7);
+
+          created.push(preHp, convolver, dampLp);
+          worldBus.connect(send);
+          send.connect(preHp);
+          preHp.connect(convolver);
+          convolver.connect(dampLp);
+          dampLp.connect(outputBus);
+
+          this.cavernSend = send;
+          this.cavernNodes = created;
+          return;
+        }
+      }
+
+      if (typeof optionalCtx.createDelay !== "function") {
+        send.disconnect();
+        return;
+      }
 
       const filter = ctx.createBiquadFilter();
       created.push(filter);

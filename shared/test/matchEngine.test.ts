@@ -5,6 +5,7 @@ import {
   GALE_SCATTER_CONE_MIN_DOT,
   GALE_SCATTER_REACH,
   GRAVITY,
+  MUTATION_CATALOG,
   MatchEngine,
   OVERDRIVE_TRIGGER_CYCLE,
   PERFECT_LAUNCH_DAMAGE_MULT,
@@ -306,7 +307,7 @@ function walkInCurrentTurn(
       continue;
     }
 
-    let stepLen = Math.min(dist, 0.75);
+    let stepLen = Math.min(dist, 0.45);
     let nx = dist <= stepLen ? goal.x : me.position.x + (dx / dist) * stepLen;
     let nz = dist <= stepLen ? goal.z : me.position.z + (dz / dist) * stepLen;
     let ny = goal.y;
@@ -328,7 +329,7 @@ function walkInCurrentTurn(
     if (ny > me.position.y + 0.8) {
       const hopEvs = engine.applyMove(
         playerId,
-        { x: me.position.x, y: ny + 0.15, z: me.position.z },
+        { x: me.position.x, y: Math.min(ny + 0.15, me.position.y + 5.0), z: me.position.z },
         0,
         0,
       );
@@ -803,7 +804,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     expect(afterGrapple.phase).toBe("ACTIVE");
     expect(afterGrapple.activePlayerId).toBe("p1");
     const movedP1 = afterGrapple.critters.find((c) => c.id === "p1");
-    expect(movedP1?.gadgetCharges.vine_grapple).toBe(5);
+    expect(movedP1?.gadgetCharges.vine_grapple).toBe(2);
     expect(movedP1?.grappleUsedThisTurn).toBe(true);
     expect(movedP1?.moveStamina).toBe(100);
     if (movedP1) {
@@ -873,8 +874,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
         for (let drop = 0; drop < 8; drop++) {
           const cur = engine.getSnapshot().critters.find((c) => c.id === "p1");
           if (!cur || !cur.alive || cur.hp <= 25) break;
-          engine.applyMove("p1", { x: base.x, y: base.y + 15.0, z: base.z }, 0, 0);
-          engine.applyMove("p1", base, 0, 0);
+          applyTestFallDrop(engine, "p1", 15.0, base);
         }
       }
 
@@ -945,8 +945,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
           for (let d = 0; d < 9; d++) {
             const cur = engine.getSnapshot().critters.find((c) => c.id === "A2");
             if (!cur || !cur.alive || cur.hp <= 25) break;
-            engine.applyMove("A2", { x: base.x, y: base.y + 15.0, z: base.z }, 0, 0);
-            engine.applyMove("A2", base, 0, 0);
+            applyTestFallDrop(engine, "A2", 15.0, base);
           }
           engine.tick(43);
           continue;
@@ -1145,7 +1144,8 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     const fullEngine = new MatchEngine(
       makeBaseConfig({
         seed: 555,
-          players: [
+        maxRounds: 5,
+        players: [
           { id: "p1", name: "Milo", species: "mole", team: 0, isBot: false, color: "#e67e22" },
           { id: "p2", name: "Remy", species: "badger", team: 1, isBot: false, color: "#3498db" },
         ],
@@ -1157,13 +1157,15 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     let sawTrailingReroll = false;
     let podsCollectedThisRound = 0;
     let lastRoundSeen = 1;
+    const unreachablePodsThisRound = new Set<string>();
 
-    for (let step = 0; step < 260 && !sawSwapDraft; step++) {
+    for (let step = 0; step < 420 && !sawSwapDraft; step++) {
       const snap = fullEngine.getSnapshot();
       if (snap.phase === "MATCH_OVER") break;
       if (snap.round !== lastRoundSeen) {
         lastRoundSeen = snap.round;
         podsCollectedThisRound = 0;
+        unreachablePodsThisRound.clear();
       }
 
       if (snap.phase === "ROUND_DRAFT" || snap.phase === "DRAFT_IF_READY") {
@@ -1205,7 +1207,13 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
             }
             break;
           }
-          const choice = d.options[0];
+          const curCritter = freshSnap.critters.find(
+            (c) => c.id === d.playerId,
+          );
+          const choice =
+            d.options.find(
+              (opt) => !curCritter?.equipped[MUTATION_CATALOG[opt].slot],
+            ) ?? d.options[0];
           if (choice) {
             fullEngine.applyMutationPick(d.playerId, choice);
           }
@@ -1220,9 +1228,21 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
         const p1 = snap.critters.find((c) => c.id === "p1");
         const uncollected = snap.evoPods.filter((p) => !p.collected);
         if (p1 && p1.alive && uncollected.length > 0) {
-          // Prefer Evo-charging pods (evo_dna / super_gadget) over coin_cache so p1 fills all 4 hardpoints
-          const evoPods = uncollected.filter((p) => (p.kind ?? "evo_dna") !== "coin_cache");
-          const targetPool = evoPods.length > 0 ? evoPods : uncollected;
+          // Prefer Evo-charging pods (evo_dna / super_gadget) over coin_cache, skipping locally blocked/unreachable pods
+          const evoPods = uncollected.filter(
+            (p) =>
+              (p.kind ?? "evo_dna") !== "coin_cache" &&
+              !unreachablePodsThisRound.has(p.id),
+          );
+          const fallbackPods = uncollected.filter(
+            (p) => !unreachablePodsThisRound.has(p.id),
+          );
+          const targetPool =
+            evoPods.length > 0
+              ? evoPods
+              : fallbackPods.length > 0
+                ? fallbackPods
+                : uncollected;
           targetPool.sort(
             (a, b) =>
               Math.hypot(a.position.x - p1.position.x, a.position.z - p1.position.z) -
@@ -1230,6 +1250,9 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
           );
           const nearest = targetPool[0];
           if (nearest) {
+            const startX = p1.position.x;
+            const startZ = p1.position.z;
+            let collected = false;
             const dx = nearest.position.x - p1.position.x;
             const dz = nearest.position.z - p1.position.z;
             if (Math.hypot(dx, dz) > 12 && (p1.gadgetCharges.vine_grapple ?? 0) > 0) {
@@ -1240,22 +1263,39 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
               });
               if (uEvs.some((e) => e.type === "EVO_POD_COLLECTED")) {
                 podsCollectedThisRound += 1;
+                collected = true;
               }
             }
             if (fullEngine.getSnapshot().critters.find((c) => c.id === "p1")?.alive) {
               const evs = walkInCurrentTurn(fullEngine, "p1", { ...nearest.position }).events;
               if (evs.some((e) => e.type === "EVO_POD_COLLECTED")) {
                 podsCollectedThisRound += 1;
+                collected = true;
               }
+            }
+            const afterP1 = fullEngine.getSnapshot().critters.find((c) => c.id === "p1");
+            if (
+              !collected &&
+              afterP1 &&
+              Math.hypot(afterP1.position.x - startX, afterP1.position.z - startZ) < 0.5
+            ) {
+              unreachablePodsThisRound.add(nearest.id);
             }
           }
         }
       } else if (
         snap.phase === "ACTIVE" &&
         snap.activePlayerId === "p2" &&
-        podsCollectedThisRound >= 2 &&
-        (snap.critters.find((c) => c.id === "p1")?.evoCharge ?? 0) === 0 &&
-        snap.round < 3
+        snap.round < 5 &&
+        ((podsCollectedThisRound >= 2 &&
+          (snap.critters.find((c) => c.id === "p1")?.evoCharge ?? 0) === 0) ||
+          (equippedSlots >= 4 &&
+            snap.evoPods.filter(
+              (p) =>
+                !p.collected &&
+                (p.kind ?? "evo_dna") !== "coin_cache" &&
+                !unreachablePodsThisRound.has(p.id),
+            ).length === 0))
       ) {
         // End the round by KO (no round time limit) to enter ROUND_DRAFT and progress through rounds
         const rawP2 = (
@@ -1283,14 +1323,20 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       makeBaseConfig({
         seed: 556,
         mapScale: "duel",
-          players: [
-          { id: "p1", name: "Milo", species: "mole", color: "#e67e22" },
+        players: [
+          {
+            id: "p1",
+            name: "Milo",
+            species: "mole",
+            color: "#e67e22",
+            startingLoadout: ["gale_mortar", "seeker_firefly"],
+          },
           { id: "p2", name: "Remy", species: "badger", color: "#3498db" },
           { id: "p3", name: "Pip", species: "norway_rat", color: "#2ecc71" },
         ],
       }),
     );
-    // Chip p3 low via vertical fall drops, then have p1 KO p3 with quake_club for +1 KO score
+    // Chip p3 low via vertical fall drops, then have p1 KO p3 with seeker_firefly for +1 KO score
     for (let g = 0; g < 6 && rerollEngine.getSnapshot().activePlayerId !== "p3"; g++) {
       rerollEngine.tick(36);
     }
@@ -1301,20 +1347,8 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       for (let d = 0; d < 12; d++) {
         const cur = rerollEngine.getSnapshot().critters.find((c) => c.id === "p3");
         if (!cur || !cur.alive || cur.hp <= 25) break;
-        rerollEngine.applyMove("p3", { x: p3Base.x, y: p3Base.y + 15.0, z: p3Base.z }, 0, 0);
-        rerollEngine.applyMove("p3", p3Base, 0, 0);
+        applyTestFallDrop(rerollEngine, "p3", 15.0, p3Base);
       }
-      const inwardSign = p3Target.position.x < rerollEngine.world.centerX ? 1 : -1;
-      advanceAndWalkTo(
-        rerollEngine,
-        "p1",
-        {
-          x: p3Target.position.x + inwardSign * 1.3,
-          y: p3Target.position.y,
-          z: p3Target.position.z,
-        },
-        24,
-      );
       for (let g = 0; g < 6 && rerollEngine.getSnapshot().activePlayerId !== "p1"; g++) {
         rerollEngine.tick(36);
       }
@@ -1322,13 +1356,14 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       const p3Def = rerollEngine.getSnapshot().critters.find((c) => c.id === "p3");
       if (p1Att && p3Def) {
         rerollEngine.applyFire("p1", {
-          gadgetId: "quake_club",
+          gadgetId: "seeker_firefly",
           direction: {
             x: p3Def.position.x - p1Att.position.x || 1,
-            y: 0.05,
+            y: 35,
             z: p3Def.position.z - p1Att.position.z,
           },
-          power: 1.0,
+          power: 0.85,
+          droneTarget: { ...p3Def.position },
         });
         rerollEngine.completeResolving();
         if (rerollEngine.getSnapshot().phase === "RETREAT") {
@@ -1347,14 +1382,14 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     const p2CoinsBefore = rerollEngine.getSnapshot().critters.find((c) => c.id === "p2")?.coins ?? 0;
     const p3CoinsBefore = rerollEngine.getSnapshot().critters.find((c) => c.id === "p3")?.coins ?? 0;
 
-    // Eliminate p2 by KO so Round 1 ends -> ROUND_DRAFT (p1 leader +35, p2 trailing +50, p3 trailing Norway Rat +60)
+    // Eliminate p2 by KO so Round 1 ends -> ROUND_DRAFT (p1 leader +35, p2 trailing +50, p3 trailing Norway Rat +56 @ 1.12x)
     eliminateCritterByVerticalDrops(rerollEngine, "p2");
     const rerollDraftSnap = rerollEngine.getSnapshot();
     expect(rerollDraftSnap.phase).toBe("ROUND_DRAFT");
     expect(rerollDraftSnap.pendingDrafts.map((d) => d.playerId)).toEqual(["p1", "p2", "p3"]);
     expect(rerollDraftSnap.critters.find((c) => c.id === "p1")?.coins).toBe(p1CoinsBefore + 35);
     expect(rerollDraftSnap.critters.find((c) => c.id === "p2")?.coins).toBe(p2CoinsBefore + 50);
-    expect(rerollDraftSnap.critters.find((c) => c.id === "p3")?.coins).toBe(p3CoinsBefore + 60);
+    expect(rerollDraftSnap.critters.find((c) => c.id === "p3")?.coins).toBe(p3CoinsBefore + 56);
 
     const p2Draft = rerollDraftSnap.pendingDrafts.find((d) => d.playerId === "p2");
     const p3Draft = rerollDraftSnap.pendingDrafts.find((d) => d.playerId === "p3");
@@ -1768,7 +1803,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     expect(grandEngine.world.worldDepth).toBe(144);
 
     const p1 = grandSnap.critters.find((c) => c.id === "p1");
-    expect(p1?.gadgetCharges.vine_grapple).toBe(6);
+    expect(p1?.gadgetCharges.vine_grapple).toBe(3);
 
     if (p1) {
       // 26m grand Vine Grapple reach
@@ -1788,7 +1823,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
         target: { x: tx, y: ty, z: tz },
       });
       const moved = grandEngine.getSnapshot().critters.find((c) => c.id === "p1");
-      expect(moved?.gadgetCharges.vine_grapple).toBe(5);
+      expect(moved?.gadgetCharges.vine_grapple).toBe(2);
       if (moved) {
         const horizMoved = Math.hypot(
           moved.position.x - p1.position.x,
@@ -1930,11 +1965,15 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     expect(engine.getSnapshot().critters.find((c) => c.id === "p1")?.hp).toBe(startHp);
 
     // Big drop (11.5m > 7.5m) onto solid rock -> (11.5 - 7.5) * 3.5 = 14 fall damage
+    // Also verify stationary +11.5m vertical fly-hack via applyMove is clamped below 7.5m
     engine.applyMove("p1", { x: landingPos.x, y: landingPos.y + 11.5, z: landingPos.z }, 0, 0);
     engine.applyMove("p1", landingPos, 0, 0);
+    expect(engine.getSnapshot().critters.find((c) => c.id === "p1")?.hp).toBe(startHp);
+
+    applyTestFallDrop(engine, "p1", 11.5, landingPos);
     expect(engine.getSnapshot().critters.find((c) => c.id === "p1")?.hp).toBe(startHp - 14);
 
-    // Spring Paws is pure mobility (fallDamageResist: 0) -> identical fall damage on same drop
+    // Spring Paws grants 50% fall damage reduction (fallDamageResist: 0.5) on same drop
     const world = new SdfWorld(3333, "emerald_spire");
     const sp = world.findSpawnPoints(1)[0];
     expect(sp).toBeDefined();
@@ -1992,9 +2031,9 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     expect(normalHit).toBeDefined();
     expect(springHit).toBeDefined();
     if (normalHit && springHit) {
-      // Blast damage (42) + fall damage (>= 14 from >11.5m drop onto solid rock)
+      // Blast damage (42) + fall damage (>= 14 from >11.5m drop onto solid rock), Spring Paws halves fall damage
       expect(normalHit.damage).toBeGreaterThanOrEqual(56);
-      expect(springHit.damage).toBe(normalHit.damage);
+      expect(springHit.damage).toBeLessThan(normalHit.damage);
     }
   });
 
@@ -2016,7 +2055,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     const p2Start = duelInit.critters.find((c) => c.id === "p2");
     expect(p1Start?.moveStamina).toBe(100);
     expect(p1Start?.maxMoveDistance).toBeCloseTo(14.0, 3);
-    expect(p2Start?.maxMoveDistance).toBeCloseTo(14.0 * 1.18, 3);
+    expect(p2Start?.maxMoveDistance).toBeCloseTo(14.0 * 1.12, 3);
     if (!p1Start) return;
 
     // Attempt to walk 60m along an unobstructed line in a single ACTIVE turn -> cleanly capped at 14m, stamina hits 0
@@ -2087,7 +2126,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     expect(grappleEvs.some((e) => e.type === "VINE_GRAPPLED")).toBe(true);
     const afterGrapple = duelEngine.getSnapshot().critters.find((c) => c.id === "p1");
     expect(afterGrapple?.moveStamina).toBe(0);
-    expect(afterGrapple?.gadgetCharges.vine_grapple).toBe(5);
+    expect(afterGrapple?.gadgetCharges.vine_grapple).toBe(2);
     expect(afterGrapple?.grappleUsedThisTurn).toBe(true);
     expect(afterGrapple?.hp).toBe(hpBeforeRappel);
 
@@ -2100,7 +2139,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     expect(secondGrappleEvs).toHaveLength(0);
     expect(
       duelEngine.getSnapshot().critters.find((c) => c.id === "p1")?.gadgetCharges.vine_grapple,
-    ).toBe(5);
+    ).toBe(2);
 
     // At 0% stamina, critter can STILL fire and enters RETREAT with fresh 40% (5m) retreat dash burst!
     const fireEvs = duelEngine.applyFire("p1", {
@@ -2260,8 +2299,7 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     if (!p1BeforeDrop) return;
     const basePos = { ...p1BeforeDrop.position };
     for (let d = 0; d < 2; d++) {
-      engine.applyMove("p1", { x: basePos.x, y: basePos.y + 15.0, z: basePos.z }, 0, 0);
-      engine.applyMove("p1", basePos, 0, 0);
+      applyTestFallDrop(engine, "p1", 15.0, basePos);
     }
 
     const p1Hurt = engine.getSnapshot().critters.find((c) => c.id === "p1");
@@ -2400,6 +2438,27 @@ function completeAllPendingDrafts(engine: MatchEngine): void {
   }
 }
 
+function applyTestFallDrop(
+  engine: MatchEngine,
+  playerId: string,
+  dropM: number,
+  landing?: { x: number; y: number; z: number },
+): void {
+  const raw = engine as unknown as {
+    critters: CritterState[];
+    fallPeakY: Map<string, number>;
+    lastGroundedY: Map<string, number>;
+  };
+  const critter = raw.critters.find((c) => c.id === playerId);
+  if (!critter || !critter.alive) return;
+  const base = landing ? { ...landing } : { ...critter.position };
+  const peakY = base.y + dropM;
+  critter.position = { x: base.x, y: peakY, z: base.z };
+  raw.fallPeakY.set(playerId, peakY);
+  raw.lastGroundedY.set(playerId, peakY);
+  engine.applyMove(playerId, base, 0, 0);
+}
+
 function eliminateCritterByVerticalDrops(
   engine: MatchEngine,
   playerId: string,
@@ -2419,8 +2478,7 @@ function eliminateCritterByVerticalDrops(
     if (!cur || !cur.alive || engine.getSnapshot().phase !== "ACTIVE") {
       break;
     }
-    engine.applyMove(playerId, { x: base.x, y: base.y + 15.0, z: base.z }, 0, 0);
-    engine.applyMove(playerId, base, 0, 0);
+    applyTestFallDrop(engine, playerId, 15.0, base);
   }
 }
 
@@ -2561,8 +2619,7 @@ describe("Phase 1 Overhaul: KO-Only Multi-Round Persistent Map, Sudden Death Tid
       for (let d = 0; d < 12; d++) {
         const cur = eng.getSnapshot().critters.find((x) => x.id === id);
         if (!cur || !cur.alive || cur.hp <= 25) break;
-        eng.applyMove(id, { x: base.x, y: base.y + 15.0, z: base.z }, 0, 0);
-        eng.applyMove(id, base, 0, 0);
+        applyTestFallDrop(eng, id, 15.0, base);
       }
     };
     const p2MutRef = mutualEngine.getSnapshot().critters.find((c) => c.id === "p2");
@@ -2642,8 +2699,7 @@ describe("Phase 1 Overhaul: KO-Only Multi-Round Persistent Map, Sudden Death Tid
     if (!p1Start) return;
     const p1Base = { ...p1Start.position };
     for (let d = 0; d < 2; d++) {
-      engine.applyMove("p1", { x: p1Base.x, y: p1Base.y + 15.0, z: p1Base.z }, 0, 0);
-      engine.applyMove("p1", p1Base, 0, 0);
+      applyTestFallDrop(engine, "p1", 15.0, p1Base);
     }
     expect(engine.getSnapshot().critters.find((c) => c.id === "p1")?.hp).toBe(
       p1Start.maxHp - 50,
@@ -2890,8 +2946,7 @@ describe("Phase 1 Overhaul: KO-Only Multi-Round Persistent Map, Sudden Death Tid
       for (let d = 0; d < 12; d++) {
         const cur = eng.getSnapshot().critters.find((x) => x.id === id);
         if (!cur || !cur.alive || cur.hp <= 25) break;
-        eng.applyMove(id, { x: base.x, y: base.y + 15.0, z: base.z }, 0, 0);
-        eng.applyMove(id, base, 0, 0);
+        applyTestFallDrop(eng, id, 15.0, base);
       }
     };
 
@@ -2932,12 +2987,13 @@ describe("Phase 1 Overhaul: KO-Only Multi-Round Persistent Map, Sudden Death Tid
       mode: "ffa",
       theme: "emerald_spire",
       seed: 9601,
+      startingCoins: 115,
       players: [
         {
           id: "p1",
           name: "Alchemist",
           species: "mole",
-          // 25 + 30 + 35 = 90 <= 100; seeker_firefly (70) exceeds remaining 10 -> rejected
+          // 25 + 45 + 35 = 105 <= 115; seeker_firefly (70) exceeds remaining 10 -> rejected
           startingLoadout: [
             "quake_club",
             "vine_grapple",
@@ -2989,8 +3045,7 @@ describe("Phase 1 Overhaul: KO-Only Multi-Round Persistent Map, Sudden Death Tid
     if (!p1Init) return;
     const base = { ...p1Init.position };
     for (let d = 0; d < 2; d++) {
-      engine.applyMove("p1", { x: base.x, y: base.y + 15.0, z: base.z }, 0, 0);
-      engine.applyMove("p1", base, 0, 0);
+      applyTestFallDrop(engine, "p1", 15.0, base);
     }
     expect(engine.getSnapshot().critters.find((c) => c.id === "p1")?.hp).toBe(
       p1Init.maxHp - 50,
@@ -3097,13 +3152,7 @@ describe("Phase 1 Overhaul: KO-Only Multi-Round Persistent Map, Sudden Death Tid
           .getSnapshot()
           .critters.find((c) => c.id === "p2");
         if (!cur || !cur.alive || cur.hp <= 25) break;
-        coinEngine.applyMove(
-          "p2",
-          { x: p2Base.x, y: p2Base.y + 15.0, z: p2Base.z },
-          0,
-          0,
-        );
-        coinEngine.applyMove("p2", p2Base, 0, 0);
+        applyTestFallDrop(coinEngine, "p2", 15.0, p2Base);
       }
       const inwardSign =
         p2Target.position.x < coinEngine.world.centerX ? 1 : -1;
@@ -3166,13 +3215,13 @@ describe("Phase 1 Overhaul: KO-Only Multi-Round Persistent Map, Sudden Death Tid
       mode: "ffa",
       theme: "emerald_spire",
       seed: 9603,
-      startingCoins: 300,
+      startingCoins: 315,
       players: [
         { id: "p1", name: "Host", species: "mole" },
         { id: "p2", name: "Shopper", species: "badger" },
       ],
     });
-    // p2 starts with default kit (55 spent -> 245 coins left), activePlayerId is p1
+    // p2 starts with default kit (70 spent -> 245 coins left), activePlayerId is p1
     expect(shopEngine.getSnapshot().activePlayerId).toBe("p1");
     expect(
       shopEngine.getSnapshot().critters.find((c) => c.id === "p2")?.coins,
@@ -3279,7 +3328,7 @@ describe("Phase 1 Overhaul: KO-Only Multi-Round Persistent Map, Sudden Death Tid
       expect(
         shopEngine.getSnapshot().critters.find((c) => c.id === "p2")
           ?.gadgetCharges.vine_grapple,
-      ).toBe(5);
+      ).toBe(2);
     }
 
     eliminateCritterByVerticalDrops(shopEngine, "p1");
@@ -3298,7 +3347,7 @@ describe("Phase 1 Overhaul: KO-Only Multi-Round Persistent Map, Sudden Death Tid
       "seeker_firefly",
     ]);
     expect(r2P2?.coins).toBe(60); // 25 unspent + 35 stipend
-    expect(r2P2?.gadgetCharges.vine_grapple).toBe(6);
+    expect(r2P2?.gadgetCharges.vine_grapple).toBe(3);
     // Purchased-only Mend Brew resets to 0 charges & 0 purchased counter at Round 2 start!
     expect(r2P2?.gadgetCharges.mend_brew).toBe(0);
     expect(r2P2?.mendBrewPurchasedThisRound).toBe(0);
@@ -4868,8 +4917,7 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
             for (let d = 0; d < 20; d++) {
               const latest = eng.getSnapshot().critters.find((c) => c.id === activeId);
               if (!latest || !latest.alive) break;
-              eng.applyMove(activeId, { x: base.x, y: base.y + 18, z: base.z }, 0, 0);
-              eng.applyMove(activeId, base, 0, 0);
+              applyTestFallDrop(eng, activeId, 18.0, base);
             }
             continue;
           }
@@ -4926,8 +4974,7 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
           for (let d = 0; d < 20; d++) {
             const latest = duoEngine.getSnapshot().critters.find((c) => c.id === activeId);
             if (!latest || !latest.alive) break;
-            duoEngine.applyMove(activeId, { x: base.x, y: base.y + 18, z: base.z }, 0, 0);
-            duoEngine.applyMove(activeId, base, 0, 0);
+            applyTestFallDrop(duoEngine, activeId, 18.0, base);
           }
           continue;
         }

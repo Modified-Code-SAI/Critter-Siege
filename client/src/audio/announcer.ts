@@ -84,7 +84,7 @@ export interface AnnouncerCaption {
   clipId?: string;
 }
 
-/** Injectable audio clip player contract for pre-rendered neural announcer MP3 playback. */
+/** Injectable audio clip player contract for pre-rendered neural announcer OGG playback. */
 export interface AnnouncerAudioPlayer {
   play(
     url: string,
@@ -145,10 +145,10 @@ export const TONE_SPEECH_SETTINGS: Readonly<
   normal: { rate: 1.03, pitch: 0.98 },
 };
 
-/** Cache-busting query string version for pre-rendered neural announcer MP3 clips. */
-export const ANNOUNCER_AUDIO_VERSION = "v2";
+/** Cache-busting query string version for pre-rendered neural announcer OGG clips. */
+export const ANNOUNCER_AUDIO_VERSION = "v3";
 
-/** Resolve the pre-rendered neural announcer MP3 URL for any clip ID. */
+/** Resolve the pre-rendered neural announcer OGG URL for any clip ID. */
 export function getAnnouncerClipUrl(
   clipId: string,
   baseOverride?: string,
@@ -156,7 +156,7 @@ export function getAnnouncerClipUrl(
   const raw = (baseOverride ?? import.meta.env?.BASE_URL ?? "/").trim();
   const base = !raw ? "/" : raw.endsWith("/") ? raw : `${raw}/`;
   const cleanId = clipId.replace(/^\/+/, "");
-  return `${base}audio/announcer/${cleanId}.mp3?v=${ANNOUNCER_AUDIO_VERSION}`;
+  return `${base}audio/announcer/${cleanId}.ogg?v=${ANNOUNCER_AUDIO_VERSION}`;
 }
 
 const EVENT_TONES: Readonly<Record<AnnouncerEventKind, AnnouncerTone>> = {
@@ -769,7 +769,7 @@ const OVERDRIVE_FIRED_LINES: Readonly<
   ],
 };
 
-/** Complete catalog of all 99 unique pre-rendered neural announcer MP3 clip IDs. */
+/** Complete catalog of all 99 unique pre-rendered neural announcer OGG clip IDs. */
 export const ANNOUNCER_CLIP_IDS: readonly string[] = Array.from(
   new Set<string>([
     ...Object.values(EVENT_LINES).flatMap((lines) =>
@@ -1124,7 +1124,7 @@ function formatTemplate(template: string, context?: AnnouncerContext): string {
   const round =
     context?.round !== undefined && Number.isFinite(context.round)
       ? String(Math.max(1, Math.round(context.round)))
-      : "this";
+      : "1";
   const winner = context?.winner?.trim() || "the last critter standing";
 
   return template

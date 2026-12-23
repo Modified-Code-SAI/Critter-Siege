@@ -15,6 +15,7 @@ import {
   resolveMapScale,
   type BotDifficulty,
   type BotPlan,
+  type CarveOp,
   type ClientMessage,
   type EngineEvent,
   type GadgetId,
@@ -177,6 +178,9 @@ interface RoomRecord {
   hostTransferTimer: ReturnType<typeof setTimeout> | null;
   automationEpoch: number;
   draftTimers: Map<string, ReturnType<typeof setTimeout>>;
+  cachedCarveRev?: number;
+  cachedCarveLog?: CarveOp[];
+  lastMoveBroadcastMs?: number;
 }
 
 interface SocketBinding {
@@ -212,6 +216,7 @@ export class RoomManager {
   private readonly floodDurationSec?: number;
   private readonly rooms = new Map<string, RoomRecord>();
   private readonly socketBindings = new Map<ClientSocketLike, SocketBinding>();
+  public publicRoomsVersion = 0;
   private readonly botPool: BotWorkerPool;
   private readonly ownsBotPool: boolean;
   private cleanupTimer: ReturnType<typeof setInterval> | null = null;
@@ -730,6 +735,7 @@ export class RoomManager {
     };
 
     this.rooms.set(roomCode, room);
+    this.publicRoomsVersion += 1;
     this.socketBindings.set(socket, {
       roomCode,
       playerId: hostId,
@@ -1069,6 +1075,7 @@ export class RoomManager {
       this.sendMessage(socket, {
         type: "STATE_SNAPSHOT",
         state: snapshot,
+        serverTimeMs: Date.now(),
       });
     } else {
       this.broadcastLobby(room, socket, lobby);
@@ -1723,6 +1730,7 @@ export class RoomManager {
     });
     room.started = true;
     room.finishedAtMs = null;
+    this.publicRoomsVersion += 1;
     room.lastTickMs = nowMs;
     room.lastActivityMs = nowMs;
     room.lastHumanActivityMs = nowMs;
@@ -1760,6 +1768,7 @@ export class RoomManager {
       msg.position,
       msg.yaw,
       msg.pitch ?? 0,
+      msg.velocity,
     );
     const after = engine.getCritter(seat.id);
     const movedOrTurned =
@@ -1773,6 +1782,17 @@ export class RoomManager {
       after.alive !== prev.alive;
     if (events.length === 0 && !movedOrTurned) {
       return;
+    }
+    const nowMs = Date.now();
+    if (
+      events.length === 0 &&
+      room.lastMoveBroadcastMs !== undefined &&
+      nowMs - room.lastMoveBroadcastMs < 40
+    ) {
+      return;
+    }
+    if (events.length === 0) {
+      room.lastMoveBroadcastMs = nowMs;
     }
     this.publishEngineUpdate(room, events);
   }
@@ -1857,6 +1877,7 @@ export class RoomManager {
       this.sendMessage(socket, {
         type: "STATE_SNAPSHOT",
         state: this.buildMatchSnapshot(room),
+        serverTimeMs: Date.now(),
       });
       return;
     }
@@ -1944,6 +1965,7 @@ export class RoomManager {
       this.sendMessage(socket, {
         type: "STATE_SNAPSHOT",
         state: this.buildMatchSnapshot(room),
+        serverTimeMs: Date.now(),
       });
       return;
     }
@@ -2195,6 +2217,15 @@ export class RoomManager {
         socket,
         "GAUNTLET_COMPLETE",
         "Archipelago Gauntlet is already at the final stage or complete.",
+      );
+      return;
+    }
+
+    if (snap.pendingDrafts.length > 0) {
+      this.sendError(
+        socket,
+        "PENDING_DRAFTS",
+        "Complete all pending mutation drafts before advancing to the next Gauntlet stage.",
       );
       return;
     }
@@ -2669,8 +2700,7 @@ export class RoomManager {
     }
 
     const isExplicitBossTurn = snap.activePlayerId === snap.boss.id;
-    const needsOpeningTelegraph = snap.boss.telegraphs.length === 0;
-    if (!isExplicitBossTurn && !needsOpeningTelegraph) {
+    if (!isExplicitBossTurn) {
       this.clearBossTurnTimer(room);
       return;
     }
@@ -2720,7 +2750,7 @@ export class RoomManager {
       return;
     }
     const isExplicitBossTurn = snap.activePlayerId === snap.boss.id;
-    if (!isExplicitBossTurn && snap.boss.telegraphs.length > 0) {
+    if (!isExplicitBossTurn) {
       return;
     }
 
@@ -3261,6 +3291,13 @@ export class RoomManager {
       throw new Error("buildMatchSnapshot called without active engine");
     }
     const snap = room.engine.getSnapshot();
+    const carveRev = room.engine.world.carveRev;
+    if (room.cachedCarveRev === carveRev && room.cachedCarveLog) {
+      snap.carveLog = room.cachedCarveLog;
+    } else {
+      room.cachedCarveRev = carveRev;
+      room.cachedCarveLog = snap.carveLog;
+    }
     const connectedById = new Map<string, boolean>();
     for (const h of room.humans) {
       connectedById.set(h.id, h.connected);
@@ -3415,6 +3452,7 @@ export class RoomManager {
       }
     }
     this.rooms.delete(room.roomCode);
+    this.publicRoomsVersion += 1;
     for (const sock of socketsToClose) {
       try {
         sock.close();
@@ -3491,6 +3529,7 @@ export class RoomManager {
     excludeSocket?: ClientSocketLike,
     existingLobby?: LobbyState,
   ): void {
+    this.publicRoomsVersion += 1;
     this.broadcastMessage(
       room,
       {
@@ -3510,6 +3549,7 @@ export class RoomManager {
     const msg: ServerMessage = {
       type: "STATE_SNAPSHOT",
       state: existingSnapshot ?? this.buildMatchSnapshot(room),
+      serverTimeMs: Date.now(),
     };
     this.broadcastMessage(room, msg, excludeSocket);
   }

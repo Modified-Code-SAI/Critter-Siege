@@ -4,6 +4,7 @@ import {
   SPECIES_SKILL_CATALOG,
   isEnemyCritter,
   normalizeVec3OrFallback,
+  type BossHitSummary,
   type CarveOp,
   type EngineEvent,
   type GadgetId,
@@ -45,10 +46,14 @@ export interface ShotHitPopup {
   damage: number;
   directHit?: boolean;
   perfectLaunch?: boolean;
+  knockbackPath?: Vec3[];
+  knockbackFlightSec?: number;
+  bounced?: boolean;
   newPosition: Vec3;
   drowned?: boolean;
   knockedOut?: boolean;
   koScenario?: KoScenarioId;
+  koComedyDeferred?: boolean;
 }
 
 export interface KoComedyTriggerParams {
@@ -102,6 +107,7 @@ interface ExtendedVfxHooks {
     directHit?: boolean,
   ) => void;
   spawnKoBurst?: (pos: Vec3, color?: number) => void;
+  spawnFootstepDust?: (pos: Vec3, intensity?: number) => void;
 }
 
 interface ExtendedSimulationTelemetry {
@@ -130,6 +136,8 @@ export interface ShotPlayback {
   drownedPositions: Vec3[];
   splashesDone: boolean;
   hits?: ShotHitPopup[];
+  bossHit?: BossHitSummary;
+  bossHitEmitted?: boolean;
   hitsPopupsDone?: boolean;
   outcomeAnnounced?: boolean;
   barrelTriggered?: boolean;
@@ -200,6 +208,8 @@ export interface ShotPlaybackServices {
   ) => void;
   onKoComedy?: (params: KoComedyTriggerParams) => KoComedyTriggerResult | null;
   onImpactRumble?: (strong: number, weak: number, durationMs: number) => void;
+  onBossHitFlash?: (hit: BossHitSummary) => void;
+  onLocalKnockbackArc?: (path: Vec3[], flightSec: number) => void;
 }
 
 /**
@@ -338,7 +348,7 @@ export class ShotPlaybackController {
       : GADGET_CATALOG[gadgetId].turnEnding;
 
     const drownedPositions = sim.hits
-      .filter((h) => h.drowned)
+      .filter((h) => h.drowned && !(h.knockbackPath && h.knockbackPath.length >= 2))
       .map((h) => ({ ...h.newPosition }));
     const path: Vec3[] =
       sim.path.length > 0
@@ -496,6 +506,20 @@ export class ShotPlaybackController {
 
     const simTelemetry = sim as unknown as ExtendedSimulationTelemetry;
 
+    let maxKnockbackFlightSec = 0;
+    for (const h of sim.hits) {
+      if (
+        h.knockbackPath &&
+        h.knockbackPath.length >= 2 &&
+        typeof h.knockbackFlightSec === "number"
+      ) {
+        maxKnockbackFlightSec = Math.max(
+          maxKnockbackFlightSec,
+          h.knockbackFlightSec,
+        );
+      }
+    }
+
     this.svc.vfx.clearScatterBomblets();
     this.playback = {
       shooterId,
@@ -506,7 +530,10 @@ export class ShotPlaybackController {
       aimDir,
       durationSec,
       elapsedSec: 0,
-      holdAfterSec: 0.6,
+      holdAfterSec: Math.max(
+        0.6,
+        maxKnockbackFlightSec > 0 ? maxKnockbackFlightSec + 0.35 : 0.6,
+      ),
       impacts: sim.impacts.map((imp) => ({ ...imp, triggered: false })),
       drownedPositions,
       splashesDone: false,
@@ -515,11 +542,20 @@ export class ShotPlaybackController {
         damage: h.damage,
         ...(h.directHit ? { directHit: true } : {}),
         ...(h.perfectLaunch ? { perfectLaunch: true } : {}),
+        ...(h.knockbackPath
+          ? { knockbackPath: h.knockbackPath.map((pt) => ({ ...pt })) }
+          : {}),
+        ...(h.knockbackFlightSec !== undefined
+          ? { knockbackFlightSec: h.knockbackFlightSec }
+          : {}),
+        ...(h.bounced !== undefined ? { bounced: h.bounced } : {}),
         newPosition: { ...h.newPosition },
         ...(h.drowned ? { drowned: true } : {}),
         knockedOut: h.knockedOut,
         ...(h.koScenario ? { koScenario: h.koScenario } : {}),
       })),
+      ...(sim.bossHit ? { bossHit: { ...sim.bossHit, hitPoint: { ...sim.bossHit.hitPoint } } } : {}),
+      bossHitEmitted: false,
       isFinalKo: isFinalKoShot({
         shooterId,
         hits: sim.hits,
@@ -820,6 +856,28 @@ export class ShotPlaybackController {
       }
     }
 
+    if (!inFlight) {
+      let victimTrackPos: Vec3 | null = null;
+      if (pb.hits && pb.hits.length > 0) {
+        const prioritizedVictim =
+          pb.hits.find(
+            (h) =>
+              h.critterId !== localPlayerId &&
+              (h.knockedOut || (h.knockbackPath?.length ?? 0) >= 2),
+          ) ??
+          pb.hits.find((h) => h.knockedOut || (h.knockbackPath?.length ?? 0) >= 2);
+        if (prioritizedVictim) {
+          victimTrackPos =
+            this.svc.rigSync.getActiveArcPosition?.(
+              prioritizedVictim.critterId,
+            ) ?? prioritizedVictim.newPosition;
+        }
+      }
+      if (victimTrackPos) {
+        shotCamTarget = victimTrackPos;
+      }
+    }
+
     if (!inFlight && !pb.splashesDone) {
       pb.splashesDone = true;
       this.stopFlightAudio(pb);
@@ -877,16 +935,90 @@ export class ShotPlaybackController {
     if (!pb.impactReleased) {
       releaseShotVisualFreeze(pb);
       const localId = this.svc.getLocalPlayerId();
+      const extVfx = this.svc.vfx as unknown as ExtendedVfxHooks;
+      if (pb.hits) {
+        for (const hit of pb.hits) {
+          if (hit.knockbackPath && hit.knockbackPath.length >= 2) {
+            const flightSec = hit.knockbackFlightSec ?? 0.45;
+            const targetCritter = state.critters.find(
+              (c) => c.id === hit.critterId,
+            );
+            const targetName = targetCritter?.name ?? "Rival";
+            this.svc.rigSync.startKnockbackArc?.(
+              hit.critterId,
+              hit.knockbackPath,
+              flightSec,
+              {
+                ...(hit.bounced !== undefined ? { bounced: hit.bounced } : {}),
+                ...(hit.drowned !== undefined ? { drowned: hit.drowned } : {}),
+                onBounce: (bouncePos) => {
+                  extVfx.spawnFootstepDust?.(bouncePos, 1.35);
+                  this.svc.audio.playExplosion(0.45, bouncePos);
+                },
+                onLanding: (landPos, drowned) => {
+                  if (drowned) {
+                    const splashPos = {
+                      x: landPos.x,
+                      y: state.waterLevel,
+                      z: landPos.z,
+                    };
+                    this.svc.vfx.spawnSplash(splashPos);
+                    this.svc.audio.playSplash(splashPos);
+                    this.svc.cameraRig.triggerShake(0.24, 0.22);
+                  }
+                  if (hit.knockedOut && hit.koComedyDeferred) {
+                    hit.koComedyDeferred = false;
+                    const isWaterKo =
+                      Boolean(drowned) || landPos.y <= state.waterLevel + 0.25;
+                    const comedy =
+                      this.svc.onKoComedy?.({
+                        critterId: hit.critterId,
+                        name: targetName,
+                        position: landPos,
+                        isWaterKo,
+                        ...(hit.koScenario ? { scenario: hit.koScenario } : {}),
+                      }) ?? null;
+                    const scenario: KoScenarioId | undefined =
+                      comedy?.scenario ??
+                      hit.koScenario ??
+                      (isWaterKo ? "rubber_ducky_float" : undefined);
+                    if (scenario) {
+                      hit.koScenario = scenario;
+                      this.svc.audio.playKoComedySfx?.(scenario, landPos);
+                    }
+                  }
+                },
+              },
+            );
+            if (localId && hit.critterId === localId) {
+              if (this.svc.onLocalKnockbackArc) {
+                this.svc.onLocalKnockbackArc(hit.knockbackPath, flightSec);
+              } else {
+                const localC = state.critters.find((c) => c.id === localId);
+                this.svc.syncLocalPosAfterHit(
+                  localC ? localC.position : hit.newPosition,
+                );
+              }
+            }
+          }
+        }
+      }
       if (localId) {
         if (pb.casterDestination && pb.shooterId === localId) {
           const localC = state.critters.find((c) => c.id === localId);
           this.svc.syncLocalPosAfterHit(
             localC ? localC.position : pb.casterDestination,
           );
-        } else if (pb.hits?.some((h) => h.critterId === localId)) {
-          const localC = state.critters.find((c) => c.id === localId);
-          if (localC) {
-            this.svc.syncLocalPosAfterHit(localC.position);
+        } else {
+          const localHit = pb.hits?.find((h) => h.critterId === localId);
+          if (
+            localHit &&
+            !(localHit.knockbackPath && localHit.knockbackPath.length >= 2)
+          ) {
+            const localC = state.critters.find((c) => c.id === localId);
+            this.svc.syncLocalPosAfterHit(
+              localC ? localC.position : localHit.newPosition,
+            );
           }
         }
       }
@@ -992,7 +1124,7 @@ export class ShotPlaybackController {
       return;
     }
 
-    if (hits.length === 0 && !pb.barrelTriggered && isTurnEnding) {
+    if (hits.length === 0 && !pb.bossHit && !pb.barrelTriggered && isTurnEnding) {
       this.svc.audio.playSadTrombone();
       this.svc.announcer.announce("whiff", {
         actor: shooterName,
@@ -1004,6 +1136,65 @@ export class ShotPlaybackController {
 
   private emitHitPopups(pb: ShotPlayback, state: MatchState): void {
     this.releaseImpactFreeze(pb, state);
+
+    if (pb.bossHit && !pb.bossHitEmitted) {
+      pb.bossHitEmitted = true;
+      const bHit = pb.bossHit;
+      this.svc.onBossHitFlash?.(bHit);
+      const extVfx = this.svc.vfx as unknown as ExtendedVfxHooks;
+      const isCrit =
+        bHit.crit ||
+        bHit.part === "core" ||
+        bHit.part === "turret_left" ||
+        bHit.part === "turret_right";
+      extVfx.spawnHitImpactBurst?.(
+        bHit.hitPoint,
+        isCrit ? 1.35 : 0.95,
+        isCrit,
+      );
+      this.svc.audio.playExplosion(isCrit ? 2.4 : 1.5, bHit.hitPoint);
+
+      const dmgRound = Math.round(bHit.damage);
+      const popupText =
+        bHit.part === "core"
+          ? `CORE CRIT! -${dmgRound}`
+          : bHit.part === "turret_left" || bHit.part === "turret_right" || bHit.turretBroken
+            ? `TURRET CRIT! -${dmgRound}`
+            : `-${dmgRound}`;
+      const tier: PopupTier = bHit.bossDefeated
+        ? "ko"
+        : isCrit
+          ? "crit"
+          : dmgRound >= 45
+            ? "big"
+            : "normal";
+      this.svc.spawnWorldPopup(bHit.hitPoint, popupText, "damage", tier);
+
+      const localId = this.svc.getLocalPlayerId();
+      if (localId && pb.shooterId === localId) {
+        if (bHit.bossDefeated || bHit.turretBroken) {
+          this.svc.hud.triggerHitmarker("ko", bHit.bossDefeated ? "BOSS KO!" : "TURRET!");
+          this.svc.audio.playHitConfirm("ko");
+        } else if (isCrit || dmgRound >= 45) {
+          this.svc.hud.triggerHitmarker("big", `-${dmgRound}`);
+          this.svc.audio.playHitConfirm("big");
+        } else {
+          this.svc.hud.triggerHitmarker("hit", `-${dmgRound}`);
+          this.svc.audio.playHitConfirm("hit");
+        }
+      }
+
+      const stopMs = bHit.bossDefeated
+        ? 85
+        : bHit.turretBroken
+          ? 80
+          : isCrit
+            ? 68
+            : 55;
+      this.triggerHitStop(stopMs);
+      this.svc.onImpactRumble?.(isCrit ? 0.8 : 0.55, isCrit ? 0.6 : 0.4, 180);
+    }
+
     if (pb.hitsPopupsDone) {
       return;
     }
@@ -1026,7 +1217,9 @@ export class ShotPlaybackController {
 
     const tags = pb.trickshotTags ?? [];
     const anyStructuralBreak =
-      tags.includes("bridge_drop") || tags.includes("boss_turret_break");
+      tags.includes("bridge_drop") ||
+      tags.includes("tower_drop") ||
+      tags.includes("boss_turret_break");
 
     // Crisp deterministic 45–90 ms combat hitstop on all impactful events
     if (anyKo) {
@@ -1090,7 +1283,7 @@ export class ShotPlaybackController {
         this.svc.audio.playDirectHit();
         this.svc.hud.showToast(
           directEnemyHit.perfectLaunch
-            ? "★ PERFECT DIRECT HIT!"
+            ? "PERFECT DIRECT HIT!"
             : "DIRECT HIT!",
           "success",
         );
@@ -1202,33 +1395,43 @@ export class ShotPlaybackController {
       }
 
       if (hit.knockedOut) {
-        const isWaterKo =
-          Boolean(hit.drowned) || hit.newPosition.y <= state.waterLevel + 0.25;
-        const comedy =
-          this.svc.onKoComedy?.({
-            critterId: hit.critterId,
-            name: targetName,
-            position: hit.newPosition,
-            isWaterKo,
-            ...(hit.koScenario ? { scenario: hit.koScenario } : {}),
-          }) ?? null;
-        const resolvedScenario: KoScenarioId | undefined =
-          comedy?.scenario ??
-          hit.koScenario ??
-          (isWaterKo ? "rubber_ducky_float" : undefined);
-        if (resolvedScenario) {
-          hit.koScenario = resolvedScenario;
-          this.svc.audio.playKoComedySfx?.(resolvedScenario, anchor);
-        }
-        if (comedy) {
-          pb.holdAfterSec = Math.max(
-            pb.holdAfterSec,
-            Math.max(1.9, comedy.durationSec),
-          );
-          if (hit.critterId === pb.shooterId) {
-            if (!selfKoComedy) selfKoComedy = comedy;
-          } else if (!primaryEnemyKoComedy) {
-            primaryEnemyKoComedy = comedy;
+        const arcRunning =
+          hit.knockbackPath &&
+          hit.knockbackPath.length >= 2 &&
+          Boolean(this.svc.rigSync.hasActiveKnockbackArc?.(hit.critterId));
+        const flightDuration = hit.knockbackFlightSec ?? 0.45;
+        if (arcRunning) {
+          hit.koComedyDeferred = true;
+          pb.holdAfterSec = Math.max(pb.holdAfterSec, flightDuration + 1.9);
+        } else {
+          const isWaterKo =
+            Boolean(hit.drowned) || hit.newPosition.y <= state.waterLevel + 0.25;
+          const comedy =
+            this.svc.onKoComedy?.({
+              critterId: hit.critterId,
+              name: targetName,
+              position: hit.newPosition,
+              isWaterKo,
+              ...(hit.koScenario ? { scenario: hit.koScenario } : {}),
+            }) ?? null;
+          const resolvedScenario: KoScenarioId | undefined =
+            comedy?.scenario ??
+            hit.koScenario ??
+            (isWaterKo ? "rubber_ducky_float" : undefined);
+          if (resolvedScenario) {
+            hit.koScenario = resolvedScenario;
+            this.svc.audio.playKoComedySfx?.(resolvedScenario, anchor);
+          }
+          if (comedy) {
+            pb.holdAfterSec = Math.max(
+              pb.holdAfterSec,
+              Math.max(1.9, comedy.durationSec),
+            );
+            if (hit.critterId === pb.shooterId) {
+              if (!selfKoComedy) selfKoComedy = comedy;
+            } else if (!primaryEnemyKoComedy) {
+              primaryEnemyKoComedy = comedy;
+            }
           }
         }
       }

@@ -42,12 +42,20 @@ export type HardpointSlot = "back" | "legs" | "offense" | "crest";
 export type MutationId =
   | "glider_wings"
   | "rocket_pack"
+  | "wind_vane"
+  | "amber_shell"
   | "spring_paws"
   | "strider_spurs"
+  | "moss_cleats"
+  | "mag_greaves"
   | "twin_pod"
   | "burrow_claws"
+  | "scatter_rack"
+  | "plasma_core"
   | "optic_visor"
-  | "predator_crest";
+  | "predator_crest"
+  | "echo_crown"
+  | "iron_horn";
 
 /** Synergy archetypes unlocked when matching hardpoints combine. */
 export type ApexId =
@@ -55,6 +63,10 @@ export type ApexId =
   | "blitz_raider"
   | "tunnel_sapper"
   | "siege_sniper"
+  | "juggernaut"
+  | "shock_artillerist"
+  | "orbital_striker"
+  | "cliff_stalker"
   | "apex_hybrid";
 
 /** Standard shop/Armory artillery weapons and mobility/utility gadgets. */
@@ -195,12 +207,16 @@ export interface DestructibleBridgeState {
   seed: number;
 }
 
-/** Deterministic placement anchor for an island fortress watchtower vantage point. */
+/** Deterministic placement anchor (and destructible deck state) for an island fortress watchtower vantage point. */
 export interface WatchtowerAnchor {
   id: string;
   position: Vec3;
   yaw: number;
   guild: GuildId;
+  hp?: number;
+  maxHp?: number;
+  intact?: boolean;
+  collapsedAtTurn?: number;
 }
 
 /** Enemy spawn blueprint inside a single Archipelago Gauntlet stage specification. */
@@ -313,12 +329,29 @@ export interface CritterHitResult {
   /** True when the shot was released inside the Charge-to-Notch sweet spot (+10% precision damage). */
   perfectLaunch?: boolean;
   knockbackVelocity: Vec3;
+  /** Sampled 6-12 waypoint parabolic knockback arc (feet coordinates) for client flight/tumble animation. */
+  knockbackPath?: Vec3[];
+  /** Total duration in seconds of the parabolic knockback arc before landing/splash. */
+  knockbackFlightSec?: number;
+  /** True when the launched critter ricocheted/bounced off a cliff or wall mid-flight. */
+  bounced?: boolean;
   newPosition: Vec3;
   newHp: number;
   drowned: boolean;
   knockedOut: boolean;
   /** Synchronized 3D slapstick comedy scenario assigned when `knockedOut === true`. */
   koScenario?: KoScenarioId;
+}
+
+/** Authoritative summary of weapon/hazard damage dealt to the Stage 4 Ironback Dreadnought Boss. */
+export interface BossHitSummary {
+  damage: number;
+  crit: boolean;
+  part: "carapace" | "turret_left" | "turret_right" | "core";
+  hitPoint: Vec3;
+  turretBroken?: "left" | "right";
+  phaseChanged?: BossPhase;
+  bossDefeated?: boolean;
 }
 
 /** Highlight callout tags emitted for skillful shots, combos, and environmental kills. */
@@ -331,6 +364,7 @@ export type TrickshotTag =
   | "air_shot"
   | "barrel_chain"
   | "bridge_drop"
+  | "tower_drop"
   | "boss_turret_break";
 
 /** Complete deterministic simulation output for a fired artillery/melee shot. */
@@ -340,6 +374,7 @@ export interface ShotSimulationResult {
   impacts: ImpactEvent[];
   carveOps: CarveOp[];
   hits: CritterHitResult[];
+  bossHit?: BossHitSummary;
   trickshotTags?: TrickshotTag[];
   shotDistanceM?: number;
 }
@@ -396,6 +431,10 @@ export interface MutationDefinition {
   carveBonus?: number;
   damageBonus?: number;
   knockbackBonus?: number;
+  knockbackResist?: number;
+  fallDamageResist?: number;
+  roundShieldHits?: number;
+  projectileSpeedBonus?: number;
   retreatDistanceBonus?: number;
   jumpBonus?: number;
   enablesGlide?: boolean;
@@ -509,6 +548,8 @@ export interface CritterState {
   grappleUsedThisTurn: boolean;
   /** True when the critter anchored via Retreat Brace (-40% knockback, -20% splash damage) until its next ACTIVE turn. */
   braced?: boolean;
+  /** Remaining per-round mutation shield hit charges (absorbs 50% damage on first hit(s)). */
+  roundShieldRemaining?: number;
   /** Optional Elite Guild AI combat archetype (used by Archipelago Gauntlet & PvE squads). */
   archetype?: EnemyArchetypeId;
   colorIndex: number;
@@ -657,6 +698,8 @@ export interface MatchConfig {
   floodDurationSec?: number;
   turnDurationMs?: number;
   retreatDurationMs?: number;
+  /** Optional fixed island wind vector (e.g. for deterministic Daily Siege Puzzles). */
+  fixedWind?: Vec3;
   players: MatchPlayerSeed[];
 }
 
@@ -702,6 +745,20 @@ export interface MatchState {
   winnerId: string | null;
   winnerTeam: TeamId | null;
   roundWinners: Array<string | TeamId | null>;
+}
+
+/** One arcing artillery strike resolved during an Ironback Dreadnought Boss turn. */
+export interface BossStrikeTrajectory {
+  zoneId: string;
+  kind: BossTelegraphKind;
+  originPart: "turret_left" | "turret_right" | "core";
+  origin: Vec3;
+  target: Vec3;
+  path: Vec3[];
+  damage: number;
+  radius: number;
+  carveOp: CarveOp | null;
+  hitCritterIds: string[];
 }
 
 /** Discrete match engine event emitted for VFX, SFX, and UI updates. */
@@ -828,6 +885,19 @@ export type EngineEvent =
       position: Vec3;
       droppedCritterIds: string[];
       triggeredBy?: string | null;
+    }
+  | {
+      type: "WATCHTOWER_COLLAPSED";
+      watchtowerId: string;
+      position: Vec3;
+      droppedCritterIds: string[];
+      triggeredBy?: string | null;
+    }
+  | {
+      type: "BOSS_STRIKE_RESOLVED";
+      bossId: string;
+      phase: BossPhase;
+      strikes: BossStrikeTrajectory[];
     }
   | {
       type: "BOSS_TELEGRAPH_UPDATED";

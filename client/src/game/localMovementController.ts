@@ -1,16 +1,26 @@
 import * as THREE from "three";
 import {
+  GEYSER_LAUNCH_HEIGHT,
   GRAVITY,
+  GRAND_GEYSER_LAUNCH_HEIGHT,
   SDF_DIMS,
   computeCritterStats,
   computeMaxMoveDistance,
   computeRetreatMoveDistance,
+  sampleBridgeSupport,
+  sampleWatchtowerSupport,
   type CritterState,
+  type DestructibleBridgeState,
   type MatchState,
   type SdfWorld,
   type Vec3,
+  type WatchtowerAnchor,
 } from "@critter/shared";
 
+export const FIXED_SIM_DT = 1 / 60;
+const MAX_FRAME_DT_SEC = 0.1;
+const MAX_SIM_STEPS = 6;
+const HARD_SYNC_TELEPORT_M = 8.0;
 const MOVE_SYNC_INTERVAL_MS = 66; // ~15 Hz smooth movement sync
 const AUTO_HOP_MAX_STEP_M = 1.0;
 const BACKFLIP_JUMP_MULT = 1.48;
@@ -62,19 +72,39 @@ export function findLocalGroundY(
   x: number,
   z: number,
   refY: number,
+  bridges?: readonly DestructibleBridgeState[],
+  watchtowers?: readonly WatchtowerAnchor[],
 ): number | null {
   const startY = Math.min(world.worldHeight - 1.5, refY + 1.3);
   const endY = Math.max(0.5, refY - 1.6);
-  const hitY = bisectVerticalGroundY(world, x, z, startY, endY, 0.2);
-  if (hitY !== null) {
-    return hitY;
+  let bestY = bisectVerticalGroundY(world, x, z, startY, endY, 0.2);
+
+  if (bestY === null) {
+    const topY = world.getSurfaceY(x, z);
+    if (topY !== null && topY <= refY + AUTO_HOP_MAX_STEP_M + 0.05) {
+      bestY = topY;
+    }
   }
 
-  const topY = world.getSurfaceY(x, z);
-  if (topY !== null && topY <= refY + AUTO_HOP_MAX_STEP_M + 0.05) {
-    return topY;
+  const bridgeSup = sampleBridgeSupport(x, z, bridges, refY);
+  if (
+    bridgeSup &&
+    bridgeSup.y <= refY + AUTO_HOP_MAX_STEP_M + 0.35 &&
+    (bestY === null || bridgeSup.y > bestY)
+  ) {
+    bestY = bridgeSup.y;
   }
-  return null;
+
+  const towerSup = sampleWatchtowerSupport(x, z, watchtowers, refY);
+  if (
+    towerSup &&
+    towerSup.y <= refY + AUTO_HOP_MAX_STEP_M + 0.35 &&
+    (bestY === null || towerSup.y > bestY)
+  ) {
+    bestY = towerSup.y;
+  }
+
+  return bestY;
 }
 
 export function findDropShadowGroundY(
@@ -83,10 +113,34 @@ export function findDropShadowGroundY(
   z: number,
   refY: number,
   waterLevel: number,
+  bridges?: readonly DestructibleBridgeState[],
+  watchtowers?: readonly WatchtowerAnchor[],
 ): number | null {
   const startY = Math.min(world.worldHeight - 1.0, refY + 0.35);
   const endY = Math.max(0.4, waterLevel);
-  return bisectVerticalGroundY(world, x, z, startY, endY, 0.25);
+  let bestY = bisectVerticalGroundY(world, x, z, startY, endY, 0.25);
+
+  const bridgeSup = sampleBridgeSupport(x, z, bridges, refY);
+  if (
+    bridgeSup &&
+    bridgeSup.y <= refY + 0.35 &&
+    bridgeSup.y >= waterLevel &&
+    (bestY === null || bridgeSup.y > bestY)
+  ) {
+    bestY = bridgeSup.y;
+  }
+
+  const towerSup = sampleWatchtowerSupport(x, z, watchtowers, refY);
+  if (
+    towerSup &&
+    towerSup.y <= refY + 0.35 &&
+    towerSup.y >= waterLevel &&
+    (bestY === null || towerSup.y > bestY)
+  ) {
+    bestY = towerSup.y;
+  }
+
+  return bestY;
 }
 
 export interface LocalMovementHooks {
@@ -112,6 +166,18 @@ export interface LocalMovementHooks {
  */
 export class LocalMovementController {
   public readonly pos = new THREE.Vector3(WORLD_CENTER_X, 10, WORLD_CENTER_Z);
+  public readonly prevPos = new THREE.Vector3(
+    WORLD_CENTER_X,
+    10,
+    WORLD_CENTER_Z,
+  );
+  public readonly renderPos = new THREE.Vector3(
+    WORLD_CENTER_X,
+    10,
+    WORLD_CENTER_Z,
+  );
+  public readonly syncErrorOffset = new THREE.Vector3(0, 0, 0);
+  public renderAlpha = 1;
   public readonly vel = new THREE.Vector3(0, 0, 0);
   public grounded = true;
   public timeSinceGroundedSec = 0;
@@ -122,6 +188,11 @@ export class LocalMovementController {
   public staminaSpentToastShown = false;
   /** Transient smoothed vertical step-up offset (damps smoothly to 0 after climbing crater lips). */
   public visualStepOffsetY = 0;
+  private simAccumulatorSec = 0;
+  private simElapsedMs = 0;
+  private geyserLaunched = false;
+  private latchedJumpPressed = false;
+  private latchedBackflipPressed = false;
   private footstepDistAccum = 0;
   private drownReportedThisFall = false;
   private lastMoveSyncMs = 0;
@@ -132,15 +203,38 @@ export class LocalMovementController {
   );
   private lastSyncedYaw = 0;
 
-  /** Return smoothed visual Y coordinate (prevents abrupt single-frame pops on steep crater step-ups). */
+  /** Return smoothed interpolated visual X coordinate. */
+  public getVisualX(): number {
+    return this.renderPos.x;
+  }
+
+  /** Return smoothed interpolated visual Y coordinate (prevents abrupt single-frame pops on steep crater step-ups). */
   public getVisualY(): number {
-    return this.pos.y + this.visualStepOffsetY;
+    return this.renderPos.y + this.visualStepOffsetY;
+  }
+
+  /** Return smoothed interpolated visual Z coordinate. */
+  public getVisualZ(): number {
+    return this.renderPos.z;
+  }
+
+  /** Populate an output Vector3 with the current interpolated + error-smoothed visual pose. */
+  public getRenderPosition(out = new THREE.Vector3()): THREE.Vector3 {
+    return out.set(this.getVisualX(), this.getVisualY(), this.getVisualZ());
   }
 
   public snapTo(pos: Vec3, grounded = true, moveStamina?: number): void {
     this.pos.set(pos.x, pos.y, pos.z);
+    this.prevPos.copy(this.pos);
+    this.renderPos.copy(this.pos);
+    this.syncErrorOffset.set(0, 0, 0);
+    this.renderAlpha = 1;
+    this.simAccumulatorSec = 0;
     this.vel.set(0, 0, 0);
     this.grounded = grounded;
+    this.geyserLaunched = false;
+    this.latchedJumpPressed = false;
+    this.latchedBackflipPressed = false;
     this.timeSinceGroundedSec = 0;
     this.backflipUsedThisJump = false;
     this.visualStepOffsetY = 0;
@@ -153,8 +247,12 @@ export class LocalMovementController {
   }
 
   public launchGeyser(isGrand: boolean): void {
+    const targetHeight = isGrand
+      ? GRAND_GEYSER_LAUNCH_HEIGHT
+      : GEYSER_LAUNCH_HEIGHT;
     this.grounded = false;
-    this.vel.y = isGrand ? 13.5 : 10.5;
+    this.geyserLaunched = true;
+    this.vel.y = Math.sqrt(2 * GRAVITY * targetHeight);
     this.visualStepOffsetY = 0;
     this.drownReportedThisFall = false;
   }
@@ -162,6 +260,13 @@ export class LocalMovementController {
   public resetForRound(): void {
     this.turnKey = "";
     this.jumpBufferSec = 0;
+    this.simAccumulatorSec = 0;
+    this.simElapsedMs = 0;
+    this.lastMoveSyncMs = 0;
+    this.geyserLaunched = false;
+    this.latchedJumpPressed = false;
+    this.latchedBackflipPressed = false;
+    this.syncErrorOffset.set(0, 0, 0);
     this.visualStepOffsetY = 0;
     this.footstepDistAccum = 0;
     this.drownReportedThisFall = false;
@@ -169,7 +274,8 @@ export class LocalMovementController {
 
   /**
    * Reconcile authoritative server critter state against client-predicted local kinematics.
-   * Returns true if a brand-new local control turn just started (for turn banner / initial yaw).
+   * Uses exponential visual error smoothing on minor/moderate online drift and only hard-snaps
+   * on turn transitions, remote control loss, or > 8m teleports (e.g. grapples/respawns).
    */
   public syncFromSnapshot(
     localCritter: CritterState,
@@ -185,9 +291,6 @@ export class LocalMovementController {
     const horizDistSq = dx * dx + dz * dz;
     const totalDistSq = horizDistSq + dy * dy;
 
-    // While airborne (jump, backflip, or geyser) in online play, vertical RTT lag easily exceeds 2.8m.
-    // Once move stamina hits 0 while grounded, snap tightly (> 0.05m) so preview origin and server
-    // applyFire muzzle stay 100% locked together.
     const groundSnapTol =
       isControlling && localCritter.moveStamina <= 0 ? 0.05 : 2.8;
     const diverged = this.grounded
@@ -203,11 +306,42 @@ export class LocalMovementController {
         nextTurnKey === this.turnKey &&
         !this.grounded &&
         localCritter.position.y > state.waterLevel + 0.5;
-      this.snapTo(
-        localCritter.position,
-        !keepAirborne,
-        localCritter.moveStamina,
-      );
+      const isTurnChangeOrTeleport =
+        !isControlling ||
+        nextTurnKey !== this.turnKey ||
+        totalDistSq > HARD_SYNC_TELEPORT_M * HARD_SYNC_TELEPORT_M;
+
+      if (isTurnChangeOrTeleport) {
+        this.snapTo(
+          localCritter.position,
+          !keepAirborne,
+          localCritter.moveStamina,
+        );
+      } else {
+        // Exponential visual error smoothing instead of jarring rubber-band pop
+        const prevVisX = this.renderPos.x;
+        const prevVisY = this.renderPos.y;
+        const prevVisZ = this.renderPos.z;
+        this.pos.set(
+          localCritter.position.x,
+          localCritter.position.y,
+          localCritter.position.z,
+        );
+        this.prevPos.copy(this.pos);
+        this.grounded = !keepAirborne;
+        this.moveStamina = localCritter.moveStamina;
+        this.lastSyncedPos.copy(this.pos);
+        this.syncErrorOffset.set(
+          prevVisX - this.pos.x,
+          prevVisY - this.pos.y,
+          prevVisZ - this.pos.z,
+        );
+        if (this.syncErrorOffset.lengthSq() > HARD_SYNC_TELEPORT_M * HARD_SYNC_TELEPORT_M) {
+          this.syncErrorOffset.setLength(HARD_SYNC_TELEPORT_M);
+        }
+        this.renderPos.copy(this.pos).add(this.syncErrorOffset);
+      }
+
       if (isControlling && nextTurnKey !== this.turnKey) {
         this.turnKey = nextTurnKey;
         this.staminaSpentToastShown = false;
@@ -245,7 +379,102 @@ export class LocalMovementController {
     pitch: number,
     hooks: LocalMovementHooks,
     moveBasisYaw?: number,
+    bridges?: readonly DestructibleBridgeState[],
+    watchtowers?: readonly WatchtowerAnchor[],
   ): void {
+    const safeFrameDt = Number.isFinite(dtSec)
+      ? Math.max(0, Math.min(dtSec, MAX_FRAME_DT_SEC))
+      : 0;
+    if (safeFrameDt <= 0) {
+      return;
+    }
+
+    if (jumpPressed) {
+      this.latchedJumpPressed = true;
+    }
+    if (backflipPressed) {
+      this.latchedBackflipPressed = true;
+    }
+
+    const activeBridges = bridges ?? state.bridges;
+    const activeWatchtowers = watchtowers ?? state.watchtowers;
+
+    this.simAccumulatorSec += safeFrameDt;
+    let steps = 0;
+    while (
+      this.simAccumulatorSec + 1e-9 >= FIXED_SIM_DT &&
+      steps < MAX_SIM_STEPS
+    ) {
+      this.simAccumulatorSec = Math.max(
+        0,
+        this.simAccumulatorSec - FIXED_SIM_DT,
+      );
+      this.prevPos.copy(this.pos);
+      const stepJump = this.latchedJumpPressed;
+      const stepBackflip = this.latchedBackflipPressed;
+      this.latchedJumpPressed = false;
+      this.latchedBackflipPressed = false;
+
+      this.fixedStep(
+        FIXED_SIM_DT,
+        nowMs,
+        world,
+        critter,
+        stats,
+        state,
+        forward,
+        right,
+        stepJump,
+        stepBackflip,
+        glideHeld,
+        yaw,
+        pitch,
+        hooks,
+        moveBasisYaw,
+        activeBridges,
+        activeWatchtowers,
+      );
+      steps += 1;
+    }
+    if (steps >= MAX_SIM_STEPS && this.simAccumulatorSec >= FIXED_SIM_DT) {
+      this.simAccumulatorSec = 0;
+    }
+
+    this.renderAlpha = Math.max(
+      0,
+      Math.min(1, this.simAccumulatorSec / FIXED_SIM_DT),
+    );
+    if (this.syncErrorOffset.lengthSq() > 1e-6) {
+      this.syncErrorOffset.multiplyScalar(Math.exp(-14 * safeFrameDt));
+      if (this.syncErrorOffset.lengthSq() <= 1e-6) {
+        this.syncErrorOffset.set(0, 0, 0);
+      }
+    }
+    this.renderPos
+      .lerpVectors(this.prevPos, this.pos, this.renderAlpha)
+      .add(this.syncErrorOffset);
+  }
+
+  private fixedStep(
+    dtSec: number,
+    _nowMs: number,
+    world: SdfWorld,
+    critter: CritterState,
+    stats: ReturnType<typeof computeCritterStats>,
+    state: MatchState,
+    forward: number,
+    right: number,
+    jumpPressed: boolean,
+    backflipPressed: boolean,
+    glideHeld: boolean,
+    yaw: number,
+    pitch: number,
+    hooks: LocalMovementHooks,
+    moveBasisYaw?: number,
+    bridges?: readonly DestructibleBridgeState[],
+    watchtowers?: readonly WatchtowerAnchor[],
+  ): void {
+    this.simElapsedMs += dtSec * 1000;
     const isRetreat = state.phase === "RETREAT";
     const speedMult = isRetreat ? stats.retreatRollBoost : 1.0;
     const moveSpeed = stats.moveSpeed * speedMult;
@@ -343,12 +572,24 @@ export class LocalMovementController {
     ): { ok: boolean; groundY: number | null; normal: Vec3 | null } => {
       const gx = clampWorldX(candX);
       const gz = clampWorldZ(candZ);
-      const gY = findLocalGroundY(world, gx, gz, this.pos.y);
+      const gY = findLocalGroundY(
+        world,
+        gx,
+        gz,
+        this.pos.y,
+        bridges,
+        watchtowers,
+      );
       if (gY === null) {
         return { ok: true, groundY: null, normal: null };
       }
+      const onStructure =
+        sampleBridgeSupport(gx, gz, bridges, this.pos.y) !== null ||
+        sampleWatchtowerSupport(gx, gz, watchtowers, this.pos.y) !== null;
       const stepUp = gY - this.pos.y;
-      const normal = world.sampleNormal(gx, gY, gz);
+      const normal = onStructure
+        ? { x: 0, y: 1, z: 0 }
+        : world.sampleNormal(gx, gY, gz);
       const minWalkNormal =
         stepUp > 0.22
           ? stats.slopeCling
@@ -357,7 +598,8 @@ export class LocalMovementController {
           : stats.slopeCling
             ? 0.34
             : 0.54;
-      const hasHeadroom = world.sample(gx, gY + 0.65, gz) > -0.05;
+      const hasHeadroom =
+        onStructure || world.sample(gx, gY + 0.65, gz) > -0.05;
       if (
         stepUp <= AUTO_HOP_MAX_STEP_M &&
         normal.y >= minWalkNormal &&
@@ -550,7 +792,10 @@ export class LocalMovementController {
       this.vel.z *= airDrag;
       // Variable jump height: releasing jump early during ascent applies extra gravity for crisp short-hops
       const shortHopMult =
-        !glideHeld && !this.backflipUsedThisJump && this.vel.y > 2.6
+        !glideHeld &&
+        !this.backflipUsedThisJump &&
+        !this.geyserLaunched &&
+        this.vel.y > 2.6
           ? 1.55
           : 1.0;
       this.vel.y -= GRAVITY * shortHopMult * dtSec;
@@ -572,12 +817,15 @@ export class LocalMovementController {
             this.pos.x,
             this.pos.z,
             this.pos.y + 0.25,
+            bridges,
+            watchtowers,
           );
           if (landingY !== null && this.pos.y <= landingY + 0.08) {
             const impactVy = Math.abs(this.vel.y);
             this.pos.y = landingY;
             this.vel.set(0, 0, 0);
             this.grounded = true;
+            this.geyserLaunched = false;
             this.timeSinceGroundedSec = 0;
             this.backflipUsedThisJump = false;
             this.visualStepOffsetY = 0;
@@ -597,7 +845,14 @@ export class LocalMovementController {
         }
       }
     } else {
-      const supportY = findLocalGroundY(world, this.pos.x, this.pos.z, this.pos.y);
+      const supportY = findLocalGroundY(
+        world,
+        this.pos.x,
+        this.pos.z,
+        this.pos.y,
+        bridges,
+        watchtowers,
+      );
       if (supportY === null || this.pos.y - supportY > 0.45) {
         this.grounded = false;
       } else {
@@ -617,9 +872,9 @@ export class LocalMovementController {
       shouldReportDrown ||
       (!drowned &&
         (posMoved || yawMoved) &&
-        nowMs - this.lastMoveSyncMs >= MOVE_SYNC_INTERVAL_MS)
+        this.simElapsedMs - this.lastMoveSyncMs >= MOVE_SYNC_INTERVAL_MS)
     ) {
-      this.lastMoveSyncMs = nowMs;
+      this.lastMoveSyncMs = this.simElapsedMs;
       this.lastSyncedPos.copy(this.pos);
       this.lastSyncedYaw = yaw;
       if (shouldReportDrown) {

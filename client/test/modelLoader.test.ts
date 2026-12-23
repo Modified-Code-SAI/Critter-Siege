@@ -1,8 +1,11 @@
 import * as THREE from "three";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   clearModelCache,
   getPropModelUrl,
+  getSharedGltfLoader,
+  getSharedMeshoptDecoder,
   getSpeciesModelUrl,
   hasCustomGlbSpecies,
   loadPropModel,
@@ -14,6 +17,13 @@ import {
 describe("modelLoader", () => {
   afterEach(() => {
     clearModelCache();
+  });
+
+  it("wires shared MeshoptDecoder onto GLTFLoader", () => {
+    const loader = getSharedGltfLoader();
+    const decoder = getSharedMeshoptDecoder();
+    expect(decoder).toBe(MeshoptDecoder);
+    expect(loader.meshoptDecoder).toBe(MeshoptDecoder);
   });
 
   it("maps all 6 species (starters + unlockables) to /models/<species>.glb", () => {
@@ -40,12 +50,14 @@ describe("modelLoader", () => {
     await expect(loadSpeciesModel("armadillo")).resolves.toBeNull();
   });
 
-  it("normalizes GLB meshes with shadows, grounded y=0 feet, +Z forward orientation, and sunlit PBR roughness", () => {
+  it("normalizes GLB meshes with shadows, grounded y=0 feet, +Z forward orientation, and preserved PBR roughness/metalness", () => {
     const raw = new THREE.Group();
+    const albedoMap = new THREE.Texture();
     const mat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.1,
-      metalness: 0.8,
+      map: albedoMap,
+      roughness: 0.24,
+      metalness: 0.88,
     });
     const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.5, 12, 10), mat);
     mesh.position.set(0, 0.75, 0);
@@ -58,12 +70,15 @@ describe("modelLoader", () => {
     expect(normalized.rotation.y).toBe(0);
     expect(mesh.castShadow).toBe(true);
     expect(mesh.receiveShadow).toBe(true);
-    expect(mat.roughness).toBeGreaterThanOrEqual(0.45);
+    // Clamp dielectric fur/cloth glossiness while preserving subtle metallic accents
+    expect(mat.roughness).toBeGreaterThanOrEqual(0.92);
     expect(mat.metalness).toBeLessThanOrEqual(0.25);
+    expect(albedoMap.colorSpace).toBe(THREE.SRGBColorSpace);
 
     const box = new THREE.Box3().setFromObject(normalized);
     expect(Math.abs(box.min.y)).toBeLessThan(0.01);
 
+    albedoMap.dispose();
     mesh.geometry.dispose();
     mat.dispose();
   });
@@ -80,7 +95,7 @@ describe("modelLoader", () => {
     const raw = new THREE.Group();
     const mat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.12,
+      roughness: 0.35,
       metalness: 0.7,
     });
     const mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.5, 2.0, 8), mat);
@@ -91,7 +106,8 @@ describe("modelLoader", () => {
     expect(normalized.name).toBe("glb_prop_watchtower");
     expect(mesh.castShadow).toBe(true);
     expect(mesh.receiveShadow).toBe(true);
-    expect(mat.roughness).toBeGreaterThanOrEqual(0.45);
+    expect(mat.roughness).toBeGreaterThanOrEqual(0.94);
+    expect(mat.metalness).toBeLessThanOrEqual(0.15);
 
     const box = new THREE.Box3().setFromObject(normalized);
     expect(Math.abs(box.min.y)).toBeLessThan(0.01);

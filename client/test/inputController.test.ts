@@ -605,9 +605,9 @@ describe("InputController — Unified Tabletop Cursor Aim, Right-Drag Orbit & Ho
 
     h.windowBus.dispatch("keydown", { code: "KeyW", repeat: false } as unknown as Event);
     h.windowBus.dispatch("keydown", { code: "Space", repeat: false } as unknown as Event);
-    h.windowBus.dispatch("keydown", { code: "KeyX", repeat: false } as unknown as Event);
-    expect(h.getNudgeCalls()).toBe(0);
     h.windowBus.dispatch("keydown", { code: "KeyN", repeat: false } as unknown as Event);
+    expect(h.getNudgeCalls()).toBe(0);
+    h.windowBus.dispatch("keydown", { code: "KeyX", repeat: false } as unknown as Event);
     h.controller.triggerUiFire();
     const specSnap = h.controller.update(0.1);
     expect(specSnap.forward).toBe(0);

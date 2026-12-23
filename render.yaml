@@ -3,7 +3,7 @@ services:
     name: critter-siege-server
     runtime: node
     plan: free
-    buildCommand: npm ci --include=dev && npm run build -w @critter/shared && npm run build -w @critter/server
+    buildCommand: npm ci --ignore-scripts --include=dev && npm run build -w @critter/shared && npm run build -w @critter/server
     startCommand: node server/dist/index.js
     healthCheckPath: /health
     envVars:

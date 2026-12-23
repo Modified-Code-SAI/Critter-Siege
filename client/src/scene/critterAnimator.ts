@@ -33,13 +33,32 @@ const X_AXIS = new THREE.Vector3(1, 0, 0);
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const Z_AXIS = new THREE.Vector3(0, 0, 1);
 
-interface RigBones {
+export interface RigBones {
   pelvis: THREE.Object3D | null;
   spine: THREE.Object3D | null;
   head: THREE.Object3D | null;
   leftLimb: THREE.Object3D | null;
   rightLimb: THREE.Object3D | null;
+  leftLowerArm: THREE.Object3D | null;
+  rightLowerArm: THREE.Object3D | null;
   tail: THREE.Object3D | null;
+}
+
+function stripBonePrefix(rawName: string): string {
+  return rawName
+    .trim()
+    .toLowerCase()
+    .replace(/^mixamorig[:_]?/, "")
+    .replace(/^(rig|armature|skeleton)[_:]/, "");
+}
+
+function matchesAnyBone(lower: string, aliases: readonly string[]): boolean {
+  for (const alias of aliases) {
+    if (lower === alias || lower.endsWith(`_${alias}`) || lower.endsWith(`.${alias}`) || lower.endsWith(`:${alias}`)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function findRigBones(root: THREE.Object3D): RigBones {
@@ -49,35 +68,64 @@ function findRigBones(root: THREE.Object3D): RigBones {
     head: null,
     leftLimb: null,
     rightLimb: null,
+    leftLowerArm: null,
+    rightLowerArm: null,
     tail: null,
   };
+  let spineFallback: THREE.Object3D | null = null;
+  let neckFallback: THREE.Object3D | null = null;
+  let leftFallback: THREE.Object3D | null = null;
+  let rightFallback: THREE.Object3D | null = null;
+  let tailFallback: THREE.Object3D | null = null;
+
   root.traverse((obj) => {
-    const lower = obj.name.toLowerCase();
-    if (!bones.pelvis && (lower === "pelvis" || lower.endsWith("_pelvis"))) {
+    const lower = stripBonePrefix(obj.name);
+    if (!lower) return;
+
+    if (!bones.pelvis && matchesAnyBone(lower, ["pelvis", "hips"])) {
       bones.pelvis = obj;
-    } else if (!bones.spine && (lower === "spine" || lower.endsWith("_spine"))) {
+    } else if (!bones.spine && matchesAnyBone(lower, ["spine"])) {
       bones.spine = obj;
-    } else if (!bones.head && (lower === "head" || lower.endsWith("_head"))) {
+    } else if (!spineFallback && matchesAnyBone(lower, ["spine1", "spine_01", "spine2", "chest"])) {
+      spineFallback = obj;
+    } else if (!bones.head && matchesAnyBone(lower, ["head"])) {
       bones.head = obj;
-    } else if (
-      !bones.leftLimb &&
-      (lower === "left_limb" || lower.endsWith("_left_limb"))
-    ) {
+    } else if (!neckFallback && matchesAnyBone(lower, ["neck"])) {
+      neckFallback = obj;
+    } else if (!bones.leftLimb && matchesAnyBone(lower, ["left_limb", "leftupperarm", "leftarm", "left_arm"])) {
       bones.leftLimb = obj;
-    } else if (
-      !bones.rightLimb &&
-      (lower === "right_limb" || lower.endsWith("_right_limb"))
-    ) {
+    } else if (!leftFallback && matchesAnyBone(lower, ["l_upperarm", "l_arm", "leftshoulder", "leftforearm"])) {
+      leftFallback = obj;
+    } else if (!bones.rightLimb && matchesAnyBone(lower, ["right_limb", "rightupperarm", "rightarm", "right_arm"])) {
       bones.rightLimb = obj;
-    } else if (!bones.tail && (lower === "tail" || lower.endsWith("_tail"))) {
+    } else if (!rightFallback && matchesAnyBone(lower, ["r_upperarm", "r_arm", "rightshoulder", "rightforearm"])) {
+      rightFallback = obj;
+    } else if (!bones.leftLowerArm && matchesAnyBone(lower, ["leftlowerarm", "leftforearm", "left_forearm", "l_forearm"])) {
+      bones.leftLowerArm = obj;
+    } else if (!bones.rightLowerArm && matchesAnyBone(lower, ["rightlowerarm", "rightforearm", "right_forearm", "r_forearm"])) {
+      bones.rightLowerArm = obj;
+    } else if (!bones.tail && matchesAnyBone(lower, ["tail", "tailbase"])) {
       bones.tail = obj;
+    } else if (!tailFallback && matchesAnyBone(lower, ["tail1", "tail_01", "tail01"])) {
+      tailFallback = obj;
     }
   });
+
+  if (!bones.spine) bones.spine = spineFallback;
+  if (!bones.head) bones.head = neckFallback;
+  if (!bones.leftLimb) bones.leftLimb = leftFallback;
+  if (!bones.rightLimb) bones.rightLimb = rightFallback;
+  if (!bones.tail) bones.tail = tailFallback;
   return bones;
 }
 
+function cubicSmoothstep(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+}
+
 function normalizeClipStateName(name: string): CritterAnimState | null {
-  const key = name.trim().toLowerCase();
+  const key = name.trim().toLowerCase().replace(/[\s-]+/g, "_");
   if (
     key === "idle" ||
     key === "walk" ||
@@ -88,6 +136,12 @@ function normalizeClipStateName(name: string): CritterAnimState | null {
     key === "ko_tumble"
   ) {
     return key;
+  }
+  if (key === "run") {
+    return "walk";
+  }
+  if (key === "posestress" || key === "pose_stress") {
+    return "hit_react";
   }
   return null;
 }
@@ -114,8 +168,11 @@ export class CritterAnimator {
   private oneShotState: CritterAnimState | null = null;
   private oneShotRemainingSec = 0;
   private koLocked = false;
+  private koElapsedSec = 0;
   private smoothedHeadPitch = 0;
   private smoothedChargeRatio = 0;
+  private aimOverlayWeight = 0;
+  private jumpOverlayWeight = 0;
   private celebrationTimerSec = 0;
   private shieldBlockTimerSec = 0;
   private elapsedSec = 0;
@@ -144,7 +201,11 @@ export class CritterAnimator {
         action.clampWhenFinished = true;
       }
       this.actions.set(state, action);
-      this.durations.set(state, Math.max(0.15, clip.duration));
+      const rawDur = Math.max(0.15, clip.duration);
+      this.durations.set(
+        state,
+        state === "hit_react" ? Math.min(0.45, rawDur) : rawDur,
+      );
     }
 
     const idleAction =
@@ -167,6 +228,11 @@ export class CritterAnimator {
   /** Return the resolved head bone used for additive aim-pitch tracking, if present. */
   public getHeadBone(): THREE.Object3D | null {
     return this.headBone;
+  }
+
+  /** Return all resolved skeletal bones for hardpoint/weapon attachment. */
+  public getRigBones(): Readonly<RigBones> {
+    return this.bones;
   }
 
   /** Return true if a clip for `state` was indexed by this animator. */
@@ -226,6 +292,7 @@ export class CritterAnimator {
       return;
     }
     this.koLocked = true;
+    this.koElapsedSec = 0;
     this.celebrationTimerSec = 0;
     this.shieldBlockTimerSec = 0;
     this.oneShotState = "ko_tumble";
@@ -239,10 +306,13 @@ export class CritterAnimator {
       return;
     }
     this.koLocked = false;
+    this.koElapsedSec = 0;
     this.oneShotState = null;
     this.oneShotRemainingSec = 0;
     this.smoothedHeadPitch = 0;
     this.smoothedChargeRatio = 0;
+    this.aimOverlayWeight = 0;
+    this.jumpOverlayWeight = 0;
     this.celebrationTimerSec = 0;
     this.shieldBlockTimerSec = 0;
     this.transitionTo("idle", 0.14, true);
@@ -260,7 +330,31 @@ export class CritterAnimator {
       if (!this.koLocked) {
         this.triggerKo();
       }
+      this.koElapsedSec += safeDt;
       this.mixer.update(safeDt);
+      if (this.activeAction && !this.actions.has("ko_tumble")) {
+        const koEase = cubicSmoothstep(this.koElapsedSec / 0.45);
+        if (this.bones.pelvis) {
+          this.tempQuatA.setFromAxisAngle(X_AXIS, -1.32 * koEase);
+          this.bones.pelvis.quaternion.multiply(this.tempQuatA);
+        }
+        if (this.bones.spine) {
+          this.tempQuatA.setFromAxisAngle(X_AXIS, 0.34 * koEase);
+          this.bones.spine.quaternion.multiply(this.tempQuatA);
+        }
+        if (this.headBone) {
+          this.tempQuatA.setFromAxisAngle(X_AXIS, 0.28 * koEase);
+          this.headBone.quaternion.multiply(this.tempQuatA);
+        }
+        if (this.bones.leftLimb) {
+          this.tempQuatA.setFromAxisAngle(Z_AXIS, 0.85 * koEase);
+          this.bones.leftLimb.quaternion.multiply(this.tempQuatA);
+        }
+        if (this.bones.rightLimb) {
+          this.tempQuatA.setFromAxisAngle(Z_AXIS, -0.85 * koEase);
+          this.bones.rightLimb.quaternion.multiply(this.tempQuatA);
+        }
+      }
       return;
     }
 
@@ -309,6 +403,124 @@ export class CritterAnimator {
       return;
     }
 
+    // 0. Smooth cubic procedural overlays when specific states aren't baked as native clips
+    const targetAimOverlay =
+      !this.actions.has("aim") &&
+      this.oneShotState === null &&
+      this.currentState === "aim"
+        ? 1
+        : 0;
+    this.aimOverlayWeight +=
+      (targetAimOverlay - this.aimOverlayWeight) * Math.min(1, safeDt * 12);
+    if (this.aimOverlayWeight > 0.01) {
+      const w = cubicSmoothstep(this.aimOverlayWeight);
+      if (this.bones.spine) {
+        this.tempQuatA.setFromAxisAngle(Y_AXIS, 0.16 * w);
+        this.tempQuatB.setFromAxisAngle(X_AXIS, 0.06 * w);
+        this.bones.spine.quaternion.multiply(this.tempQuatA).multiply(this.tempQuatB);
+      }
+      if (this.bones.rightLimb) {
+        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.42 * w);
+        this.tempQuatB.setFromAxisAngle(Z_AXIS, -0.14 * w);
+        this.bones.rightLimb.quaternion.multiply(this.tempQuatA).multiply(this.tempQuatB);
+      }
+      if (this.bones.leftLimb) {
+        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.22 * w);
+        this.tempQuatB.setFromAxisAngle(Z_AXIS, 0.14 * w);
+        this.bones.leftLimb.quaternion.multiply(this.tempQuatA).multiply(this.tempQuatB);
+      }
+    }
+
+    const targetJumpOverlay =
+      !this.actions.has("jump") &&
+      (this.oneShotState === "jump" || this.currentState === "jump")
+        ? 1
+        : 0;
+    this.jumpOverlayWeight +=
+      (targetJumpOverlay - this.jumpOverlayWeight) * Math.min(1, safeDt * 14);
+    if (this.jumpOverlayWeight > 0.01) {
+      const w = cubicSmoothstep(this.jumpOverlayWeight);
+      if (this.bones.pelvis) {
+        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.12 * w);
+        this.bones.pelvis.quaternion.multiply(this.tempQuatA);
+      }
+      if (this.bones.spine) {
+        this.tempQuatA.setFromAxisAngle(X_AXIS, 0.14 * w);
+        this.bones.spine.quaternion.multiply(this.tempQuatA);
+      }
+      if (this.bones.leftLimb) {
+        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.52 * w);
+        this.tempQuatB.setFromAxisAngle(Z_AXIS, 0.34 * w);
+        this.bones.leftLimb.quaternion.multiply(this.tempQuatA).multiply(this.tempQuatB);
+      }
+      if (this.bones.rightLimb) {
+        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.52 * w);
+        this.tempQuatB.setFromAxisAngle(Z_AXIS, -0.34 * w);
+        this.bones.rightLimb.quaternion.multiply(this.tempQuatA).multiply(this.tempQuatB);
+      }
+      if (this.bones.tail) {
+        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.25 * w);
+        this.bones.tail.quaternion.multiply(this.tempQuatA);
+      }
+    }
+
+    if (
+      this.oneShotState === "fire_recoil" &&
+      !this.actions.has("fire_recoil")
+    ) {
+      const dur = this.durations.get("fire_recoil") ?? 0.38;
+      const u = Math.max(0, Math.min(1, 1 - this.oneShotRemainingSec / dur));
+      const env =
+        u < 0.25 ? cubicSmoothstep(u / 0.25) : 1 - cubicSmoothstep((u - 0.25) / 0.75);
+      if (this.bones.spine) {
+        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.34 * env);
+        this.bones.spine.quaternion.multiply(this.tempQuatA);
+      }
+      if (this.headBone) {
+        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.16 * env);
+        this.headBone.quaternion.multiply(this.tempQuatA);
+      }
+      if (this.bones.rightLimb) {
+        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.52 * env);
+        this.bones.rightLimb.quaternion.multiply(this.tempQuatA);
+      }
+      if (this.bones.leftLimb) {
+        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.38 * env);
+        this.bones.leftLimb.quaternion.multiply(this.tempQuatA);
+      }
+      if (this.bones.tail) {
+        this.tempQuatA.setFromAxisAngle(X_AXIS, 0.24 * env);
+        this.bones.tail.quaternion.multiply(this.tempQuatA);
+      }
+    }
+
+    if (
+      this.oneShotState === "hit_react" &&
+      !this.actions.has("hit_react")
+    ) {
+      const dur = this.durations.get("hit_react") ?? 0.38;
+      const u = Math.max(0, Math.min(1, 1 - this.oneShotRemainingSec / dur));
+      const env =
+        u < 0.22 ? cubicSmoothstep(u / 0.22) : 1 - cubicSmoothstep((u - 0.22) / 0.78);
+      if (this.bones.spine) {
+        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.36 * env);
+        this.tempQuatB.setFromAxisAngle(Z_AXIS, 0.16 * env);
+        this.bones.spine.quaternion.multiply(this.tempQuatA).multiply(this.tempQuatB);
+      }
+      if (this.headBone) {
+        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.26 * env);
+        this.headBone.quaternion.multiply(this.tempQuatA);
+      }
+      if (this.bones.leftLimb) {
+        this.tempQuatA.setFromAxisAngle(Z_AXIS, 0.45 * env);
+        this.bones.leftLimb.quaternion.multiply(this.tempQuatA);
+      }
+      if (this.bones.rightLimb) {
+        this.tempQuatA.setFromAxisAngle(Z_AXIS, -0.45 * env);
+        this.bones.rightLimb.quaternion.multiply(this.tempQuatA);
+      }
+    }
+
     const targetCharge =
       input.isActive &&
       input.alive &&
@@ -319,6 +531,49 @@ export class CritterAnimator {
     const chargeAlpha = Math.min(1, safeDt * 14);
     this.smoothedChargeRatio +=
       (targetCharge - this.smoothedChargeRatio) * chargeAlpha;
+
+    // 0b. Natural relaxed heroic Idle stance (drops wide A-pose arms comfortably when not aiming/charging/blocking/cheering)
+    const chargePending =
+      input.isActive &&
+      input.alive &&
+      Number.isFinite(input.chargeRatio) &&
+      (input.chargeRatio ?? 0) > 0.015;
+    if (
+      this.currentState === "idle" &&
+      this.oneShotState === null &&
+      !chargePending &&
+      this.smoothedChargeRatio <= 0.015 &&
+      this.shieldBlockTimerSec <= 0 &&
+      this.celebrationTimerSec <= 0
+    ) {
+      const breath = Math.sin(this.elapsedSec * 2.1);
+      const scanYaw = Math.sin(this.elapsedSec * 0.95) * 0.08;
+      if (this.bones.spine) {
+        this.tempQuatA.setFromAxisAngle(X_AXIS, 0.04 + breath * 0.025);
+        this.tempQuatB.setFromAxisAngle(Y_AXIS, 0.14 + Math.sin(this.elapsedSec * 0.9) * 0.03);
+        this.bones.spine.quaternion.multiply(this.tempQuatA).multiply(this.tempQuatB);
+      }
+      if (this.headBone) {
+        this.tempQuatA.setFromAxisAngle(Y_AXIS, scanYaw);
+        this.tempQuatB.setFromAxisAngle(X_AXIS, -0.04 + breath * 0.015);
+        this.headBone.quaternion.multiply(this.tempQuatA).multiply(this.tempQuatB);
+      }
+      if (this.bones.leftLimb) {
+        // Natural asymmetric combat-ready idle stance (zero torso clipping)
+        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.36 - breath * 0.025);
+        this.tempQuatB.setFromAxisAngle(Z_AXIS, -0.26);
+        this.bones.leftLimb.quaternion.multiply(this.tempQuatA).multiply(this.tempQuatB);
+      }
+      if (this.bones.rightLimb) {
+        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.24 - breath * 0.025);
+        this.tempQuatB.setFromAxisAngle(Z_AXIS, 0.24);
+        this.bones.rightLimb.quaternion.multiply(this.tempQuatA).multiply(this.tempQuatB);
+      }
+      if (this.bones.tail) {
+        this.tempQuatA.setFromAxisAngle(Y_AXIS, Math.sin(this.elapsedSec * 1.8) * 0.14);
+        this.bones.tail.quaternion.multiply(this.tempQuatA);
+      }
+    }
 
     // 1. Additive head & subtle spine aim-pitch tracking
     const targetPitch =
@@ -444,7 +699,7 @@ export class CritterAnimator {
     fadeSec: number,
     forceRestart: boolean,
   ): void {
-    const nextAction = this.actions.get(nextState);
+    const nextAction = this.actions.get(nextState) ?? this.actions.get("idle") ?? null;
     this.currentState = nextState;
     if (!nextAction) {
       return;

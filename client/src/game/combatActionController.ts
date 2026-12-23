@@ -77,13 +77,13 @@ export function computeArcModeToggleAim(
   };
 }
 
-/** Compute initial facing yaw toward the nearest living enemy (or island center) at turn start. */
+/** Compute initial facing yaw toward the nearest living enemy (or Ironback Boss / island center) at turn start. */
 export function computeInitialTurnYaw(
   world: SdfWorld,
   state: MatchState,
   localCritter: CritterState,
 ): number {
-  let bestEnemy: CritterState | null = null;
+  let bestTargetPos: Vec3 | null = null;
   let bestDist = Infinity;
   for (const c of state.critters) {
     if (!c.alive || !isEnemyCritter(localCritter, c, state.mode)) {
@@ -95,13 +95,23 @@ export function computeInitialTurnYaw(
     );
     if (d < bestDist) {
       bestDist = d;
-      bestEnemy = c;
+      bestTargetPos = c.position;
     }
   }
-  if (bestEnemy) {
+  if (state.boss && state.boss.alive && localCritter.team !== "B") {
+    const bossDist = Math.hypot(
+      state.boss.position.x - localCritter.position.x,
+      state.boss.position.z - localCritter.position.z,
+    );
+    if (bossDist < bestDist) {
+      bestDist = bossDist;
+      bestTargetPos = state.boss.position;
+    }
+  }
+  if (bestTargetPos) {
     return Math.atan2(
-      bestEnemy.position.x - localCritter.position.x,
-      bestEnemy.position.z - localCritter.position.z,
+      bestTargetPos.x - localCritter.position.x,
+      bestTargetPos.z - localCritter.position.z,
     );
   }
   return Math.atan2(

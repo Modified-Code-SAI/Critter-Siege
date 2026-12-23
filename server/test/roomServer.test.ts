@@ -638,20 +638,20 @@ describe("authoritative WebSocket room server", () => {
       "mend_brew",
       "vine_grapple",
     ]);
-    expect(hostCritter?.coins).toBe(35); // 100 - 35 - 30
+    expect(hostCritter?.coins).toBe(20); // 100 - 35 - 45
     expect(guestCritter?.loadout).toEqual([
       "gale_mortar",
       "quake_club",
       "vine_grapple",
     ]);
-    expect(guestCritter?.coins).toBe(45); // 100 - 25 - 30
+    expect(guestCritter?.coins).toBe(30); // 100 - 25 - 45
     expect(startSnap.state.activePlayerId).toBe(hostJoined.playerId);
 
-    // Valid Anytime Armory BUY_ABILITY by non-active guest during host's turn
+    // Valid Anytime Armory BUY_ABILITY by non-active guest during host's turn (vine_grapple refill 20 <= 30)
     const buyEventIdx = guest.messages.length;
     guest.send({
       type: "BUY_ABILITY",
-      gadgetId: "mend_brew",
+      gadgetId: "vine_grapple",
     });
     const buyEvMsg = await guest.waitFor(
       (m): m is Extract<ServerMessage, { type: "ENGINE_EVENTS" }> =>
@@ -660,7 +660,7 @@ describe("authoritative WebSocket room server", () => {
           (e) =>
             e.type === "ABILITY_PURCHASED" &&
             e.playerId === guestJoined.playerId &&
-            e.gadgetId === "mend_brew",
+            e.gadgetId === "vine_grapple",
         ),
       15000,
       buyEventIdx,
@@ -668,7 +668,7 @@ describe("authoritative WebSocket room server", () => {
     expect(
       buyEvMsg.events.some(
         (e) =>
-          e.type === "ABILITY_PURCHASED" && e.cost === 35 && e.newBalance === 10,
+          e.type === "ABILITY_PURCHASED" && e.cost === 20 && e.newBalance === 10,
       ),
     ).toBe(true);
 
@@ -677,8 +677,7 @@ describe("authoritative WebSocket room server", () => {
         m.type === "STATE_SNAPSHOT" &&
         (m.state.critters
           .find((c) => c.id === guestJoined.playerId)
-          ?.loadout.includes("mend_brew") ??
-          false),
+          ?.gadgetCharges.vine_grapple ?? 0) === 6,
       15000,
       buyEventIdx,
     );
@@ -686,8 +685,7 @@ describe("authoritative WebSocket room server", () => {
       (c) => c.id === guestJoined.playerId,
     );
     expect(guestAfterBuy?.coins).toBe(10);
-    expect(guestAfterBuy?.gadgetCharges.mend_brew).toBe(1);
-    expect(guestAfterBuy?.mendBrewPurchasedThisRound).toBe(1);
+    expect(guestAfterBuy?.gadgetCharges.vine_grapple).toBe(6);
 
     // Rejected overspend BUY_ABILITY (seeker_firefly costs 70 > 5 coins remaining)
     const errIdx = guest.messages.length;

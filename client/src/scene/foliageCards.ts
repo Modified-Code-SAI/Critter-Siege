@@ -45,10 +45,10 @@ const FOLIAGE_SPECIES_SPECS: Readonly<
 > = {
   grass_tuft: {
     id: "grass_tuft",
-    spritePath: "sprites/grass_tuft.png",
+    spritePath: "sprites/grass_tuft.webp",
     layout: "star3",
-    width: 0.78,
-    height: 0.56,
+    width: 1.08,
+    height: 0.72,
     weight: 0.44,
     swayAmp: 0.11,
     swayFreq: 2.6,
@@ -58,10 +58,10 @@ const FOLIAGE_SPECIES_SPECS: Readonly<
   },
   fern_cluster: {
     id: "fern_cluster",
-    spritePath: "sprites/fern_cluster.png",
+    spritePath: "sprites/fern_cluster.webp",
     layout: "cross2",
-    width: 1.02,
-    height: 0.74,
+    width: 1.24,
+    height: 0.88,
     weight: 0.22,
     swayAmp: 0.09,
     swayFreq: 2.15,
@@ -71,10 +71,10 @@ const FOLIAGE_SPECIES_SPECS: Readonly<
   },
   wildflower_tuft: {
     id: "wildflower_tuft",
-    spritePath: "sprites/wildflower_tuft.png",
+    spritePath: "sprites/wildflower_tuft.webp",
     layout: "cross2",
-    width: 0.84,
-    height: 0.64,
+    width: 1.05,
+    height: 0.78,
     weight: 0.18,
     swayAmp: 0.1,
     swayFreq: 2.45,
@@ -84,7 +84,7 @@ const FOLIAGE_SPECIES_SPECS: Readonly<
   },
   pine_shrub: {
     id: "pine_shrub",
-    spritePath: "sprites/pine_shrub.png",
+    spritePath: "sprites/pine_shrub.webp",
     layout: "star3",
     width: 1.12,
     height: 0.88,
@@ -101,10 +101,10 @@ const BIOME_CARD_TINTS: Readonly<
   Record<ThemeId, Readonly<Record<FoliageCardSpecies, number>>>
 > = {
   emerald_spire: {
-    grass_tuft: 0xf4ffe8,
-    fern_cluster: 0xebfff0,
-    wildflower_tuft: 0xfffdf2,
-    pine_shrub: 0xe6f8ea,
+    grass_tuft: 0xf4f9dc,
+    fern_cluster: 0xe6f2d8,
+    wildflower_tuft: 0xfff8dc,
+    pine_shrub: 0xdff0d8,
   },
   canyon_arch: {
     grass_tuft: 0xf6e2a4,
@@ -119,10 +119,10 @@ const BIOME_CARD_TINTS: Readonly<
     pine_shrub: 0xc8eee0,
   },
   mountain_spine: {
-    grass_tuft: 0xdcf0e6,
-    fern_cluster: 0xd0e6df,
-    wildflower_tuft: 0xf2f8ff,
-    pine_shrub: 0xc6dee0,
+    grass_tuft: 0xc8d8d4,
+    fern_cluster: 0xbfd0cc,
+    wildflower_tuft: 0xe8eff4,
+    pine_shrub: 0xb8ccd0,
   },
 };
 
@@ -137,7 +137,7 @@ function resolveBaseUrl(baseOverride?: string): string {
   return trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
 }
 
-/** Resolve the static Vite public URL for a painterly foliage sprite card PNG. */
+/** Resolve the static Vite public URL for a painterly foliage sprite card WebP. */
 export function getFoliageSpriteUrl(
   species: FoliageCardSpecies,
   baseOverride?: string,
@@ -152,7 +152,7 @@ export interface FoliageBudgetOptions {
 
 /**
  * Resolve total instanced foliage card count from a GraphicsQuality tier or preset:
- * `0` on low/software/headless, `180` medium, `380` high, `560` ultra.
+ * `0` on software/headless, `96` low (mood survival), `180` medium, `380` high, `560` ultra.
  */
 export function resolveFoliageCardBudget(
   qualityOrPreset: GraphicsQuality | GraphicsQualityPreset,
@@ -167,7 +167,7 @@ export function resolveFoliageCardBudget(
       : qualityOrPreset.quality;
   switch (quality) {
     case "low":
-      return 0;
+      return 96;
     case "medium":
       return 180;
     case "high":
@@ -518,7 +518,7 @@ export class FoliageCardField {
           continue;
         }
         const pos: Vec3 = { x: jx, y: sy, z: jz };
-        if (!isClearOfAvoid(pos, 2.2)) {
+        if (!isClearOfAvoid(pos, 1.4)) {
           continue;
         }
         spots.push({
@@ -784,6 +784,7 @@ export class FoliageCardField {
       color: 0xffffff,
       vertexColors: true,
       alphaTest: 0.42,
+      alphaToCoverage: true,
       transparent: false,
       side: THREE.DoubleSide,
       roughness: 0.86,
@@ -819,7 +820,7 @@ varying float vCardHeightT;`,
   vec3 cardAnchor = modelMatrix[3].xyz;
 #endif
 float cardWindSpeed = length( uWindVec );
-vec2 cardWindDir = cardWindSpeed > 0.001 ? ( uWindVec / cardWindSpeed ) : vec2( 0.86, 0.51 );
+vec2 cardWindDir = cardWindSpeed > 0.001 ? ( uWindVec / max( cardWindSpeed, 1e-4 ) ) : vec2( 0.86, 0.51 );
 float cardWindMag = clamp( 0.48 + cardWindSpeed * 0.16, 0.35, 1.75 );
 float cardPhase = uWindTime * uCardSway.y + cardAnchor.x * 0.33 + cardAnchor.z * 0.29;
 float cardGust = sin( cardPhase ) + 0.38 * sin( cardPhase * 2.17 + cardAnchor.x * 0.14 );
@@ -831,8 +832,8 @@ vec2 cardSwayXZ = ( cardWindDir * ( 0.30 + cardGust * 0.70 ) + vec2( -cardWindDi
   float cardFLen = length( instanceMatrix[2].xyz );
   if ( cardRLen > 0.0001 && cardFLen > 0.0001 ) {
     vec3 cardWorldSway = vec3( cardSwayXZ.x, 0.0, cardSwayXZ.y );
-    transformed.x += dot( cardWorldSway, instanceMatrix[0].xyz / cardRLen );
-    transformed.z += dot( cardWorldSway, instanceMatrix[2].xyz / cardFLen );
+    transformed.x += dot( cardWorldSway, instanceMatrix[0].xyz / max( cardRLen, 1e-4 ) );
+    transformed.z += dot( cardWorldSway, instanceMatrix[2].xyz / max( cardFLen, 1e-4 ) );
   }
 #else
   transformed.x += cardSwayXZ.x;
@@ -851,8 +852,8 @@ varying float vCardHeightT;`,
           "#include <opaque_fragment>",
           `vec3 cardViewN = normalize( vViewPosition );
 vec3 cardSunView = normalize( ( viewMatrix * vec4( uFoliageSunDir, 0.0 ) ).xyz );
-float cardBack = pow( clamp( dot( cardViewN, -cardSunView ), 0.0, 1.0 ), 2.4 );
-float cardRim = pow( 1.0 - abs( dot( normalize( normal ), cardViewN ) ), 2.0 );
+float cardBack = pow( max( 1e-4, clamp( dot( cardViewN, -cardSunView ), 0.0, 1.0 ) ), 2.4 );
+float cardRim = pow( max( 1e-4, 1.0 - abs( dot( normalize( normal ), cardViewN ) ) ), 2.0 );
 float cardSss = ( cardBack * 0.46 + cardRim * 0.16 ) * ( 0.25 + 0.75 * vCardHeightT );
 outgoingLight += diffuseColor.rgb * vec3( 1.18, 1.20, 0.74 ) * cardSss;
 #include <opaque_fragment>`,

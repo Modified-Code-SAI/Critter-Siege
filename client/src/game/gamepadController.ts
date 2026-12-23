@@ -57,6 +57,27 @@ export interface GamepadFrameState {
   cycleRivalPressed: boolean;
   /** Rising edge of View/Select (button 8) or R3 (button 11): toggle Overview Zoom. */
   toggleOverviewZoomPressed: boolean;
+  /** Rising edge of Face-Y (button 3): Signature Species Skill. */
+  speciesSkillPressed: boolean;
+  /** Rising edge of Face-X (button 2): Retreat Brace during RETREAT phase. */
+  retreatBracePressed: boolean;
+  /** Rising edge of View/Select (button 8): End Retreat early. */
+  endRetreatPressed: boolean;
+  /** Rising edge of D-Pad Up (button 12): Open Tactical Armory. */
+  openArmoryPressed: boolean;
+}
+
+/** Per-frame menu/modal navigation edges polled from D-pad, Left Stick, A/B, and LB/RB. */
+export interface GamepadMenuNavState {
+  readonly connected: boolean;
+  readonly navUp: boolean;
+  readonly navDown: boolean;
+  readonly navLeft: boolean;
+  readonly navRight: boolean;
+  readonly confirmPressed: boolean;
+  readonly backPressed: boolean;
+  readonly tabPrevPressed: boolean;
+  readonly tabNextPressed: boolean;
 }
 
 const DEFAULT_DEADZONE = 0.16;
@@ -82,6 +103,10 @@ const BTN_START = 9;
 const BTN_R3 = 11;
 const BTN_DPAD_UP = 12;
 const BTN_DPAD_DOWN = 13;
+const BTN_DPAD_LEFT = 14;
+const BTN_DPAD_RIGHT = 15;
+const MENU_REPEAT_INITIAL_SEC = 0.32;
+const MENU_REPEAT_INTERVAL_SEC = 0.14;
 
 function defaultGamepadProvider(): readonly (GamepadLike | null | undefined)[] {
   if (
@@ -174,6 +199,10 @@ function createEmptyGamepadFrame(connected = false): GamepadFrameState {
     pausePressed: false,
     cycleRivalPressed: false,
     toggleOverviewZoomPressed: false,
+    speciesSkillPressed: false,
+    retreatBracePressed: false,
+    endRetreatPressed: false,
+    openArmoryPressed: false,
   };
 }
 
@@ -198,7 +227,16 @@ export class GamepadController {
   private prevRT = false;
   private prevStart = false;
   private prevOverview = false;
+  private prevSelect = false;
+  private prevDpadUp = false;
   private aDoubleTapWindowSec = 0;
+
+  private menuLastDir: "up" | "down" | "left" | "right" | null = null;
+  private menuRepeatCooldownSec = 0;
+  private menuPrevConfirm = false;
+  private menuPrevBack = false;
+  private menuPrevLB = false;
+  private menuPrevRB = false;
 
   public constructor(getGamepads?: GamepadProvider) {
     this.getGamepads = getGamepads ?? defaultGamepadProvider;
@@ -278,7 +316,15 @@ export class GamepadController {
     this.prevRT = false;
     this.prevStart = false;
     this.prevOverview = false;
+    this.prevSelect = false;
+    this.prevDpadUp = false;
     this.aDoubleTapWindowSec = 0;
+    this.menuLastDir = null;
+    this.menuRepeatCooldownSec = 0;
+    this.menuPrevConfirm = false;
+    this.menuPrevBack = false;
+    this.menuPrevLB = false;
+    this.menuPrevRB = false;
   }
 
   private findConnectedPad(): GamepadLike | null {
@@ -356,8 +402,8 @@ export class GamepadController {
     const ltDown = isButtonDown(pad, BTN_LT, TRIGGER_THRESHOLD);
     const rtDown = isButtonDown(pad, BTN_RT, TRIGGER_THRESHOLD);
     const startDown = isButtonDown(pad, BTN_START);
-    const overviewDown =
-      isButtonDown(pad, BTN_SELECT) || isButtonDown(pad, BTN_R3);
+    const selectDown = isButtonDown(pad, BTN_SELECT);
+    const overviewDown = selectDown || isButtonDown(pad, BTN_R3);
     const dpadUp = isButtonDown(pad, BTN_DPAD_UP);
     const dpadDown = isButtonDown(pad, BTN_DPAD_DOWN);
 
@@ -385,6 +431,10 @@ export class GamepadController {
     const cycleRivalPressed = xDown && !this.prevX;
     const toggleArcPressed = yDown && !this.prevY;
     const toggleOverviewZoomPressed = overviewDown && !this.prevOverview;
+    const speciesSkillPressed = yDown && !this.prevY;
+    const retreatBracePressed = xDown && !this.prevX;
+    const endRetreatPressed = selectDown && !this.prevSelect;
+    const openArmoryPressed = dpadUp && !this.prevDpadUp;
     const lbRising = lbDown && !this.prevLB;
     const rbRising = rbDown && !this.prevRB;
     const gadgetCycleDelta: -1 | 0 | 1 =
@@ -403,6 +453,8 @@ export class GamepadController {
     this.prevRT = rtDown;
     this.prevStart = startDown;
     this.prevOverview = overviewDown;
+    this.prevSelect = selectDown;
+    this.prevDpadUp = dpadUp;
 
     const active =
       moveForward !== 0 ||
@@ -422,7 +474,11 @@ export class GamepadController {
       cancelChargePressed ||
       pausePressed ||
       cycleRivalPressed ||
-      toggleOverviewZoomPressed;
+      toggleOverviewZoomPressed ||
+      speciesSkillPressed ||
+      retreatBracePressed ||
+      endRetreatPressed ||
+      openArmoryPressed;
 
     return {
       connected: true,
@@ -446,6 +502,173 @@ export class GamepadController {
       pausePressed,
       cycleRivalPressed,
       toggleOverviewZoomPressed,
+      speciesSkillPressed,
+      retreatBracePressed,
+      endRetreatPressed,
+      openArmoryPressed,
     };
+  }
+
+  /**
+   * Poll D-pad / Left-Stick spatial navigation, A confirm, B back, and LB/RB tab edges
+   * for Title, Lobby, Pause, Draft, Armory, Codex, and Settings menus.
+   */
+  public pollMenuNav(dtSec: number): GamepadMenuNavState {
+    const safeDt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.25) : 0;
+    const pad = this.findConnectedPad();
+    if (!pad) {
+      this.menuLastDir = null;
+      this.menuRepeatCooldownSec = 0;
+      this.menuPrevConfirm = false;
+      this.menuPrevBack = false;
+      this.menuPrevLB = false;
+      this.menuPrevRB = false;
+      return {
+        connected: false,
+        navUp: false,
+        navDown: false,
+        navLeft: false,
+        navRight: false,
+        confirmPressed: false,
+        backPressed: false,
+        tabPrevPressed: false,
+        tabNextPressed: false,
+      };
+    }
+
+    const left = applyRadialDeadzone(
+      pad.axes[0] ?? 0,
+      pad.axes[1] ?? 0,
+      Math.max(0.25, this.deadzone),
+    );
+    const upHeld = isButtonDown(pad, BTN_DPAD_UP) || left.y < -0.55;
+    const downHeld = isButtonDown(pad, BTN_DPAD_DOWN) || left.y > 0.55;
+    const leftHeld = isButtonDown(pad, BTN_DPAD_LEFT) || left.x < -0.55;
+    const rightHeld = isButtonDown(pad, BTN_DPAD_RIGHT) || left.x > 0.55;
+
+    let activeDir: "up" | "down" | "left" | "right" | null = null;
+    if (upHeld && !downHeld) activeDir = "up";
+    else if (downHeld && !upHeld) activeDir = "down";
+    else if (leftHeld && !rightHeld) activeDir = "left";
+    else if (rightHeld && !leftHeld) activeDir = "right";
+
+    let navUp = false;
+    let navDown = false;
+    let navLeft = false;
+    let navRight = false;
+
+    if (activeDir === null) {
+      this.menuLastDir = null;
+      this.menuRepeatCooldownSec = 0;
+    } else if (activeDir !== this.menuLastDir) {
+      this.menuLastDir = activeDir;
+      this.menuRepeatCooldownSec = MENU_REPEAT_INITIAL_SEC;
+      navUp = activeDir === "up";
+      navDown = activeDir === "down";
+      navLeft = activeDir === "left";
+      navRight = activeDir === "right";
+    } else {
+      this.menuRepeatCooldownSec -= safeDt;
+      if (this.menuRepeatCooldownSec <= 0) {
+        this.menuRepeatCooldownSec = MENU_REPEAT_INTERVAL_SEC;
+        navUp = activeDir === "up";
+        navDown = activeDir === "down";
+        navLeft = activeDir === "left";
+        navRight = activeDir === "right";
+      }
+    }
+
+    const aDown = isButtonDown(pad, BTN_A);
+    const bDown = isButtonDown(pad, BTN_B);
+    const lbDown = isButtonDown(pad, BTN_LB);
+    const rbDown = isButtonDown(pad, BTN_RB);
+
+    const confirmPressed = aDown && !this.menuPrevConfirm;
+    const backPressed = bDown && !this.menuPrevBack;
+    const tabPrevPressed = lbDown && !this.menuPrevLB;
+    const tabNextPressed = rbDown && !this.menuPrevRB;
+
+    this.menuPrevConfirm = aDown;
+    this.menuPrevBack = bDown;
+    this.menuPrevLB = lbDown;
+    this.menuPrevRB = rbDown;
+
+    return {
+      connected: true,
+      navUp,
+      navDown,
+      navLeft,
+      navRight,
+      confirmPressed,
+      backPressed,
+      tabPrevPressed,
+      tabNextPressed,
+    };
+  }
+
+  /**
+   * Apply a {@link GamepadMenuNavState} frame to any visible menu/modal container:
+   * cycles focusable controls via D-pad / Left-Stick, switches `[role="tab"]` via LB/RB,
+   * and activates the focused control on `A`. Returns `"back"` if `B` was pressed.
+   */
+  public applyMenuNavToContainer(
+    container: HTMLElement | null | undefined,
+    nav: GamepadMenuNavState,
+    docRef?: Document | null,
+  ): "none" | "moved" | "confirmed" | "tab_prev" | "tab_next" | "back" {
+    if (!nav.connected) return "none";
+    if (nav.backPressed) return "back";
+    if (!container) return "none";
+
+    if (nav.tabPrevPressed || nav.tabNextPressed) {
+      const tabs = Array.from(
+        container.querySelectorAll<HTMLElement>('[role="tab"]'),
+      );
+      if (tabs.length > 0) {
+        const curIdx = Math.max(
+          0,
+          tabs.findIndex((t) => t.getAttribute("aria-selected") === "true"),
+        );
+        const delta = nav.tabNextPressed ? 1 : -1;
+        const nextTab = tabs[(curIdx + delta + tabs.length) % tabs.length];
+        if (nextTab) {
+          nextTab.click();
+          nextTab.focus?.();
+          return nav.tabNextPressed ? "tab_next" : "tab_prev";
+        }
+      }
+    }
+
+    const focusables = Array.from(
+      container.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), [role="button"]:not([aria-disabled="true"]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => !el.classList.contains("cs-hidden") && !el.hidden);
+
+    if (focusables.length === 0) return "none";
+
+    const doc = docRef ?? container.ownerDocument ?? null;
+    const active = (doc?.activeElement as HTMLElement | null) ?? null;
+    let idx = active ? focusables.indexOf(active) : -1;
+
+    if (nav.confirmPressed) {
+      const target = idx >= 0 ? focusables[idx] : focusables[0];
+      target?.click?.();
+      return "confirmed";
+    }
+
+    if (nav.navDown || nav.navRight) {
+      idx = idx < 0 ? 0 : (idx + 1) % focusables.length;
+      focusables[idx]?.focus?.();
+      return "moved";
+    }
+
+    if (nav.navUp || nav.navLeft) {
+      idx = idx <= 0 ? focusables.length - 1 : idx - 1;
+      focusables[idx]?.focus?.();
+      return "moved";
+    }
+
+    return "none";
   }
 }

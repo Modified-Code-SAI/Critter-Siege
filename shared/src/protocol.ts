@@ -216,6 +216,7 @@ export type ServerMessage =
   | {
       type: "STATE_SNAPSHOT";
       state: MatchState;
+      serverTimeMs?: number;
     }
   | {
       type: "ENGINE_EVENTS";
@@ -300,7 +301,9 @@ const ENGINE_EVENT_TYPE_SET = new Set<string>([
   "WIND_NUDGED",
   "CRITTER_BRACED",
   "BRIDGE_COLLAPSED",
+  "WATCHTOWER_COLLAPSED",
   "BOSS_TELEGRAPH_UPDATED",
+  "BOSS_STRIKE_RESOLVED",
   "BOSS_PHASE_CHANGED",
   "BOSS_TURRET_BROKEN",
   "BOSS_DEFEATED",
@@ -691,7 +694,14 @@ function parseLobbyConfig(raw: Record<string, unknown>): ClientMessage | null {
 function parseMoveState(raw: Record<string, unknown>): ClientMessage | null {
   const position = parseVec3(raw.position);
   const velocity = parseVec3(raw.velocity);
-  if (!position || !velocity || !isBoundedFiniteNumber(raw.yaw)) return null;
+  if (
+    !position ||
+    !velocity ||
+    !isBoundedFiniteNumber(raw.yaw) ||
+    Math.abs(raw.yaw) > Math.PI * 2
+  ) {
+    return null;
+  }
   const msg: Extract<ClientMessage, { type: "MOVE_STATE" }> = {
     type: "MOVE_STATE",
     position,
@@ -699,7 +709,12 @@ function parseMoveState(raw: Record<string, unknown>): ClientMessage | null {
     yaw: raw.yaw,
   };
   if (raw.pitch !== undefined) {
-    if (!isBoundedFiniteNumber(raw.pitch)) return null;
+    if (
+      !isBoundedFiniteNumber(raw.pitch) ||
+      Math.abs(raw.pitch) > Math.PI * 0.5
+    ) {
+      return null;
+    }
     msg.pitch = raw.pitch;
   }
   return msg;
@@ -1209,11 +1224,174 @@ function isValidMatchState(value: unknown): value is MatchState {
 }
 
 function isValidEngineEvent(value: unknown): value is EngineEvent {
-  return (
-    isRecord(value) &&
-    typeof value.type === "string" &&
-    ENGINE_EVENT_TYPE_SET.has(value.type)
-  );
+  if (!isRecord(value) || typeof value.type !== "string") {
+    return false;
+  }
+  if (!ENGINE_EVENT_TYPE_SET.has(value.type)) {
+    return false;
+  }
+  switch (value.type) {
+    case "PHASE_CHANGED":
+      return (
+        typeof value.phase === "string" &&
+        TURN_PHASE_SET.has(value.phase) &&
+        (value.activePlayerId === null || typeof value.activePlayerId === "string")
+      );
+    case "SHOT_RESOLVED":
+      return (
+        typeof value.shooterId === "string" &&
+        parseGadgetId(value.gadgetId) !== null &&
+        isRecord(value.simulation) &&
+        Array.isArray(value.simulation.path) &&
+        Array.isArray(value.simulation.impacts) &&
+        Array.isArray(value.simulation.carveOps) &&
+        Array.isArray(value.simulation.hits) &&
+        isFiniteNumber(value.simulation.durationSec)
+      );
+    case "SPECIES_SKILL_USED":
+      return (
+        typeof value.playerId === "string" &&
+        typeof value.skillId === "string" &&
+        parseVec3(value.origin) !== null
+      );
+    case "TERRAIN_CARVED":
+      return (
+        isRecord(value.op) &&
+        parseVec3(value.op.center) !== null &&
+        isFiniteNumber(value.op.radius) &&
+        Array.isArray(value.dirtyChunks)
+      );
+    case "HAZARD_TRIGGERED":
+      return (
+        typeof value.hazardId === "string" &&
+        typeof value.hazardType === "string" &&
+        parseVec3(value.position) !== null &&
+        Array.isArray(value.affectedCritterIds)
+      );
+    case "EVO_POD_SPAWNED":
+      return (
+        isRecord(value.pod) &&
+        typeof value.pod.id === "string" &&
+        parseVec3(value.pod.position) !== null
+      );
+    case "EVO_POD_COLLECTED":
+      return (
+        typeof value.playerId === "string" &&
+        typeof value.podId === "string"
+      );
+    case "MUTATION_EQUIPPED":
+      return (
+        typeof value.playerId === "string" &&
+        parseHardpointSlot(value.slot) !== null &&
+        parseMutationId(value.mutationId) !== null
+      );
+    case "COINS_EARNED":
+      return (
+        typeof value.playerId === "string" &&
+        isFiniteNumber(value.amount) &&
+        isFiniteNumber(value.newBalance)
+      );
+    case "ABILITY_PURCHASED":
+      return (
+        typeof value.playerId === "string" &&
+        parseGadgetId(value.gadgetId) !== null &&
+        isFiniteNumber(value.cost) &&
+        isFiniteNumber(value.newBalance)
+      );
+    case "ABILITY_HEALED":
+      return (
+        typeof value.playerId === "string" &&
+        isFiniteNumber(value.amount) &&
+        isFiniteNumber(value.newHp)
+      );
+    case "OVERDRIVE_GRANTED":
+      return (
+        isFiniteNumber(value.round) &&
+        parseGadgetId(value.gadgetId) !== null
+      );
+    case "WATER_ROSE":
+      return isFiniteNumber(value.waterLevel);
+    case "WATER_RESCUED":
+      return (
+        typeof value.playerId === "string" &&
+        parseVec3(value.position) !== null &&
+        isFiniteNumber(value.damage)
+      );
+    case "FINAL_FLOOD_STARTED":
+      return (
+        isFiniteNumber(value.targetWaterLevel) &&
+        isFiniteNumber(value.durationSec)
+      );
+    case "CRITTER_ENGULFED":
+      return (
+        typeof value.playerId === "string" &&
+        parseVec3(value.position) !== null &&
+        isFiniteNumber(value.waterLevel)
+      );
+    case "VINE_GRAPPLED":
+      return (
+        typeof value.playerId === "string" &&
+        parseVec3(value.from) !== null &&
+        parseVec3(value.to) !== null
+      );
+    case "WIND_NUDGED":
+      return typeof value.playerId === "string" && parseVec3(value.wind) !== null;
+    case "CRITTER_BRACED":
+      return typeof value.playerId === "string" && parseVec3(value.position) !== null;
+    case "BRIDGE_COLLAPSED":
+      return (
+        typeof value.bridgeId === "string" &&
+        parseVec3(value.position) !== null &&
+        Array.isArray(value.droppedCritterIds)
+      );
+    case "WATCHTOWER_COLLAPSED":
+      return (
+        typeof value.watchtowerId === "string" &&
+        parseVec3(value.position) !== null &&
+        Array.isArray(value.droppedCritterIds)
+      );
+    case "BOSS_TELEGRAPH_UPDATED":
+      return (
+        typeof value.bossId === "string" &&
+        isFiniteNumber(value.phase) &&
+        Array.isArray(value.telegraphs)
+      );
+    case "BOSS_STRIKE_RESOLVED":
+      return (
+        typeof value.bossId === "string" &&
+        isFiniteNumber(value.phase) &&
+        Array.isArray(value.strikes)
+      );
+    case "BOSS_PHASE_CHANGED":
+      return (
+        typeof value.bossId === "string" &&
+        isFiniteNumber(value.phase) &&
+        isFiniteNumber(value.hp) &&
+        isFiniteNumber(value.maxHp)
+      );
+    case "BOSS_TURRET_BROKEN":
+      return (
+        typeof value.bossId === "string" &&
+        (value.turret === "left" || value.turret === "right") &&
+        typeof value.bothBroken === "boolean" &&
+        isFiniteNumber(value.bonusDamage)
+      );
+    case "BOSS_DEFEATED":
+      return typeof value.bossId === "string" && parseVec3(value.position) !== null;
+    case "GAUNTLET_STAGE_CLEARED":
+      return (
+        isFiniteNumber(value.stageIndex) &&
+        isFiniteNumber(value.maxStages) &&
+        typeof value.stageTitle === "string" &&
+        typeof value.runComplete === "boolean"
+      );
+    case "ROUND_ENDED":
+      return isFiniteNumber(value.round) && typeof value.winnerLabel === "string";
+    case "MATCH_ENDED":
+      return typeof value.winnerLabel === "string";
+    default:
+      return false;
+  }
 }
 
 /**
@@ -1277,9 +1455,18 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
       if (!isValidMatchState(raw.state)) {
         return null;
       }
+      if (
+        raw.serverTimeMs !== undefined &&
+        (!isFiniteNumber(raw.serverTimeMs) || raw.serverTimeMs < 0)
+      ) {
+        return null;
+      }
       return {
         type: "STATE_SNAPSHOT",
         state: raw.state,
+        ...(raw.serverTimeMs !== undefined
+          ? { serverTimeMs: raw.serverTimeMs }
+          : {}),
       };
     }
     case "ENGINE_EVENTS": {

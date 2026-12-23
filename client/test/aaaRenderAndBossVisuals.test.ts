@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import * as THREE from "three";
 import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MatchEngine,
@@ -20,10 +21,9 @@ import {
 import {
   clearModelCache,
   getBossModelUrl,
-  getDracoDecoderPath,
   getPropModelUrl,
-  getSharedDracoLoader,
   getSharedGltfLoader,
+  getSharedMeshoptDecoder,
   isBossModelRequested,
   normalizeBossGlbModel,
   normalizePropGlbModel,
@@ -92,14 +92,25 @@ async function parseRealGlbWithThree(filePath: string): Promise<GLTF> {
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const isPng =
       bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
-    if (!isPng) {
-      throw new Error(`Expected PNG texture in ${filePath}`);
+    const isWebp =
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50;
+    if (!isPng && !isWebp) {
+      throw new Error(`Expected PNG or WebP texture in ${filePath}`);
     }
     return { width: 128, height: 128, close: () => undefined };
   };
 
   try {
+    await MeshoptDecoder.ready;
     const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder);
     const raw = readFileSync(filePath);
     const arrayBuffer = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
     return await new Promise<GLTF>((resolveGltf, rejectGltf) => {
@@ -126,10 +137,8 @@ describe("Wave 2 AAA Rendering, Foliage Cards, Destructible Bridges, Boss & Hit-
     vi.unstubAllGlobals();
   });
 
-  describe("1. Shared DRACOLoader + Lazy Boss/Prop Streaming", () => {
-    it("resolves Draco decoder path, fortress/bridge props & boss URLs, and never eagerly downloads boss during preload", () => {
-      expect(getDracoDecoderPath()).toBe("/draco/");
-      expect(getDracoDecoderPath("/critter")).toBe("/critter/draco/");
+  describe("1. Shared MeshoptDecoder + Lazy Boss/Prop Streaming", () => {
+    it("wires MeshoptDecoder, fortress/bridge props & boss URLs, and never eagerly downloads boss during preload", () => {
       expect(getPropModelUrl("fortress_watchtower")).toBe(
         "/models/props/fortress_watchtower.glb",
       );
@@ -138,23 +147,17 @@ describe("Wave 2 AAA Rendering, Foliage Cards, Destructible Bridges, Boss & Hit-
       );
       expect(getBossModelUrl()).toBe("/models/ironback_boss.glb");
 
-      // Headless Node safely skips DRACOLoader without throwing
       const headlessLoader = getSharedGltfLoader();
       expect(headlessLoader).toBeInstanceOf(GLTFLoader);
-      expect(getSharedDracoLoader()).toBeNull();
+      expect(headlessLoader.meshoptDecoder).toBe(getSharedMeshoptDecoder());
 
-      // Stub browser window + fetch -> attaches single shared DRACOLoader
+      // Cold-boot species & prop preloads must NOT eagerly stream ironback_boss.glb
       clearModelCache();
       vi.stubGlobal("window", {});
       vi.stubGlobal("fetch", vi.fn());
       const browserLoader = getSharedGltfLoader();
-      const dracoA = getSharedDracoLoader();
-      const dracoB = getSharedDracoLoader();
-      expect(dracoA).not.toBeNull();
-      expect(dracoA).toBe(dracoB);
-      expect(browserLoader.dracoLoader).toBe(dracoA);
+      expect(browserLoader.meshoptDecoder).toBe(MeshoptDecoder);
 
-      // Cold-boot species & prop preloads must NOT eagerly stream ironback_boss.glb
       expect(isBossModelRequested()).toBe(false);
       preloadAllSpeciesModels();
       preloadAllPropModels();
@@ -168,24 +171,12 @@ describe("Wave 2 AAA Rendering, Foliage Cards, Destructible Bridges, Boss & Hit-
       const bossNorm = normalizeBossGlbModel(bossGltf.scene, bossGltf.animations);
       const bossBox = new THREE.Box3().setFromObject(bossNorm);
       expect(Math.abs(bossBox.min.y)).toBeLessThan(0.05);
-      for (const nodeName of [
-        "body",
-        "head",
-        "turret_left",
-        "turret_right",
-        "rune_seams",
-        "leg_fl",
-        "leg_fr",
-        "leg_bl",
-        "leg_br",
-      ]) {
-        expect(bossNorm.getObjectByName(nodeName)).toBeDefined();
-      }
+      expect(bossBox.max.y).toBeGreaterThan(2.5);
       const clipNames = (
         (bossNorm.userData.animations as THREE.AnimationClip[]) ?? []
       ).map((c) => c.name);
       expect(clipNames).toEqual(
-        expect.arrayContaining(["Idle", "Barrage", "Slam", "Stagger"]),
+        expect.arrayContaining(["Idle", "Walk", "Run", "PoseStress"]),
       );
 
       for (const kind of ["fortress_watchtower", "rope_bridge_post"] as const) {
@@ -427,14 +418,14 @@ describe("Wave 2 AAA Rendering, Foliage Cards, Destructible Bridges, Boss & Hit-
 
   describe("5. 1-Draw-Call Wind-Swayed FoliageCardField & Crater Clearing", () => {
     it("scales density by preset, bends normals upward, injects wind/SSS shaders, and clears cards inside blast craters", () => {
-      expect(resolveFoliageCardBudget("low")).toBe(0);
+      expect(resolveFoliageCardBudget("low")).toBe(96);
       expect(resolveFoliageCardBudget("medium")).toBe(180);
       expect(resolveFoliageCardBudget("high")).toBe(380);
       expect(resolveFoliageCardBudget("ultra")).toBe(560);
       expect(resolveFoliageCardBudget("ultra", { isSoftwareGl: true })).toBe(0);
       expect(resolveFoliageCardBudget("high", { isHeadless: true })).toBe(0);
-      expect(getFoliageSpriteUrl("grass_tuft")).toBe("/sprites/grass_tuft.png");
-      expect(getFoliageSpriteUrl("pine_shrub")).toBe("/sprites/pine_shrub.png");
+      expect(getFoliageSpriteUrl("grass_tuft")).toBe("/sprites/grass_tuft.webp");
+      expect(getFoliageSpriteUrl("pine_shrub")).toBe("/sprites/pine_shrub.webp");
 
       // Crossed card geometry bends normals upward (no dark X-seams)
       const starGeo = createCrossedCardGeometry("star3", 0.8, 0.6);
@@ -446,8 +437,10 @@ describe("Wave 2 AAA Rendering, Foliage Cards, Destructible Bridges, Boss & Hit-
 
       const world = new SdfWorld(4242, "emerald_spire");
       const lowField = new FoliageCardField(world, { quality: "low" });
-      expect(lowField.getCardCounts().active).toBe(0);
-      expect(lowField.getCardCounts().drawCalls).toBe(0);
+      expect(lowField.getCardCounts().active).toBeGreaterThan(0);
+      expect(lowField.getCardCounts().active).toBeLessThanOrEqual(96);
+      expect(lowField.getCardCounts().drawCalls).toBeGreaterThanOrEqual(1);
+      expect(lowField.getCardCounts().drawCalls).toBeLessThanOrEqual(4);
       lowField.dispose();
 
       const field = new FoliageCardField(world, { quality: "high" });
@@ -608,13 +601,19 @@ describe("Wave 2 AAA Rendering, Foliage Cards, Destructible Bridges, Boss & Hit-
       expect(isBossModelRequested()).toBe(false);
       expect(renderer.getVisualState().visible).toBe(false);
 
-      // Attach real parsed ironback_boss.glb to test AnimationMixer + node binding end-to-end
+      // Attach real parsed ironback_boss.glb -> BossRenderer mounts articulated turrets & rune_seams overlays cleanly
       const gltf = await parseRealGlbWithThree(
         resolve(MODELS_DIR, "ironback_boss.glb"),
       );
       const bossClone = normalizeBossGlbModel(gltf.scene, gltf.animations);
       renderer.attachBossGlb(bossClone);
       expect(renderer.getVisualState().usingGlb).toBe(true);
+      expect(renderer.group.getObjectByName("turret_left")).toBeDefined();
+      expect(renderer.group.getObjectByName("turret_right")).toBeDefined();
+      expect(renderer.group.getObjectByName("rune_seams")).toBeDefined();
+
+      renderer.triggerHitFlash(1.2);
+      expect(renderer.getHitFlashRemainingSec()).toBeGreaterThan(0.1);
 
       const boss: BossState = {
         id: "boss-ironback-1",

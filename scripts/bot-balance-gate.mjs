@@ -255,8 +255,24 @@ function runHeadlessMatch(engine, difficultyById, options = {}) {
     }
   };
 
+  const koPositions = [];
+  const aliveById = new Map();
+  const trackKos = (snap) => {
+    for (const c of snap.critters) {
+      const wasAlive = aliveById.get(c.id);
+      if (wasAlive === true && !c.alive && isFiniteVec3(c.position)) {
+        koPositions.push({
+          dx: c.position.x - engine.world.centerX,
+          dz: c.position.z - engine.world.centerZ,
+        });
+      }
+      aliveById.set(c.id, c.alive);
+    }
+  };
+
   const initialSnap = engine.getSnapshot();
   anomalies.push(...findStateNumericAnomalies(initialSnap, `${label}:init`));
+  trackKos(initialSnap);
   if (initialSnap.gauntlet) {
     telemetry.lastRecordedStage = initialSnap.gauntlet.stageIndex;
     telemetry.highestGauntletStage = initialSnap.gauntlet.stageIndex;
@@ -269,6 +285,7 @@ function runHeadlessMatch(engine, difficultyById, options = {}) {
   for (let step = 0; step < maxSteps; step++) {
     const snap = engine.getSnapshot();
     telemetry.steps = step + 1;
+    trackKos(snap);
 
     if (snap.boss) {
       telemetry.bossPhasesObserved.add(snap.boss.phase);
@@ -355,6 +372,47 @@ function runHeadlessMatch(engine, difficultyById, options = {}) {
       }
       const critter = snap.critters.find((c) => c.id === activeId);
       const difficulty = difficultyById(activeId, critter);
+
+      if (difficulty === "masher") {
+        const rng = options.masherRng ?? Math.random;
+        const activeCritter = engine.getCritter(activeId);
+        const yaw = rng() * Math.PI * 2 - Math.PI;
+        const pitch = (rng() - 0.15) * 0.9;
+        const dir = {
+          x: Math.sin(yaw) * Math.cos(pitch),
+          y: Math.sin(pitch),
+          z: Math.cos(yaw) * Math.cos(pitch),
+        };
+        if (activeCritter && rng() < 0.7) {
+          const stepDist = 1.2 + rng() * 3.0;
+          const moveTarget = {
+            x: activeCritter.position.x + Math.sin(yaw) * stepDist,
+            y: activeCritter.position.y,
+            z: activeCritter.position.z + Math.cos(yaw) * stepDist,
+          };
+          recordEvents(engine.applyMove(activeId, moveTarget, yaw, pitch));
+        }
+        if (
+          engine.getPhase() === "ACTIVE" &&
+          engine.getActivePlayerId() === activeId
+        ) {
+          const power = 0.22 + rng() * 0.76;
+          const fireEvents = engine.applyFire(activeId, {
+            gadgetId: "gale_mortar",
+            direction: dir,
+            power,
+          });
+          if (fireEvents.length === 0) {
+            recordEvents(
+              engine.applyFire(activeId, buildSafeBotFallbackFire(dir)),
+            );
+          } else {
+            recordEvents(fireEvents);
+          }
+          telemetry.turnsExecuted += 1;
+        }
+        continue;
+      }
 
       // Anytime Armory purchase check (matches RoomManager bot behavior)
       if (critter && critter.alive) {
@@ -454,6 +512,10 @@ function runHeadlessMatch(engine, difficultyById, options = {}) {
       }
       const critter = snap.critters.find((c) => c.id === activeId);
       const difficulty = difficultyById(activeId, critter);
+      if (difficulty === "masher") {
+        recordEvents(engine.applyEndRetreat(activeId));
+        continue;
+      }
       const retreatPlan = planBotRetreat(snap, engine.world, activeId, difficulty);
       if (retreatPlan.kind === "burrow") {
         recordEvents(engine.applyRetreatBurrow(activeId, retreatPlan.direction));
@@ -517,6 +579,7 @@ function runHeadlessMatch(engine, difficultyById, options = {}) {
   }
 
   const finalSnap = engine.getSnapshot();
+  trackKos(finalSnap);
   if (finalSnap.phase !== "MATCH_OVER" && !telemetry.stuck) {
     telemetry.stuck = true;
     telemetry.stuckReason = `Did not terminate within ${maxSteps} steps (ended at r=${finalSnap.round}, t=${finalSnap.turnNumber}, phase=${finalSnap.phase})`;
@@ -527,6 +590,7 @@ function runHeadlessMatch(engine, difficultyById, options = {}) {
     finalSnap,
     anomalies,
     eventCounts,
+    koPositions,
     telemetry: {
       ...telemetry,
       bossPhasesObserved: Array.from(telemetry.bossPhasesObserved).sort(
@@ -554,6 +618,7 @@ function runSkirmishBalanceGate() {
   let totalBraces = 0;
   let totalBridgeCollapses = 0;
   const biomeBreakdown = {};
+  const koPositions = [];
   for (const t of THEME_IDS) {
     biomeBreakdown[t] = { matches: 0, gmWins: 0, casualWins: 0, draws: 0 };
   }
@@ -617,6 +682,7 @@ function runSkirmishBalanceGate() {
     totalTurns += result.telemetry.turnsExecuted;
     totalBraces += result.telemetry.bracesUsed;
     totalBridgeCollapses += result.telemetry.bridgesCollapsed;
+    koPositions.push(...result.koPositions);
 
     if (result.anomalies.length > 0) {
       nanErrors.push(...result.anomalies.slice(0, 3));
@@ -671,6 +737,7 @@ function runSkirmishBalanceGate() {
     stuckCount: stuckSeeds.length,
     stuckSeeds: stuckSeeds.slice(0, 5),
     biomeBreakdown,
+    koPositions,
     threshold: "gmWinRate >= 60%, 0 NaNs, 0 stuck turns",
   };
 }
@@ -1139,6 +1206,179 @@ function runGauntletAndBossGate() {
   };
 }
 
+function createMulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ============================================================================
+// SUITE D: Anti-Exploit Masher, Spatial KO Fairness & Grand/2v2 Modes Gate
+// ============================================================================
+function runAntiExploitAndModesGate(suiteAKoPositions = []) {
+  const startMs = performance.now();
+  const masherMatches = 40;
+  let masherWins = 0;
+  let tacticalWins = 0;
+  let masherDraws = 0;
+  let nanErrors = [];
+  let stuckSeeds = [];
+  const koPositions = [...suiteAKoPositions];
+
+  for (let i = 0; i < masherMatches; i++) {
+    const seed = 140000 + i * 73;
+    const theme = THEME_IDS[i % THEME_IDS.length];
+    const masherIsP1 = i < 20;
+    const spA = SPECIES_IDS[i % SPECIES_IDS.length];
+    const spB = SPECIES_IDS[(i + 3) % SPECIES_IDS.length];
+    const p1 = masherIsP1
+      ? { id: "masher", name: "ButtonMasher", species: spA, isBot: true, startingLoadout: chooseBotStartingLoadout(spA) }
+      : { id: "tac", name: "TacticalBot", species: spA, isBot: true, startingLoadout: chooseBotStartingLoadout(spA) };
+    const p2 = masherIsP1
+      ? { id: "tac", name: "TacticalBot", species: spB, isBot: true, startingLoadout: chooseBotStartingLoadout(spB) }
+      : { id: "masher", name: "ButtonMasher", species: spB, isBot: true, startingLoadout: chooseBotStartingLoadout(spB) };
+
+    const engine = new MatchEngine({
+      seed,
+      theme,
+      mode: "ffa",
+      mapScale: "duel",
+      maxRounds: 2,
+      players: [p1, p2],
+    });
+    const res = runHeadlessMatch(
+      engine,
+      (id) => (id === "masher" ? "masher" : "tactical"),
+      { maxSteps: 900, label: `masher[${i}]:seed=${seed}`, masherRng: createMulberry32(seed) },
+    );
+    koPositions.push(...res.koPositions);
+    if (res.anomalies.length > 0) nanErrors.push(...res.anomalies.slice(0, 3));
+    if (res.telemetry.stuck) {
+      stuckSeeds.push({ suite: "masher", seed, theme, reason: res.telemetry.stuckReason });
+    }
+    if (res.finalSnap.winnerId === "masher") masherWins += 1;
+    else if (res.finalSnap.winnerId === "tac") tacticalWins += 1;
+    else masherDraws += 1;
+  }
+
+  // Grand 4p FFA (20 seeds)
+  const grandMatches = 20;
+  let grandCompleted = 0;
+  for (let i = 0; i < grandMatches; i++) {
+    const seed = 180000 + i * 89;
+    const theme = THEME_IDS[i % THEME_IDS.length];
+    const players = [0, 1, 2, 3].map((idx) => {
+      const sp = SPECIES_IDS[(i + idx) % SPECIES_IDS.length];
+      return { id: `g${idx}`, name: `Grand${idx}`, species: sp, isBot: true, startingLoadout: chooseBotStartingLoadout(sp) };
+    });
+    const engine = new MatchEngine({
+      seed,
+      theme,
+      mode: "ffa",
+      mapScale: "grand",
+      maxRounds: 1,
+      players,
+    });
+    const res = runHeadlessMatch(engine, () => "tactical", {
+      maxSteps: 1400,
+      label: `grand[${i}]:seed=${seed}:${theme}`,
+    });
+    if (res.anomalies.length > 0) nanErrors.push(...res.anomalies.slice(0, 3));
+    if (res.telemetry.stuck) {
+      stuckSeeds.push({ suite: "grand", seed, theme, reason: res.telemetry.stuckReason });
+    } else if (res.finalSnap.phase === "MATCH_OVER") {
+      grandCompleted += 1;
+    }
+  }
+
+  // 2v2 Team mode (20 seeds)
+  const teamMatches = 20;
+  let teamCompleted = 0;
+  for (let i = 0; i < teamMatches; i++) {
+    const seed = 210000 + i * 67;
+    const theme = THEME_IDS[i % THEME_IDS.length];
+    const players = [0, 1, 2, 3].map((idx) => {
+      const sp = SPECIES_IDS[(i + idx + 1) % SPECIES_IDS.length];
+      return {
+        id: `t${idx}`,
+        name: `Team${idx}`,
+        species: sp,
+        team: idx < 2 ? "A" : "B",
+        isBot: true,
+        startingLoadout: chooseBotStartingLoadout(sp),
+      };
+    });
+    const engine = new MatchEngine({
+      seed,
+      theme,
+      mode: "2v2",
+      mapScale: "duel",
+      maxRounds: 1,
+      players,
+    });
+    const res = runHeadlessMatch(engine, () => "tactical", {
+      maxSteps: 1400,
+      label: `2v2[${i}]:seed=${seed}:${theme}`,
+    });
+    if (res.anomalies.length > 0) nanErrors.push(...res.anomalies.slice(0, 3));
+    if (res.telemetry.stuck) {
+      stuckSeeds.push({ suite: "2v2", seed, theme, reason: res.telemetry.stuckReason });
+    } else if (res.finalSnap.phase === "MATCH_OVER") {
+      teamCompleted += 1;
+    }
+  }
+
+  // 8-sector spatial KO-zone histogram (relative to arena center)
+  const sectorCount = 8;
+  const sectors = new Array(sectorCount).fill(0);
+  for (const p of koPositions) {
+    const angle = Math.atan2(p.dz, p.dx); // [-pi, pi]
+    const norm = (angle + Math.PI) / (Math.PI * 2);
+    const idx = Math.min(sectorCount - 1, Math.max(0, Math.floor(norm * sectorCount)));
+    sectors[idx] += 1;
+  }
+  const totalKos = koPositions.length;
+  const maxZoneDeaths = Math.max(0, ...sectors);
+  const maxZoneDeathShare = totalKos > 0 ? maxZoneDeaths / totalKos : 0;
+  const masherWinRate = masherWins / masherMatches;
+  const elapsedMs = Math.round(performance.now() - startMs);
+
+  const passed =
+    nanErrors.length === 0 &&
+    stuckSeeds.length === 0 &&
+    masherWinRate <= 0.2 &&
+    totalKos >= 20 &&
+    maxZoneDeathShare <= 0.35 &&
+    grandCompleted === grandMatches &&
+    teamCompleted === teamMatches;
+
+  return {
+    name: "Anti-Exploit Masher, Spatial KO Fairness & Grand/2v2 Gate",
+    passed,
+    elapsedMs,
+    masherMatches,
+    masherWins,
+    tacticalWins,
+    masherDraws,
+    masherWinRate: Number((masherWinRate * 100).toFixed(2)),
+    totalKosTracked: totalKos,
+    koZoneSectors: sectors,
+    maxZoneDeathShare: Number((maxZoneDeathShare * 100).toFixed(2)),
+    grandCompleted: `${grandCompleted}/${grandMatches}`,
+    team2v2Completed: `${teamCompleted}/${teamMatches}`,
+    nanErrorCount: nanErrors.length,
+    nanErrors: nanErrors.slice(0, 5),
+    stuckCount: stuckSeeds.length,
+    stuckSeeds: stuckSeeds.slice(0, 5),
+    threshold: "masherWinRate <= 20%, maxZoneDeathShare <= 35%, 20/20 grand & 2v2, 0 NaNs/stuck",
+  };
+}
+
 function printSummaryTable(report) {
   const line = "=".repeat(84);
   console.log(`\n${line}`);
@@ -1170,9 +1410,13 @@ function printSummaryTable(report) {
   console.log(
     `    Telegraphs: Queued=${gn.bossMetrics.totalTelegraphsQueued} Detonated=${gn.bossMetrics.totalTelegraphsDetonated} | Mutations Persisted=${gn.mutationPersistence.passed}/${gn.mutationPersistence.checks} | Bridges: Blast=${gn.bridgeMetrics.deterministicBiomeBlastVerified} Natural=${gn.bridgeMetrics.naturalMatchCollapses}`,
   );
+  const ae = report.antiExploitAndModes;
+  console.log(
+    `  Suite D (Anti-Exploit/Modes): Masher ${ae.masherWins}/${ae.masherMatches} (${ae.masherWinRate}%) | KO Sectors=${JSON.stringify(ae.koZoneSectors)} (max ${ae.maxZoneDeathShare}%) | Grand=${ae.grandCompleted} | 2v2=${ae.team2v2Completed} | NaNs=${ae.nanErrorCount} | Stuck=${ae.stuckCount}`,
+  );
   console.log(line);
   console.log(
-    `  OVERALL GATE: ${report.passed ? "PASS (3/3 SUITES)" : "FAIL"} (${(report.totalElapsedMs / 1000).toFixed(2)}s)`,
+    `  OVERALL GATE: ${report.passed ? "PASS (4/4 SUITES)" : "FAIL"} (${(report.totalElapsedMs / 1000).toFixed(2)}s)`,
   );
   console.log(`${line}\n`);
 }
@@ -1182,18 +1426,22 @@ function main() {
   const skirmish = runSkirmishBalanceGate();
   const restartLeak = runRestartLeakAndDeterminismGate();
   const gauntlet = runGauntletAndBossGate();
+  const antiExploitAndModes = runAntiExploitAndModesGate(skirmish.koPositions);
+  const skirmishSummary = { ...skirmish };
+  delete skirmishSummary.koPositions;
 
-  const suites = [skirmish, restartLeak, gauntlet];
+  const suites = [skirmishSummary, restartLeak, gauntlet, antiExploitAndModes];
   const passed = suites.every((s) => s.passed);
   const report = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     timestamp: new Date().toISOString(),
     repoRoot: REPO_ROOT,
     passed,
     totalElapsedMs: Math.round(performance.now() - totalStart),
-    skirmish,
+    skirmish: skirmishSummary,
     restartLeak,
     gauntlet,
+    antiExploitAndModes,
     suites: suites.map(({ name, passed: ok, elapsedMs, threshold }) => ({
       name,
       passed: ok,

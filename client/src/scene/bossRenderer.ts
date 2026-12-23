@@ -202,6 +202,10 @@ export class BossRenderer {
   private carapaceMaterials: THREE.MeshStandardMaterial[] = [];
   private leftTurretMaterials: THREE.MeshStandardMaterial[] = [];
   private rightTurretMaterials: THREE.MeshStandardMaterial[] = [];
+  private readonly savedTurretColors = new Map<
+    THREE.MeshStandardMaterial,
+    THREE.Color
+  >();
   private ownedClonedMaterials: THREE.Material[] = [];
 
   private mixer: THREE.AnimationMixer | null = null;
@@ -223,8 +227,11 @@ export class BossRenderer {
   private shapeCodedMarkers = false;
   private lastTelegraphSignature = "";
   private baseBodyY = 1.4;
+  private hitFlashTimerSec = 0;
+  private hitFlashIntensity = 1;
   private readonly runeColorScratch = new THREE.Color();
   private readonly goldShimmerColor = new THREE.Color(0xffe066);
+  private readonly hitFlashColor = new THREE.Color(0xfff4d6);
 
   public constructor() {
     this.group = new THREE.Group();
@@ -251,10 +258,10 @@ export class BossRenderer {
 
     // Golden vulnerable shimmer ring + halo (revealed when both turrets break)
     this.vulnerableHaloMat = new THREE.MeshBasicMaterial({
-      color: 0xffd84a,
+      color: 0xe6be3c,
       transparent: true,
-      opacity: 0.82,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.78,
+      blending: THREE.NormalBlending,
       depthWrite: false,
     });
     this.vulnerableHaloRing = new THREE.Mesh(
@@ -268,10 +275,10 @@ export class BossRenderer {
 
     const haloSpriteMat = new THREE.SpriteMaterial({
       map: getSharedGlowTexture(),
-      color: 0xffe066,
+      color: 0xe8c852,
       transparent: true,
-      opacity: 0.62,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.56,
+      blending: THREE.NormalBlending,
       depthWrite: false,
     });
     this.vulnerableGlowSprite = new THREE.Sprite(haloSpriteMat);
@@ -320,6 +327,23 @@ export class BossRenderer {
     return this.shapeCodedMarkers;
   }
 
+  /** Trigger a punchy brief emissive hit-flash across the boss carapace & turrets when damaged. */
+  public triggerHitFlash(intensity = 1): void {
+    if (this.disposed) {
+      return;
+    }
+    const clamped = Number.isFinite(intensity)
+      ? Math.max(0.4, Math.min(1.6, intensity))
+      : 1;
+    this.hitFlashIntensity = clamped;
+    this.hitFlashTimerSec = 0.18;
+  }
+
+  /** Return remaining hit-flash timer seconds (used by tests & diagnostics). */
+  public getHitFlashRemainingSec(): number {
+    return this.hitFlashTimerSec;
+  }
+
   /** Explicitly trigger a boss animation clip (`Idle`, `Barrage`, `Slam`, `Stagger`) with smooth crossfade. */
   public triggerAction(
     clip: BossAnimationName,
@@ -340,6 +364,7 @@ export class BossRenderer {
     }
     this.teardownCurrentModel();
     this.ownedClonedMaterials = clonePerInstanceBossMaterials(glbClone);
+    this.mountArticulatedOverlaysIfNeeded(glbClone);
     this.modelHolder.add(glbClone);
     this.usingGlb = true;
     this.bindArticulatedNodes(glbClone);
@@ -414,6 +439,10 @@ export class BossRenderer {
       }
     }
 
+    if (this.hitFlashTimerSec > 0) {
+      this.hitFlashTimerSec = Math.max(0, this.hitFlashTimerSec - safeDt);
+    }
+
     // Advance GLB AnimationMixer or procedural articulation
     if (this.mixer && this.actions.size > 0) {
       this.mixer.update(safeDt);
@@ -424,7 +453,7 @@ export class BossRenderer {
     // Independent turret yaw tracking toward active bombardment telegraphs + broken turret slumping
     this.updateTurretTrackingAndDamage(boss, safeDt, t);
 
-    // Phase-driven rune_seams glow (Phase 1 gold -> 2 fiery amber -> 3 crimson overdrive) + vulnerable shimmer
+    // Phase-driven rune_seams glow (Phase 1 gold -> 2 fiery amber -> 3 crimson overdrive) + vulnerable shimmer + hit flash
     this.updatePhaseAndVulnerableVisuals(boss, t);
 
     // 3D glowing ground-ring bombardment telegraphs with colorblind-safe geometric notches
@@ -456,11 +485,30 @@ export class BossRenderer {
     this.leftTurretBroken = false;
     this.rightTurretBroken = false;
     this.vulnerableActive = false;
+    this.hitFlashTimerSec = 0;
     this.vulnerableHaloRing.visible = false;
     this.vulnerableGlowSprite.visible = false;
     this.lastTelegraphSignature = "";
     this.actionHoldTimerSec = 0;
     this.setAnimationState("Idle", 0);
+    for (const mat of [...this.leftTurretMaterials, ...this.rightTurretMaterials]) {
+      const saved = this.savedTurretColors.get(mat);
+      if (saved) {
+        mat.color.copy(saved);
+      }
+      mat.emissive.setHex(0x000000);
+      mat.emissiveIntensity = 0;
+    }
+    for (const mat of this.carapaceMaterials) {
+      mat.emissive.setHex(0x000000);
+      mat.emissiveIntensity = 0;
+    }
+    if (this.turretLeftNode) {
+      this.turretLeftNode.rotation.set(0, 0, 0);
+    }
+    if (this.turretRightNode) {
+      this.turretRightNode.rotation.set(0, 0, 0);
+    }
     for (const puff of this.turretSmokePuffs) {
       puff.mesh.visible = false;
     }
@@ -507,6 +555,226 @@ export class BossRenderer {
     this.carapaceMaterials = [];
     this.leftTurretMaterials = [];
     this.rightTurretMaterials = [];
+    this.savedTurretColors.clear();
+  }
+
+  private buildArticulatedBronzeTurret(
+    name: "turret_left" | "turret_right",
+    position: readonly [number, number, number],
+    bronzeMat: THREE.MeshStandardMaterial,
+    scale = 1.0,
+  ): THREE.Group {
+    const tGroup = new THREE.Group();
+    tGroup.name = name;
+    tGroup.position.set(position[0], position[1], position[2]);
+    tGroup.scale.setScalar(scale);
+
+    // Aged patinated cast-bronze barrel & armored dark wrought-iron hardware
+    const tMat = bronzeMat.clone();
+    tMat.color.setHex(0x8e6b3e);
+    tMat.roughness = 0.52;
+    tMat.metalness = 0.68;
+    const ironMat = new THREE.MeshStandardMaterial({
+      color: 0x2c3038,
+      roughness: 0.48,
+      metalness: 0.78,
+    });
+    const boreMat = new THREE.MeshStandardMaterial({
+      color: 0x08070a,
+      roughness: 0.96,
+      metalness: 0.0,
+    });
+    const ventMat = new THREE.MeshStandardMaterial({
+      color: 0xb45309,
+      emissive: 0xff6b1a,
+      emissiveIntensity: 0.55,
+      roughness: 0.35,
+      metalness: 0.2,
+    });
+    this.ownedClonedMaterials.push(tMat, ironMat, boreMat, ventMat);
+
+    // Armored octagonal barbette plinth + riveted iron base flange seated deep into carapace
+    const plinth = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.36, 0.48, 0.26, 8),
+      ironMat,
+    );
+    plinth.position.y = 0.06;
+    plinth.castShadow = true;
+    plinth.receiveShadow = true;
+
+    const baseCollar = new THREE.Mesh(
+      new THREE.TorusGeometry(0.4, 0.048, 7, 16),
+      tMat,
+    );
+    baseCollar.rotation.x = Math.PI * 0.5;
+    baseCollar.position.y = 0.16;
+
+    // Twin trunnion cheek brackets flanking the breech + pivot axle
+    const cheekGeo = new THREE.CylinderGeometry(0.11, 0.15, 0.42, 6);
+    const leftCheek = new THREE.Mesh(cheekGeo, ironMat);
+    leftCheek.position.set(-0.27, 0.31, -0.02);
+    leftCheek.scale.set(0.75, 1.0, 1.35);
+    leftCheek.castShadow = true;
+    const rightCheek = new THREE.Mesh(cheekGeo, ironMat);
+    rightCheek.position.set(0.27, 0.31, -0.02);
+    rightCheek.scale.set(0.75, 1.0, 1.35);
+    rightCheek.castShadow = true;
+    const trunnionAxle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.06, 0.06, 0.68, 8),
+      ironMat,
+    );
+    trunnionAxle.rotation.z = Math.PI * 0.5;
+    trunnionAxle.position.set(0, 0.4, 0.02);
+
+    // Stepped open-throat cast-bronze mortar barrel (LatheGeometry with inner hollow lip)
+    const barrelPivot = new THREE.Group();
+    barrelPivot.name = `${name}_barrel_pivot`;
+    barrelPivot.position.set(0, 0.4, 0.02);
+    barrelPivot.rotation.x = Math.PI * 0.27;
+
+    const barrelProfile = [
+      new THREE.Vector2(0.01, -0.3),
+      new THREE.Vector2(0.22, -0.3),
+      new THREE.Vector2(0.29, -0.14),
+      new THREE.Vector2(0.27, 0.14),
+      new THREE.Vector2(0.23, 0.38),
+      new THREE.Vector2(0.22, 0.56),
+      new THREE.Vector2(0.29, 0.64),
+      new THREE.Vector2(0.29, 0.72),
+      new THREE.Vector2(0.2, 0.72),
+      new THREE.Vector2(0.18, 0.5),
+      new THREE.Vector2(0.01, 0.48),
+    ];
+    const barrel = new THREE.Mesh(
+      new THREE.LatheGeometry(barrelProfile, 16),
+      tMat,
+    );
+    barrel.castShadow = true;
+    barrel.receiveShadow = true;
+
+    // Dark recessed hollow bore disk inside flared muzzle crown
+    const hollowBore = new THREE.Mesh(
+      new THREE.CircleGeometry(0.19, 14),
+      boreMat,
+    );
+    hollowBore.rotation.x = -Math.PI * 0.5;
+    hollowBore.position.y = 0.51;
+
+    // Two dark riveted wrought-iron reinforcing barrel bands
+    const bandLow = new THREE.Mesh(
+      new THREE.TorusGeometry(0.278, 0.032, 7, 16),
+      ironMat,
+    );
+    bandLow.rotation.x = Math.PI * 0.5;
+    bandLow.position.y = 0.06;
+
+    const bandMid = new THREE.Mesh(
+      new THREE.TorusGeometry(0.238, 0.028, 7, 16),
+      ironMat,
+    );
+    bandMid.rotation.x = Math.PI * 0.5;
+    bandMid.position.y = 0.38;
+
+    // Subtle ember breech vent matching carapace rune seams
+    const ventRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.24, 0.02, 6, 14),
+      ventMat,
+    );
+    ventRing.rotation.x = Math.PI * 0.5;
+    ventRing.position.y = -0.2;
+
+    barrelPivot.add(barrel, hollowBore, bandLow, bandMid, ventRing);
+    tGroup.add(plinth, baseCollar, leftCheek, rightCheek, trunnionAxle, barrelPivot);
+    return tGroup;
+  }
+
+  private mountArticulatedOverlaysIfNeeded(glbRoot: THREE.Object3D): void {
+    const hasTurrets =
+      Boolean(glbRoot.getObjectByName("turret_left")) &&
+      Boolean(glbRoot.getObjectByName("turret_right"));
+    const hasRuneSeams = Boolean(glbRoot.getObjectByName("rune_seams"));
+    if (hasTurrets && hasRuneSeams) {
+      return;
+    }
+
+    glbRoot.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(glbRoot);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+
+    const safeW = Number.isFinite(size.x) && size.x > 0.4 ? size.x : 3.8;
+    const safeH = Number.isFinite(size.y) && size.y > 0.4 ? size.y : 3.5;
+    const safeD = Number.isFinite(size.z) && size.z > 0.4 ? size.z : 4.2;
+    const turretMountY = (Number.isFinite(box.min.y) ? box.min.y : 0) + safeH * 0.65;
+    const turretOffsetX = safeW * 0.29;
+    const turretOffsetZ = center.z + safeD * 0.04;
+    const turretScale = clamp(safeH / 3.5, 0.7, 1.15);
+
+    if (!hasTurrets) {
+      const bronzeMat = new THREE.MeshStandardMaterial({
+        color: 0xb68646,
+        roughness: 0.4,
+        metalness: 0.72,
+      });
+      if (!glbRoot.getObjectByName("turret_left")) {
+        glbRoot.add(
+          this.buildArticulatedBronzeTurret(
+            "turret_left",
+            [center.x - turretOffsetX, turretMountY, turretOffsetZ],
+            bronzeMat,
+            turretScale,
+          ),
+        );
+      }
+      if (!glbRoot.getObjectByName("turret_right")) {
+        glbRoot.add(
+          this.buildArticulatedBronzeTurret(
+            "turret_right",
+            [center.x + turretOffsetX, turretMountY, turretOffsetZ],
+            bronzeMat,
+            turretScale,
+          ),
+        );
+      }
+      bronzeMat.dispose();
+    }
+
+    if (!hasRuneSeams) {
+      const runeMat = new THREE.MeshStandardMaterial({
+        color: BOSS_PHASE_RUNE_COLORS[1],
+        emissive: BOSS_PHASE_RUNE_COLORS[1],
+        emissiveIntensity: 1.25,
+        roughness: 0.25,
+        metalness: 0.1,
+      });
+      this.ownedClonedMaterials.push(runeMat);
+      const runeSeams = new THREE.Group();
+      runeSeams.name = "rune_seams";
+      const minY = Number.isFinite(box.min.y) ? box.min.y : 0;
+      const rx = safeW * 0.36;
+      const rzRatio = safeD / safeW;
+
+      const runeRingA = new THREE.Mesh(
+        new THREE.TorusGeometry(rx, 0.045 * turretScale, 6, 24),
+        runeMat,
+      );
+      runeRingA.rotation.x = Math.PI * 0.5;
+      runeRingA.scale.set(1.0, clamp(rzRatio * 0.92, 0.8, 1.3), 1.0);
+      runeRingA.position.set(center.x, minY + safeH * 0.62, center.z);
+
+      const runeRingB = new THREE.Mesh(
+        new THREE.TorusGeometry(rx * 0.62, 0.04 * turretScale, 6, 20),
+        runeMat,
+      );
+      runeRingB.rotation.x = Math.PI * 0.5;
+      runeRingB.scale.set(1.0, clamp(rzRatio * 0.92, 0.8, 1.3), 1.0);
+      runeRingB.position.set(center.x, minY + safeH * 0.82, center.z);
+
+      runeSeams.add(runeRingA, runeRingB);
+      glbRoot.add(runeSeams);
+    }
   }
 
   private buildProceduralFallback(): void {
@@ -611,40 +879,9 @@ export class BossRenderer {
     body.add(head);
 
     // Dual top-mounted destructible brass mortar turrets
-    const buildFallbackTurret = (name: string, xPos: number): THREE.Group => {
-      const tGroup = new THREE.Group();
-      tGroup.name = name;
-      tGroup.position.set(xPos, 0.96, 0.18);
-      const tMat = bronzeMat.clone();
-      const turretBase = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.38, 0.48, 0.36, 12),
-        tMat,
-      );
-      turretBase.position.y = 0.18;
-      turretBase.castShadow = true;
-
-      const barrel = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.24, 0.28, 1.08, 12),
-        tMat,
-      );
-      barrel.position.set(0, 0.56, 0.24);
-      barrel.rotation.x = Math.PI * 0.3;
-      barrel.castShadow = true;
-
-      const muzzleRing = new THREE.Mesh(
-        new THREE.TorusGeometry(0.25, 0.045, 7, 14),
-        tMat,
-      );
-      muzzleRing.position.set(0, 0.88, 0.62);
-      muzzleRing.rotation.x = Math.PI * 0.8;
-
-      tGroup.add(turretBase, barrel, muzzleRing);
-      return tGroup;
-    };
-
     body.add(
-      buildFallbackTurret("turret_left", -1.16),
-      buildFallbackTurret("turret_right", 1.16),
+      this.buildArticulatedBronzeTurret("turret_left", [-1.16, 0.96, 0.18], bronzeMat),
+      this.buildArticulatedBronzeTurret("turret_right", [1.16, 0.96, 0.18], bronzeMat),
     );
 
     // 4 stout columnar tortoise legs grounded flush to y = 0
@@ -724,32 +961,35 @@ export class BossRenderer {
     collectStdMats(this.turretRightNode, rightSet);
     this.leftTurretMaterials = Array.from(leftSet).filter((m) => !runeSet.has(m));
     this.rightTurretMaterials = Array.from(rightSet).filter((m) => !runeSet.has(m));
+    this.savedTurretColors.clear();
+    for (const m of [...this.leftTurretMaterials, ...this.rightTurretMaterials]) {
+      this.savedTurretColors.set(m, m.color.clone());
+    }
 
     const bodySet = new Set<THREE.MeshStandardMaterial>();
-    if (this.bodyNode) {
-      this.bodyNode.traverse((obj) => {
-        if (
-          obj === this.turretLeftNode ||
-          obj === this.turretRightNode ||
-          obj === this.runeSeamsNode
-        ) {
-          return;
-        }
-        if (obj instanceof THREE.Mesh) {
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          for (const m of mats) {
-            if (
-              m instanceof THREE.MeshStandardMaterial &&
-              !runeSet.has(m) &&
-              !leftSet.has(m) &&
-              !rightSet.has(m)
-            ) {
-              bodySet.add(m);
-            }
+    const carapaceRoot = this.bodyNode ?? root;
+    carapaceRoot.traverse((obj) => {
+      if (
+        obj === this.turretLeftNode ||
+        obj === this.turretRightNode ||
+        obj === this.runeSeamsNode
+      ) {
+        return;
+      }
+      if (obj instanceof THREE.Mesh) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (
+            m instanceof THREE.MeshStandardMaterial &&
+            !runeSet.has(m) &&
+            !leftSet.has(m) &&
+            !rightSet.has(m)
+          ) {
+            bodySet.add(m);
           }
         }
-      });
-    }
+      }
+    });
     this.carapaceMaterials = Array.from(bodySet);
   }
 
@@ -780,6 +1020,25 @@ export class BossRenderer {
         action.clampWhenFinished = false;
       }
       this.actions.set(matched, action);
+    }
+
+    // Fallback mapping for AntiMeshy SkinTokens clips (Idle / Walk / Run / PoseStress)
+    const fallbackMap: ReadonlyArray<readonly [BossAnimationName, readonly string[]]> = [
+      ["Barrage", ["walk", "run"]],
+      ["Slam", ["run", "walk"]],
+      ["Stagger", ["posestress", "pose_stress"]],
+    ];
+    for (const [targetName, candidates] of fallbackMap) {
+      if (this.actions.has(targetName)) continue;
+      const clip = clips.find((c) =>
+        candidates.includes(c.name.trim().toLowerCase()),
+      );
+      if (clip) {
+        const action = this.mixer.clipAction(clip);
+        action.setLoop(THREE.LoopOnce, 1);
+        action.clampWhenFinished = false;
+        this.actions.set(targetName, action);
+      }
     }
 
     const idle = this.actions.get("Idle");
@@ -892,6 +1151,9 @@ export class BossRenderer {
           node.rotation.z = sideSign * 0.28;
         }
         for (const m of mats) {
+          if (!this.savedTurretColors.has(m)) {
+            this.savedTurretColors.set(m, m.color.clone());
+          }
           m.color.setHex(0x2d2a29);
           m.emissive.setHex(0x3a1206);
           m.emissiveIntensity = 0.25 + 0.18 * Math.sin(t * 9.5 + sideSign);
@@ -900,6 +1162,10 @@ export class BossRenderer {
       }
 
       for (const m of mats) {
+        const saved = this.savedTurretColors.get(m);
+        if (saved) {
+          m.color.copy(saved);
+        }
         m.emissive.setHex(0x000000);
         m.emissiveIntensity = 0;
       }
@@ -986,8 +1252,13 @@ export class BossRenderer {
       mat.emissiveIntensity = baseEmissive * pulse;
     }
 
-    // Golden vulnerable carapace shimmer when both turrets are destroyed
+    // Golden vulnerable carapace shimmer when both turrets are destroyed + hit flash
     const showVuln = Boolean(boss.vulnerable);
+    const flashFrac =
+      this.hitFlashTimerSec > 0 ? this.hitFlashTimerSec / 0.18 : 0;
+    const flashIntensity =
+      flashFrac > 0 ? flashFrac * flashFrac * 0.9 * this.hitFlashIntensity : 0;
+
     this.vulnerableHaloRing.visible = showVuln;
     this.vulnerableGlowSprite.visible = showVuln;
     if (showVuln) {
@@ -998,9 +1269,20 @@ export class BossRenderer {
       const glowScale = 4.9 + shimmer * 1.1;
       this.vulnerableGlowSprite.scale.set(glowScale, glowScale, 1);
       this.vulnerableGlowSprite.material.opacity = 0.36 + shimmer * 0.3;
+      const shimmerInt = 0.22 + shimmer * 0.34;
       for (const mat of this.carapaceMaterials) {
-        mat.emissive.copy(this.goldShimmerColor);
-        mat.emissiveIntensity = 0.22 + shimmer * 0.34;
+        if (flashIntensity > shimmerInt) {
+          mat.emissive.copy(this.hitFlashColor);
+          mat.emissiveIntensity = flashIntensity;
+        } else {
+          mat.emissive.copy(this.goldShimmerColor);
+          mat.emissiveIntensity = shimmerInt;
+        }
+      }
+    } else if (flashIntensity > 0.01) {
+      for (const mat of this.carapaceMaterials) {
+        mat.emissive.copy(this.hitFlashColor);
+        mat.emissiveIntensity = flashIntensity;
       }
     } else {
       for (const mat of this.carapaceMaterials) {
@@ -1048,13 +1330,13 @@ export class BossRenderer {
       const pulseScale = 0.25 + waveCycle * 0.78;
       tv.pulseRing.scale.set(pulseScale, pulseScale, 1);
       if (tv.pulseRing.material instanceof THREE.MeshBasicMaterial) {
-        tv.pulseRing.material.opacity = (1 - waveCycle) * (imminent ? 0.85 : 0.55);
+        tv.pulseRing.material.opacity = (1 - waveCycle) * (imminent ? 0.68 : 0.45);
       }
       if (tv.innerFill.material instanceof THREE.MeshBasicMaterial) {
-        tv.innerFill.material.opacity = (imminent ? 0.26 : 0.16) + pulse * 0.16;
+        tv.innerFill.material.opacity = (imminent ? 0.22 : 0.14) + pulse * 0.1;
       }
       if (tv.hatchDisc.material instanceof THREE.MeshBasicMaterial) {
-        tv.hatchDisc.material.opacity = (imminent ? 0.48 : 0.34) + pulse * 0.18;
+        tv.hatchDisc.material.opacity = (imminent ? 0.34 : 0.24) + pulse * 0.1;
       }
     }
 
@@ -1074,28 +1356,28 @@ export class BossRenderer {
     const colorHex = BOSS_TELEGRAPH_COLORS[zone.kind] ?? 0xff7b24;
     const rad = Math.max(1.2, zone.radius);
 
-    // 1. Crisp outer glowing torus boundary ring
+    // 1. Crisp outer glowing torus boundary ring (NormalBlending prevents white RGB clip overflow)
     const outerRing = new THREE.Mesh(
       new THREE.TorusGeometry(rad, Math.max(0.08, rad * 0.032), 8, 40),
       new THREE.MeshBasicMaterial({
         color: colorHex,
         transparent: true,
-        opacity: 0.94,
-        blending: THREE.AdditiveBlending,
+        opacity: 0.82,
+        blending: THREE.NormalBlending,
         depthWrite: false,
       }),
     );
     outerRing.name = "telegraph_outer_ring";
     outerRing.rotation.x = Math.PI * 0.5;
 
-    // 2. Translucent glowing ground hazard fill disc
+    // 2. Translucent ground hazard fill disc
     const innerFill = new THREE.Mesh(
       new THREE.CircleGeometry(rad * 0.96, 36),
       new THREE.MeshBasicMaterial({
         color: colorHex,
         transparent: true,
-        opacity: 0.24,
-        blending: THREE.AdditiveBlending,
+        opacity: 0.14,
+        blending: THREE.NormalBlending,
         depthWrite: false,
         polygonOffset: true,
         polygonOffsetFactor: -3,
@@ -1105,14 +1387,14 @@ export class BossRenderer {
     innerFill.rotation.x = -Math.PI * 0.5;
     innerFill.position.y = 0.02;
 
-    // 3. Expanding warning wave ring
+    // 3. Expanding amber-gold warning wave ring
     const pulseRing = new THREE.Mesh(
       new THREE.TorusGeometry(rad * 0.94, 0.055, 6, 32),
       new THREE.MeshBasicMaterial({
-        color: 0xfff5d6,
+        color: 0xe5a41e,
         transparent: true,
-        opacity: 0.72,
-        blending: THREE.AdditiveBlending,
+        opacity: 0.58,
+        blending: THREE.NormalBlending,
         depthWrite: false,
       }),
     );
@@ -1125,9 +1407,9 @@ export class BossRenderer {
       new THREE.CircleGeometry(rad * 0.94, 32),
       new THREE.MeshBasicMaterial({
         map: this.crossHatchTexture,
-        color: 0xffffff,
+        color: colorHex,
         transparent: true,
-        opacity: 0.44,
+        opacity: 0.16,
         depthWrite: false,
         polygonOffset: true,
         polygonOffsetFactor: -4,
@@ -1142,9 +1424,9 @@ export class BossRenderer {
     const shapeNotches = new THREE.Group();
     shapeNotches.name = "telegraph_geometric_notches";
     const notchMat = new THREE.MeshBasicMaterial({
-      color: 0xfff8e2,
+      color: 0xe0c896,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.8,
       depthWrite: false,
     });
     const notchCount =

@@ -46,7 +46,7 @@ export interface MovementInput {
   chargePower: number;
   /** True whenever actively stretching a ballistic shot (via LMB, Enter/R, Gamepad RT, or HUD HOLD TO FIRE). */
   lmbCharging: boolean;
-  /** Legacy compatibility field (always false — Gold Notch sweet spot removed). */
+  /** True while holding Launch Charge inside the optional Gold Sweet-Spot precision window `[0.82, 0.90]`. */
   inSweetSpot: boolean;
 }
 
@@ -110,10 +110,20 @@ export type TabletopOrbitHandler = (
 export const MIN_AIM_POWER = 0.15;
 export const MAX_AIM_POWER = 1.0;
 export const DEFAULT_AIM_POWER = 0.58;
+export const SWEET_SPOT_MIN_POWER = 0.82;
+export const SWEET_SPOT_MAX_POWER = 0.9;
 export const CHARGE_SWEEP_RATE = 0.38;
 export const OPTIC_VISOR_SWEEP_MULT = 0.7;
 export const MIN_BALLISTIC_RELEASE_SEC = 0.09;
 export const CHARGE_PEAK_DWELL_SEC = 0.095;
+
+export function isPowerInSweetSpot(power: number): boolean {
+  return (
+    Number.isFinite(power) &&
+    power >= SWEET_SPOT_MIN_POWER &&
+    power <= SWEET_SPOT_MAX_POWER
+  );
+}
 
 const MIN_PITCH = -0.85;
 const MAX_PITCH = 1.15;
@@ -710,6 +720,10 @@ export class InputController {
     }
 
     const effectivePower = this.chargeActive ? this.chargePower : this.aimPower;
+    const inSweetSpot =
+      this.chargeActive &&
+      isChargeFireGadget(this.selectedGadget, this.seekerLocked) &&
+      isPowerInSweetSpot(effectivePower);
 
     return {
       forward,
@@ -724,7 +738,7 @@ export class InputController {
       charging: this.chargeActive,
       chargePower: effectivePower,
       lmbCharging: this.chargeActive,
-      inSweetSpot: false,
+      inSweetSpot,
     };
   }
 
@@ -894,9 +908,10 @@ export class InputController {
       return;
     }
     const releasePower = clamp(this.chargePower, MIN_AIM_POWER, MAX_AIM_POWER);
+    const perfectLaunch = isPowerInSweetSpot(releasePower);
     this.clearChargeState();
     if (!this.disposed && this.canFire && !this.isSpectatorMode) {
-      this.callbacks.onFire(releasePower, false);
+      this.callbacks.onFire(releasePower, perfectLaunch);
     }
   }
 
@@ -1047,10 +1062,13 @@ export class InputController {
       return true;
     }
 
-    if (code === this.keybinds.endRetreat) {
-      if (this.canMove && !this.isSpectatorMode) {
-        this.callbacks.onEndRetreat?.();
-      }
+    if (
+      code === this.keybinds.endRetreat &&
+      !this.isSpectatorMode &&
+      this.canMove &&
+      !this.canFire
+    ) {
+      this.callbacks.onEndRetreat?.();
       return true;
     }
 

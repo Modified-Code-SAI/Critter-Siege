@@ -9,15 +9,20 @@ import {
 import {
   CINEMATIC_GRADE_SHADER,
   PostProcessingPipeline,
+  TPDF_DITHER_SHADER,
 } from "../src/scene/postProcessing.js";
 import {
   OCEAN_FRAGMENT_SHADER,
   OCEAN_VERTEX_SHADER,
   buildRadialConcentratedOceanGeometry,
+  buildShorelineDepthData,
   createOceanShaderMaterial,
   getThemeAtmosphere,
 } from "../src/scene/worldScene.js";
-import { TerrainRenderer } from "../src/scene/terrainRenderer.js";
+import {
+  TerrainRenderer,
+  getTerrainTextureCacheSize,
+} from "../src/scene/terrainRenderer.js";
 import { EnvironmentProps } from "../src/scene/environmentProps.js";
 import { LobbyShowcaseController } from "../src/scene/lobbyShowcaseController.js";
 import { CameraRig } from "../src/game/cameraRig.js";
@@ -57,20 +62,20 @@ describe("Phase 2 AAA World & Graphics Upgrades", () => {
       expect(GRAPHICS_PRESETS.low.volumetricSunEnabled).toBe(false);
       expect(GRAPHICS_PRESETS.ultra.volumetricSunEnabled).toBe(true);
       expect(GRAPHICS_PRESETS.ultra.dioramaBlurStrength).toBeGreaterThan(0);
-      expect(GRAPHICS_PRESETS.low.ditherEnabled).toBe(false);
+      expect(GRAPHICS_PRESETS.low.ditherEnabled).toBe(true);
       expect(GRAPHICS_PRESETS.high.ditherEnabled).toBe(true);
     });
 
     it("implements linear-space split-tone grading, triangular-PDF dithering, and safe setAtmosphereGrade()", () => {
       expect(CINEMATIC_GRADE_SHADER.uniforms.uShadowTint).toBeDefined();
       expect(CINEMATIC_GRADE_SHADER.uniforms.uHighlightTint).toBeDefined();
-      expect(CINEMATIC_GRADE_SHADER.uniforms.uDitherStrength).toBeDefined();
       expect(CINEMATIC_GRADE_SHADER.uniforms.uDioramaBlur).toBeDefined();
       expect(CINEMATIC_GRADE_SHADER.uniforms.uResolution).toBeDefined();
+      expect(TPDF_DITHER_SHADER.uniforms.uDitherStrength).toBeDefined();
 
-      expect(CINEMATIC_GRADE_SHADER.fragmentShader).toContain("srgbToLinearApprox");
-      expect(CINEMATIC_GRADE_SHADER.fragmentShader).toContain("linearToSrgbApprox");
-      expect(CINEMATIC_GRADE_SHADER.fragmentShader).toContain(
+      expect(CINEMATIC_GRADE_SHADER.fragmentShader).not.toContain("srgbToLinearApprox");
+      expect(CINEMATIC_GRADE_SHADER.fragmentShader).not.toContain("linearToSrgbApprox");
+      expect(TPDF_DITHER_SHADER.fragmentShader).toContain(
         "interleavedGradientNoise",
       );
 
@@ -460,6 +465,103 @@ describe("Phase 2 AAA World & Graphics Upgrades", () => {
         environmentProps.dispose();
         terrainRenderer.dispose();
       }
+    });
+  });
+
+  describe("Pod C AAA Overhaul — Terrain LRU/Cutaway/GrassMean, Optical Water, Low-Tier Contact Shadows & Riot VFX", () => {
+    it("enforces SHORELINE_TEX_RES=256, canyon_arch terracotta hemiGroundColor, and linear HDR bokeh grading", () => {
+      const shoreline = buildShorelineDepthData(new SdfWorld(777, "emerald_spire"), 2.0);
+      expect(shoreline.length).toBe(256 * 256 * 4);
+      expect(getThemeAtmosphere("canyon_arch").hemiGroundColor).toBe(0x6b4534);
+      expect(CINEMATIC_GRADE_SHADER.fragmentShader).toContain("uDioramaBlur");
+      expect(CINEMATIC_GRADE_SHADER.fragmentShader).toContain("vec2( 0.7071, 0.7071 )");
+      expect(TPDF_DITHER_SHADER.fragmentShader).toContain("uDitherStrength");
+    });
+
+    it("caps terrainSourceCache LRU at <= 2 biomes, adapts uGrassMeanLinear, and drives setCaveCutawayTarget", () => {
+      const world = new SdfWorld(777, "emerald_spire");
+      const renderer = new TerrainRenderer(world);
+      const emeraldMean = renderer.material.userData.uGrassMeanLinear as
+        | { value: THREE.Vector3 }
+        | undefined;
+      expect(emeraldMean).toBeDefined();
+      const emeraldG = emeraldMean?.value.y ?? 0;
+
+      for (const theme of ["canyon_arch", "glacier_citadel", "volcanic_caldera", "emerald_spire"] as const) {
+        renderer.setTheme(theme);
+        expect(getTerrainTextureCacheSize()).toBeLessThanOrEqual(2);
+      }
+
+      renderer.setTheme("canyon_arch");
+      const canyonMean = renderer.material.userData.uGrassMeanLinear as
+        | { value: THREE.Vector3 }
+        | undefined;
+      expect(canyonMean?.value.x ?? 0).not.toBeCloseTo(emeraldG, 2);
+
+      renderer.setCaveCutawayTarget({ x: 10, y: 12, z: 10 }, true);
+      renderer.update(0.1);
+      const cutaway = renderer.getCaveCutawayState();
+      expect(cutaway.target).toEqual({ x: 10, y: 12, z: 10 });
+      expect(cutaway.targetStrength).toBe(1);
+      expect(cutaway.currentStrength).toBeGreaterThan(0);
+
+      renderer.setCaveCutawayTarget(null, false);
+      expect(renderer.getCaveCutawayState().targetStrength).toBe(0);
+      renderer.dispose();
+    });
+
+    it("supports EnvironmentProps low-tier Gaussian contact shadows and ambientWildlife toggle", () => {
+      const world = new SdfWorld(1357, "emerald_spire");
+      const spawns = world.findSpawnPoints(4);
+      const props = new EnvironmentProps(world, 1.5, spawns, {
+        ambientWildlifeEnabled: false,
+        shadowsEnabled: false,
+      });
+      expect(props.areContactShadowsVisible()).toBe(true);
+      const contactMesh = props.group.getObjectByName("low_tier_contact_shadows");
+      expect(contactMesh).toBeInstanceOf(THREE.InstancedMesh);
+      expect(contactMesh?.visible).toBe(true);
+
+      props.setShadowsEnabled(true);
+      expect(props.areContactShadowsVisible()).toBe(false);
+      expect(contactMesh?.visible).toBe(false);
+
+      props.setShadowsEnabled(false);
+      expect(props.areContactShadowsVisible()).toBe(true);
+
+      props.setAmbientWildlifeEnabled(true);
+      props.updateWind({ x: 1, y: 0, z: 0 }, 0.25);
+      const wildlife = props.group.getObjectByName("ambient_wildlife");
+      expect(wildlife).toBeDefined();
+      expect(wildlife?.visible).toBe(true);
+      props.setAmbientWildlifeEnabled(false);
+      expect(wildlife?.visible).toBe(false);
+
+      props.dispose();
+    });
+
+    it("supports VfxSystem Tier-1 charge-gather sparks, playBossStrikeVfx mortar shells, and 3D water crown splashes", () => {
+      const vfx = new VfxSystem();
+      vfx.spawnChargeGatherVfx({ x: 0, y: 6, z: 0 }, 0xf59e0b, 1.0);
+      vfx.playBossStrikeVfx({
+        strikeKind: "seismic_mortar",
+        origin: { x: 0, y: 8, z: 0 },
+        target: { x: 6, y: 5, z: 6 },
+        radius: 4.5,
+      });
+      vfx.spawnSplash({ x: 4, y: 2, z: 4 }, 1.2);
+      vfx.update(0.05, 1.0);
+
+      const poolGroup = vfx.group.getObjectByName("vfx_particle_pools");
+      expect(poolGroup?.getObjectByName("vfx_pool_glow_billboards")).toBeInstanceOf(
+        THREE.InstancedMesh,
+      );
+      expect(poolGroup?.getObjectByName("vfx_pool_smoke_billboards")).toBeInstanceOf(
+        THREE.InstancedMesh,
+      );
+
+      vfx.clearTransientEffects();
+      vfx.dispose();
     });
   });
 });

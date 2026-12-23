@@ -773,7 +773,13 @@ export class CameraRig {
     const effectiveDist = minDist + (maxDist - minDist) * Math.pow(zoom, 1.35);
 
     const centerY = world.worldHeight * 0.25;
-    const centerBlend = 0.22 + zoom * 0.56;
+    const isPortrait = this.camera.aspect < 0.9;
+    const isGrand = world.mapScale === "grand";
+    const centerBlend = isPortrait
+      ? 0.04 + zoom * 0.12
+      : isGrand
+        ? 0.06 + zoom * zoom * 0.72
+        : 0.22 + zoom * 0.56;
     const critterY = ty + 1.0;
 
     let anchorX = tx + (world.centerX - tx) * centerBlend;

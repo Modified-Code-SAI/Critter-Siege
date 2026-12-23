@@ -40,7 +40,7 @@
 }
 
 .cs-kicker {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.14em;
   color: var(--cyan);
@@ -64,7 +64,7 @@
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 18px;
   padding: 15px;
-  color: #ffffff;
+  color: #f4f1ea;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -76,7 +76,7 @@
   transform: translateY(-4px);
   border-color: var(--cyan);
   background: rgba(77, 244, 255, 0.15);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 10px 26px rgba(8, 10, 16, 0.28);
 }
 
 .cs-draft-top {
@@ -97,7 +97,7 @@
 }
 
 .cs-draft-slot {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.1em;
   padding: 3px 8px;
@@ -121,12 +121,12 @@
 }
 
 .cs-stat-chip {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   padding: 4px 8px;
   border-radius: 8px;
   background: color-mix(in srgb, var(--emerald) 22%, transparent);
-  color: #a7f3d0;
+  color: var(--emerald);
 }
 
 .cs-stat-chip-alt {
@@ -135,7 +135,7 @@
 }
 
 .cs-swap-warning {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   padding: 5px 8px;
   border-radius: 8px;
@@ -144,7 +144,7 @@
 }
 
 .cs-new-slot {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   color: var(--emerald);
 }
@@ -180,7 +180,7 @@
   padding: 8px 10px;
   text-align: left;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-  font-size: 10.5px;
+  font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--text-dim);
@@ -194,7 +194,7 @@
   height: 20px;
   padding: 0 5px;
   border-radius: 6px;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 800;
   background: rgba(255, 255, 255, 0.1);
   color: var(--text-dim);
@@ -239,7 +239,7 @@
 }
 
 .cs-essence-chip {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   padding: 3px 8px;
   border-radius: 999px;
@@ -252,7 +252,7 @@
 .cs-essence-chip-win {
   background: color-mix(in srgb, var(--emerald) 20%, transparent);
   border-color: color-mix(in srgb, var(--emerald) 55%, transparent);
-  color: #a7f3d0;
+  color: var(--emerald);
 }
 
 .cs-essence-total {
@@ -276,7 +276,7 @@
   gap: 10px;
   padding-top: 6px;
   border-top: 1px solid rgba(255, 255, 255, 0.1);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   color: #e0f2fe;
 }
@@ -287,7 +287,7 @@
   background: linear-gradient(90deg, rgba(251, 191, 36, 0.28), rgba(56, 245, 255, 0.28));
   border: 1px solid rgba(251, 191, 36, 0.65);
   color: #fef08a;
-  font-size: 10.5px;
+  font-size: 12px;
   letter-spacing: 0.05em;
 }
 
@@ -307,13 +307,13 @@
   background: rgba(251, 191, 36, 0.14);
   border: 1px solid rgba(251, 191, 36, 0.45);
   color: #fef3c7;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
 .cs-ach-pill small {
-  color: #a7f3d0;
-  font-size: 10px;
+  color: var(--emerald);
+  font-size: 12px;
 }
 
 .cs-modal-actions {
@@ -359,12 +359,12 @@
   background: rgba(77, 244, 255, 0.16);
   border: 1px solid rgba(77, 244, 255, 0.36);
   color: #cffafe;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
 }
 
 .cs-armory-hint {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--text-dim);
 }
@@ -401,10 +401,10 @@
   gap: 4px;
   border: 1px solid rgba(251, 191, 36, 0.5);
   background: rgba(10, 21, 36, 0.72);
-  color: #ffffff;
+  color: #f4f1ea;
   border-radius: 10px;
   padding: 6px 10px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
   transition: background 0.12s ease, border-color 0.12s ease;
@@ -453,13 +453,13 @@
   border-radius: 12px;
   background: color-mix(
     in srgb,
-    var(--icon-accent, #4df4ff) 20%,
+    var(--icon-accent, var(--cyan)) 20%,
     rgba(8, 18, 34, 0.88)
   );
   border: 1px solid
-    color-mix(in srgb, var(--icon-accent, #4df4ff) 55%, rgba(255, 255, 255, 0.18));
+    color-mix(in srgb, var(--icon-accent, var(--cyan)) 55%, rgba(255, 255, 255, 0.18));
   box-shadow: 0 0 14px
-    color-mix(in srgb, var(--icon-accent, #4df4ff) 28%, transparent);
+    color-mix(in srgb, var(--icon-accent, var(--cyan)) 28%, transparent);
   color: var(--cyan);
   display: inline-flex;
   align-items: center;
@@ -480,13 +480,13 @@
 }
 
 .cs-armory-card-titles span {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 800;
   color: #bae6fd;
 }
 
 .cs-armory-card-desc {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.38;
   color: var(--text-dim);
   flex: 1;
@@ -500,12 +500,12 @@
 }
 
 .cs-armory-badge {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 800;
   padding: 4px 9px;
   border-radius: 999px;
   background: rgba(52, 211, 153, 0.24);
-  color: #a7f3d0;
+  color: var(--emerald);
 }
 
 .cs-armory-action {
@@ -521,7 +521,7 @@
   color: #fef3c7;
   border-radius: 10px;
   padding: 6px 11px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
   margin-left: auto;
@@ -565,7 +565,7 @@
 }
 
 .cs-pause-badge {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.14em;
   padding: 3px 11px;
@@ -600,7 +600,7 @@
 
 .cs-pause-foot {
   margin-top: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-dim);
 }
 
@@ -623,14 +623,14 @@
   background: rgba(77, 244, 255, 0.18);
   border: 1px solid rgba(77, 244, 255, 0.45);
   color: #cffafe;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
 
 .cs-draft-hint {
   text-align: center;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--text-dim);
   letter-spacing: 0.03em;
@@ -656,7 +656,7 @@
 }
 
 .cs-mvp-title {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -719,7 +719,7 @@
 }
 
 .cs-ws-tag {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -729,7 +729,7 @@
 .cs-ws-name {
   font-size: 18px;
   font-weight: 800;
-  color: #ffffff;
+  color: #f4f1ea;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -802,7 +802,7 @@ dialog::backdrop {
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.22);
   background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
+  color: #f4f1ea;
   font-size: 20px;
   line-height: 1;
   cursor: pointer;
@@ -949,7 +949,7 @@ input[type="range"].cs-settings-range {
   --slider-thumb-radius: 50%;
   --slider-track-color: rgba(180, 200, 224, 0.34);
   --slider-fill-color: var(--cyan);
-  --slider-thumb-color: #ffffff;
+  --slider-thumb-color: #f4f1ea;
   --slider-direction: to right;
 
   --attr-min: 0;
@@ -1002,7 +1002,7 @@ input[type="range"].cs-settings-range::-webkit-slider-thumb {
   border: 2px solid var(--slider-fill-color);
   border-radius: var(--slider-thumb-radius);
   background: var(--slider-thumb-color);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 2px 8px rgba(8, 10, 16, 0.45);
 }
 
 /* Firefox track, progress & thumb */
@@ -1025,7 +1025,7 @@ input[type="range"].cs-settings-range::-moz-range-thumb {
   border: 2px solid var(--slider-fill-color);
   border-radius: var(--slider-thumb-radius);
   background: var(--slider-thumb-color);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 2px 8px rgba(8, 10, 16, 0.45);
 }
 
 input[type="range"].cs-settings-range:focus-visible {
@@ -1051,7 +1051,7 @@ input[type="range"].cs-settings-range:focus-visible {
 }
 
 .cs-keybinds-hint {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
   text-transform: none;
   letter-spacing: 0;
@@ -1087,8 +1087,8 @@ input[type="range"].cs-settings-range:focus-visible {
   border-radius: 8px;
   border: 1px solid rgba(77, 244, 255, 0.42);
   background: rgba(9, 24, 44, 0.86);
-  color: #ffffff;
-  font-size: 11.5px;
+  color: #f4f1ea;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
   transition: border-color 0.12s ease, background 0.12s ease;
@@ -1235,10 +1235,10 @@ input[type="range"].cs-settings-range:focus-visible {
 
 .cs-codex-kicker {
   font-family: var(--font-telemetry);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.08em;
-  color: var(--brass-bright, #f5b942);
+  color: var(--brass-bright, var(--amber));
 }
 
 .cs-codex-card-name,
@@ -1246,7 +1246,7 @@ input[type="range"].cs-settings-range:focus-visible {
   margin: 0;
   font-size: 15px;
   font-weight: 800;
-  color: #ffffff;
+  color: #f4f1ea;
 }
 
 .cs-codex-boss-name {
@@ -1257,7 +1257,7 @@ input[type="range"].cs-settings-range:focus-visible {
 .cs-codex-stage-line {
   margin: 0;
   font-family: var(--font-telemetry);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   color: #bae6fd;
 }
@@ -1276,7 +1276,7 @@ input[type="range"].cs-settings-range:focus-visible {
 }
 
 .cs-codex-tag {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 700;
   padding: 3px 8px;
   border-radius: 999px;
@@ -1302,7 +1302,7 @@ input[type="range"].cs-settings-range:focus-visible {
 }
 
 .cs-codex-stat span {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--text-dim);
 }
@@ -1334,9 +1334,53 @@ input[type="range"].cs-settings-range:focus-visible {
 }
 
 .cs-codex-note {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-dim);
 }
+
+/* Profile Backup & Transfer Panel inside Settings > Backup */
+.cs-backup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: rgba(14, 18, 27, 0.88);
+  border: 1px solid rgba(212, 161, 78, 0.34);
+}
+
+.cs-backup-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 16px;
+  color: var(--ink-parchment);
+}
+
+.cs-backup-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: rgba(244, 239, 228, 0.8);
+}
+
+.cs-backup-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.cs-backup-input {
+  min-width: 0;
+  font-family: monospace;
+  font-size: 12.5px;
+}
+
+.cs-setting-val,
+.cs-codex-stat strong {
+  font-variant-numeric: tabular-nums;
+}
+
 
 
 

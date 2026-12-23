@@ -25,6 +25,17 @@ interface DropShadowCacheEntry {
   groundY: number | null;
 }
 
+interface KnockbackArcState {
+  path: Vec3[];
+  durationSec: number;
+  elapsedSec: number;
+  bounced: boolean;
+  bounceTriggered: boolean;
+  drowned: boolean;
+  onBounce?: (pos: Vec3) => void;
+  onLanding?: (pos: Vec3, drowned: boolean) => void;
+}
+
 export interface CritterRigFrameParams {
   dtSec: number;
   state: MatchState;
@@ -64,9 +75,55 @@ export class CritterRigSync {
   private readonly dropShadowCache = new Map<string, DropShadowCacheEntry>();
   private readonly lastMutationSig = new Map<string, string>();
   private readonly lastHpSig = new Map<string, string>();
+  private readonly knockbackArcs = new Map<string, KnockbackArcState>();
 
   public constructor() {
     this.root.name = "critter_rigs";
+  }
+
+  /** Start a visual parabolic knockback tumble arc over authoritative waypoints. */
+  public startKnockbackArc(
+    critterId: string,
+    path: readonly Vec3[],
+    durationSec: number,
+    opts?: {
+      bounced?: boolean;
+      drowned?: boolean;
+      onBounce?: (pos: Vec3) => void;
+      onLanding?: (pos: Vec3, drowned: boolean) => void;
+    },
+  ): void {
+    if (path.length < 2) {
+      return;
+    }
+    this.knockbackArcs.set(critterId, {
+      path: path.map((pt) => ({ ...pt })),
+      durationSec: Math.max(0.18, durationSec),
+      elapsedSec: 0,
+      bounced: opts?.bounced === true,
+      bounceTriggered: false,
+      drowned: opts?.drowned === true,
+      ...(opts?.onBounce ? { onBounce: opts.onBounce } : {}),
+      ...(opts?.onLanding ? { onLanding: opts.onLanding } : {}),
+    });
+  }
+
+  /** Return true while a critter rig is actively flying along a knockback arc. */
+  public hasActiveKnockbackArc(critterId: string): boolean {
+    return this.knockbackArcs.has(critterId);
+  }
+
+  /** Return the current world position of an actively tumbling critter (for Shot Cam tracking). */
+  public getActiveArcPosition(critterId: string): Vec3 | null {
+    const rig = this.rigs.get(critterId);
+    if (!rig || !this.knockbackArcs.has(critterId)) {
+      return null;
+    }
+    return {
+      x: rig.root.position.x,
+      y: rig.root.position.y,
+      z: rig.root.position.z,
+    };
   }
 
   public get(id: string): CritterRig | undefined {
@@ -187,6 +244,7 @@ export class CritterRigSync {
       const visual = resolveCritterVisualState(c, shotPlayback);
       const isLocalControlled = canMove && c.id === localId;
       const glidePos = activeGlidePositions.get(c.id);
+      const activeArc = this.knockbackArcs.get(c.id);
       let moving = false;
       let vy = 0;
 
@@ -196,7 +254,45 @@ export class CritterRigSync {
           visual.position.y,
           visual.position.z,
         );
+        rig.root.rotation.x = 0;
         rig.root.rotation.y = c.yaw;
+        rig.root.rotation.z = 0;
+      } else if (activeArc) {
+        const safeDt = Math.max(0.001, Math.min(dtSec, 0.1));
+        activeArc.elapsedSec += safeDt;
+        const t = Math.min(1, activeArc.elapsedSec / activeArc.durationSec);
+        const lastIdx = activeArc.path.length - 1;
+        const fIdx = t * lastIdx;
+        const i0 = Math.floor(fIdx);
+        const i1 = Math.min(lastIdx, i0 + 1);
+        const frac = fIdx - i0;
+        const p0 = activeArc.path[i0];
+        const p1 = activeArc.path[i1];
+        if (!p0 || !p1) {
+          this.knockbackArcs.delete(c.id);
+          continue;
+        }
+        const ax = p0.x + (p1.x - p0.x) * frac;
+        const ay = p0.y + (p1.y - p0.y) * frac;
+        const az = p0.z + (p1.z - p0.z) * frac;
+        const prevY = rig.root.position.y;
+        rig.root.position.set(ax, ay, az);
+        rig.root.rotation.x += safeDt * 11.0;
+        rig.root.rotation.z += safeDt * 7.5;
+        moving = true;
+        vy = (ay - prevY) / Math.max(0.016, safeDt);
+        if (activeArc.bounced && !activeArc.bounceTriggered && t >= 0.45) {
+          activeArc.bounceTriggered = true;
+          activeArc.onBounce?.({ x: ax, y: ay, z: az });
+        }
+        if (t >= 1) {
+          const endPt = activeArc.path[lastIdx] ?? p1;
+          rig.root.position.set(endPt.x, endPt.y, endPt.z);
+          rig.root.rotation.x = 0;
+          rig.root.rotation.z = 0;
+          this.knockbackArcs.delete(c.id);
+          activeArc.onLanding?.({ ...endPt }, activeArc.drowned);
+        }
       } else if (glidePos) {
         const prevX = rig.root.position.x;
         const prevY = rig.root.position.y;
@@ -207,12 +303,18 @@ export class CritterRigSync {
           Math.hypot(glidePos.x - prevX, glidePos.z - prevZ) > 0.005 ||
           Math.abs(glidePos.y - prevY) > 0.005;
         vy = (glidePos.y - prevY) / Math.max(0.016, dtSec);
+        rig.root.rotation.x = 0;
+        rig.root.rotation.z = 0;
       } else if (isLocalControlled) {
         rig.root.position.copy(localPos);
+        rig.root.rotation.x = 0;
         rig.root.rotation.y = moveYaw;
+        rig.root.rotation.z = 0;
         moving = localMoveStamina > 0 && (moveForward !== 0 || moveRight !== 0);
         vy = localVelY;
       } else {
+        rig.root.rotation.x = 0;
+        rig.root.rotation.z = 0;
         const safeDt = Math.max(0.001, Math.min(dtSec, 0.1));
         const lerpAlpha = 1 - Math.exp(-14 * safeDt);
         const dx = c.position.x - rig.root.position.x;
@@ -283,6 +385,8 @@ export class CritterRigSync {
             rig.root.position.z,
             rig.root.position.y,
             state.waterLevel,
+            state.bridges,
+            state.watchtowers,
           );
           if (cachedShadow) {
             cachedShadow.worldKey = worldKey;
@@ -353,6 +457,7 @@ export class CritterRigSync {
     this.dropShadowCache.clear();
     this.lastMutationSig.clear();
     this.lastHpSig.clear();
+    this.knockbackArcs.clear();
   }
 
   private applyHpIfChanged(

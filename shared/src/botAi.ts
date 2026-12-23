@@ -27,12 +27,14 @@ import {
   GALE_SCATTER_REACH,
   GRAND_CARVE_MULTIPLIER,
   GRAVITY,
+  WATCHTOWER_DECK_HEIGHT_M,
   computeLaunchSpeed,
   computePreviewBlastRadius,
   findRayGrapplePod,
   getBossTurretPositions,
   getGravityScale,
   isPositionOnBridge,
+  isPositionOnWatchtower,
   safeNormalizeVec3,
   sampleBridgeDeckY,
   sampleBridgeSupport,
@@ -54,6 +56,7 @@ import type {
   SpeciesId,
   TurnPhase,
   Vec3,
+  WatchtowerAnchor,
 } from "./types.js";
 
 /** Tactical move, pre-shot utility, signature skill, and firing plan computed for an AI bot critter's turn. */
@@ -1016,6 +1019,7 @@ function chooseMoveTarget(
     let bestTower: Vec3 | null = null;
     let bestTowerScore = -Infinity;
     for (const wt of state.watchtowers) {
+      if (wt.intact === false) continue;
       const d = Math.hypot(
         wt.position.x - bot.position.x,
         wt.position.z - bot.position.z,
@@ -1112,6 +1116,42 @@ function chooseMoveTarget(
       primaryEnemy.position.x - bot.position.x,
       primaryEnemy.position.z - bot.position.z,
     );
+    const hasUsableQuake =
+      bot.loadout.includes("quake_club") &&
+      (bot.gadgetCharges.quake_club === null ||
+        (bot.gadgetCharges.quake_club ?? 0) > 0);
+    if (enemyDist < 6.0 && !hasUsableQuake) {
+      const awayX = bot.position.x - primaryEnemy.position.x;
+      const awayZ = bot.position.z - primaryEnemy.position.z;
+      const awayLen = Math.hypot(awayX, awayZ);
+      const dirX =
+        awayLen > 0.1
+          ? awayX / awayLen
+          : bot.position.x < world.centerX
+            ? -1
+            : 1;
+      const dirZ = awayLen > 0.1 ? awayZ / awayLen : 0;
+      const retreatX = bot.position.x + dirX * 5.0;
+      const retreatZ = bot.position.z + dirZ * 5.0;
+      const goalX = retreatX * 0.65 + world.centerX * 0.35;
+      const goalZ = retreatZ * 0.65 + world.centerZ * 0.35;
+      const step = findSafeWalkStep(
+        world,
+        bot.position,
+        goalX,
+        goalZ,
+        walkReach,
+        state.waterLevel,
+        hazards,
+        boss,
+        bridges,
+      );
+      if (
+        Math.hypot(step.x - bot.position.x, step.z - bot.position.z) >= 0.45
+      ) {
+        return step;
+      }
+    }
     const sapperBonus = bot.archetype === "guild_sapper" ? (isGrand ? 14.0 : 8.0) : 0;
     const engageRange =
       (isGrand ? 56.0 : 26.0) -
@@ -1172,6 +1212,36 @@ function findTacticalBridgeTarget(
     );
     if (dist >= 5.5 && dist <= maxRange) {
       return mid;
+    }
+  }
+  return null;
+}
+
+function findTacticalWatchtowerTarget(
+  watchtowers: readonly WatchtowerAnchor[] | undefined,
+  origin: Vec3,
+  enemies: readonly CritterState[],
+  maxRange: number,
+): Vec3 | null {
+  if (!watchtowers || watchtowers.length === 0) {
+    return null;
+  }
+  for (const wt of watchtowers) {
+    if (wt.intact === false) continue;
+    const enemyOnTower = enemies.some((e) => isPositionOnWatchtower(e.position, wt));
+    if (!enemyOnTower) continue;
+    const hitPt: Vec3 = {
+      x: wt.position.x,
+      y: wt.position.y + WATCHTOWER_DECK_HEIGHT_M * 0.5,
+      z: wt.position.z,
+    };
+    const dist = Math.hypot(
+      hitPt.x - origin.x,
+      hitPt.y - origin.y,
+      hitPt.z - origin.z,
+    );
+    if (dist >= 5.0 && dist <= maxRange) {
+      return hitPt;
     }
   }
   return null;
@@ -1783,7 +1853,7 @@ export function planBotTurn(
     z: state.wind.z * windReadFactor,
   };
 
-  const aimDispersion = computeBotAimDispersion(
+  const baseDispersion = computeBotAimDispersion(
     state.turnNumber,
     bot.seatIndex,
     state.round,
@@ -1792,6 +1862,25 @@ export function planBotTurn(
     isGrand,
     difficulty,
   );
+  const gauntletStageIdx = state.gauntlet?.stageIndex ?? 1;
+  const gauntletDispMult =
+    state.mode === "gauntlet" && bot.team === "B"
+      ? gauntletStageIdx <= 1
+        ? 1.35
+        : gauntletStageIdx === 2
+          ? 1.15
+          : 1.0
+      : 1.0;
+  const aimDispersion: BotAimDispersion =
+    gauntletDispMult === 1.0
+      ? baseDispersion
+      : {
+          ...baseDispersion,
+          yawOffsetRad: baseDispersion.yawOffsetRad * gauntletDispMult,
+          powerOffset: baseDispersion.powerOffset * gauntletDispMult,
+          maxYawRad: baseDispersion.maxYawRad * gauntletDispMult,
+          maxPowerOffset: baseDispersion.maxPowerOffset * gauntletDispMult,
+        };
 
   // 0. Prioritize active Cycle-4 Overdrive super-weapon when charged & outside self/ally blast radius
   const overdriveId = bot.overdriveGadget;
@@ -2058,6 +2147,15 @@ export function planBotTurn(
         );
         const surfY = world.getSurfaceY(endX, endZ);
         if (
+          effectiveBotPos.y >= state.waterLevel + 3.5 &&
+          world.isSolid(
+            effectiveBotPos.x + tunnelDir.x * 3.5,
+            Math.max(
+              state.waterLevel + 0.5,
+              effectiveBotPos.y + tunnelDir.y * 3.5 - 1.6,
+            ),
+            effectiveBotPos.z + tunnelDir.z * 3.5,
+          ) &&
           surfY !== null &&
           surfY > state.waterLevel + 1.5 &&
           !allyNearLine({ x: endX, y: surfY, z: endZ }, 3.2)
@@ -2142,22 +2240,29 @@ export function planBotTurn(
     };
   }
 
-  // 0c. Guild Demolisher / Grandmaster: collapse an intact rope bridge out from under an enemy!
+  // 0c. Guild Demolisher / Grandmaster: collapse an intact rope bridge or watchtower out from under an enemy!
   if (
     (bot.archetype === "guild_demolisher" || difficulty === "grandmaster") &&
-    state.bridges &&
-    state.bridges.length > 0
+    ((state.bridges && state.bridges.length > 0) ||
+      (state.watchtowers && state.watchtowers.length > 0))
   ) {
-    const bridgeTarget = findTacticalBridgeTarget(
-      state.bridges,
-      effectiveOrigin,
-      enemies,
-      isGrand ? 70.0 : 34.0,
-    );
-    if (bridgeTarget) {
+    const structTarget =
+      findTacticalBridgeTarget(
+        state.bridges,
+        effectiveOrigin,
+        enemies,
+        isGrand ? 70.0 : 34.0,
+      ) ??
+      findTacticalWatchtowerTarget(
+        state.watchtowers,
+        effectiveOrigin,
+        enemies,
+        isGrand ? 70.0 : 34.0,
+      );
+    if (structTarget) {
       const bridgeObstructed = !world.hasDirectLineOfSight(
         effectiveBotPos,
-        bridgeTarget,
+        structTarget,
         1.1,
       );
       const solvedBridge = applyBotAimDispersion(
@@ -2165,7 +2270,7 @@ export function planBotTurn(
           world,
           state,
           effectiveOrigin,
-          bridgeTarget,
+          structTarget,
           perceivedWind,
           "gale_mortar",
           bridgeObstructed,
@@ -2276,9 +2381,13 @@ export function planBotTurn(
     }
   }
 
-  // 2. Drill straight through blocking cliffs with Burrow Bore when rock thickness is within drill range
+  // 2. Drill straight through blocking cliffs with Burrow Bore (priority for guild_sapper even at flank cover)
   const boreRange = isGrand ? 72.0 : 34.0;
-  if (effectiveObstructed && hasCharge("burrow_bore") && effectiveDist <= boreRange) {
+  if (
+    (effectiveObstructed || bot.archetype === "guild_sapper") &&
+    hasCharge("burrow_bore") &&
+    effectiveDist <= boreRange
+  ) {
     const solved = applyBotAimDispersion(
       solveBotBallisticShot(
         world,
@@ -2327,8 +2436,12 @@ export function planBotTurn(
     }
   }
 
-  // 3. Vault over tall dividing walls & central spires with Seeker Firefly
-  if (effectiveObstructed && hasCharge("seeker_firefly")) {
+  // 3. Vault over tall dividing walls & central spires with Seeker Firefly (priority for guild_sniper)
+  if (
+    (effectiveObstructed ||
+      (bot.archetype === "guild_sniper" && effectiveDist >= 11.0)) &&
+    hasCharge("seeker_firefly")
+  ) {
     const fireflyDir =
       safeNormalizeVec3({
         x: targetAimPos.x - effectiveOrigin.x,
@@ -2509,6 +2622,29 @@ export function planBotTurn(
     aimDispersion,
   );
 
+  // Vertical-cliff overhang stalemate breaker: aim into the supporting cliff pillar
+  // or down onto the lower ledge instead of firing full-power mortars skyward past the foe.
+  const horizDist = Math.hypot(
+    targetAimPos.x - effectiveOrigin.x,
+    targetAimPos.z - effectiveOrigin.z,
+  );
+  const vertDelta = targetAimPos.y - effectiveOrigin.y;
+  let cliffBreakerActive = false;
+  if (horizDist < 6.5 && Math.abs(vertDelta) >= 6.0) {
+    const cliffDir = safeNormalizeVec3({
+      x: targetAimPos.x - effectiveOrigin.x,
+      y: vertDelta >= 6.0 ? 3.5 : -Math.max(3.5, horizDist * 1.2),
+      z: targetAimPos.z - effectiveOrigin.z,
+    });
+    if (cliffDir) {
+      solved = {
+        direction: cliffDir,
+        power: vertDelta >= 6.0 ? 0.36 : 0.28,
+      };
+      cliffBreakerActive = true;
+    }
+  }
+
   // Verify the planned mortar/cluster shell does not self-blast or hit a 2v2 ally
   if (
     !isShotSafeForBot(
@@ -2539,6 +2675,7 @@ export function planBotTurn(
       aimDispersion,
     );
     if (
+      !cliffBreakerActive &&
       isShotSafeForBot(
         world,
         state,
@@ -2555,14 +2692,67 @@ export function planBotTurn(
     ) {
       solved = highLob;
     } else {
-      const safeFallback = buildSafeBotFallbackFire(solved.direction);
-      return {
-        moveTarget,
-        ...withPreActions,
-        gadgetId: safeFallback.gadgetId,
-        direction: safeFallback.direction,
-        power: safeFallback.power,
-      };
+      const landing = simulateAimLandingPoint(
+        world,
+        {
+          gadgetId,
+          origin: effectiveOrigin,
+          direction: solved.direction,
+          power: solved.power,
+          waterLevel: state.waterLevel,
+          speedMultiplier: botSpeedMult,
+        },
+        state.wind,
+        state.waterLevel,
+        botSpeedMult,
+      );
+      let hitsAlly = false;
+      if (state.mode === "2v2" && bot.team !== null) {
+        const allyBlastRadius =
+          computePreviewBlastRadius(gadgetId, world.mapScale, botCarveMult)
+            .damageRadius + 0.5;
+        for (const c of state.critters) {
+          if (!c.alive || c.id === bot.id || c.team !== bot.team) continue;
+          if (
+            Math.hypot(
+              landing.x - c.position.x,
+              landing.y - c.position.y,
+              landing.z - c.position.z,
+            ) <= allyBlastRadius
+          ) {
+            hitsAlly = true;
+            break;
+          }
+        }
+      }
+      if (
+        !hitsAlly &&
+        (cliffBreakerActive || effectiveDist <= 12.0) &&
+        (bot.hp > 35 || state.turnNumber >= 12)
+      ) {
+        if (!cliffBreakerActive && effectiveDist >= 2.2) {
+          const offsetDir = safeNormalizeVec3({
+            x: targetAimPos.x - effectiveOrigin.x,
+            y: Math.max(0.55, (targetAimPos.y - effectiveOrigin.y) * 0.4 + 0.62),
+            z: targetAimPos.z - effectiveOrigin.z,
+          });
+          if (offsetDir) {
+            solved = {
+              direction: offsetDir,
+              power: clamp(effectiveDist / 26, 0.25, 0.44),
+            };
+          }
+        }
+      } else {
+        const safeFallback = buildSafeBotFallbackFire(solved.direction);
+        return {
+          moveTarget,
+          ...withPreActions,
+          gadgetId: safeFallback.gadgetId,
+          direction: safeFallback.direction,
+          power: safeFallback.power,
+        };
+      }
     }
   }
 
@@ -2603,9 +2793,10 @@ export function planBotRetreat(
     !inBossTelegraph &&
     bot.equipped.offense === "burrow_claws" &&
     !bot.retreatBurrowUsedThisTurn &&
+    bot.position.y >= state.waterLevel + 4.8 &&
     world.isSolid(bot.position.x, bot.position.y - 0.55, bot.position.z)
   ) {
-    // Burrow slightly inward toward center & downward so we never tunnel out into ocean
+    // Burrow slightly inward toward center & downward ONLY when deep solid rock lies safely above waterLevel
     const toCenterX = world.centerX - bot.position.x;
     const toCenterZ = world.centerZ - bot.position.z;
     const horiz = Math.hypot(toCenterX, toCenterZ);
@@ -2616,7 +2807,22 @@ export function planBotRetreat(
       y: -0.25,
       z: Math.cos(bot.yaw),
     };
-    return { kind: "burrow", direction: burrowDir };
+    const carveScale = world.mapScale === "grand" ? GRAND_CARVE_MULTIPLIER : 1.0;
+    const endX = bot.position.x + burrowDir.x * 2.8 * carveScale;
+    const endY = bot.position.y + 0.3 + burrowDir.y * 2.8 * carveScale;
+    const endZ = bot.position.z + burrowDir.z * 2.8 * carveScale;
+    const safeBurrow =
+      endY >= state.waterLevel + 3.2 &&
+      world.isSolid(
+        bot.position.x + burrowDir.x * 1.4,
+        bot.position.y - 1.8,
+        bot.position.z + burrowDir.z * 1.4,
+      ) &&
+      world.isSolid(endX, endY - 1.8, endZ) &&
+      world.isSolid(endX, endY - 2.8, endZ);
+    if (safeBurrow) {
+      return { kind: "burrow", direction: burrowDir };
+    }
   }
 
   const hazards = state.hazards ?? [];
