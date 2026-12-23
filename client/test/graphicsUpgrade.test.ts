@@ -234,10 +234,12 @@ describe("Stylized Sunlit PBR Graphics Upgrade", () => {
     });
     expect(instanced.length).toBeGreaterThan(6);
 
-    // All 3 instanced pine cone tiers must share a single foliage material
-    const pineTiers = instanced.filter((m) => m.geometry.type === "ConeGeometry");
-    expect(pineTiers.length).toBe(3);
-    expect(new Set(pineTiers.map((m) => m.material)).size).toBe(1);
+    // Sculpted layered bough canopies share consolidated foliage materials (<= 2 across pines & oaks)
+    const treeCanopies = instanced.filter(
+      (m) => m.geometry.type === "IcosahedronGeometry" && m.castShadow,
+    );
+    expect(treeCanopies.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(treeCanopies.map((m) => m.material)).size).toBeLessThanOrEqual(2);
 
     // Sculpted grass tufts (BufferGeometry) & wildflowers (OctahedronGeometry) disable castShadow
     const grassTufts = instanced.filter((m) => m.geometry.type === "BufferGeometry");
@@ -257,8 +259,8 @@ describe("Stylized Sunlit PBR Graphics Upgrade", () => {
     );
     const oakCrowns = icosaInstanced.filter((m) => m.castShadow);
     const groundShrubs = icosaInstanced.filter((m) => !m.castShadow);
-    expect(oakCrowns.length).toBe(3);
-    expect(new Set(oakCrowns.map((m) => m.material)).size).toBe(1);
+    expect(oakCrowns.length).toBe(6);
+    expect(new Set(oakCrowns.map((m) => m.material)).size).toBe(2);
     expect(groundShrubs.length).toBe(1);
     expect(groundShrubs[0]?.receiveShadow).toBe(true);
 
@@ -274,7 +276,13 @@ describe("Stylized Sunlit PBR Graphics Upgrade", () => {
     expect(particleGroup).toBeInstanceOf(THREE.Group);
 
     const initialPoolChildren = poolGroup?.children.length ?? 0;
-    expect(initialPoolChildren).toBeGreaterThan(20);
+    expect(initialPoolChildren).toBe(6);
+    expect(poolGroup?.getObjectByName("vfx_pool_glow_billboards")).toBeInstanceOf(
+      THREE.InstancedMesh,
+    );
+    expect(poolGroup?.getObjectByName("vfx_pool_smoke_billboards")).toBeInstanceOf(
+      THREE.InstancedMesh,
+    );
 
     // Trigger 5 heavy bursts to saturate & wrap ring-buffer pools
     for (let i = 0; i < 5; i++) {

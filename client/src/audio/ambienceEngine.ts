@@ -1,4 +1,4 @@
-import { clamp } from "@critter/shared";
+import { clamp, createSeededRng } from "@critter/shared";
 import {
   generatePinkNoiseChannel,
   getSafeCurrentTime,
@@ -308,6 +308,8 @@ export class AmbienceEngine {
   private lastGustRateHz = 0.19;
   private lastGustDepthHz = 26;
   private lastSwellGainDepth = 0.006;
+  private wildlifeTimerId: ReturnType<typeof setInterval> | null = null;
+  private wildlifeRng = createSeededRng(0x77696c64);
 
   public start(bus: StudioAudioBus): void {
     if (this.disposed) {
@@ -454,6 +456,12 @@ export class AmbienceEngine {
 
       this.bus = bus;
       this.running = true;
+
+      if (this.wildlifeTimerId === null && typeof setInterval === "function") {
+        this.wildlifeTimerId = setInterval(() => {
+          this.triggerBiomeWildlifeOneShot();
+        }, 7500);
+      }
 
       if (this.lastContext) {
         this.update(this.lastContext);
@@ -849,7 +857,145 @@ export class AmbienceEngine {
     }
   }
 
+  /** Play a subtle, non-intrusive biome-specific wildlife ambience one-shot (bird/hawk/gull/crow). */
+  public triggerBiomeWildlifeOneShot(): void {
+    if (
+      this.disposed ||
+      !this.running ||
+      !this.bus ||
+      this.cavernActive
+    ) {
+      return;
+    }
+    const ctx = this.bus.ctx;
+    const context = this.lastContext;
+    if (!context || context.floodIntensity > 0.65) {
+      return;
+    }
+    const now = getSafeCurrentTime(ctx);
+    const theme = context.theme;
+
+    try {
+      const filter = ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      setParamImmediate(filter.Q, 2.6, now);
+
+      const gain = ctx.createGain();
+      setParamImmediate(gain.gain, 0.0008, now);
+      filter.connect(gain);
+      gain.connect(this.bus.ambienceIn);
+
+      if (theme === "canyon_arch") {
+        // Distant desert canyon hawk cry (descending whistle)
+        const osc = ctx.createOscillator();
+        osc.type = "triangle";
+        const f0 = 1950 + this.wildlifeRng() * 240;
+        setParamImmediate(osc.frequency, f0, now);
+        osc.frequency.exponentialRampToValueAtTime(f0 * 0.56, now + 0.34);
+        setParamImmediate(filter.frequency, 1750, now);
+        gain.gain.linearRampToValueAtTime(0.022, now + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.36);
+        osc.connect(filter);
+        osc.onended = () => {
+          try {
+            osc.disconnect();
+            filter.disconnect();
+            gain.disconnect();
+          } catch {
+            // Safe cleanup
+          }
+        };
+        osc.start(now);
+        osc.stop(now + 0.38);
+      } else if (theme === "twin_pillars") {
+        // Coastal gull double-call
+        for (let i = 0; i < 2; i++) {
+          const t0 = now + i * 0.19;
+          const osc = ctx.createOscillator();
+          osc.type = "sine";
+          const f0 = 1320 + this.wildlifeRng() * 180;
+          setParamImmediate(osc.frequency, f0, t0);
+          osc.frequency.exponentialRampToValueAtTime(f0 * 0.72, t0 + 0.13);
+          setParamImmediate(filter.frequency, 1450, t0);
+          gain.gain.setValueAtTime(0.0008, t0);
+          gain.gain.linearRampToValueAtTime(0.018, t0 + 0.025);
+          gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.14);
+          osc.connect(filter);
+          if (i === 1) {
+            osc.onended = () => {
+              try {
+                osc.disconnect();
+                filter.disconnect();
+                gain.disconnect();
+              } catch {
+                // Safe cleanup
+              }
+            };
+          }
+          osc.start(t0);
+          osc.stop(t0 + 0.15);
+        }
+      } else if (theme === "mountain_spine") {
+        // High-altitude wind chime / alpine crow call
+        const osc = ctx.createOscillator();
+        osc.type = "sawtooth";
+        const f0 = 580 + this.wildlifeRng() * 90;
+        setParamImmediate(osc.frequency, f0, now);
+        osc.frequency.exponentialRampToValueAtTime(f0 * 0.84, now + 0.18);
+        setParamImmediate(filter.frequency, 1100, now);
+        gain.gain.linearRampToValueAtTime(0.016, now + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.2);
+        osc.connect(filter);
+        osc.onended = () => {
+          try {
+            osc.disconnect();
+            filter.disconnect();
+            gain.disconnect();
+          } catch {
+            // Safe cleanup
+          }
+        };
+        osc.start(now);
+        osc.stop(now + 0.22);
+      } else {
+        // emerald_spire: sunlit woodland 2-note songbird chirp
+        const notes = [2180 + this.wildlifeRng() * 240, 2740 + this.wildlifeRng() * 220];
+        notes.forEach((hz, idx) => {
+          const t0 = now + idx * 0.11;
+          const osc = ctx.createOscillator();
+          osc.type = "sine";
+          setParamImmediate(osc.frequency, hz, t0);
+          osc.frequency.exponentialRampToValueAtTime(hz * 1.14, t0 + 0.07);
+          setParamImmediate(filter.frequency, 2400, t0);
+          gain.gain.setValueAtTime(0.0008, t0);
+          gain.gain.linearRampToValueAtTime(0.018, t0 + 0.016);
+          gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.08);
+          osc.connect(filter);
+          if (idx === notes.length - 1) {
+            osc.onended = () => {
+              try {
+                osc.disconnect();
+                filter.disconnect();
+                gain.disconnect();
+              } catch {
+                // Safe cleanup
+              }
+            };
+          }
+          osc.start(t0);
+          osc.stop(t0 + 0.09);
+        });
+      }
+    } catch {
+      // Safe fallback in restricted AudioContext mocks
+    }
+  }
+
   private cleanupGraph(): void {
+    if (this.wildlifeTimerId !== null) {
+      clearInterval(this.wildlifeTimerId);
+      this.wildlifeTimerId = null;
+    }
     for (const src of this.sources) {
       try {
         src.stop();

@@ -652,7 +652,7 @@ describe("AAA Audio Buses, Sidechain Ducker, HRTF Doppler, Foley & Boss/Cavern D
       // Announcer clip ducks -4.0 dB
       duckParam.events.length = 0;
       const player = audio.createAnnouncerAudioPlayer();
-      player.play("/audio/announcer/ko_01.mp3");
+      player.play("/audio/announcer/ko_01.ogg");
       for (let i = 0; i < 6; i++) {
         await Promise.resolve();
       }

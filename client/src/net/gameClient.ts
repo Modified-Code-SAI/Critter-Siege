@@ -459,6 +459,11 @@ export class GameClient {
     | "GAUNTLET_ADVANCE"
     | "QUICK_MATCH"
     | null = null;
+  private pendingQuickMatchFallback: {
+    name: string;
+    species: SpeciesId;
+    mode?: GameMode;
+  } | null = null;
   private readonly remoteInterpolator = new RemoteStateInterpolator();
 
   public constructor(callbacks: GameClientCallbacks) {
@@ -1043,6 +1048,13 @@ export class GameClient {
     this.openOnlineSocket(targetUrl, msg);
     if (msg.type === "QUICK_MATCH") {
       this.pendingV3MessageType = "QUICK_MATCH";
+      this.pendingQuickMatchFallback = {
+        name: safeName,
+        species,
+        ...(mode !== undefined ? { mode } : {}),
+      };
+    } else {
+      this.pendingQuickMatchFallback = null;
     }
   }
 
@@ -2268,8 +2280,13 @@ export class GameClient {
       }
       case "STATE_SNAPSHOT": {
         this.pendingV3MessageType = null;
+        this.pendingQuickMatchFallback = null;
         this.lastState = msg.state;
-        this.remoteInterpolator.pushSnapshot(msg.state, Date.now());
+        this.remoteInterpolator.pushSnapshot(
+          msg.state,
+          Date.now(),
+          msg.serverTimeMs,
+        );
         if (msg.state.phase === "MATCH_OVER") {
           clearReconnectSession();
         }
@@ -2306,6 +2323,27 @@ export class GameClient {
           const rejectedType = this.pendingV3MessageType;
           this.pendingV3MessageType = null;
           this.applyServerProtocolVersionFlags(LEGACY_PROTOCOL_VERSION);
+
+          if (
+            (rejectedType === "QUICK_MATCH" ||
+              msg.message.includes('"QUICK_MATCH"')) &&
+            this.pendingQuickMatchFallback &&
+            this.pendingQuickMatchFallback.mode !== "gauntlet" &&
+            this.ws &&
+            this.ws.readyState === WebSocket.OPEN
+          ) {
+            const fb = this.pendingQuickMatchFallback;
+            this.pendingQuickMatchFallback = null;
+            this.sendWsMessage({
+              type: "QUICK_PLAY",
+              playerName: fb.name,
+              species: fb.species,
+              ...(fb.mode !== undefined ? { mode: fb.mode } : {}),
+            });
+            return;
+          }
+          this.pendingQuickMatchFallback = null;
+
           const friendlyV2Msg =
             rejectedType === "RETREAT_BRACE" ||
             msg.message.includes('"RETREAT_BRACE"')
@@ -3039,6 +3077,7 @@ export class GameClient {
     this.pingInFlight = false;
     this.awaitingReadyAck = false;
     this.pendingV3MessageType = null;
+    this.pendingQuickMatchFallback = null;
     this.remoteInterpolator.clear();
 
     if (clearReconnect) {

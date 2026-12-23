@@ -30,7 +30,7 @@ function buildFuseWickAssembly(
     new THREE.MeshStandardMaterial({
       color: 0xa38255,
       roughness: 0.9,
-      metalness: 0.02,
+      metalness: 0.0,
     }),
   );
   wickMesh.name = `${cfg.prefix}_wick`;
@@ -93,11 +93,11 @@ export function createOrbProjectileVisual(glowTexture: THREE.Texture): {
   group.visible = false;
 
   const coreMat = new THREE.MeshStandardMaterial({
-    color: 0xffb347,
+    color: 0xebb048,
     emissive: 0xff8c24,
     emissiveIntensity: 1.35,
     roughness: 0.2,
-    metalness: 0.1,
+    metalness: 0.0,
   });
   const projCore = new THREE.Mesh(new THREE.SphereGeometry(0.22, 14, 12), coreMat);
 
@@ -139,11 +139,11 @@ export function createBombVisual(
   const ironBody = new THREE.Mesh(
     new THREE.SphereGeometry(0.28, 18, 14),
     new THREE.MeshStandardMaterial({
-      color: 0x1c1f26,
+      color: 0x262a33,
       emissive: 0x141822,
       emissiveIntensity: 0.28,
-      roughness: 0.42,
-      metalness: 0.55,
+      roughness: 0.38,
+      metalness: 0.0,
     }),
   );
   ironBody.name = "bomb_body";
@@ -153,9 +153,9 @@ export function createBombVisual(
   const castSeam = new THREE.Mesh(
     new THREE.TorusGeometry(0.282, 0.015, 6, 22),
     new THREE.MeshStandardMaterial({
-      color: 0x2d3340,
-      roughness: 0.35,
-      metalness: 0.68,
+      color: 0xb8c0cc,
+      roughness: 0.32,
+      metalness: 0.9,
     }),
   );
   castSeam.rotation.x = Math.PI * 0.5;
@@ -164,11 +164,11 @@ export function createBombVisual(
   const fuseCollar = new THREE.Mesh(
     new THREE.CylinderGeometry(0.088, 0.108, 0.085, 12),
     new THREE.MeshStandardMaterial({
-      color: 0xd97706,
+      color: 0xd9a84e,
       emissive: 0x451a03,
       emissiveIntensity: 0.2,
-      roughness: 0.3,
-      metalness: 0.72,
+      roughness: 0.28,
+      metalness: 0.92,
     }),
   );
   fuseCollar.name = "bomb_fuse_collar";
@@ -205,25 +205,25 @@ export function createScatterCanisterVisual(glowTexture: THREE.Texture): {
   group.name = "vfx_projectile_scatter_canister";
 
   const ironMat = new THREE.MeshStandardMaterial({
-    color: 0x1e242d,
+    color: 0x262d38,
     emissive: 0x11151d,
     emissiveIntensity: 0.24,
-    roughness: 0.44,
-    metalness: 0.62,
+    roughness: 0.4,
+    metalness: 0.0,
   });
   const brassMat = new THREE.MeshStandardMaterial({
-    color: 0xd97706,
+    color: 0xd9a84e,
     emissive: 0x451a03,
     emissiveIntensity: 0.2,
-    roughness: 0.3,
-    metalness: 0.76,
+    roughness: 0.28,
+    metalness: 0.92,
   });
   const hazardMat = new THREE.MeshStandardMaterial({
-    color: 0xf59e0b,
+    color: 0xeb9e20,
     emissive: 0xd97706,
     emissiveIntensity: 0.68,
-    roughness: 0.28,
-    metalness: 0.45,
+    roughness: 0.32,
+    metalness: 0.0,
   });
 
   const barrel = new THREE.Mesh(
@@ -317,27 +317,27 @@ export function createScatterBombletsVisual(glowTexture: THREE.Texture): {
 
   const sphereGeo = new THREE.SphereGeometry(0.145, 12, 10);
   const ironMat = new THREE.MeshStandardMaterial({
-    color: 0x1e242d,
+    color: 0x262d38,
     emissive: 0x12161f,
     emissiveIntensity: 0.26,
-    roughness: 0.42,
-    metalness: 0.62,
+    roughness: 0.38,
+    metalness: 0.0,
   });
   const bandGeo = new THREE.TorusGeometry(0.148, 0.018, 6, 16);
   const bandMat = new THREE.MeshStandardMaterial({
-    color: 0xf59e0b,
+    color: 0xeb9e20,
     emissive: 0xd97706,
     emissiveIntensity: 0.85,
-    roughness: 0.26,
-    metalness: 0.48,
+    roughness: 0.3,
+    metalness: 0.0,
   });
   const capGeo = new THREE.CylinderGeometry(0.044, 0.056, 0.05, 10);
   const brassMat = new THREE.MeshStandardMaterial({
-    color: 0xd97706,
+    color: 0xd9a84e,
     emissive: 0x451a03,
     emissiveIntensity: 0.22,
-    roughness: 0.3,
-    metalness: 0.75,
+    roughness: 0.28,
+    metalness: 0.92,
   });
   const emberGeo = new THREE.SphereGeometry(0.026, 8, 6);
   const emberMat = new THREE.MeshStandardMaterial({
@@ -391,16 +391,16 @@ export function createMissileVisual(glowTexture: THREE.Texture): {
   const slateMat = new THREE.MeshStandardMaterial({
     color: 0x334155,
     roughness: 0.38,
-    metalness: 0.55,
+    metalness: 0.0,
   });
-  const cyanBasicMat = new THREE.MeshBasicMaterial({ color: 0x38f5ff });
+  const cyanBasicMat = new THREE.MeshBasicMaterial({ color: 0x38e8f0 });
 
   const fuselage = new THREE.Mesh(
     new THREE.CylinderGeometry(0.102, 0.114, 0.62, 14),
     new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
+      color: 0xdce4ee,
       roughness: 0.26,
-      metalness: 0.42,
+      metalness: 0.9,
     }),
   );
   fuselage.name = "missile_fuselage";
@@ -415,11 +415,11 @@ export function createMissileVisual(glowTexture: THREE.Texture): {
   const noseCone = new THREE.Mesh(
     new THREE.ConeGeometry(0.102, 0.28, 14),
     new THREE.MeshStandardMaterial({
-      color: 0xef4444,
+      color: 0xeb4444,
       emissive: 0x7f1d1d,
       emissiveIntensity: 0.24,
-      roughness: 0.26,
-      metalness: 0.34,
+      roughness: 0.32,
+      metalness: 0.0,
     }),
   );
   noseCone.name = "missile_nose";
@@ -428,11 +428,11 @@ export function createMissileVisual(glowTexture: THREE.Texture): {
   const seekerRing = new THREE.Mesh(
     new THREE.TorusGeometry(0.102, 0.022, 8, 20),
     new THREE.MeshStandardMaterial({
-      color: 0x38f5ff,
+      color: 0x38e8f0,
       emissive: 0x06b6d4,
       emissiveIntensity: 1.85,
-      roughness: 0.18,
-      metalness: 0.2,
+      roughness: 0.22,
+      metalness: 0.0,
     }),
   );
   seekerRing.name = "missile_gps_ring";
@@ -470,9 +470,9 @@ export function createMissileVisual(glowTexture: THREE.Texture): {
   const nozzle = new THREE.Mesh(
     new THREE.CylinderGeometry(0.088, 0.064, 0.1, 12),
     new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      roughness: 0.42,
-      metalness: 0.68,
+      color: 0xb4bcc8,
+      roughness: 0.38,
+      metalness: 0.92,
     }),
   );
   nozzle.position.y = -0.35;
@@ -516,9 +516,9 @@ export function createDrillVisual(glowTexture: THREE.Texture): {
   const augerCone = new THREE.Mesh(
     new THREE.ConeGeometry(0.18, 0.72, 16),
     new THREE.MeshStandardMaterial({
-      color: 0x94a3b8,
+      color: 0xbcc4d0,
       roughness: 0.28,
-      metalness: 0.78,
+      metalness: 0.92,
     }),
   );
   augerCone.name = "drill_auger_cone";
@@ -528,11 +528,11 @@ export function createDrillVisual(glowTexture: THREE.Texture): {
   const hotTip = new THREE.Mesh(
     new THREE.ConeGeometry(0.064, 0.18, 12),
     new THREE.MeshStandardMaterial({
-      color: 0xf97316,
+      color: 0xeb7320,
       emissive: 0xff6b00,
       emissiveIntensity: 1.55,
-      roughness: 0.22,
-      metalness: 0.45,
+      roughness: 0.24,
+      metalness: 0.0,
     }),
   );
   hotTip.name = "drill_tip";
@@ -555,18 +555,18 @@ export function createDrillVisual(glowTexture: THREE.Texture): {
       emissive: 0xf97316,
       emissiveIntensity: 0.45,
       roughness: 0.26,
-      metalness: 0.8,
+      metalness: 0.95,
     }),
   );
   helixFlute.name = "drill_helix_flute";
   spinPivot.add(helixFlute);
 
   const bandMat = new THREE.MeshStandardMaterial({
-    color: 0xf97316,
+    color: 0xeb7320,
     emissive: 0xea580c,
     emissiveIntensity: 1.15,
     roughness: 0.28,
-    metalness: 0.52,
+    metalness: 0.0,
   });
   const bandConfigs: ReadonlyArray<readonly [number, number]> = [
     [-0.1, 0.175],
@@ -586,9 +586,9 @@ export function createDrillVisual(glowTexture: THREE.Texture): {
   const rearCollar = new THREE.Mesh(
     new THREE.CylinderGeometry(0.19, 0.175, 0.14, 14),
     new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      roughness: 0.4,
-      metalness: 0.72,
+      color: 0xb6c0cc,
+      roughness: 0.36,
+      metalness: 0.9,
     }),
   );
   rearCollar.name = "drill_collar";

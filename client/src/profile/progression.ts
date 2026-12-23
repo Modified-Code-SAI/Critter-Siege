@@ -15,16 +15,17 @@ import {
 /** LocalStorage key for persisting the player's Critter Siege Essence profile. */
 export const PROFILE_STORAGE_KEY = "critter_siege_profile_v1";
 
-/** Unlockable Siege Essence cosmetic beacon & aura accent definition. */
+/** Unlockable Siege Essence cosmetic beacon, trail, banner & aura accent definition. */
 export interface CosmeticAccentDefinition {
   id: string;
   name: string;
   hex: string;
   cost: number;
   description: string;
+  kind?: "aura" | "trail" | "banner";
 }
 
-/** Catalog of Siege Essence cosmetic beacon & aura accents. */
+/** Catalog of Siege Essence cosmetic beacon, trail, banner & aura accents. */
 export const COSMETIC_ACCENT_CATALOG: readonly CosmeticAccentDefinition[] = [
   {
     id: "neon_cyan",
@@ -32,6 +33,7 @@ export const COSMETIC_ACCENT_CATALOG: readonly CosmeticAccentDefinition[] = [
     hex: "#22d3ee",
     cost: 40,
     description: "Luminous arctic teal beacon & aura accent.",
+    kind: "aura",
   },
   {
     id: "solar_gold",
@@ -39,6 +41,7 @@ export const COSMETIC_ACCENT_CATALOG: readonly CosmeticAccentDefinition[] = [
     hex: "#facc15",
     cost: 60,
     description: "Radiant golden-hour champion trim.",
+    kind: "aura",
   },
   {
     id: "void_magenta",
@@ -46,6 +49,7 @@ export const COSMETIC_ACCENT_CATALOG: readonly CosmeticAccentDefinition[] = [
     hex: "#ec4899",
     cost: 80,
     description: "Electric magenta apex energy accent.",
+    kind: "aura",
   },
   {
     id: "emerald_aura",
@@ -53,11 +57,58 @@ export const COSMETIC_ACCENT_CATALOG: readonly CosmeticAccentDefinition[] = [
     hex: "#10b981",
     cost: 100,
     description: "Vibrant forest-gemstone prestige glow.",
+    kind: "aura",
+  },
+];
+
+/** Unlockable projectile ribbon & wake trails purchased with Siege Essence. */
+export const COSMETIC_TRAIL_CATALOG: readonly CosmeticAccentDefinition[] = [
+  {
+    id: "trail_ember",
+    name: "Ember Wake Trail",
+    hex: "#f97316",
+    cost: 55,
+    description: "Blazing molten ember projectile trail.",
+    kind: "trail",
+  },
+  {
+    id: "trail_frost",
+    name: "Comet Frost Trail",
+    hex: "#38bdf8",
+    cost: 70,
+    description: "Crystalline ice-comet ribbon trail.",
+    kind: "trail",
+  },
+];
+
+/** Unlockable war-standard nameplate banners purchased with Siege Essence. */
+export const COSMETIC_BANNER_CATALOG: readonly CosmeticAccentDefinition[] = [
+  {
+    id: "banner_ironback",
+    name: "Ironback Conqueror Banner",
+    hex: "#dc2626",
+    cost: 90,
+    description: "Dreadnought war-standard nameplate banner.",
+    kind: "banner",
+  },
+  {
+    id: "banner_guild",
+    name: "Guild Sovereign Banner",
+    hex: "#a855f7",
+    cost: 110,
+    description: "Royal Guildcrest war-standard banner.",
+    kind: "banner",
   },
 ];
 
 const COSMETIC_ACCENT_MAP: ReadonlyMap<string, CosmeticAccentDefinition> =
-  new Map(COSMETIC_ACCENT_CATALOG.map((def) => [def.id, def]));
+  new Map(
+    [
+      ...COSMETIC_ACCENT_CATALOG,
+      ...COSMETIC_TRAIL_CATALOG,
+      ...COSMETIC_BANNER_CATALOG,
+    ].map((def) => [def.id, def]),
+  );
 
 /** Persistent career combat & milestone statistics stored on PlayerProfile. */
 export interface CareerStats {
@@ -72,6 +123,12 @@ export interface CareerStats {
   longShots: number;
   apexCount: number;
   dailyWins: number;
+  gauntletClears?: number;
+  bossDefeats?: number;
+  turretBreaks?: number;
+  bridgeDrops?: number;
+  towerDrops?: number;
+  dailyGoldMedals?: number;
 }
 
 /** Supported career achievement identifiers. */
@@ -87,7 +144,13 @@ export type AchievementId =
   | "ring_out_artist"
   | "artillery_ace"
   | "daily_champion"
-  | "heavy_hitter";
+  | "heavy_hitter"
+  | "gauntlet_clear"
+  | "ironback_slayer"
+  | "turret_breaker"
+  | "bridge_drop"
+  | "tower_drop"
+  | "daily_gold";
 
 /** Semantic vector icon keys mapped to inline SVGs via `getAchievementSvgIcon`. */
 export type AchievementIconKey =
@@ -212,6 +275,54 @@ export const ACHIEVEMENT_CATALOG: readonly AchievementDefinition[] = [
     xpReward: 125,
     icon: "bomb",
   },
+  {
+    id: "gauntlet_clear",
+    name: "Archipelago Conqueror",
+    description: "Clear all 4 stages of Archipelago Gauntlet.",
+    rewardEssence: 60,
+    xpReward: 250,
+    icon: "crown",
+  },
+  {
+    id: "ironback_slayer",
+    name: "Ironback Slayer",
+    description: "Defeat the Ironback Dreadnought in Stage 4.",
+    rewardEssence: 50,
+    xpReward: 220,
+    icon: "swords",
+  },
+  {
+    id: "turret_breaker",
+    name: "Disarming Shot",
+    description: "Shatter an Ironback Dreadnought mortar turret.",
+    rewardEssence: 30,
+    xpReward: 120,
+    icon: "target",
+  },
+  {
+    id: "bridge_drop",
+    name: "Bridge Dropper",
+    description: "Collapse a rope bridge beneath an enemy.",
+    rewardEssence: 30,
+    xpReward: 115,
+    icon: "dynamite",
+  },
+  {
+    id: "tower_drop",
+    name: "Tower Toppler",
+    description: "Collapse a watchtower beneath an enemy.",
+    rewardEssence: 35,
+    xpReward: 130,
+    icon: "explosion",
+  },
+  {
+    id: "daily_gold",
+    name: "Par Tactician",
+    description: "Earn a Gold Medal in a Daily Siege Puzzle.",
+    rewardEssence: 45,
+    xpReward: 180,
+    icon: "sun",
+  },
 ];
 
 const ACHIEVEMENT_MAP: ReadonlyMap<string, AchievementDefinition> = new Map(
@@ -308,6 +419,13 @@ export interface MatchRewardInput {
   ringOuts?: number;
   longShots?: number;
   isDailySiege?: boolean;
+  dailyMedal?: "gold" | "silver" | "bronze" | "none";
+  gauntletStagesCleared?: number;
+  gauntletCleared?: boolean;
+  bossDefeated?: boolean;
+  turretBreaks?: number;
+  bridgeDrops?: number;
+  towerDrops?: number;
 }
 
 /** Minimal synchronous key-value storage contract (compatible with localStorage). */
@@ -336,6 +454,12 @@ function createDefaultCareerStats(): CareerStats {
     longShots: 0,
     apexCount: 0,
     dailyWins: 0,
+    gauntletClears: 0,
+    bossDefeats: 0,
+    turretBreaks: 0,
+    bridgeDrops: 0,
+    towerDrops: 0,
+    dailyGoldMedals: 0,
   };
 }
 
@@ -543,6 +667,12 @@ export function sanitizeProfileRecord(
     longShots: sanitizeNonNegativeInt(rawCareer.longShots, 0),
     apexCount: sanitizeNonNegativeInt(rawCareer.apexCount, 0),
     dailyWins: sanitizeNonNegativeInt(rawCareer.dailyWins, 0),
+    gauntletClears: sanitizeNonNegativeInt(rawCareer.gauntletClears, 0),
+    bossDefeats: sanitizeNonNegativeInt(rawCareer.bossDefeats, 0),
+    turretBreaks: sanitizeNonNegativeInt(rawCareer.turretBreaks, 0),
+    bridgeDrops: sanitizeNonNegativeInt(rawCareer.bridgeDrops, 0),
+    towerDrops: sanitizeNonNegativeInt(rawCareer.towerDrops, 0),
+    dailyGoldMedals: sanitizeNonNegativeInt(rawCareer.dailyGoldMedals, 0),
   };
 
   return {
@@ -613,7 +743,28 @@ export function calculateEssenceReward(input: MatchRewardInput): number {
   const koBonus = sanitizeNonNegativeInt(input.kos, 0) * 15;
   const podBonus = sanitizeNonNegativeInt(input.evoPodsCollected, 0) * 10;
   const winBonus = input.won ? 30 : 0;
-  return finishBonus + koBonus + podBonus + winBonus;
+  const gauntletStageBonus =
+    sanitizeNonNegativeInt(input.gauntletStagesCleared, 0) * 20;
+  const gauntletClearBonus = input.gauntletCleared ? 50 : 0;
+  const bossBonus = input.bossDefeated ? 40 : 0;
+  const dailyBonus =
+    input.dailyMedal === "gold"
+      ? 45
+      : input.dailyMedal === "silver"
+        ? 25
+        : input.dailyMedal === "bronze"
+          ? 12
+          : 0;
+  return (
+    finishBonus +
+    koBonus +
+    podBonus +
+    winBonus +
+    gauntletStageBonus +
+    gauntletClearBonus +
+    bossBonus +
+    dailyBonus
+  );
 }
 
 /**
@@ -749,6 +900,21 @@ export class ProgressionStore {
     cs.barrelChains += barrelChains;
     cs.ringOuts += ringOuts;
     cs.longShots += longShots;
+    const turretBreaks = sanitizeNonNegativeInt(input.turretBreaks, 0);
+    const bridgeDrops = sanitizeNonNegativeInt(input.bridgeDrops, 0);
+    const towerDrops = sanitizeNonNegativeInt(input.towerDrops, 0);
+    cs.turretBreaks = (cs.turretBreaks ?? 0) + turretBreaks;
+    cs.bridgeDrops = (cs.bridgeDrops ?? 0) + bridgeDrops;
+    cs.towerDrops = (cs.towerDrops ?? 0) + towerDrops;
+    if (input.gauntletCleared) {
+      cs.gauntletClears = (cs.gauntletClears ?? 0) + 1;
+    }
+    if (input.bossDefeated) {
+      cs.bossDefeats = (cs.bossDefeats ?? 0) + 1;
+    }
+    if (input.dailyMedal === "gold") {
+      cs.dailyGoldMedals = (cs.dailyGoldMedals ?? 0) + 1;
+    }
     if (input.apexAchieved) {
       cs.apexCount += 1;
     }
@@ -788,6 +954,12 @@ export class ProgressionStore {
     checkUnlock("artillery_ace", cs.longShots >= 1);
     checkUnlock("daily_champion", cs.dailyWins >= 1);
     checkUnlock("heavy_hitter", cs.totalDamage >= 500);
+    checkUnlock("gauntlet_clear", (cs.gauntletClears ?? 0) >= 1);
+    checkUnlock("ironback_slayer", (cs.bossDefeats ?? 0) >= 1);
+    checkUnlock("turret_breaker", (cs.turretBreaks ?? 0) >= 1);
+    checkUnlock("bridge_drop", (cs.bridgeDrops ?? 0) >= 1);
+    checkUnlock("tower_drop", (cs.towerDrops ?? 0) >= 1);
+    checkUnlock("daily_gold", (cs.dailyGoldMedals ?? 0) >= 1);
 
     this.profile.achievements = Array.from(unlockedSet);
 

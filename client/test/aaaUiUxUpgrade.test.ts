@@ -442,10 +442,12 @@ describe("AAA UI/UX, HUD Ergonomics, Scale Isolation & Copy Polish", () => {
     const responsiveCss = readFileSync(resolve(process.cwd(), "client/src/styles/responsive.css"), "utf8");
     const readme = readFileSync(resolve(process.cwd(), "README.md"), "utf8");
 
-    // #hud-root itself must NOT zoom globally so 3D-projected nametags & popups remain pixel-accurate
+    // #hud-root itself must NOT use CSS zoom; planFit & 16:9 safezone isolate scaling cleanly
     const hudRootRule = /#hud-root\s*\{[^}]*\}/.exec(baseCss)?.[0] ?? "";
     expect(hudRootRule).not.toContain("zoom:");
-    expect(baseCss).toContain("zoom: var(--cs-ui-scale, 1);");
+    expect(baseCss).not.toContain("zoom:");
+    expect(baseCss).toContain("[data-aaa-hud-safezone]");
+    expect(baseCss).toContain("--hud-fit");
 
     // Floating rival tags sit strictly behind HUD menus & help/emote overlays
     expect(hudCss).toMatch(/\.cs-drone-overlay\s*\{[\s\S]*?z-index:\s*6;/);
@@ -581,11 +583,12 @@ describe("AAA UI/UX, HUD Ergonomics, Scale Isolation & Copy Polish", () => {
         makeHudCallbacks(),
       );
 
-      // 1. Lobby starts with Match Rules collapsed for 1280x720 fit + rich Hero Showcase Card
+      // 1. Beat 1 Title -> Beat 2 Staging starts with Match Rules collapsed for 1280x720 fit + Hero Showcase Card
       hud.showLobby(makeProfile(), makeSelection(), null);
       const lobbyLayer = dom.root.children.find((c) =>
         c.classList.contains("cs-lobby-layer"),
       );
+      lobbyLayer?.querySelector('[data-mode-cta="skirmish"]')?.dispatch("click");
       expect(lobbyLayer?.innerHTML).toContain("cs-rules-summary-btn");
       expect(lobbyLayer?.innerHTML).toContain("cs-hero-stats");
       expect(lobbyLayer?.innerHTML).toContain("Excavator");

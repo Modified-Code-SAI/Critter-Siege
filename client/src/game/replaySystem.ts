@@ -37,9 +37,12 @@ const REPLAYABLE_ACTION_TYPES = new Set<ClientMessage["type"]>([
   "SPECIES_SKILL",
   "BUY_ABILITY",
   "RETREAT_BURROW",
+  "RETREAT_BRACE",
+  "END_RETREAT",
   "DRONE_NUDGE",
   "PICK_MUTATION",
   "REROLL_DRAFT",
+  "GAUNTLET_ADVANCE",
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -141,12 +144,16 @@ function validateReplayMatchConfig(raw: unknown): MatchConfig | null {
   if (typeof raw.theme !== "string" || !VALID_THEME_SET.has(raw.theme)) {
     return null;
   }
-  if (raw.mode !== "ffa" && raw.mode !== "2v2") {
+  if (
+    raw.mode !== "ffa" &&
+    raw.mode !== "2v2" &&
+    raw.mode !== "gauntlet"
+  ) {
     return null;
   }
   if (
     !Array.isArray(raw.players) ||
-    raw.players.length < 2 ||
+    raw.players.length < (raw.mode === "gauntlet" ? 1 : 2) ||
     raw.players.length > 4
   ) {
     return null;
@@ -626,8 +633,20 @@ export class ReplayPlaybackController {
       if (phase === "MATCH_OVER") {
         return true;
       }
-      if (actionType === "RETREAT_BURROW") {
+      if (
+        actionType === "RETREAT_BURROW" ||
+        actionType === "RETREAT_BRACE" ||
+        actionType === "END_RETREAT"
+      ) {
         return phase === "RETREAT";
+      }
+      if (actionType === "GAUNTLET_ADVANCE") {
+        const snap = this.engine.getSnapshot();
+        return (
+          snap.mode === "gauntlet" &&
+          snap.pendingDrafts.length === 0 &&
+          Boolean(snap.gauntlet && !snap.gauntlet.runComplete && snap.gauntlet.stageIndex < 4)
+        );
       }
       if (actionType === "PICK_MUTATION" || actionType === "REROLL_DRAFT") {
         return phase === "DRAFT_IF_READY" || phase === "ROUND_DRAFT";
@@ -713,6 +732,12 @@ export class ReplayPlaybackController {
         );
       case "RETREAT_BURROW":
         return this.engine.applyRetreatBurrow(actorId, action.direction);
+      case "RETREAT_BRACE":
+        return this.engine.useRetreatBrace(actorId);
+      case "END_RETREAT":
+        return this.engine.applyEndRetreat(actorId);
+      case "GAUNTLET_ADVANCE":
+        return this.engine.advanceGauntletStage();
       case "DRONE_NUDGE":
         return this.engine.applyDroneNudge(actorId, action.windDelta);
       case "PICK_MUTATION":

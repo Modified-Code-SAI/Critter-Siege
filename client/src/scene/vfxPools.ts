@@ -297,29 +297,169 @@ export function countActivePoolSlots(pool: InstancedParticlePool): number {
   return count;
 }
 
+const BILLBOARD_VERTEX_SHADER = `
+attribute vec3 aBillboardPos;
+attribute vec4 aBillboardData;
+attribute vec3 aBillboardColor;
+
+varying vec2 vUv;
+varying vec3 vColor;
+varying float vOpacity;
+varying float vLifeFrac;
+
+void main() {
+  vUv = uv;
+  vColor = aBillboardColor;
+  vOpacity = aBillboardData.z;
+  vLifeFrac = aBillboardData.w;
+
+  float scale = aBillboardData.x;
+  if ( scale <= 0.0005 || vOpacity <= 0.001 ) {
+    gl_Position = vec4( 2.0, 2.0, 2.0, 1.0 );
+    return;
+  }
+
+  float rot = aBillboardData.y;
+  float c = cos( rot );
+  float s = sin( rot );
+  vec2 rotated = vec2(
+    position.x * c - position.y * s,
+    position.x * s + position.y * c
+  ) * scale;
+
+  vec3 camRight = vec3( viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0] );
+  vec3 camUp = vec3( viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1] );
+  vec3 worldPos = aBillboardPos + camRight * rotated.x + camUp * rotated.y;
+
+  gl_Position = projectionMatrix * viewMatrix * vec4( worldPos, 1.0 );
+}
+`;
+
+const BILLBOARD_FRAGMENT_SHADER = `
+uniform sampler2D uTexture;
+uniform float uAdditive;
+
+varying vec2 vUv;
+varying vec3 vColor;
+varying float vOpacity;
+varying float vLifeFrac;
+
+float bbHash( vec2 p ) {
+  return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) * 43758.5453123 );
+}
+
+float bbNoise( vec2 p ) {
+  vec2 i = floor( p );
+  vec2 f = fract( p );
+  vec2 u = f * f * ( 3.0 - 2.0 * f );
+  float a = bbHash( i );
+  float b = bbHash( i + vec2( 1.0, 0.0 ) );
+  float c = bbHash( i + vec2( 0.0, 1.0 ) );
+  float d = bbHash( i + vec2( 1.0, 1.0 ) );
+  return mix( mix( a, b, u.x ), mix( c, d, u.x ), u.y );
+}
+
+float bbFbm( vec2 p ) {
+  float v = 0.0;
+  float amp = 0.52;
+  for ( int i = 0; i < 3; i++ ) {
+    v += amp * bbNoise( p );
+    p = p * 2.08 + vec2( 11.7, 7.3 );
+    amp *= 0.48;
+  }
+  return v;
+}
+
+void main() {
+  if ( vOpacity <= 0.002 ) discard;
+
+  vec4 tex = texture2D( uTexture, vUv );
+  vec2 centered = vUv - 0.5;
+  float radialDist = length( centered ) * 2.0;
+
+  // Noise-eroded animated fire & smoke dissolution
+  vec2 noiseUv = vUv * 3.8 + vec2( vLifeFrac * 0.45, -vLifeFrac * 1.15 );
+  float n = bbFbm( noiseUv );
+  float erodeThreshold = mix( 0.06, 0.68, clamp( vLifeFrac, 0.0, 1.0 ) );
+  float erosion = smoothstep( erodeThreshold, erodeThreshold + 0.30, n * 0.72 + ( 1.0 - radialDist ) * 0.44 );
+
+  float baseAlpha = tex.a * vOpacity;
+  float finalAlpha = uAdditive > 0.5
+    ? baseAlpha * mix( 0.72, 1.0, erosion )
+    : baseAlpha * erosion;
+  if ( finalAlpha <= 0.004 ) discard;
+
+  vec3 col = vColor * tex.rgb;
+  if ( uAdditive > 0.5 ) {
+    // Hot incandescent core boost on additive fire/spark billboards
+    float coreHot = ( 1.0 - smoothstep( 0.0, 0.65, radialDist ) ) * ( 1.0 - clamp( vLifeFrac, 0.0, 1.0 ) * 0.65 );
+    col += vec3( 0.55, 0.38, 0.14 ) * coreHot;
+  } else {
+    // Subtle sunlit top-to-cool-shadow depth on billowing smoke plumes
+    float topLit = smoothstep( 0.15, 0.90, vUv.y );
+    col *= mix( 0.82, 1.12, topLit );
+  }
+
+  gl_FragColor = vec4( col, clamp( finalAlpha, 0.0, 1.0 ) );
+}
+`;
+
 export function createSpritePool(
   texture: THREE.Texture,
   capacity: number,
   additive: boolean,
   parent: THREE.Group,
 ): SpriteParticlePool {
+  const geo = new THREE.PlaneGeometry(1, 1, 1, 1);
+  const posArray = new Float32Array(capacity * 3);
+  const dataArray = new Float32Array(capacity * 4);
+  const colorArray = new Float32Array(capacity * 3);
+
+  for (let i = 0; i < capacity; i++) {
+    posArray[i * 3] = 0;
+    posArray[i * 3 + 1] = -999;
+    posArray[i * 3 + 2] = 0;
+    colorArray[i * 3] = 1;
+    colorArray[i * 3 + 1] = 1;
+    colorArray[i * 3 + 2] = 1;
+  }
+
+  const posAttr = new THREE.InstancedBufferAttribute(posArray, 3);
+  posAttr.setUsage(THREE.DynamicDrawUsage);
+  const dataAttr = new THREE.InstancedBufferAttribute(dataArray, 4);
+  dataAttr.setUsage(THREE.DynamicDrawUsage);
+  const colorAttr = new THREE.InstancedBufferAttribute(colorArray, 3);
+  colorAttr.setUsage(THREE.DynamicDrawUsage);
+
+  geo.setAttribute("aBillboardPos", posAttr);
+  geo.setAttribute("aBillboardData", dataAttr);
+  geo.setAttribute("aBillboardColor", colorAttr);
+
+  const mat = new THREE.ShaderMaterial({
+    vertexShader: BILLBOARD_VERTEX_SHADER,
+    fragmentShader: BILLBOARD_FRAGMENT_SHADER,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    uniforms: {
+      uTexture: { value: texture },
+      uAdditive: { value: additive ? 1.0 : 0.0 },
+    },
+  });
+
+  const mesh = new THREE.InstancedMesh(geo, mat, capacity);
+  mesh.name = additive ? "vfx_pool_glow_billboards" : "vfx_pool_smoke_billboards";
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  mesh.frustumCulled = false;
+  parent.add(mesh);
+
   const slots: PooledSpriteSlot[] = [];
   for (let i = 0; i < capacity; i++) {
-    const mat = new THREE.SpriteMaterial({
-      map: texture,
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-      ...(additive ? { blending: THREE.AdditiveBlending } : {}),
-    });
-    const sprite = new THREE.Sprite(mat);
-    sprite.visible = false;
-    sprite.frustumCulled = false;
-    parent.add(sprite);
     slots.push({
       active: false,
-      sprite,
+      position: new THREE.Vector3(0, -999, 0),
       velocity: new THREE.Vector3(),
       gravity: 0,
       drag: 0,
@@ -327,15 +467,30 @@ export function createSpritePool(
       maxAge: 1,
       startScale: 1,
       endScale: 1,
+      scale: 0,
       baseOpacity: 1,
+      opacity: 0,
+      rotation: 0,
       rotationSpeed: 0,
       easeOut: false,
       hasColorLerp: false,
       startColor: new THREE.Color(0xffffff),
       endColor: new THREE.Color(0xffffff),
+      color: new THREE.Color(0xffffff),
     });
   }
-  return { slots, cursor: 0 };
+  return { mesh, posAttr, dataAttr, colorAttr, slots, cursor: 0 };
+}
+
+function writeBillboardSlotAttributes(
+  pool: SpriteParticlePool,
+  index: number,
+  slot: PooledSpriteSlot,
+  lifeFrac: number,
+): void {
+  pool.posAttr.setXYZ(index, slot.position.x, slot.position.y, slot.position.z);
+  pool.dataAttr.setXYZW(index, slot.scale, slot.rotation, slot.opacity, lifeFrac);
+  pool.colorAttr.setXYZ(index, slot.color.r, slot.color.g, slot.color.b);
 }
 
 export function emitSpriteFromPool(
@@ -364,6 +519,7 @@ export function emitSpriteFromPool(
   if (!slot) return;
 
   slot.active = true;
+  slot.position.set(cfg.x, cfg.y, cfg.z);
   slot.velocity.set(cfg.vx, cfg.vy, cfg.vz);
   slot.gravity = cfg.gravity;
   slot.drag = cfg.drag ?? 0;
@@ -371,10 +527,14 @@ export function emitSpriteFromPool(
   slot.maxAge = Math.max(0.05, cfg.maxAge);
   slot.startScale = cfg.startScale;
   slot.endScale = cfg.endScale;
+  slot.scale = cfg.startScale;
   slot.baseOpacity = cfg.baseOpacity;
+  slot.opacity = cfg.baseOpacity;
+  slot.rotation = nextRand() * Math.PI * 2;
   slot.rotationSpeed = cfg.rotationSpeed;
   slot.easeOut = cfg.easeOut === true;
   slot.startColor.setHex(cfg.colorHex);
+  slot.color.copy(slot.startColor);
   if (cfg.endColorHex !== undefined) {
     slot.hasColorLerp = true;
     slot.endColor.setHex(cfg.endColorHex);
@@ -382,25 +542,28 @@ export function emitSpriteFromPool(
     slot.hasColorLerp = false;
   }
 
-  slot.sprite.visible = true;
-  slot.sprite.position.set(cfg.x, cfg.y, cfg.z);
-  slot.sprite.scale.set(cfg.startScale, cfg.startScale, 1);
-  slot.sprite.material.color.setHex(cfg.colorHex);
-  slot.sprite.material.opacity = cfg.baseOpacity;
-  slot.sprite.material.rotation = nextRand() * Math.PI * 2;
+  writeBillboardSlotAttributes(pool, chosenIdx, slot, 0);
+  pool.posAttr.needsUpdate = true;
+  pool.dataAttr.needsUpdate = true;
+  pool.colorAttr.needsUpdate = true;
 }
 
 export function updateSpritePool(pool: SpriteParticlePool, dtSec: number): void {
   if (dtSec <= 0) return;
-  for (const slot of pool.slots) {
-    if (!slot.active) {
+  let dirty = false;
+  for (let i = 0; i < pool.slots.length; i++) {
+    const slot = pool.slots[i];
+    if (!slot || !slot.active) {
       continue;
     }
     slot.age += dtSec;
     if (slot.age >= slot.maxAge) {
       slot.active = false;
-      slot.sprite.visible = false;
-      slot.sprite.material.opacity = 0;
+      slot.scale = 0;
+      slot.opacity = 0;
+      slot.position.set(0, -999, 0);
+      writeBillboardSlotAttributes(pool, i, slot, 1);
+      dirty = true;
       continue;
     }
 
@@ -410,31 +573,48 @@ export function updateSpritePool(pool: SpriteParticlePool, dtSec: number): void 
       const damp = Math.exp(-slot.drag * dtSec);
       slot.velocity.multiplyScalar(damp);
     }
-    slot.sprite.position.addScaledVector(slot.velocity, dtSec);
+    slot.position.addScaledVector(slot.velocity, dtSec);
     const tScale = slot.easeOut ? 1 - Math.pow(1 - frac, 3) : frac;
-    const s = slot.startScale + (slot.endScale - slot.startScale) * tScale;
-    slot.sprite.scale.set(s, s, 1);
-    slot.sprite.material.rotation += slot.rotationSpeed * dtSec;
+    slot.scale = slot.startScale + (slot.endScale - slot.startScale) * tScale;
+    slot.rotation += slot.rotationSpeed * dtSec;
     const fade = (1.0 - frac) * (1.0 - frac * 0.35);
-    slot.sprite.material.opacity = Math.max(0, slot.baseOpacity * fade);
+    slot.opacity = Math.max(0, slot.baseOpacity * fade);
     if (slot.hasColorLerp) {
-      slot.sprite.material.color
+      slot.color
         .copy(slot.startColor)
         .lerp(slot.endColor, Math.min(1, frac * 1.15));
     }
+    writeBillboardSlotAttributes(pool, i, slot, frac);
+    dirty = true;
+  }
+
+  if (dirty) {
+    pool.posAttr.needsUpdate = true;
+    pool.dataAttr.needsUpdate = true;
+    pool.colorAttr.needsUpdate = true;
   }
 }
 
 export function clearSpritePool(pool: SpriteParticlePool): void {
-  for (const slot of pool.slots) {
-    if (slot.active) {
+  let dirty = false;
+  for (let i = 0; i < pool.slots.length; i++) {
+    const slot = pool.slots[i];
+    if (slot && slot.active) {
       slot.active = false;
       slot.age = 0;
-      slot.sprite.visible = false;
-      slot.sprite.material.opacity = 0;
+      slot.scale = 0;
+      slot.opacity = 0;
+      slot.position.set(0, -999, 0);
+      writeBillboardSlotAttributes(pool, i, slot, 1);
+      dirty = true;
     }
   }
   pool.cursor = 0;
+  if (dirty) {
+    pool.posAttr.needsUpdate = true;
+    pool.dataAttr.needsUpdate = true;
+    pool.colorAttr.needsUpdate = true;
+  }
 }
 
 /**
@@ -540,7 +720,8 @@ export class TransientBlastLight {
   public constructor() {
     this.light = new THREE.PointLight(0xff9b38, 0, 18, 2);
     this.light.name = "vfx_blast_point_light";
-    this.light.visible = false;
+    this.light.visible = true;
+    this.light.position.set(0, -50, 0);
   }
 
   public trigger(
@@ -559,7 +740,6 @@ export class TransientBlastLight {
     this.durationSec = Math.max(0.08, durationSec);
     this.remainingSec = this.durationSec;
     this.light.intensity = this.peakIntensity;
-    this.light.visible = true;
   }
 
   public update(dtSec: number): void {
@@ -580,7 +760,7 @@ export class TransientBlastLight {
     this.remainingSec = 0;
     this.peakIntensity = 0;
     this.light.intensity = 0;
-    this.light.visible = false;
+    this.light.position.set(0, -50, 0);
   }
 
   public dispose(): void {
@@ -622,7 +802,8 @@ export class ExplosionLightPool {
     for (let i = 0; i < ExplosionLightPool.MAX_CAPACITY; i++) {
       const light = new THREE.PointLight(0xff9b38, 0, 18, 2);
       light.name = i === 0 ? "vfx_blast_point_light" : `vfx_blast_point_light_${i}`;
-      light.visible = false;
+      light.visible = true;
+      light.position.set(0, -50, 0);
       this.group.add(light);
       lights.push(light);
       this.slots.push({
@@ -743,7 +924,6 @@ export class ExplosionLightPool {
     );
     chosen.remainingSec = chosen.durationSec;
     chosen.light.intensity = chosen.peakIntensity;
-    chosen.light.visible = true;
   }
 
   /** Advance quadratic decay across all active blast PointLights. */
@@ -788,7 +968,7 @@ export class ExplosionLightPool {
     slot.remainingSec = 0;
     slot.peakIntensity = 0;
     slot.light.intensity = 0;
-    slot.light.visible = false;
+    slot.light.position.set(0, -50, 0);
   }
 }
 

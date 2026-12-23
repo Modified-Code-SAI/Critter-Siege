@@ -112,18 +112,7 @@ export class ServerWarmupController {
     ) {
       return;
     }
-    if (isLoopbackHealthUrl(healthUrl)) {
-      this.update({
-        status: "ready",
-        healthUrl,
-        rttMs: 0,
-        attempts: 0,
-        serverProtocolVersion: PROTOCOL_VERSION,
-        supportsProtocolV3: true,
-        legacyFallback: false,
-      });
-      return;
-    }
+    const isLoopback = isLoopbackHealthUrl(healthUrl);
     const runId = ++this.runId;
     this.update({
       status: "waking",
@@ -132,7 +121,13 @@ export class ServerWarmupController {
       attempts: 0,
       serverProtocolVersion: null,
     });
-    void this.probeOnce(healthUrl, 1, Math.max(1, maxAttempts), runId);
+    void this.probeOnce(
+      healthUrl,
+      1,
+      isLoopback ? 1 : Math.max(1, maxAttempts),
+      runId,
+      isLoopback ? 1_200 : 8_500,
+    );
   }
 
   public stop(): void {
@@ -167,6 +162,7 @@ export class ServerWarmupController {
     attempt: number,
     maxAttempts: number,
     runId: number,
+    timeoutMs = 8_500,
   ): Promise<void> {
     if (this.runId !== runId) {
       return;
@@ -175,7 +171,7 @@ export class ServerWarmupController {
     this.abortController = controller;
     const timeout = setTimeout(() => {
       controller.abort();
-    }, 8_500);
+    }, timeoutMs);
     const t0 = performance.now();
 
     try {
@@ -275,7 +271,7 @@ export class ServerWarmupController {
       if (this.runId !== runId) {
         return;
       }
-      void this.probeOnce(healthUrl, attempt + 1, maxAttempts, runId);
+      void this.probeOnce(healthUrl, attempt + 1, maxAttempts, runId, timeoutMs);
     }, delayMs);
   }
 

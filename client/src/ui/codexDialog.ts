@@ -80,6 +80,7 @@ export class CodexDialog {
   private activeTab: CodexTabId = "guilds";
   private openState = false;
   private backdropPointerDownOutside = false;
+  private previousFocusEl: HTMLElement | null = null;
   private disposed = false;
 
   public constructor(parent: HTMLElement, options: CodexDialogOptions = {}) {
@@ -264,6 +265,11 @@ export class CodexDialog {
     if (this.isOpen()) {
       return;
     }
+    const active = this.dialog.ownerDocument?.activeElement;
+    this.previousFocusEl =
+      active && typeof (active as HTMLElement).focus === "function"
+        ? (active as HTMLElement)
+        : null;
     this.openState = true;
     if (typeof this.dialog.showModal === "function") {
       try {
@@ -273,6 +279,10 @@ export class CodexDialog {
       }
     } else {
       this.dialog.setAttribute("open", "");
+    }
+    const activeBtn = this.tabButtons.get(this.activeTab);
+    if (activeBtn && typeof activeBtn.focus === "function") {
+      activeBtn.focus();
     }
     this.onOpenChange?.(true);
   }
@@ -296,6 +306,15 @@ export class CodexDialog {
     if (this.openState) {
       this.openState = false;
       this.onOpenChange?.(false);
+    }
+    this.restorePreviousFocus();
+  }
+
+  private restorePreviousFocus(): void {
+    const prev = this.previousFocusEl;
+    this.previousFocusEl = null;
+    if (prev && typeof prev.focus === "function") {
+      prev.focus();
     }
   }
 
@@ -381,6 +400,7 @@ export class CodexDialog {
         this.openState = false;
         this.onOpenChange?.(false);
       }
+      this.restorePreviousFocus();
     });
 
     if (!supportsNativeClosedBy()) {

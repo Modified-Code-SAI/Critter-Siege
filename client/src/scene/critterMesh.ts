@@ -23,7 +23,7 @@ import {
   type CritterRimUniforms,
 } from "./vfxShared.js";
 
-/** Load a species' sculpted Hunyuan3D GLB model if available in browser runtime. */
+/** Load a species' sculpted AntiMeshy PBR GLB model if available in browser runtime. */
 export async function loadCritterGlbModel(
   species: SpeciesId,
 ): Promise<THREE.Group | null> {
@@ -53,6 +53,10 @@ const APEX_COLORS: Record<ApexId, number> = {
   blitz_raider: 0xf97316,
   tunnel_sapper: 0xff9d38,
   siege_sniper: 0xb57cff,
+  juggernaut: 0xef4444,
+  shock_artillerist: 0x22d3ee,
+  orbital_striker: 0xa855f7,
+  cliff_stalker: 0x10b981,
   apex_hybrid: 0xffdf55,
 };
 
@@ -1205,6 +1209,93 @@ function buildMutationMesh(mutationId: MutationId): THREE.Group {
       }
       break;
     }
+
+    case "wind_vane": {
+      const finMat = makeStandard(0x38e8ff, 0.28, 0.35, {
+        emissive: 0x0ea5e9,
+        emissiveIntensity: 0.45,
+      });
+      const brassMat = makeStandard(0xc9963b, 0.3, 0.78);
+      group.add(createMesh(new THREE.CapsuleGeometry(0.05, 0.22, 8, 10), brassMat, [0, 0.04, 0]));
+      group.add(createMesh(new THREE.ConeGeometry(0.08, 0.46, 6), finMat, [0, 0.22, -0.1], [-0.45, 0, 0], [0.25, 1, 1]));
+      break;
+    }
+
+    case "amber_shell": {
+      const amberMat = makeStandard(0xf59e0b, 0.24, 0.18, {
+        emissive: 0xb45309,
+        emissiveIntensity: 0.35,
+      });
+      const rimMat = makeStandard(0x78350f, 0.45, 0.55);
+      group.add(createMesh(new THREE.SphereGeometry(0.28, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), amberMat, [0, 0.02, -0.06], [-Math.PI * 0.45, 0, 0], [1.05, 0.75, 1.15]));
+      group.add(createMesh(new THREE.TorusGeometry(0.26, 0.026, 8, 18), rimMat, [0, 0.02, -0.06], [0.12, 0, 0]));
+      break;
+    }
+
+    case "moss_cleats": {
+      const mossMat = makeStandard(0x22c55e, 0.65, 0.08);
+      const ironMat = makeStandard(0x374151, 0.4, 0.78);
+      for (const side of [-1, 1] as const) {
+        group.add(createMesh(new THREE.CylinderGeometry(0.11, 0.12, 0.1, 10), ironMat, [side * 0.19, -0.04, 0.04]));
+        group.add(createMesh(new THREE.TorusGeometry(0.115, 0.022, 6, 14), mossMat, [side * 0.19, -0.02, 0.04], [Math.PI * 0.5, 0, 0]));
+      }
+      break;
+    }
+
+    case "mag_greaves": {
+      const steelMat = makeStandard(0x94a3b8, 0.28, 0.85);
+      const coilMat = makeStandard(0x38bdf8, 0.2, 0.3, {
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.75,
+      });
+      for (const side of [-1, 1] as const) {
+        group.add(createMesh(new THREE.CylinderGeometry(0.105, 0.12, 0.14, 12), steelMat, [side * 0.2, -0.03, 0.04]));
+        group.add(createMesh(new THREE.TorusGeometry(0.115, 0.018, 8, 16), coilMat, [side * 0.2, -0.06, 0.04], [Math.PI * 0.5, 0, 0]));
+      }
+      break;
+    }
+
+    case "scatter_rack": {
+      const ironMat = makeStandard(0x334155, 0.38, 0.76);
+      const brassMat = makeStandard(0xd97706, 0.3, 0.78);
+      group.add(createMesh(new THREE.CapsuleGeometry(0.05, 0.48, 8, 10), ironMat, [0, 0.1, -0.06], [0, 0, Math.PI * 0.5]));
+      for (const side of [-1, 0, 1] as const) {
+        group.add(createMesh(new THREE.CylinderGeometry(0.05, 0.06, 0.26, 10), brassMat, [side * 0.16, 0.22, 0.02], [Math.PI * 0.3, 0, 0]));
+      }
+      break;
+    }
+
+    case "plasma_core": {
+      const housingMat = makeStandard(0x1e293b, 0.36, 0.8);
+      const coreMat = makeStandard(0xf97316, 0.16, 0.2, {
+        emissive: 0xff5500,
+        emissiveIntensity: 1.35,
+      });
+      group.add(createMesh(new THREE.TorusGeometry(0.16, 0.032, 8, 18), housingMat, [0, 0.06, 0.04]));
+      group.add(createMesh(new THREE.OctahedronGeometry(0.1, 1), coreMat, [0, 0.06, 0.04]));
+      break;
+    }
+
+    case "echo_crown": {
+      const goldMat = makeStandard(0xfacc15, 0.25, 0.8);
+      const waveMat = makeStandard(0xa855f7, 0.2, 0.25, {
+        emissive: 0x9333ea,
+        emissiveIntensity: 0.9,
+      });
+      group.add(createMesh(new THREE.TorusGeometry(0.18, 0.024, 8, 18), goldMat, [0, 0.1, 0], [Math.PI * 0.5, 0, 0]));
+      group.add(createMesh(new THREE.OctahedronGeometry(0.085, 0), waveMat, [0, 0.2, 0.06]));
+      break;
+    }
+
+    case "iron_horn": {
+      const brassMat = makeStandard(0xb45309, 0.32, 0.82);
+      const steelMat = makeStandard(0xe2e8f0, 0.24, 0.88);
+      group.add(createMesh(new THREE.TorusGeometry(0.2, 0.026, 8, 18, Math.PI), brassMat, [0, 0.06, 0.02]));
+      for (const side of [-1, 1] as const) {
+        group.add(createMesh(new THREE.ConeGeometry(0.048, 0.24, 8), steelMat, [side * 0.16, 0.12, 0.12], [Math.PI * 0.38, 0, side * -0.24]));
+      }
+      break;
+    }
   }
 
   return group;
@@ -1221,7 +1312,7 @@ function buildApexVisual(apex: ApexId): THREE.Group {
       emissive: color,
       emissiveIntensity: 0.95,
       transparent: true,
-      opacity: 0.86,
+      opacity: 0.9,
     }),
     [0, 1.24, 0],
     [Math.PI * 0.5, 0, 0],
@@ -1699,14 +1790,12 @@ function getSharedDropShadowTexture(): THREE.CanvasTexture | null {
   if (!ctx) {
     return null;
   }
-  // Multi-stop Gaussian-like radial falloff for grounded paw contact + soft penumbra
-  const grad = ctx.createRadialGradient(half, half, 2, half, half, half - 4);
-  grad.addColorStop(0.0, "rgba(4, 10, 20, 0.92)");
-  grad.addColorStop(0.24, "rgba(4, 10, 20, 0.80)");
-  grad.addColorStop(0.48, "rgba(4, 10, 20, 0.50)");
-  grad.addColorStop(0.72, "rgba(4, 10, 20, 0.20)");
-  grad.addColorStop(0.88, "rgba(4, 10, 20, 0.05)");
-  grad.addColorStop(1.0, "rgba(4, 10, 20, 0.0)");
+  // Tight grounded charcoal paw contact AO oval + soft outer penumbra
+  const grad = ctx.createRadialGradient(half, half, 2, half, half, half - 2);
+  grad.addColorStop(0.0, "rgba(4, 8, 12, 0.98)");
+  grad.addColorStop(0.4, "rgba(4, 8, 12, 0.78)");
+  grad.addColorStop(0.72, "rgba(4, 8, 12, 0.24)");
+  grad.addColorStop(1.0, "rgba(4, 8, 12, 0.0)");
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
 
@@ -1763,6 +1852,9 @@ export class CritterRig {
   private readonly teamColorObj: THREE.Color;
   private readonly chargeTintColor = new THREE.Color(0x4df4ff);
   private readonly scratchRimColor = new THREE.Color();
+  private readonly aimBaseQuat = new THREE.Quaternion();
+  private readonly aimPitchQuat = new THREE.Quaternion();
+  private readonly aimPitchAxis = new THREE.Vector3(1, 0, 0);
   private readonly label: string;
 
   private proceduralBody: THREE.Group | null;
@@ -1836,6 +1928,81 @@ export class CritterRig {
     this.bodyGroup.name = "body_group";
     this.root.add(this.bodyGroup);
 
+    // Compact weathered hammered-brass & oak strapped back-mortar matching Plates 04-05 (outside rig.anchors)
+    const packMortar = new THREE.Group();
+    packMortar.name = "hero_pack_mortar";
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: 0xa68246,
+      roughness: 0.46,
+      metalness: 0.68,
+    });
+    const oakMat = new THREE.MeshStandardMaterial({
+      color: 0x5c3e26,
+      roughness: 0.9,
+      metalness: 0.0,
+    });
+    const borePts = [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.11, 0.0),
+      new THREE.Vector2(0.125, 0.08),
+      new THREE.Vector2(0.095, 0.24),
+      new THREE.Vector2(0.09, 0.42),
+      new THREE.Vector2(0.125, 0.5),
+      new THREE.Vector2(0.095, 0.51),
+      new THREE.Vector2(0.068, 0.42),
+      new THREE.Vector2(0.0, 0.4),
+    ];
+    const barrel = new THREE.Mesh(new THREE.LatheGeometry(borePts, 14), brassMat);
+    barrel.castShadow = true;
+    const cradle = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.34, 7), oakMat);
+    cradle.position.set(0, 0.14, 0.08);
+    const bandA = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.016, 6, 12), brassMat);
+    bandA.rotation.x = Math.PI * 0.5;
+    bandA.position.y = 0.14;
+    const bandB = new THREE.Mesh(new THREE.TorusGeometry(0.098, 0.015, 6, 12), brassMat);
+    bandB.rotation.x = Math.PI * 0.5;
+    bandB.position.y = 0.36;
+    const leatherPadMat = new THREE.MeshStandardMaterial({
+      color: 0x4e321d,
+      roughness: 0.92,
+      metalness: 0.0,
+    });
+    const saddlePad = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.125, 0.28, 8),
+      leatherPadMat,
+    );
+    saddlePad.scale.set(1.1, 1.0, 0.35);
+    saddlePad.position.set(0, 0.15, 0.1);
+    const rivetGeo = new THREE.SphereGeometry(0.018, 6, 6);
+    const rivetA = new THREE.Mesh(rivetGeo, brassMat);
+    rivetA.position.set(0, 0.08, 0.12);
+    const rivetB = new THREE.Mesh(rivetGeo, brassMat);
+    rivetB.position.set(0, 0.22, 0.12);
+    packMortar.add(barrel, cradle, bandA, bandB, saddlePad, rivetA, rivetB);
+
+    const SPECIES_MORTAR_FIT: Readonly<
+      Record<
+        SpeciesId,
+        {
+          pos: readonly [number, number, number];
+          rot: readonly [number, number, number];
+          scale: number;
+        }
+      >
+    > = {
+      armadillo: { pos: [0.22, 0.74, -0.22], rot: [-0.26, 0.08, -0.46], scale: 1.02 },
+      badger: { pos: [0.23, 0.72, -0.24], rot: [-0.26, 0.06, -0.44], scale: 1.04 },
+      mole: { pos: [0.21, 0.68, -0.26], rot: [-0.24, 0.1, -0.42], scale: 0.98 },
+      norway_rat: { pos: [0.16, 0.72, -0.18], rot: [-0.28, 0.1, -0.48], scale: 0.88 },
+      glider_squirrel: { pos: [0.15, 0.66, -0.17], rot: [-0.28, 0.1, -0.5], scale: 0.84 },
+      hedgehog: { pos: [0.2, 0.7, -0.25], rot: [-0.26, 0.08, -0.46], scale: 0.94 },
+    };
+    const fit = SPECIES_MORTAR_FIT[species] ?? SPECIES_MORTAR_FIT.armadillo;
+    packMortar.position.set(fit.pos[0], fit.pos[1], fit.pos[2]);
+    packMortar.rotation.set(fit.rot[0], fit.rot[1], fit.rot[2]);
+    packMortar.scale.setScalar(fit.scale);
+    this.bodyGroup.add(packMortar);
+
     const cachedModel =
       autoLoadGlb && hasCustomGlbSpecies(species)
         ? getCachedSpeciesModel(species)
@@ -1893,13 +2060,15 @@ export class CritterRig {
     this.root.add(this.activeTurnBeacon);
 
     this.dropShadowTexture = getSharedDropShadowTexture();
-    const shadowGeo = new THREE.CircleGeometry(0.56, 24);
+    const shadowGeo = new THREE.CircleGeometry(0.72, 24);
     const shadowMat = new THREE.MeshBasicMaterial({
-      color: this.dropShadowTexture ? 0xffffff : 0x06101d,
+      color: this.dropShadowTexture ? 0xffffff : 0x04080c,
       ...(this.dropShadowTexture ? { map: this.dropShadowTexture } : {}),
       transparent: true,
-      opacity: 0.62,
+      opacity: 0.9,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
     });
     this.dropShadow = new THREE.Mesh(shadowGeo, shadowMat);
     this.dropShadow.name = "drop_shadow";
@@ -1961,6 +2130,8 @@ export class CritterRig {
       this.animator.dispose();
       this.animator = null;
     }
+
+    this.reparentRigAttachmentsToBodyGroup();
 
     if (this.proceduralBody) {
       this.bodyGroup.remove(this.proceduralBody);
@@ -2047,30 +2218,38 @@ export class CritterRig {
     }
 
     // Calibrate hardpoint anchors, aiming barrel, hitFlash, Apex halo, overhead beacon, and HP bar to GLB proportions
+    // and parent mutation/weapon anchors directly onto resolved skeletal bones with safe bodyGroup fallback.
     const layout = GLB_ANCHOR_LAYOUTS[this.species];
-    this.anchors.back.position.set(
-      layout.back[0],
-      layout.back[1],
-      layout.back[2],
+    const bones = this.animator?.getRigBones() ?? null;
+    this.attachObjectToBone(
+      this.anchors.back,
+      bones?.spine ?? bones?.pelvis ?? null,
+      layout.back,
     );
-    this.anchors.legs.position.set(
-      layout.legs[0],
-      layout.legs[1],
-      layout.legs[2],
+    this.attachObjectToBone(
+      this.anchors.legs,
+      bones?.pelvis ?? null,
+      layout.legs,
     );
-    this.anchors.offense.position.set(
-      layout.offense[0],
-      layout.offense[1],
-      layout.offense[2],
+    this.attachObjectToBone(
+      this.anchors.offense,
+      bones?.rightLimb ?? bones?.spine ?? null,
+      layout.offense,
     );
-    this.anchors.crest.position.set(
-      layout.crest[0],
-      layout.crest[1],
-      layout.crest[2],
+    this.attachObjectToBone(
+      this.anchors.crest,
+      bones?.head ?? bones?.spine ?? null,
+      layout.crest,
     );
+    this.attachObjectToBone(
+      this.aimIndicator,
+      bones?.rightLimb ?? bones?.spine ?? null,
+      [0, layout.aimY, layout.aimZ],
+    );
+    this.aimBaseQuat.copy(this.aimIndicator.quaternion);
+
     this.baseApexY = layout.apexOffsetY;
     this.apexGroup.position.y = layout.apexOffsetY;
-    this.aimIndicator.position.set(0, layout.aimY, layout.aimZ);
     this.baseRingScale = layout.ringScale;
     this.hitFlashMesh.position.set(0, layout.hitFlashY, 0);
     this.hitFlashBaseScale = layout.hitFlashScale;
@@ -2402,8 +2581,8 @@ export class CritterRig {
     );
     if (this.dropShadow.material instanceof THREE.MeshBasicMaterial) {
       this.dropShadow.material.opacity = Math.max(
-        0.18,
-        0.62 - heightAbove * 0.04,
+        0.24,
+        0.9 - heightAbove * 0.045,
       );
     }
   }
@@ -2749,7 +2928,8 @@ export class CritterRig {
       const clampedAimPitch = Number.isFinite(aimPitch)
         ? Math.max(-0.85, Math.min(1.15, aimPitch))
         : 0;
-      this.aimIndicator.rotation.x = -clampedAimPitch;
+      this.aimPitchQuat.setFromAxisAngle(this.aimPitchAxis, -clampedAimPitch);
+      this.aimIndicator.quaternion.copy(this.aimBaseQuat).multiply(this.aimPitchQuat);
       if (this.chargeGlowIntensity > 0.01) {
         const pulse = 1 + Math.sin(this.animTime * 14) * 0.14;
         const orbScale = (0.65 + this.chargeGlowIntensity * 1.15) * pulse;
@@ -2781,6 +2961,7 @@ export class CritterRig {
     this.clearGroupChildren(this.apexGroup);
     this.currentApex = null;
 
+    this.reparentRigAttachmentsToBodyGroup();
     this.bodyGroup.remove(this.aimIndicator);
     disposeObjectTree(this.aimIndicator);
 
@@ -2809,6 +2990,11 @@ export class CritterRig {
     this.rimUniforms = [];
     this.customRimState = null;
 
+    const mortarNode = this.bodyGroup.getObjectByName("hero_pack_mortar");
+    if (mortarNode) {
+      disposeObjectTree(mortarNode);
+      this.bodyGroup.remove(mortarNode);
+    }
     this.bodyGroup.remove(this.hitFlashMesh);
     this.hitFlashMesh.geometry.dispose();
     this.hitFlashMat.dispose();
@@ -2970,6 +3156,72 @@ export class CritterRig {
       return;
     }
     this.attachCustomModel(model);
+  }
+
+  private reparentRigAttachmentsToBodyGroup(): void {
+    const attachments: THREE.Object3D[] = [
+      this.anchors.back,
+      this.anchors.legs,
+      this.anchors.offense,
+      this.anchors.crest,
+      this.aimIndicator,
+    ];
+    for (const obj of attachments) {
+      if (obj.parent !== this.bodyGroup) {
+        obj.removeFromParent();
+        this.bodyGroup.add(obj);
+      }
+      obj.quaternion.set(0, 0, 0, 1);
+      obj.scale.set(1, 1, 1);
+    }
+    this.aimBaseQuat.set(0, 0, 0, 1);
+  }
+
+  private attachObjectToBone(
+    obj: THREE.Object3D,
+    targetBone: THREE.Object3D | null,
+    bodyLocalPos: readonly [number, number, number],
+  ): void {
+    if (!targetBone) {
+      if (obj.parent !== this.bodyGroup) {
+        obj.removeFromParent();
+        this.bodyGroup.add(obj);
+      }
+      obj.position.set(bodyLocalPos[0], bodyLocalPos[1], bodyLocalPos[2]);
+      obj.quaternion.set(0, 0, 0, 1);
+      obj.scale.set(1, 1, 1);
+      return;
+    }
+
+    this.bodyGroup.updateMatrixWorld(true);
+    const worldPos = new THREE.Vector3(
+      bodyLocalPos[0],
+      bodyLocalPos[1],
+      bodyLocalPos[2],
+    );
+    this.bodyGroup.localToWorld(worldPos);
+
+    const bodyWorldQuat = new THREE.Quaternion();
+    this.bodyGroup.getWorldQuaternion(bodyWorldQuat);
+
+    const boneWorldQuat = new THREE.Quaternion();
+    targetBone.getWorldQuaternion(boneWorldQuat);
+
+    const boneWorldScale = new THREE.Vector3();
+    targetBone.getWorldScale(boneWorldScale);
+
+    if (obj.parent !== targetBone) {
+      obj.removeFromParent();
+      targetBone.add(obj);
+    }
+    targetBone.worldToLocal(worldPos);
+    obj.position.copy(worldPos);
+    obj.quaternion.copy(boneWorldQuat).invert().multiply(bodyWorldQuat);
+    obj.scale.set(
+      Math.abs(boneWorldScale.x) > 1e-4 ? 1 / boneWorldScale.x : 1,
+      Math.abs(boneWorldScale.y) > 1e-4 ? 1 / boneWorldScale.y : 1,
+      Math.abs(boneWorldScale.z) > 1e-4 ? 1 / boneWorldScale.z : 1,
+    );
   }
 
   private createAnchor(

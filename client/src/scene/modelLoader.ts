@@ -1,6 +1,6 @@
 import * as THREE from "three";
-import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { clone as cloneSkeleton } from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { SpeciesId } from "@critter/shared";
 import { applyCritterRimShader, disposeSkeletons } from "./vfxShared.js";
@@ -56,51 +56,26 @@ const resolvedBossTemplates = new Map<typeof BOSS_CACHE_KEY, THREE.Group>();
 let bossRequested = false;
 let cacheEpoch = 0;
 let sharedLoader: GLTFLoader | null = null;
-let sharedDracoLoader: DRACOLoader | null = null;
-
-/** Return the bundled static Vite public path prefix for Draco WASM/JS decoders. */
-export function getDracoDecoderPath(baseOverride?: string): string {
-  return `${resolveBaseUrl(baseOverride)}draco/`;
-}
-
-function getOrCreateDracoLoader(): DRACOLoader | null {
-  if (typeof window === "undefined" || typeof fetch === "undefined") {
-    return null;
-  }
-  if (!sharedDracoLoader) {
-    try {
-      const draco = new DRACOLoader();
-      draco.setDecoderPath(getDracoDecoderPath());
-      sharedDracoLoader = draco;
-    } catch {
-      return null;
-    }
-  }
-  return sharedDracoLoader;
-}
 
 function getLoader(): GLTFLoader {
   if (!sharedLoader) {
     sharedLoader = new GLTFLoader();
   }
-  if (!sharedLoader.dracoLoader) {
-    const draco = getOrCreateDracoLoader();
-    if (draco) {
-      sharedLoader.setDRACOLoader(draco);
-    }
+  if (!sharedLoader.meshoptDecoder) {
+    sharedLoader.setMeshoptDecoder(MeshoptDecoder);
   }
   return sharedLoader;
 }
 
-/** Expose the shared GLTFLoader instance (with single shared DRACOLoader in browser envs) for diagnostics/tests. */
+/** Expose the shared GLTFLoader instance (with MeshoptDecoder attached) for diagnostics/tests. */
 export function getSharedGltfLoader(): GLTFLoader {
   return getLoader();
 }
 
-/** Expose the single shared DRACOLoader instance if initialized in a browser environment (null in headless Node). */
-export function getSharedDracoLoader(): DRACOLoader | null {
+/** Expose the shared MeshoptDecoder instance used for EXT_meshopt_compression GLBs. */
+export function getSharedMeshoptDecoder(): typeof MeshoptDecoder {
   getLoader();
-  return sharedDracoLoader;
+  return MeshoptDecoder;
 }
 
 const TEXTURE_PROP_KEYS = [
@@ -172,15 +147,23 @@ function tuneGlbMaterial(
   }
   tuned.add(material);
   if (material instanceof THREE.MeshStandardMaterial) {
-    material.roughness = Math.max(0.48, Math.min(0.92, material.roughness));
-    material.metalness = Math.min(0.22, Math.max(0.0, material.metalness));
     if (material.map) {
       material.map.colorSpace = THREE.SRGBColorSpace;
     }
+    if (material.emissiveMap) {
+      material.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+    }
     if (isCritter) {
-      applyCritterRimShader(material, 1.05);
+      // Matte painterly velvet fur & cloth under AgX PMREM (zero wet/metallic neural ORM sheen)
+      material.roughness = 1.0;
+      material.metalness = 0.0;
+      material.envMapIntensity = 0.28;
+      applyCritterRimShader(material, 0.22);
     } else {
-      material.envMapIntensity = 0.95;
+      // Keep stone, timber, thatch, and bark weathered & matte under AgX PMREM lighting
+      material.roughness = Math.max(material.roughness, 0.94);
+      material.metalness = Math.min(material.metalness, 0.15);
+      material.envMapIntensity = 0.46;
     }
   }
 }
@@ -308,8 +291,8 @@ async function loadGlbAsset<K>(
   let pending = pendingCache.get(key);
   if (!pending) {
     const loader = getLoader();
-    const request = loader
-      .loadAsync(url)
+    const request = MeshoptDecoder.ready
+      .then(() => loader.loadAsync(url))
       .then((gltf) => {
         if (reqEpoch !== cacheEpoch) {
           disposeTemplateTree(gltf.scene);
@@ -323,7 +306,14 @@ async function loadGlbAsset<K>(
         resolvedCache.set(key, normalized);
         return normalized;
       })
-      .catch(() => {
+      .catch((err: unknown) => {
+        if (
+          typeof window !== "undefined" &&
+          typeof window.location?.protocol === "string" &&
+          window.location.protocol.startsWith("http")
+        ) {
+          console.warn("[modelLoader] Failed to load GLB", url, err);
+        }
         if (reqEpoch === cacheEpoch && pendingCache.get(key) === request) {
           pendingCache.delete(key);
         }
@@ -463,8 +453,6 @@ export function normalizeBossGlbModel(
         if (tunedMats.has(mat)) continue;
         tunedMats.add(mat);
         if (mat instanceof THREE.MeshStandardMaterial) {
-          mat.roughness = Math.max(0.32, Math.min(0.92, mat.roughness));
-          mat.metalness = Math.min(0.58, Math.max(0.0, mat.metalness));
           if (mat.map) {
             mat.map.colorSpace = THREE.SRGBColorSpace;
           }
@@ -582,13 +570,5 @@ export function clearModelCache(): void {
   resolvedBossTemplates.clear();
   bossTemplateCache.clear();
 
-  if (sharedDracoLoader) {
-    try {
-      sharedDracoLoader.dispose();
-    } catch {
-      // Ignore disposal errors in mocked/headless environments
-    }
-    sharedDracoLoader = null;
-  }
   sharedLoader = null;
 }

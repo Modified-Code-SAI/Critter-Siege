@@ -1,0 +1,55 @@
+{
+  "schema_version": "17.1.0",
+  "dimension_modality": "3d_realtime",
+  "visual_references": {
+    "overall_gameplay": {
+      "path": "assets/references/01_overall_gameplay_target.png",
+      "sha256": "6a4d4a9276be3667e74c10e82e462f16120bd49a1a9b1fa9d906ebfa5705c9f0",
+      "size": [
+        1344,
+        756
+      ]
+    },
+    "environment_vista": {
+      "path": "assets/references/02_environment_vista.png",
+      "sha256": "977aa131bf659f8ec8fb79d3679e757f72955569a7879e024b8e092814c47dd3",
+      "size": [
+        1344,
+        756
+      ]
+    },
+    "environment_detail": {
+      "path": "assets/references/03_environment_modular_detail.png",
+      "sha256": "650b5944d7c2b2c13169dff636bcf34bab0e66921ceb3f27fce9eb149dc58ac2",
+      "size": [
+        1344,
+        756
+      ]
+    },
+    "character_hero": {
+      "path": "assets/references/04_character_hero_design.png",
+      "sha256": "b6ee31feb18445579b23e4b6e90b35fae1578bf444c03a049d30cb791b45449d",
+      "size": [
+        1344,
+        756
+      ]
+    },
+    "character_action_roster": {
+      "path": "assets/references/05_character_action_roster.png",
+      "sha256": "1931b9ae35b884284340514cdec14665381b011e9e6647ac16b9299b8198b741",
+      "size": [
+        1344,
+        756
+      ]
+    },
+    "ui_hud_and_menu": {
+      "path": "assets/references/06_ui_hud_and_menu_system.png",
+      "sha256": "7b9b3e91a2a4f3f5c92ef4a867e8e2881d4cbad09aa37f5a1a02f1c5ffaadc62",
+      "size": [
+        1344,
+        756
+      ]
+    }
+  },
+  "models": []
+}

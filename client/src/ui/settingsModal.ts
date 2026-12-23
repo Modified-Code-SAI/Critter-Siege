@@ -1,23 +1,35 @@
 import {
   AIM_CONTROL_MODES,
+  AUDIO_DYNAMIC_RANGE_PRESETS,
   BINDABLE_ACTIONS,
   COLORBLIND_MODES,
+  SUBTITLE_SIZES,
   formatKeyCodeLabel,
   isAimControlMode,
+  isAudioDynamicRangePreset,
   isColorblindMode,
+  isSubtitleSize,
   type AimControlMode,
+  type AudioDynamicRangePreset,
   type BindableAction,
   type ColorblindMode,
   type SettingsStore,
+  type SubtitleSize,
   type UserSettings,
 } from "../profile/settingsStore.js";
+import { t } from "../i18n/index.js";
 import {
   isGraphicsQuality,
   type GraphicsQuality,
 } from "../scene/graphicsConfig.js";
 
 /** Supported Settings modal category tabs. */
-export type SettingsTabId = "graphics" | "audio" | "controls" | "accessibility";
+export type SettingsTabId =
+  | "graphics"
+  | "audio"
+  | "controls"
+  | "accessibility"
+  | "backup";
 
 /** Ordered list of Settings modal category tabs. */
 export const SETTINGS_TABS: readonly SettingsTabId[] = [
@@ -25,6 +37,7 @@ export const SETTINGS_TABS: readonly SettingsTabId[] = [
   "audio",
   "controls",
   "accessibility",
+  "backup",
 ] as const;
 
 /** Configuration options for {@link SettingsModal}. */
@@ -32,6 +45,9 @@ export interface SettingsModalOptions {
   store: SettingsStore;
   onOpenChange?: (open: boolean) => void;
   onPlayUiClick?: () => void;
+  onExportProfileCode?: () => string;
+  onImportProfileCode?: (code: string) => void;
+  onShowToast?: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
 const ACTION_LABELS: Readonly<Record<BindableAction, string>> = {
@@ -51,12 +67,13 @@ const ACTION_LABELS: Readonly<Record<BindableAction, string>> = {
   toggleArc: "Toggle Arc Mode",
   toggleArcAlt: "Toggle Arc (Alt)",
   cancelAim: "Cancel Charge / Aim",
-  // Firing & Abilities (13)
+  // Firing & Abilities (14)
   fire: "Fire / Hold to Stretch",
   fireAlt: "Fire / Stretch (Alt)",
   speciesSkill: "Signature Skill",
   useUtility: "Use Utility Gadget",
   retreatBurrow: "Retreat Foxhole / Special",
+  retreatBrace: "Retreat Brace (Shield)",
   endRetreat: "End Retreat Early",
   slot1: "Weapon Slot 1",
   slot2: "Weapon Slot 2",
@@ -65,7 +82,7 @@ const ACTION_LABELS: Readonly<Record<BindableAction, string>> = {
   slot5: "Weapon Slot 5",
   slot6: "Weapon Slot 6",
   slot7: "Weapon Slot 7",
-  // Camera & UI (9)
+  // Camera & UI (10)
   orbitCamera: "Orbit Camera (Hold)",
   orbitLeft: "Orbit Camera Left",
   orbitRight: "Orbit Camera Right",
@@ -74,6 +91,7 @@ const ACTION_LABELS: Readonly<Record<BindableAction, string>> = {
   overviewZoom: "Overview Zoom Toggle",
   droneNudge: "Drone / Camera Nudge",
   openArmory: "Open Armory",
+  toggleTutorial: "Toggle Tactical Tips (F1)",
   pause: "Pause / Match Menu",
 };
 
@@ -117,6 +135,7 @@ const KEYBIND_SECTIONS: readonly KeybindSectionDef[] = [
       "speciesSkill",
       "useUtility",
       "retreatBurrow",
+      "retreatBrace",
       "endRetreat",
       "slot1",
       "slot2",
@@ -138,6 +157,7 @@ const KEYBIND_SECTIONS: readonly KeybindSectionDef[] = [
       "overviewZoom",
       "droneNudge",
       "openArmory",
+      "toggleTutorial",
       "pause",
     ],
   },
@@ -147,6 +167,25 @@ const AIM_MODE_LABELS: Readonly<Record<AimControlMode, string>> = {
   cursor: "Mouse Cursor",
   drag: "Click &amp; Drag",
   keyboard: "Keyboard",
+};
+
+const DYNAMIC_RANGE_LABELS: Readonly<Record<AudioDynamicRangePreset, string>> = {
+  home_theater: "Home Theater (Wide Range)",
+  tv: "Living Room TV (Balanced)",
+  headphones: "Headphones (Detail Focus)",
+  night: "Night Mode (Compressed)",
+};
+
+const SUBTITLE_SIZE_LABELS: Readonly<Record<SubtitleSize, string>> = {
+  sm: "Compact (12px)",
+  md: "Standard (14px)",
+  lg: "Large TV (18px)",
+};
+
+const SUBTITLE_SIZE_PX: Readonly<Record<SubtitleSize, string>> = {
+  sm: "12px",
+  md: "14px",
+  lg: "18px",
 };
 
 const COLORBLIND_LABELS: Readonly<Record<ColorblindMode, string>> = {
@@ -174,9 +213,12 @@ export function applyAccessibilitySettingsToDom(
       Pick<
         UserSettings,
         | "reducedEffects"
+        | "reducedMotion"
         | "dioramaBlurEnabled"
         | "fogReliefEnabled"
         | "shapeCodedMarkers"
+        | "subtitleSize"
+        | "subtitleOpacity"
       >
     >,
   doc?: Document | null,
@@ -199,6 +241,12 @@ export function applyAccessibilitySettingsToDom(
   if (settings.reducedEffects !== undefined) {
     rootEl.setAttribute("data-reduced-fx", settings.reducedEffects ? "1" : "0");
   }
+  if (settings.reducedMotion !== undefined) {
+    rootEl.setAttribute(
+      "data-reduce-motion",
+      settings.reducedMotion ? "true" : "false",
+    );
+  }
   if (settings.dioramaBlurEnabled !== undefined) {
     rootEl.setAttribute(
       "data-diorama-blur",
@@ -217,7 +265,20 @@ export function applyAccessibilitySettingsToDom(
       settings.shapeCodedMarkers ? "1" : "0",
     );
   }
+  if (settings.subtitleSize !== undefined) {
+    rootEl.style.setProperty(
+      "--cs-subtitle-size",
+      SUBTITLE_SIZE_PX[settings.subtitleSize] ?? "14px",
+    );
+  }
+  if (settings.subtitleOpacity !== undefined) {
+    rootEl.style.setProperty(
+      "--cs-subtitle-bg-alpha",
+      settings.subtitleOpacity.toFixed(2),
+    );
+  }
   rootEl.style.setProperty("--cs-ui-scale", settings.uiScale.toFixed(2));
+  rootEl.style.setProperty("--ui-scale", settings.uiScale.toFixed(2));
 }
 
 function syncSliderCssProps(input: HTMLInputElement, valueText?: string): void {
@@ -248,6 +309,11 @@ export class SettingsModal {
   private readonly store: SettingsStore;
   private readonly onOpenChange: ((open: boolean) => void) | undefined;
   private readonly onPlayUiClick: (() => void) | undefined;
+  private readonly onExportProfileCode: (() => string) | undefined;
+  private readonly onImportProfileCode: ((code: string) => void) | undefined;
+  private readonly onShowToast:
+    | ((message: string, tone?: "info" | "success" | "error") => void)
+    | undefined;
   private readonly dialog: HTMLDialogElement;
   private readonly tabButtons = new Map<SettingsTabId, HTMLButtonElement>();
   private readonly tabPanels = new Map<SettingsTabId, HTMLDivElement>();
@@ -260,6 +326,7 @@ export class SettingsModal {
   private openState = false;
   private listeningAction: BindableAction | null = null;
   private backdropPointerDownOutside = false;
+  private previousFocusEl: HTMLElement | null = null;
   private disposed = false;
   private suppressDialogCancelUntilMs = 0;
   private closedBySuspended = false;
@@ -287,8 +354,13 @@ export class SettingsModal {
   private readonly sfxValEl: HTMLSpanElement;
   private readonly musicSlider: HTMLInputElement;
   private readonly musicValEl: HTMLSpanElement;
+  private readonly ambienceSlider: HTMLInputElement;
+  private readonly ambienceValEl: HTMLSpanElement;
+  private readonly uiVolSlider: HTMLInputElement;
+  private readonly uiVolValEl: HTMLSpanElement;
   private readonly announcerSlider: HTMLInputElement;
   private readonly announcerValEl: HTMLSpanElement;
+  private readonly dynamicRangeSelect: HTMLSelectElement;
   private readonly spatialCheck: HTMLInputElement;
 
   private readonly aimModeSelect: HTMLSelectElement;
@@ -303,7 +375,11 @@ export class SettingsModal {
   private readonly uiScaleSlider: HTMLInputElement;
   private readonly uiScaleValEl: HTMLSpanElement;
   private readonly highContrastCheck: HTMLInputElement;
+  private readonly reducedMotionCheck: HTMLInputElement;
   private readonly visualCuesCheck: HTMLInputElement;
+  private readonly subtitleSizeSelect: HTMLSelectElement;
+  private readonly subtitleOpacitySlider: HTMLInputElement;
+  private readonly subtitleOpacityValEl: HTMLSpanElement;
   private readonly shapeMarkersCheck: HTMLInputElement;
 
   private readonly onCaptureKeyDownBound: EventListener;
@@ -322,6 +398,9 @@ export class SettingsModal {
     this.store = options.store;
     this.onOpenChange = options.onOpenChange;
     this.onPlayUiClick = options.onPlayUiClick;
+    this.onExportProfileCode = options.onExportProfileCode;
+    this.onImportProfileCode = options.onImportProfileCode;
+    this.onShowToast = options.onShowToast;
 
     const doc = parent.ownerDocument ?? document;
     this.dialog = doc.createElement("dialog");
@@ -341,6 +420,16 @@ export class SettingsModal {
 
     const aimModeOptionsHtml = AIM_CONTROL_MODES.map(
       (mode) => `<option value="${mode}">${AIM_MODE_LABELS[mode]}</option>`,
+    ).join("");
+
+    const dynamicRangeOptionsHtml = AUDIO_DYNAMIC_RANGE_PRESETS.map(
+      (preset) =>
+        `<option value="${preset}">${DYNAMIC_RANGE_LABELS[preset]}</option>`,
+    ).join("");
+
+    const subtitleSizeOptionsHtml = SUBTITLE_SIZES.map(
+      (size) =>
+        `<option value="${size}">${SUBTITLE_SIZE_LABELS[size]}</option>`,
     ).join("");
 
     const keybindSectionsHtml = KEYBIND_SECTIONS.map((section) => {
@@ -372,17 +461,18 @@ export class SettingsModal {
       <div class="cs-settings-shell">
         <header class="cs-settings-header">
           <div>
-            <div class="cs-kicker">CRITTER SIEGE · PREFERENCES</div>
-            <h2 id="cs-settings-title" class="cs-settings-title">Settings</h2>
+            <div class="cs-kicker">${t("settings.kicker")}</div>
+            <h2 id="cs-settings-title" class="cs-settings-title">${t("settings.title")}</h2>
           </div>
           <button type="button" class="cs-close-btn cs-settings-close" data-ref="settings-close" aria-label="Close Settings">×</button>
         </header>
 
         <div class="cs-settings-tablist" role="tablist" aria-label="Settings Categories">
-          <button type="button" role="tab" class="cs-settings-tab" id="cs-tab-graphics" data-tab="graphics" aria-selected="true" tabindex="0">Graphics</button>
-          <button type="button" role="tab" class="cs-settings-tab" id="cs-tab-audio" data-tab="audio" aria-selected="false" tabindex="-1">Audio</button>
-          <button type="button" role="tab" class="cs-settings-tab" id="cs-tab-controls" data-tab="controls" aria-selected="false" tabindex="-1">Controls</button>
-          <button type="button" role="tab" class="cs-settings-tab" id="cs-tab-accessibility" data-tab="accessibility" aria-selected="false" tabindex="-1">Accessibility</button>
+          <button type="button" role="tab" class="cs-settings-tab" id="cs-tab-graphics" data-tab="graphics" aria-selected="true" tabindex="0">${t("settings.tab.graphics")}</button>
+          <button type="button" role="tab" class="cs-settings-tab" id="cs-tab-audio" data-tab="audio" aria-selected="false" tabindex="-1">${t("settings.tab.audio")}</button>
+          <button type="button" role="tab" class="cs-settings-tab" id="cs-tab-controls" data-tab="controls" aria-selected="false" tabindex="-1">${t("settings.tab.controls")}</button>
+          <button type="button" role="tab" class="cs-settings-tab" id="cs-tab-accessibility" data-tab="accessibility" aria-selected="false" tabindex="-1">${t("settings.tab.accessibility")}</button>
+          <button type="button" role="tab" class="cs-settings-tab" id="cs-tab-backup" data-tab="backup" aria-selected="false" tabindex="-1">${t("settings.tab.backup")}</button>
         </div>
 
         <div class="cs-settings-body">
@@ -439,10 +529,24 @@ export class SettingsModal {
               </div>
               <div class="cs-setting-slider-row">
                 <div class="cs-setting-slider-head">
-                  <label class="cs-setting-label" for="cs-set-music-vol">Music &amp; Ambience Volume</label>
+                  <label class="cs-setting-label" for="cs-set-music-vol">Music Volume</label>
                   <span class="cs-setting-val" data-ref="val-music-vol">65%</span>
                 </div>
                 <input type="range" id="cs-set-music-vol" class="cs-settings-range" min="0" max="100" step="1" value="65" data-ref="set-music-vol" />
+              </div>
+              <div class="cs-setting-slider-row">
+                <div class="cs-setting-slider-head">
+                  <label class="cs-setting-label" for="cs-set-ambience-vol">${t("settings.audio.ambience_vol")}</label>
+                  <span class="cs-setting-val" data-ref="val-ambience-vol">75%</span>
+                </div>
+                <input type="range" id="cs-set-ambience-vol" class="cs-settings-range" min="0" max="100" step="1" value="75" data-ref="set-ambience-vol" />
+              </div>
+              <div class="cs-setting-slider-row">
+                <div class="cs-setting-slider-head">
+                  <label class="cs-setting-label" for="cs-set-ui-vol">${t("settings.audio.ui_vol")}</label>
+                  <span class="cs-setting-val" data-ref="val-ui-vol">85%</span>
+                </div>
+                <input type="range" id="cs-set-ui-vol" class="cs-settings-range" min="0" max="100" step="1" value="85" data-ref="set-ui-vol" />
               </div>
               <div class="cs-setting-slider-row">
                 <div class="cs-setting-slider-head">
@@ -450,6 +554,10 @@ export class SettingsModal {
                   <span class="cs-setting-val" data-ref="val-announcer-vol">95%</span>
                 </div>
                 <input type="range" id="cs-set-announcer-vol" class="cs-settings-range" min="0" max="100" step="1" value="95" data-ref="set-announcer-vol" />
+              </div>
+              <div class="cs-setting-row">
+                <label class="cs-setting-label" for="cs-set-dynamic-range">${t("settings.audio.dynamic_range")}</label>
+                <select id="cs-set-dynamic-range" class="cs-settings-select" data-ref="set-dynamic-range">${dynamicRangeOptionsHtml}</select>
               </div>
               <div class="cs-setting-row cs-setting-toggle-row">
                 <label class="cs-setting-label" for="cs-set-spatial">3D Spatial Audio Positioning</label>
@@ -504,15 +612,30 @@ export class SettingsModal {
                   <label class="cs-setting-label" for="cs-set-ui-scale">HUD UI Scale</label>
                   <span class="cs-setting-val" data-ref="val-ui-scale">100%</span>
                 </div>
-                <input type="range" id="cs-set-ui-scale" class="cs-settings-range" min="85" max="125" step="5" value="100" data-ref="set-ui-scale" />
+                <input type="range" id="cs-set-ui-scale" class="cs-settings-range" min="80" max="150" step="5" value="100" data-ref="set-ui-scale" />
               </div>
               <div class="cs-setting-row cs-setting-toggle-row">
                 <label class="cs-setting-label" for="cs-set-high-contrast">High-Contrast HUD Borders &amp; Panels</label>
                 <input type="checkbox" id="cs-set-high-contrast" class="cs-settings-check" data-ref="set-high-contrast" />
               </div>
               <div class="cs-setting-row cs-setting-toggle-row">
+                <label class="cs-setting-label" for="cs-set-reduced-motion">${t("settings.a11y.reduced_motion")}</label>
+                <input type="checkbox" id="cs-set-reduced-motion" class="cs-settings-check" data-ref="set-reduced-motion" />
+              </div>
+              <div class="cs-setting-row cs-setting-toggle-row">
                 <label class="cs-setting-label" for="cs-set-visual-cues">Visual Sound Cues (Directional Audio Captions)</label>
                 <input type="checkbox" id="cs-set-visual-cues" class="cs-settings-check" data-ref="set-visual-cues" />
+              </div>
+              <div class="cs-setting-row">
+                <label class="cs-setting-label" for="cs-set-subtitle-size">${t("settings.a11y.subtitle_size")}</label>
+                <select id="cs-set-subtitle-size" class="cs-settings-select" data-ref="set-subtitle-size">${subtitleSizeOptionsHtml}</select>
+              </div>
+              <div class="cs-setting-slider-row">
+                <div class="cs-setting-slider-head">
+                  <label class="cs-setting-label" for="cs-set-subtitle-opacity">${t("settings.a11y.subtitle_opacity")}</label>
+                  <span class="cs-setting-val" data-ref="val-subtitle-opacity">85%</span>
+                </div>
+                <input type="range" id="cs-set-subtitle-opacity" class="cs-settings-range" min="40" max="100" step="5" value="85" data-ref="set-subtitle-opacity" />
               </div>
               <div class="cs-setting-row cs-setting-toggle-row">
                 <label class="cs-setting-label" for="cs-set-shape-markers">Shape-Coded Team, Enemy &amp; Boss Markers</label>
@@ -520,11 +643,28 @@ export class SettingsModal {
               </div>
             </div>
           </div>
+
+          <div class="cs-settings-panel" role="tabpanel" id="cs-panel-backup" aria-labelledby="cs-tab-backup" data-panel="backup" hidden>
+            <div class="cs-setting-group">
+              <div class="cs-backup-card">
+                <h3 class="cs-backup-title">${t("settings.backup.title")}</h3>
+                <p class="cs-backup-note">${t("settings.backup.note")}</p>
+                <div class="cs-backup-row">
+                  <input type="text" class="cs-input cs-backup-input" data-ref="profile-export-code" readonly value="" placeholder="Click Copy Code to generate CS1.* token" aria-label="Exported Profile Backup Code" />
+                  <button type="button" class="cs-btn cs-btn-secondary" data-action="export-profile-code">${t("settings.backup.copy")}</button>
+                </div>
+                <div class="cs-backup-row">
+                  <input type="text" class="cs-input cs-backup-input" data-ref="profile-import-code" placeholder="Paste CS1.* backup code..." aria-label="Import Profile Backup Code" />
+                  <button type="button" class="cs-btn cs-btn-primary" data-action="import-profile-code">${t("settings.backup.restore")}</button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
 
         <footer class="cs-settings-footer">
-          <button type="button" class="cs-btn cs-btn-secondary cs-settings-reset" data-ref="settings-reset">Reset All to Defaults</button>
-          <button type="button" class="cs-btn cs-btn-primary cs-settings-done" data-ref="settings-done">Done</button>
+          <button type="button" class="cs-btn cs-btn-secondary cs-settings-reset" data-ref="settings-reset">${t("settings.reset")}</button>
+          <button type="button" class="cs-btn cs-btn-primary cs-settings-done" data-ref="settings-done">${t("settings.done")}</button>
         </footer>
       </div>
     `;
@@ -564,8 +704,13 @@ export class SettingsModal {
     this.sfxValEl = this.dialog.querySelector('[data-ref="val-sfx-vol"]') as HTMLSpanElement;
     this.musicSlider = this.dialog.querySelector('[data-ref="set-music-vol"]') as HTMLInputElement;
     this.musicValEl = this.dialog.querySelector('[data-ref="val-music-vol"]') as HTMLSpanElement;
+    this.ambienceSlider = this.dialog.querySelector('[data-ref="set-ambience-vol"]') as HTMLInputElement;
+    this.ambienceValEl = this.dialog.querySelector('[data-ref="val-ambience-vol"]') as HTMLSpanElement;
+    this.uiVolSlider = this.dialog.querySelector('[data-ref="set-ui-vol"]') as HTMLInputElement;
+    this.uiVolValEl = this.dialog.querySelector('[data-ref="val-ui-vol"]') as HTMLSpanElement;
     this.announcerSlider = this.dialog.querySelector('[data-ref="set-announcer-vol"]') as HTMLInputElement;
     this.announcerValEl = this.dialog.querySelector('[data-ref="val-announcer-vol"]') as HTMLSpanElement;
+    this.dynamicRangeSelect = this.dialog.querySelector('[data-ref="set-dynamic-range"]') as HTMLSelectElement;
     this.spatialCheck = this.dialog.querySelector('[data-ref="set-spatial"]') as HTMLInputElement;
 
     this.aimModeSelect = this.dialog.querySelector('[data-ref="set-aim-mode"]') as HTMLSelectElement;
@@ -580,7 +725,11 @@ export class SettingsModal {
     this.uiScaleSlider = this.dialog.querySelector('[data-ref="set-ui-scale"]') as HTMLInputElement;
     this.uiScaleValEl = this.dialog.querySelector('[data-ref="val-ui-scale"]') as HTMLSpanElement;
     this.highContrastCheck = this.dialog.querySelector('[data-ref="set-high-contrast"]') as HTMLInputElement;
+    this.reducedMotionCheck = this.dialog.querySelector('[data-ref="set-reduced-motion"]') as HTMLInputElement;
     this.visualCuesCheck = this.dialog.querySelector('[data-ref="set-visual-cues"]') as HTMLInputElement;
+    this.subtitleSizeSelect = this.dialog.querySelector('[data-ref="set-subtitle-size"]') as HTMLSelectElement;
+    this.subtitleOpacitySlider = this.dialog.querySelector('[data-ref="set-subtitle-opacity"]') as HTMLInputElement;
+    this.subtitleOpacityValEl = this.dialog.querySelector('[data-ref="val-subtitle-opacity"]') as HTMLSpanElement;
     this.shapeMarkersCheck = this.dialog.querySelector('[data-ref="set-shape-markers"]') as HTMLInputElement;
 
     this.onCaptureKeyDownBound = (event) => this.handleKeybindCapture(event);
@@ -630,6 +779,11 @@ export class SettingsModal {
     if (this.isOpen()) {
       return;
     }
+    const active = this.dialog.ownerDocument?.activeElement;
+    this.previousFocusEl =
+      active && typeof (active as HTMLElement).focus === "function"
+        ? (active as HTMLElement)
+        : null;
     this.openState = true;
     if (typeof this.dialog.showModal === "function") {
       try {
@@ -639,6 +793,10 @@ export class SettingsModal {
       }
     } else {
       this.dialog.setAttribute("open", "");
+    }
+    const activeBtn = this.tabButtons.get(this.activeTab);
+    if (activeBtn && typeof activeBtn.focus === "function") {
+      activeBtn.focus();
     }
     this.onOpenChange?.(true);
   }
@@ -664,6 +822,15 @@ export class SettingsModal {
     if (this.openState) {
       this.openState = false;
       this.onOpenChange?.(false);
+    }
+    this.restorePreviousFocus();
+  }
+
+  private restorePreviousFocus(): void {
+    const prev = this.previousFocusEl;
+    this.previousFocusEl = null;
+    if (prev && typeof prev.focus === "function") {
+      prev.focus();
     }
   }
 
@@ -722,11 +889,22 @@ export class SettingsModal {
     this.musicValEl.textContent = `${musicPct}%`;
     syncSliderCssProps(this.musicSlider, `${musicPct}%`);
 
+    const ambiencePct = Math.round(settings.ambienceVolume * 100);
+    this.ambienceSlider.value = String(ambiencePct);
+    this.ambienceValEl.textContent = `${ambiencePct}%`;
+    syncSliderCssProps(this.ambienceSlider, `${ambiencePct}%`);
+
+    const uiVolPct = Math.round(settings.uiVolume * 100);
+    this.uiVolSlider.value = String(uiVolPct);
+    this.uiVolValEl.textContent = `${uiVolPct}%`;
+    syncSliderCssProps(this.uiVolSlider, `${uiVolPct}%`);
+
     const announcerPct = Math.round(settings.announcerVolume * 100);
     this.announcerSlider.value = String(announcerPct);
     this.announcerValEl.textContent = `${announcerPct}%`;
     syncSliderCssProps(this.announcerSlider, `${announcerPct}%`);
 
+    this.dynamicRangeSelect.value = settings.audioDynamicRange;
     this.spatialCheck.checked = settings.spatialAudioEnabled;
 
     this.aimModeSelect.value = settings.aimControlMode;
@@ -766,7 +944,13 @@ export class SettingsModal {
     syncSliderCssProps(this.uiScaleSlider, `${uiPct}%`);
 
     this.highContrastCheck.checked = settings.highContrastHud;
+    this.reducedMotionCheck.checked = settings.reducedMotion;
     this.visualCuesCheck.checked = settings.visualSoundCues;
+    this.subtitleSizeSelect.value = settings.subtitleSize;
+    const subOpacityPct = Math.round(settings.subtitleOpacity * 100);
+    this.subtitleOpacitySlider.value = String(subOpacityPct);
+    this.subtitleOpacityValEl.textContent = `${subOpacityPct}%`;
+    syncSliderCssProps(this.subtitleOpacitySlider, `${subOpacityPct}%`);
     this.shapeMarkersCheck.checked = settings.shapeCodedMarkers;
 
     applyAccessibilitySettingsToDom(settings, this.dialog.ownerDocument);
@@ -851,6 +1035,7 @@ export class SettingsModal {
         this.openState = false;
         this.onOpenChange?.(false);
       }
+      this.restorePreviousFocus();
     });
 
     // If keybind remapper is actively listening (or completing capture/Esc cancel), prevent dialog dismissal
@@ -981,10 +1166,25 @@ export class SettingsModal {
       syncSliderCssProps(this.musicSlider, `${Math.round(pct)}%`);
       this.store.update({ musicVolume: pct / 100 });
     });
+    this.listen(this.ambienceSlider, "input", () => {
+      const pct = Number(this.ambienceSlider.value);
+      syncSliderCssProps(this.ambienceSlider, `${Math.round(pct)}%`);
+      this.store.update({ ambienceVolume: pct / 100 });
+    });
+    this.listen(this.uiVolSlider, "input", () => {
+      const pct = Number(this.uiVolSlider.value);
+      syncSliderCssProps(this.uiVolSlider, `${Math.round(pct)}%`);
+      this.store.update({ uiVolume: pct / 100 });
+    });
     this.listen(this.announcerSlider, "input", () => {
       const pct = Number(this.announcerSlider.value);
       syncSliderCssProps(this.announcerSlider, `${Math.round(pct)}%`);
       this.store.update({ announcerVolume: pct / 100 });
+    });
+    this.listen(this.dynamicRangeSelect, "change", () => {
+      if (isAudioDynamicRangePreset(this.dynamicRangeSelect.value)) {
+        this.store.update({ audioDynamicRange: this.dynamicRangeSelect.value });
+      }
     });
     this.listen(this.spatialCheck, "change", () => {
       this.store.update({ spatialAudioEnabled: this.spatialCheck.checked });
@@ -1039,11 +1239,68 @@ export class SettingsModal {
     this.listen(this.highContrastCheck, "change", () => {
       this.store.update({ highContrastHud: this.highContrastCheck.checked });
     });
+    this.listen(this.reducedMotionCheck, "change", () => {
+      this.store.update({ reducedMotion: this.reducedMotionCheck.checked });
+    });
     this.listen(this.visualCuesCheck, "change", () => {
       this.store.update({ visualSoundCues: this.visualCuesCheck.checked });
     });
+    this.listen(this.subtitleSizeSelect, "change", () => {
+      if (isSubtitleSize(this.subtitleSizeSelect.value)) {
+        this.store.update({ subtitleSize: this.subtitleSizeSelect.value });
+      }
+    });
+    this.listen(this.subtitleOpacitySlider, "input", () => {
+      const pct = Number(this.subtitleOpacitySlider.value);
+      syncSliderCssProps(this.subtitleOpacitySlider, `${Math.round(pct)}%`);
+      this.store.update({ subtitleOpacity: pct / 100 });
+    });
     this.listen(this.shapeMarkersCheck, "change", () => {
       this.store.update({ shapeCodedMarkers: this.shapeMarkersCheck.checked });
+    });
+
+    // Profile Backup & Transfer actions (moved cleanly from Title Lobby into Settings)
+    const exportBtn = this.dialog.querySelector<HTMLButtonElement>(
+      '[data-action="export-profile-code"]',
+    );
+    const importBtn = this.dialog.querySelector<HTMLButtonElement>(
+      '[data-action="import-profile-code"]',
+    );
+    this.listen(exportBtn, "click", () => {
+      const code = this.onExportProfileCode?.() ?? "";
+      if (!code) return;
+      const outInput = this.dialog.querySelector<HTMLInputElement>(
+        '[data-ref="profile-export-code"]',
+      );
+      if (outInput) {
+        outInput.value = code;
+        outInput.focus();
+        outInput.select();
+      }
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(code).catch(() => {});
+      }
+      this.onShowToast?.("Backup code copied to clipboard!", "success");
+    });
+    this.listen(importBtn, "click", () => {
+      const inEl = this.dialog.querySelector<HTMLInputElement>(
+        '[data-ref="profile-import-code"]',
+      );
+      const rawCode = inEl?.value.trim() ?? "";
+      if (!rawCode) {
+        this.onShowToast?.("Paste a CS1.* backup code first.", "error");
+        return;
+      }
+      this.onImportProfileCode?.(rawCode);
+      if (this.onExportProfileCode) {
+        const nextCode = this.onExportProfileCode();
+        const outInput = this.dialog.querySelector<HTMLInputElement>(
+          '[data-ref="profile-export-code"]',
+        );
+        if (outInput) {
+          outInput.value = nextCode;
+        }
+      }
     });
   }
 

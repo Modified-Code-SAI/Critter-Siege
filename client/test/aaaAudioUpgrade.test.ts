@@ -494,9 +494,10 @@ describe("AAA Audio Upgrade Suite", () => {
       const audio = new SynthAudio();
       await audio.unlockAndStartMusic();
 
-      // WaveShaper soft-clipper attaches ahead of sfxBus
-      expect(harness.waveShapers.length).toBe(1);
+      // WaveShaper soft-clipper attaches ahead of worldBus + true-peak brickwall limiter at output
+      expect(harness.waveShapers.length).toBeGreaterThanOrEqual(2);
       expect(harness.waveShapers[0]?.curve).not.toBeNull();
+      expect(harness.waveShapers[1]?.curve).not.toBeNull();
 
       const gadgets = [
         "gale_mortar",
@@ -665,7 +666,7 @@ describe("AAA Audio Upgrade Suite", () => {
 
       const audio = new SynthAudio();
       const player = audio.createAnnouncerAudioPlayer();
-      player.play("/audio/announcer/ko_01.mp3");
+      player.play("/audio/announcer/ko_01.ogg");
       for (let i = 0; i < 6; i++) {
         await Promise.resolve();
       }

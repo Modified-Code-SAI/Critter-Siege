@@ -79,9 +79,53 @@ function isValidTheme(theme: ThemeId | undefined): theme is ThemeId {
  * breathing phrases, micro-moment telemetry shaping, living island ambience,
  * smooth tempo glides, and safe background-tab sleep recovery.
  */
+const MUSIC_STEM_FILES = [
+  "01_exploration.ogg",
+  "02_alert_tension.ogg",
+  "03_active_combat.ogg",
+  "04_boss_climax.ogg",
+] as const;
+
+/** Resolve adaptive 48kHz .ogg music stem URL honoring Vite BASE_URL. */
+export function getMusicStemUrl(
+  filename: string,
+  baseOverride?: string,
+): string {
+  const raw = (baseOverride ?? import.meta.env?.BASE_URL ?? "/").trim();
+  const base = !raw ? "/" : raw.endsWith("/") ? raw : `${raw}/`;
+  return `${base}audio/music/${filename.replace(/^\/+/, "")}`;
+}
+
+/**
+ * Compute equal-power 4-stem adaptive weights (`01_exploration`, `02_alert_tension`,
+ * `03_active_combat`, `04_boss_climax`) for the current gameplay context.
+ */
+export function computeAdaptiveStemWeights(
+  ctx: MusicGameplayContext,
+): readonly [number, number, number, number] {
+  if (ctx.mood === "boss_p3" || ctx.mood === "victory" || ctx.overdriveActive) {
+    return [0, 0.15, 0.35, 0.92];
+  }
+  if (
+    ctx.mood === "boss_p1" ||
+    ctx.mood === "boss_p2" ||
+    ctx.mood === "flood" ||
+    ctx.mood === "intense"
+  ) {
+    return [0, 0.25, 0.88, ctx.mood === "boss_p2" ? 0.55 : 0.22];
+  }
+  if (ctx.mood === "battle") {
+    const lowHp = ctx.hpRatio < 0.45 ? 0.4 : 0;
+    return [0.22, 0.82, 0.35 + lowHp, 0];
+  }
+  // lobby, shop, defeat
+  return [0.85, 0.2, 0, 0];
+}
+
 export class MusicEngine {
   private readonly getSharedContext: (() => AudioContext | null) | undefined;
   private readonly getOutputNode: (() => AudioNode | null) | undefined;
+  private readonly getAmbienceOutputNode: (() => AudioNode | null) | undefined;
   private readonly planner = new GenerativePhrasePlanner();
   private readonly voices = new AcousticVoiceBank();
   private readonly ambience = new AmbienceEngine();
@@ -89,6 +133,12 @@ export class MusicEngine {
   private ctx: AudioContext | null = null;
   private bus: StudioAudioBus | null = null;
   private ownsContext = false;
+  private stemAbort: AbortController | null = null;
+  private stemBuffers: Array<AudioBuffer | null> = [null, null, null, null];
+  private stemSources: AudioBufferSourceNode[] = [];
+  private stemGains: GainNode[] = [];
+  private stemsLoading = false;
+  private stemsReady = false;
 
   private context: MusicGameplayContext = createDefaultMusicContext();
   private mixTargets: StemMixTargets = computeStemMixTargets(this.context);
@@ -115,9 +165,11 @@ export class MusicEngine {
   public constructor(
     getSharedContext?: () => AudioContext | null,
     getOutputNode?: () => AudioNode | null,
+    getAmbienceOutputNode?: () => AudioNode | null,
   ) {
     this.getSharedContext = getSharedContext;
     this.getOutputNode = getOutputNode;
+    this.getAmbienceOutputNode = getAmbienceOutputNode;
   }
 
   /** Start the lookahead conductor and living island ambience idempotently. */
@@ -146,6 +198,9 @@ export class MusicEngine {
       this.ambience.update(this.context);
     }
 
+    // Kick off non-blocking 4-stem .ogg streaming when fetch + decodeAudioData are supported
+    this.ensureAdaptiveStemsLoaded(bus);
+
     if (this.timerId !== null) {
       return;
     }
@@ -166,6 +221,7 @@ export class MusicEngine {
     }
     this.voices.stopAll();
     this.ambience.stop();
+    this.stopAdaptiveStems();
   }
 
   /** Switch adaptive music mood cleanly through setContext. */
@@ -344,6 +400,7 @@ export class MusicEngine {
     if (this.bus) {
       this.bus.setFilterCutoff(this.mixTargets.filterHz);
       this.bus.setReverbWet(this.mixTargets.reverbWet);
+      this.syncAdaptiveStemGains(this.bus.ctx);
     }
 
     this.ambience.update(this.context);
@@ -466,6 +523,13 @@ export class MusicEngine {
     }
     this.stop();
     this.disposed = true;
+    try {
+      this.stemAbort?.abort();
+    } catch {
+      // Safe abort cleanup
+    }
+    this.stemAbort = null;
+    this.stemBuffers = [null, null, null, null];
 
     this.ambience.dispose();
     this.voices.dispose();
@@ -531,7 +595,8 @@ export class MusicEngine {
     }
 
     const destination = this.getOutputNode?.() ?? null;
-    const bus = createStudioAudioBus(ctx, destination);
+    const ambienceDest = this.getAmbienceOutputNode?.() ?? null;
+    const bus = createStudioAudioBus(ctx, destination, ambienceDest);
     bus.setUserVolume(this.userVolume);
     bus.setMusicMuted(this.musicMuted);
     bus.setMasterMuted(this.masterMuted);
@@ -805,5 +870,126 @@ export class MusicEngine {
         targets.chargeShimmer,
       );
     }
+  }
+
+  private ensureAdaptiveStemsLoaded(bus: StudioAudioBus): void {
+    if (
+      this.disposed ||
+      this.stemsReady ||
+      this.stemsLoading ||
+      typeof fetch !== "function"
+    ) {
+      return;
+    }
+    const optionalCtx = bus.ctx as Partial<AudioContext>;
+    if (typeof optionalCtx.decodeAudioData !== "function") {
+      return;
+    }
+    // Only fetch stems in real browser / explicit audio asset environments (avoid noise in Node unit tests)
+    if (
+      typeof window === "undefined" ||
+      typeof window.location === "undefined" ||
+      !window.location.protocol.startsWith("http")
+    ) {
+      return;
+    }
+    this.stemsLoading = true;
+    const abortCtrl =
+      typeof AbortController === "function" ? new AbortController() : null;
+    this.stemAbort = abortCtrl;
+
+    void Promise.all(
+      MUSIC_STEM_FILES.map(async (file, idx) => {
+        try {
+          const url = getMusicStemUrl(file);
+          const res = await fetch(
+            url,
+            abortCtrl ? { signal: abortCtrl.signal } : undefined,
+          );
+          if (!res.ok || typeof optionalCtx.decodeAudioData !== "function") return null;
+          const buf = await res.arrayBuffer();
+          const decoded = await optionalCtx.decodeAudioData(buf);
+          if (!this.disposed) {
+            this.stemBuffers[idx] = decoded;
+          }
+          return decoded;
+        } catch {
+          return null;
+        }
+      }),
+    ).then((decodedList) => {
+      this.stemsLoading = false;
+      if (this.disposed || !this.running || !this.bus) return;
+      if (decodedList.every((b) => b !== null)) {
+        this.stemsReady = true;
+        this.startAdaptiveStems(this.bus);
+      }
+    });
+  }
+
+  private startAdaptiveStems(bus: StudioAudioBus): void {
+    this.stopAdaptiveStems();
+    if (!this.stemsReady || this.disposed) return;
+    const ctx = bus.ctx;
+    const now = getSafeCurrentTime(ctx) + 0.03;
+    const weights = computeAdaptiveStemWeights(this.context);
+
+    for (let i = 0; i < this.stemBuffers.length; i++) {
+      const buf = this.stemBuffers[i];
+      if (!buf) continue;
+      try {
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        const gain = ctx.createGain();
+        const w = weights[i] ?? 0;
+        const eqPower = Math.sin((w * Math.PI) / 2) * 0.42;
+        gain.gain.setValueAtTime(eqPower, now);
+        src.connect(gain);
+        gain.connect(bus.musicDryIn);
+        src.start(now);
+        this.stemSources.push(src);
+        this.stemGains.push(gain);
+      } catch {
+        // Safe fallback to procedural accompaniment
+      }
+    }
+  }
+
+  private syncAdaptiveStemGains(ctx: AudioContext): void {
+    if (!this.stemsReady || this.stemGains.length === 0) return;
+    const now = getSafeCurrentTime(ctx);
+    const weights = computeAdaptiveStemWeights(this.context);
+    for (let i = 0; i < this.stemGains.length; i++) {
+      const gainNode = this.stemGains[i];
+      if (!gainNode) continue;
+      const w = weights[i] ?? 0;
+      const eqPower = Math.sin((w * Math.PI) / 2) * 0.42;
+      try {
+        gainNode.gain.setTargetAtTime(eqPower, now, 0.28);
+      } catch {
+        // Safe fallback
+      }
+    }
+  }
+
+  private stopAdaptiveStems(): void {
+    for (const src of this.stemSources) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // Safe cleanup
+      }
+    }
+    for (const g of this.stemGains) {
+      try {
+        g.disconnect();
+      } catch {
+        // Safe cleanup
+      }
+    }
+    this.stemSources = [];
+    this.stemGains = [];
   }
 }

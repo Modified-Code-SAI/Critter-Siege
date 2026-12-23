@@ -738,7 +738,7 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       expect(clamped.sfxVolume).toBe(0);
       expect(clamped.mouseSensitivity).toBe(2.5);
       expect(clamped.gamepadDeadzone).toBe(0.05);
-      expect(clamped.uiScale).toBe(1.25);
+      expect(clamped.uiScale).toBe(1.5);
       expect(clamped.colorblindMode).toBe("deuteranopia");
       expect(clamped.highContrastHud).toBe(true);
       expect(clamped.visualSoundCues).toBe(true);
@@ -822,8 +822,8 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       expect(DEFAULT_KEYBINDS.cancelAim).toBe("Mouse2");
       expect(DEFAULT_KEYBINDS.orbitCamera).toBe("Mouse2");
       const defaultVals = Object.values(DEFAULT_KEYBINDS);
-      // 36 actions with 1 allowlisted contextual share (cancelAim + orbitCamera on Mouse2) -> 35 distinct codes
-      expect(new Set(defaultVals).size).toBe(BINDABLE_ACTIONS.length - 1);
+      // 38 actions with 3 allowlisted contextual shares (Mouse2, KeyB, KeyX) -> 35 distinct codes
+      expect(new Set(defaultVals).size).toBe(BINDABLE_ACTIONS.length - 3);
 
       const assertNoIllegalDuplicates = (keybinds: Record<string, string>): void => {
         const owners = new Map<string, string[]>();
@@ -834,8 +834,15 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
         }
         for (const [code, acts] of owners.entries()) {
           if (acts.length > 1) {
-            expect(code).toBe("Mouse2");
-            expect(acts.slice().sort()).toEqual(["cancelAim", "orbitCamera"]);
+            const sorted = acts.slice().sort();
+            const isAllowed =
+              (code === "Mouse2" &&
+                JSON.stringify(sorted) === '["cancelAim","orbitCamera"]') ||
+              (code === "KeyB" &&
+                JSON.stringify(sorted) === '["openArmory","retreatBrace"]') ||
+              (code === "KeyX" &&
+                JSON.stringify(sorted) === '["droneNudge","endRetreat"]');
+            expect(isAllowed).toBe(true);
           }
         }
       };
@@ -849,7 +856,7 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       const partialLoaded = new SettingsStore(partialStorage).get();
       expect(partialLoaded.keybinds.moveForward).toBe("KeyS");
       expect(new Set(Object.values(partialLoaded.keybinds)).size).toBe(
-        BINDABLE_ACTIONS.length - 1,
+        BINDABLE_ACTIONS.length - 3,
       );
       assertNoIllegalDuplicates(partialLoaded.keybinds);
 
@@ -866,7 +873,7 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       });
       const dupLoaded = new SettingsStore(dupStorage).get();
       expect(new Set(Object.values(dupLoaded.keybinds)).size).toBe(
-        BINDABLE_ACTIONS.length - 1,
+        BINDABLE_ACTIONS.length - 3,
       );
       assertNoIllegalDuplicates(dupLoaded.keybinds);
     });
@@ -891,23 +898,23 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
 
       const sfxBus = harness.gains[0];
       expect(sfxBus).toBeDefined();
-      expect(sfxBus?.gain.value).toBeCloseTo(0.45, 3);
+      expect(sfxBus?.gain.value).toBeCloseTo(0.38, 3);
 
       audio.setMasterVolume(0.5);
       audio.setSfxVolume(0.8);
       audio.setMusicVolume(0.4);
       audio.setAnnouncerVolume(0.6);
 
-      // Effective SFX = 0.45 * 0.5 * 0.8 = 0.18
-      expect(sfxBus?.gain.value).toBeCloseTo(0.18, 3);
+      // Effective SFX = 0.38 * 0.5 * 0.8 = 0.152
+      expect(sfxBus?.gain.value).toBeCloseTo(0.152, 3);
       // Announcer synced with master * announcer = 0.5 * 0.6 = 0.3
       expect(setVolSpy).toHaveBeenLastCalledWith(0.3);
 
-      // Mute zeroes SFX bus, unmuting restores the custom 0.18 volume (not hardcoded 0.45!)
+      // Mute zeroes SFX bus, unmuting restores the custom 0.152 volume
       audio.setMuted(true);
       expect(sfxBus?.gain.value).toBe(0);
       audio.setMuted(false);
-      expect(sfxBus?.gain.value).toBeCloseTo(0.18, 3);
+      expect(sfxBus?.gain.value).toBeCloseTo(0.152, 3);
 
       audio.dispose();
       expect(vi.getTimerCount()).toBe(0);
@@ -1308,6 +1315,8 @@ describe("Milestone 2: Settings, Multi-Bus Spatial Audio, Gamepad & Accessibilit
       expect(dialog.querySelector('[data-panel="graphics"]')?.hidden).toBe(true);
 
       tablist?.dispatchEvent("keydown", { key: "End" });
+      expect(modal.getActiveTab()).toBe("backup");
+      tablist?.dispatchEvent("keydown", { key: "ArrowLeft" });
       expect(modal.getActiveTab()).toBe("accessibility");
       tablist?.dispatchEvent("keydown", { key: "Home" });
       expect(modal.getActiveTab()).toBe("graphics");

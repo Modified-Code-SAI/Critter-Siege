@@ -131,6 +131,21 @@ export class LobbyShowcaseController {
   private hasExplicitPointer = false;
   private smoothPointerX = 0;
   private smoothPointerY = 0;
+  private reducedMotion = false;
+  private viewportAspect = 16 / 9;
+
+  private cachedWorldSpawns: Vec3[] = [];
+  private cachedHeroIdx = 0;
+  private cachedBgSpecies: SpeciesId[] = [];
+
+  private swoopActive = false;
+  private swoopElapsed = 0;
+  private swoopDuration = 0.85;
+  private readonly swoopStartPos = new THREE.Vector3();
+  private readonly swoopStartLookAt = new THREE.Vector3();
+  private readonly swoopEndPos = new THREE.Vector3();
+  private readonly swoopEndLookAt = new THREE.Vector3();
+  private readonly swoopScratchLookAt = new THREE.Vector3();
 
   private readonly currentCamPos = new THREE.Vector3();
   private readonly currentLookAt = new THREE.Vector3();
@@ -142,6 +157,95 @@ export class LobbyShowcaseController {
 
   public constructor(services: LobbyShowcaseServices) {
     this.svc = services;
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      this.reducedMotion = true;
+    }
+  }
+
+  public setReducedMotion(reduced: boolean): void {
+    this.reducedMotion = Boolean(reduced);
+  }
+
+  public isReducedMotion(): boolean {
+    return this.reducedMotion;
+  }
+
+  public setViewportAspect(width: number, height: number): void {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || height <= 0) {
+      return;
+    }
+    this.viewportAspect = clamp(width / height, 0.35, 4.5);
+  }
+
+  public startSwoopToPlay(
+    targetPos: Vec3,
+    targetLookAt: Vec3,
+    durationSec = 0.85,
+  ): void {
+    const startPos = this.cameraInitialized
+      ? this.currentCamPos
+      : this.svc.cameraRig.camera.position;
+    const startLook = this.cameraInitialized
+      ? this.currentLookAt
+      : this.targetLookAt;
+    this.swoopStartPos.copy(startPos);
+    this.swoopStartLookAt.copy(startLook);
+    this.swoopEndPos.set(targetPos.x, targetPos.y, targetPos.z);
+    this.swoopEndLookAt.set(targetLookAt.x, targetLookAt.y, targetLookAt.z);
+    this.swoopElapsed = 0;
+    this.swoopDuration = this.reducedMotion ? 0 : Math.max(0.05, durationSec);
+    if (this.swoopDuration <= 0) {
+      this.swoopActive = false;
+      this.svc.cameraRig.camera.position.copy(this.swoopEndPos);
+      this.svc.cameraRig.camera.lookAt(this.swoopEndLookAt);
+      return;
+    }
+    this.swoopActive = true;
+  }
+
+  public isSwooping(): boolean {
+    return this.swoopActive;
+  }
+
+  public cancelSwoop(): void {
+    this.swoopActive = false;
+    this.swoopElapsed = 0;
+  }
+
+  public updateSwoopToPlay(dtSec: number): boolean {
+    if (!this.swoopActive) {
+      return false;
+    }
+    const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0.016;
+    if (this.reducedMotion || this.swoopDuration <= 0) {
+      this.swoopActive = false;
+      this.svc.cameraRig.camera.position.copy(this.swoopEndPos);
+      this.svc.cameraRig.camera.lookAt(this.swoopEndLookAt);
+      return false;
+    }
+    this.swoopElapsed += safeDt;
+    const rawT = clamp(this.swoopElapsed / this.swoopDuration, 0, 1);
+    const eased = 1 - Math.pow(1 - rawT, 3);
+    this.svc.cameraRig.camera.position.lerpVectors(
+      this.swoopStartPos,
+      this.swoopEndPos,
+      eased,
+    );
+    this.swoopScratchLookAt.lerpVectors(
+      this.swoopStartLookAt,
+      this.swoopEndLookAt,
+      eased,
+    );
+    this.svc.cameraRig.camera.lookAt(this.swoopScratchLookAt);
+    if (rawT >= 1) {
+      this.swoopActive = false;
+      return false;
+    }
+    return true;
   }
 
   /** Set normalized pointer parallax offset (`nx`, `ny` in `[-1, 1]`) for interactive hero inspection. */
@@ -161,6 +265,8 @@ export class LobbyShowcaseController {
     elapsedSec: number,
   ): void {
     this.previewTheme = theme;
+    this.swoopActive = false;
+    this.swoopElapsed = 0;
     this.svc.onThemeApplied(theme);
     if (rebuildTerrain) {
       this.svc.setWorld(new SdfWorld(4242, theme, "duel"));
@@ -270,6 +376,9 @@ export class LobbyShowcaseController {
         z: world.centerZ + 10,
       };
     this.heroPos = { ...heroPos };
+    this.cachedWorldSpawns = spawns.map((s) => ({ ...s }));
+    this.cachedHeroIdx = heroIdx;
+    this.cachedBgSpecies = [];
 
     // Lazy-preload only the selected hero species GLB on lobby entry instead of eagerly fetching all species
     void loadSpeciesModel(profile.selectedSpecies);
@@ -294,6 +403,7 @@ export class LobbyShowcaseController {
     for (let i = 0; i < others.length; i++) {
       const spec = others[i];
       if (!spec) continue;
+      this.cachedBgSpecies.push(spec.species);
       const pos = remainingSpawns[i] ?? {
         x: world.centerX - 6 + i * 4,
         y: 10,
@@ -314,6 +424,69 @@ export class LobbyShowcaseController {
     }
   }
 
+  /**
+   * Hot-swap the foreground hero rig when changing species/color in the lobby
+   * without tearing down all 5 background showcase critters.
+   */
+  public swapSelectedHero(profile: PlayerProfile): void {
+    const existingHero = this.svc.rigSync.get("preview-hero");
+    if (!existingHero || this.cachedBgSpecies.length === 0) {
+      this.spawnShowcaseCritters(profile);
+      return;
+    }
+
+    const world = this.svc.getWorld();
+    const prevHeroSpecies = existingHero.species;
+    void loadSpeciesModel(profile.selectedSpecies);
+
+    const heroRig = new CritterRig(
+      profile.selectedSpecies,
+      profile.selectedColor,
+      profile.displayName,
+    );
+    heroRig.root.position.set(this.heroPos.x, this.heroPos.y, this.heroPos.z);
+    const heroHp = heroRig.root.getObjectByName("hp_bar_sprite");
+    if (heroHp) {
+      heroHp.visible = false;
+    }
+    heroRig.updateDropShadow(this.heroPos.y);
+    this.svc.rigSync.setRig("preview-hero", heroRig);
+
+    if (prevHeroSpecies !== profile.selectedSpecies) {
+      const swapSlot = this.cachedBgSpecies.indexOf(profile.selectedSpecies);
+      const prevSpec = LOBBY_SHOWCASE_SPECIES.find(
+        (s) => s.species === prevHeroSpecies,
+      );
+      if (swapSlot >= 0 && prevSpec) {
+        const remainingSpawns = this.cachedWorldSpawns.filter(
+          (_, idx) => idx !== this.cachedHeroIdx,
+        );
+        const pos = remainingSpawns[swapSlot] ?? {
+          x: world.centerX - 6 + swapSlot * 4,
+          y: 10,
+          z: world.centerZ,
+        };
+        const bgRig = new CritterRig(
+          prevSpec.species,
+          prevSpec.color,
+          prevSpec.label,
+        );
+        bgRig.root.position.set(pos.x, pos.y, pos.z);
+        bgRig.root.rotation.y = Math.atan2(
+          world.centerX - pos.x,
+          world.centerZ - pos.z,
+        );
+        const hpBar = bgRig.root.getObjectByName("hp_bar_sprite");
+        if (hpBar) {
+          hpBar.visible = false;
+        }
+        bgRig.updateDropShadow(pos.y);
+        this.cachedBgSpecies[swapSlot] = prevSpec.species;
+        this.svc.rigSync.setRig(`preview-${swapSlot}`, bgRig);
+      }
+    }
+  }
+
   public updateBackdrop(
     dtSec: number,
     elapsedSec: number,
@@ -321,31 +494,41 @@ export class LobbyShowcaseController {
     pointerY: number,
   ): Vec3 {
     const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0.016;
-    const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
+    const t = this.reducedMotion
+      ? 0
+      : Number.isFinite(elapsedSec)
+        ? elapsedSec
+        : 0;
     const world = this.svc.getWorld();
 
     const previewWind: Vec3 = { x: 2.4, y: 0, z: 1.1 };
     if (typeof this.svc.worldScene.setWind === "function") {
       this.svc.worldScene.setWind(previewWind);
     }
-    if (typeof this.svc.terrainRenderer.update === "function") {
-      this.svc.terrainRenderer.update(safeDt, t);
+    if (!this.reducedMotion) {
+      if (typeof this.svc.terrainRenderer.update === "function") {
+        this.svc.terrainRenderer.update(safeDt, t);
+      }
+      this.svc.vfx.updateWindRibbons(previewWind, safeDt);
+      this.svc.environmentProps.updateWind(previewWind, t);
+      this.svc.environmentProps.syncHazards(this.previewHazards, t);
     }
-    this.svc.vfx.updateWindRibbons(previewWind, safeDt);
-    this.svc.environmentProps.updateWind(previewWind, t);
-    this.svc.environmentProps.syncHazards(this.previewHazards, t);
 
-    const activePx = this.hasExplicitPointer
-      ? this.pointerOffsetX
-      : Number.isFinite(pointerX)
-        ? clamp(pointerX, -1, 1)
-        : 0;
-    const activePy = this.hasExplicitPointer
-      ? this.pointerOffsetY
-      : Number.isFinite(pointerY)
-        ? clamp(pointerY, -1, 1)
-        : 0;
-    const ptrAlpha = 1 - Math.exp(-6.5 * safeDt);
+    const activePx = this.reducedMotion
+      ? 0
+      : this.hasExplicitPointer
+        ? this.pointerOffsetX
+        : Number.isFinite(pointerX)
+          ? clamp(pointerX, -1, 1)
+          : 0;
+    const activePy = this.reducedMotion
+      ? 0
+      : this.hasExplicitPointer
+        ? this.pointerOffsetY
+        : Number.isFinite(pointerY)
+          ? clamp(pointerY, -1, 1)
+          : 0;
+    const ptrAlpha = this.reducedMotion ? 1 : 1 - Math.exp(-6.5 * safeDt);
     this.smoothPointerX += (activePx - this.smoothPointerX) * ptrAlpha;
     this.smoothPointerY += (activePy - this.smoothPointerY) * ptrAlpha;
 
@@ -356,7 +539,9 @@ export class LobbyShowcaseController {
     const baseDirX = toCenterLen > 0.1 ? toCenterX / toCenterLen : 0.7;
     const baseDirZ = toCenterLen > 0.1 ? toCenterZ / toCenterLen : -0.7;
 
-    const sway = Math.sin(t * 0.22) * 0.18 + this.smoothPointerX * 0.18;
+    const sway = this.reducedMotion
+      ? 0
+      : Math.sin(t * 0.22) * 0.18 + this.smoothPointerX * 0.18;
     const cosS = Math.cos(sway);
     const sinS = Math.sin(sway);
     const dirX = baseDirX * cosS - baseDirZ * sinS;
@@ -365,13 +550,22 @@ export class LobbyShowcaseController {
     const rightX = -dirZ;
     const rightZ = dirX;
 
-    // Heroic close-up framing (~3.85m distance, low flattering eye-level lift) placing the critter
-    // boldly in the open right-center hero stage clear of the left-hand lobby dock
-    const camDist = 3.85;
-    const camX = hero.x - dirX * camDist + rightX * 0.35;
-    const camZ = hero.z - dirZ * camDist + rightZ * 0.35;
+    // Adaptive viewport framing:
+    // - Portrait mobile (< 1.0): center hero cleanly above bottom dock
+    // - Ultrawide (>= 2.2, e.g. 5120x1440): pull back slightly to frame right-third vista
+    // - Standard 16:9 (1280x720..1440p): exact 3.85m hero stage at right third (x ~= 0.65)
+    const isPortrait = this.viewportAspect < 1.0;
+    const isUltrawide = this.viewportAspect >= 2.2;
+    const camDist = isPortrait ? 4.65 : isUltrawide ? 4.35 : 3.85;
+    const camRightPull = isPortrait ? 0.08 : isUltrawide ? 0.42 : 0.35;
+    const lookRightOffset = isPortrait ? -0.06 : isUltrawide ? -1.12 : -0.92;
+    const camHeightLift = isPortrait ? 1.62 : 1.54;
+    const camBob = this.reducedMotion ? 0 : Math.sin(t * 0.42) * 0.08;
+
+    const camX = hero.x - dirX * camDist + rightX * camRightPull;
+    const camZ = hero.z - dirZ * camDist + rightZ * camRightPull;
     const rawCamY =
-      hero.y + 1.54 + Math.sin(t * 0.42) * 0.08 - this.smoothPointerY * 0.18;
+      hero.y + camHeightLift + camBob - this.smoothPointerY * 0.18;
 
     // Quantized surface height lookup avoids per-frame full SDF column raymarches when camera is steady
     const qx = Math.round(camX * 2);
@@ -385,12 +579,12 @@ export class LobbyShowcaseController {
 
     this.targetCamPos.set(camX, camY, camZ);
     this.targetLookAt.set(
-      hero.x - rightX * 0.92 + dirX * 1.15,
+      hero.x + rightX * lookRightOffset + dirX * 1.15,
       hero.y + 0.96,
-      hero.z - rightZ * 0.92 + dirZ * 1.15,
+      hero.z + rightZ * lookRightOffset + dirZ * 1.15,
     );
 
-    if (!this.cameraInitialized) {
+    if (!this.cameraInitialized || this.reducedMotion) {
       this.currentCamPos.copy(this.targetCamPos);
       this.currentLookAt.copy(this.targetLookAt);
       this.cameraInitialized = true;
@@ -400,8 +594,10 @@ export class LobbyShowcaseController {
       this.currentLookAt.lerp(this.targetLookAt, camAlpha);
     }
 
-    this.svc.cameraRig.camera.position.copy(this.currentCamPos);
-    this.svc.cameraRig.camera.lookAt(this.currentLookAt);
+    if (!this.swoopActive) {
+      this.svc.cameraRig.camera.position.copy(this.currentCamPos);
+      this.svc.cameraRig.camera.lookAt(this.currentLookAt);
+    }
 
     if (typeof this.svc.environmentProps.updateAimOcclusion === "function") {
       this.svc.environmentProps.updateAimOcclusion({
@@ -433,13 +629,15 @@ export class LobbyShowcaseController {
         this.currentCamPos.x - hero.x,
         this.currentCamPos.z - hero.z,
       );
-      const heroInspectTurn =
-        0.26 + Math.sin(t * 0.55) * 0.14 + this.smoothPointerX * 0.38;
+      const heroInspectTurn = this.reducedMotion
+        ? -0.24
+        : -0.24 + Math.sin(t * 0.55) * 0.12 + this.smoothPointerX * 0.38;
       heroRig.root.rotation.y = faceCamYaw + heroInspectTurn;
     }
 
+    const animDt = this.reducedMotion ? 0 : safeDt;
     for (const rig of this.svc.rigSync.rigs.values()) {
-      rig.updateAnimation(safeDt, false, 0, false);
+      rig.updateAnimation(animDt, false, 0, false);
     }
 
     return this.heroPos;

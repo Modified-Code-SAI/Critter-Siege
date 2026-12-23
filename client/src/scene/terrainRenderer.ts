@@ -92,31 +92,31 @@ const TERRAIN_BIOME_PALETTES: Readonly<Record<ThemeId, TerrainBiomePalette>> = {
     detailSeedOffset: 1.3,
     strataBands: 8,
     normalStrength: 1.55,
-    grassBase: "#88bf78",
+    grassBase: "#9ea252",
     grassWashes: [
-      "#d8ec88",
-      "#c2e082",
-      "#88bf78",
-      "#6da871",
-      "#4a7d6c",
-      "#558e72",
+      "#c8bc68",
+      "#b4ac58",
+      "#9ea252",
+      "#848e4c",
+      "#647448",
+      "#76844b",
     ],
     grassDabs: [
-      "#d8ec88",
-      "#e1f19a",
-      "#b0d878",
-      "#88bf78",
-      "#69a36f",
-      "#4a7d6c",
-      "#3f6f62",
+      "#d2c672",
+      "#c4b864",
+      "#aba654",
+      "#92994f",
+      "#78844a",
+      "#5f6e44",
+      "#4f603d",
     ],
-    grassShadow: "#3f6f60",
-    grassBladeSun: "#d8ec88",
-    grassBladeSunTip: "#edf8ae",
-    grassBladeShade: "#9bd07c",
-    grassBladeShadeTip: "#bce488",
-    cloverLeafA: "#a9da7e",
-    cloverLeafB: "#68a86d",
+    grassShadow: "#4a5a3a",
+    grassBladeSun: "#d4c872",
+    grassBladeSunTip: "#ece296",
+    grassBladeShade: "#98a054",
+    grassBladeShadeTip: "#b6ba64",
+    cloverLeafA: "#a6ab58",
+    cloverLeafB: "#768248",
     cloverDot: "#f4f6b8",
     cliffBase: "#c4814e",
     strataPalette: [
@@ -689,13 +689,13 @@ function paintGrassCanvas(
     drawTiled(size, x, y, margin, (dx, dy) => {
       ctx.save();
       ctx.translate(dx, dy);
-      ctx.globalAlpha = 0.42;
+      ctx.globalAlpha = 0.26;
       ctx.fillStyle = palette.grassShadow;
       ctx.beginPath();
       ctx.ellipse(0, 2 * scale, 7.5 * scale, 3.2 * scale, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.globalAlpha = 0.84;
+      ctx.globalAlpha = 0.54;
       ctx.lineCap = "round";
       for (let b = 0; b < blades; b++) {
         const spread = (b - (blades - 1) * 0.5) * 4.4 * scale;
@@ -730,7 +730,7 @@ function paintGrassCanvas(
       ctx.save();
       ctx.translate(dx, dy);
       ctx.rotate(rot);
-      ctx.globalAlpha = 0.72;
+      ctx.globalAlpha = 0.46;
       for (let leaf = 0; leaf < 3; leaf++) {
         const a = (leaf * Math.PI * 2) / 3;
         ctx.fillStyle = leaf === 0 ? palette.cloverLeafA : palette.cloverLeafB;
@@ -1193,17 +1193,17 @@ function paintCliffAndReliefCanvases(
 
       cliffCtx.strokeStyle = palette.jointCrack;
       cliffCtx.lineWidth = crag.width;
-      cliffCtx.globalAlpha = 0.62 * crag.prominence;
+      cliffCtx.globalAlpha = 0.16 * crag.prominence;
       tracePolyline(cliffCtx, ox, oy, crag.points, 0, 0);
 
       if (crag.branchPoints.length >= 2) {
         cliffCtx.lineWidth = crag.width * 0.68;
-        cliffCtx.globalAlpha = 0.48 * crag.prominence;
+        cliffCtx.globalAlpha = 0.11 * crag.prominence;
         tracePolyline(cliffCtx, ox, oy, crag.branchPoints, 0, 0);
       }
 
       cliffCtx.fillStyle = palette.jointChip;
-      cliffCtx.globalAlpha = 0.3 * crag.prominence;
+      cliffCtx.globalAlpha = 0.12 * crag.prominence;
       cliffCtx.beginPath();
       cliffCtx.ellipse(
         ox + bendPt.dx,
@@ -1260,6 +1260,7 @@ interface ProceduralTerrainTextures {
   cliffPaintTexture: THREE.Texture;
   reliefTexture: THREE.Texture;
   normalTexture: THREE.DataTexture;
+  grassMeanLinear: THREE.Vector3;
   resolution: number;
 }
 
@@ -1269,6 +1270,7 @@ interface CachedCanvasTerrainSource {
   readonly cliffCanvas: HTMLCanvasElement;
   readonly reliefData: Uint8Array;
   readonly normalData: Uint8Array;
+  readonly grassMeanLinear: readonly [number, number, number];
   readonly reliefSize: number;
   readonly resolution: number;
 }
@@ -1279,6 +1281,7 @@ interface CachedHeadlessTerrainSource {
   readonly cliffData: Uint8Array;
   readonly reliefData: Uint8Array;
   readonly normalData: Uint8Array;
+  readonly grassMeanLinear: readonly [number, number, number];
   readonly resolution: number;
 }
 
@@ -1286,11 +1289,86 @@ type CachedTerrainSource =
   | CachedCanvasTerrainSource
   | CachedHeadlessTerrainSource;
 
+const MAX_TERRAIN_SOURCE_CACHE = 2;
 const terrainSourceCache = new Map<string, CachedTerrainSource>();
+
+function srgbScalarToLinear(c: number): number {
+  const safe = Math.max(0, Math.min(1, c));
+  return safe <= 0.04045 ? safe / 12.92 : Math.pow((safe + 0.055) / 1.055, 2.4);
+}
+
+function computeGrassMeanLinearFromBytes(
+  rgba: Uint8ClampedArray | Uint8Array,
+  size: number,
+  fallbackSrgb: readonly [number, number, number],
+): readonly [number, number, number] {
+  const totalPx = size * size;
+  if (rgba.length < totalPx * 4 || totalPx <= 0) {
+    return [
+      Math.max(0.04, srgbScalarToLinear(fallbackSrgb[0])),
+      Math.max(0.04, srgbScalarToLinear(fallbackSrgb[1])),
+      Math.max(0.04, srgbScalarToLinear(fallbackSrgb[2])),
+    ];
+  }
+  const stride = Math.max(1, Math.floor(totalPx / 256));
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let count = 0;
+  for (let px = 0; px < totalPx; px += stride) {
+    const i = px * 4;
+    sumR += srgbScalarToLinear((rgba[i] ?? 128) / 255);
+    sumG += srgbScalarToLinear((rgba[i + 1] ?? 128) / 255);
+    sumB += srgbScalarToLinear((rgba[i + 2] ?? 128) / 255);
+    count += 1;
+  }
+  if (count === 0) {
+    return [0.25, 0.45, 0.18];
+  }
+  return [
+    Math.max(0.04, sumR / count),
+    Math.max(0.04, sumG / count),
+    Math.max(0.04, sumB / count),
+  ];
+}
+
+function insertTerrainSourceLru(key: string, source: CachedTerrainSource): void {
+  if (terrainSourceCache.has(key)) {
+    terrainSourceCache.delete(key);
+  }
+  while (terrainSourceCache.size >= MAX_TERRAIN_SOURCE_CACHE) {
+    const oldestKey = terrainSourceCache.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    const evicted = terrainSourceCache.get(oldestKey);
+    terrainSourceCache.delete(oldestKey);
+    if (evicted && evicted.kind === "canvas") {
+      evicted.grassCanvas.width = 0;
+      evicted.grassCanvas.height = 0;
+      evicted.cliffCanvas.width = 0;
+      evicted.cliffCanvas.height = 0;
+    }
+  }
+  terrainSourceCache.set(key, source);
+}
 
 /** Clear cached synthesized terrain source canvases/buffers (useful for tests & low-memory cleanup). */
 export function clearTerrainTextureCache(): void {
+  for (const entry of terrainSourceCache.values()) {
+    if (entry.kind === "canvas") {
+      entry.grassCanvas.width = 0;
+      entry.grassCanvas.height = 0;
+      entry.cliffCanvas.width = 0;
+      entry.cliffCanvas.height = 0;
+    }
+  }
   terrainSourceCache.clear();
+}
+
+/** Return current number of cached biome terrain source entries (capped at 2 via LRU). */
+export function getTerrainTextureCacheSize(): number {
+  return terrainSourceCache.size;
 }
 
 function buildHeadlessHeightData(
@@ -1370,6 +1448,9 @@ function getOrBuildTerrainSource(
   const cacheKey = `${theme}:${hasDoc ? texSize : HEADLESS_TEX_SIZE}`;
   const cached = terrainSourceCache.get(cacheKey);
   if (cached) {
+    // Refresh MRU order
+    terrainSourceCache.delete(cacheKey);
+    terrainSourceCache.set(cacheKey, cached);
     return cached;
   }
 
@@ -1477,16 +1558,32 @@ function getOrBuildTerrainSource(
         finalReliefSize,
         palette.normalStrength,
       );
+      const grassImg =
+        typeof grassCtx.getImageData === "function"
+          ? grassCtx.getImageData(0, 0, texSize, texSize)
+          : null;
+      const grassMeanLinear = grassImg
+        ? computeGrassMeanLinearFromBytes(
+            grassImg.data,
+            texSize,
+            palette.headlessGrassRgb,
+          )
+        : ([
+            Math.max(0.04, srgbScalarToLinear(palette.headlessGrassRgb[0])),
+            Math.max(0.04, srgbScalarToLinear(palette.headlessGrassRgb[1])),
+            Math.max(0.04, srgbScalarToLinear(palette.headlessGrassRgb[2])),
+          ] as const);
       const source: CachedCanvasTerrainSource = {
         kind: "canvas",
         grassCanvas,
         cliffCanvas,
         reliefData,
         normalData,
+        grassMeanLinear,
         reliefSize: finalReliefSize,
         resolution: texSize,
       };
-      terrainSourceCache.set(cacheKey, source);
+      insertTerrainSourceLru(cacheKey, source);
       return source;
     }
   }
@@ -1502,15 +1599,21 @@ function getOrBuildTerrainSource(
     size,
     palette.normalStrength,
   );
+  const grassMeanLinear = computeGrassMeanLinearFromBytes(
+    grassData,
+    size,
+    palette.headlessGrassRgb,
+  );
   const source: CachedHeadlessTerrainSource = {
     kind: "headless",
     grassData,
     cliffData,
     reliefData,
     normalData,
+    grassMeanLinear,
     resolution: size,
   };
-  terrainSourceCache.set(cacheKey, source);
+  insertTerrainSourceLru(cacheKey, source);
   return source;
 }
 
@@ -1553,6 +1656,12 @@ function createProceduralDetailTextures(
     return configure(tex, isSrgb);
   };
 
+  const grassMeanLinear = new THREE.Vector3(
+    source.grassMeanLinear[0],
+    source.grassMeanLinear[1],
+    source.grassMeanLinear[2],
+  );
+
   if (source.kind === "canvas") {
     return {
       grassPaintTexture: configure(
@@ -1575,6 +1684,7 @@ function createProceduralDetailTextures(
         false,
         true,
       ),
+      grassMeanLinear,
       resolution: source.resolution,
     };
   }
@@ -1604,6 +1714,7 @@ function createProceduralDetailTextures(
       false,
       true,
     ),
+    grassMeanLinear,
     resolution: source.resolution,
   };
 }
@@ -1668,6 +1779,7 @@ export class TerrainRenderer {
   private normalTexture: THREE.DataTexture;
   private readonly grassPaintUniform: { value: THREE.Texture };
   private readonly cliffPaintUniform: { value: THREE.Texture };
+  private readonly grassMeanLinearUniform: { value: THREE.Vector3 };
   private readonly waterLevelUniform: { value: number } = {
     value: DEFAULT_WATER_LEVEL,
   };
@@ -1682,7 +1794,12 @@ export class TerrainRenderer {
     value: new THREE.Vector3(),
   };
   private readonly occludeEnabledUniform: { value: number } = { value: 0 };
-  private readonly occludeRadiusUniform: { value: number } = { value: 2.35 };
+  private readonly occludeRadiusUniform: { value: number } = { value: 1.15 };
+  private readonly caveCutawayTargetUniform: { value: THREE.Vector3 } = {
+    value: new THREE.Vector3(),
+  };
+  private readonly caveCutawayStrengthUniform: { value: number } = { value: 0 };
+  private targetCaveCutawayStrength = 0;
   private readonly craterPosRadUniform: { value: THREE.Vector4[] } = {
     value: Array.from(
       { length: MAX_ACTIVE_CRATERS },
@@ -1714,23 +1831,26 @@ export class TerrainRenderer {
     this.normalTexture = textures.normalTexture;
     this.grassPaintUniform = { value: this.grassPaintTexture };
     this.cliffPaintUniform = { value: this.cliffPaintTexture };
+    this.grassMeanLinearUniform = { value: textures.grassMeanLinear };
 
     this.material = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.92,
       roughnessMap: this.reliefTexture,
       bumpMap: this.reliefTexture,
-      bumpScale: 0.18,
+      bumpScale: 0.24,
       normalMap: this.normalTexture,
       normalScale: new THREE.Vector2(0.58, 0.58),
-      metalness: 0.04,
+      metalness: 0.0,
       envMapIntensity: 0.42,
     });
+    this.material.userData.uGrassMeanLinear = this.grassMeanLinearUniform;
     this.material.customProgramCacheKey = (): string =>
       "critter_terrain_triplanar_v1";
     this.material.onBeforeCompile = (shader): void => {
       shader.uniforms.uGrassPaintMap = this.grassPaintUniform;
       shader.uniforms.uCliffPaintMap = this.cliffPaintUniform;
+      shader.uniforms.uGrassMeanLinear = this.grassMeanLinearUniform;
       shader.uniforms.uWaterLevel = this.waterLevelUniform;
       shader.uniforms.uSunDir = this.sunDirUniform;
       shader.uniforms.uTime = this.timeUniform;
@@ -1738,6 +1858,8 @@ export class TerrainRenderer {
       shader.uniforms.uFocusPos = this.focusPosUniform;
       shader.uniforms.uOccludeEnabled = this.occludeEnabledUniform;
       shader.uniforms.uOccludeRadius = this.occludeRadiusUniform;
+      shader.uniforms.uCaveCutawayTarget = this.caveCutawayTargetUniform;
+      shader.uniforms.uCaveCutawayStrength = this.caveCutawayStrengthUniform;
       shader.uniforms.uCraterPosRad = this.craterPosRadUniform;
       shader.uniforms.uCraterHeat = this.craterHeatUniform;
 
@@ -1745,15 +1867,18 @@ export class TerrainRenderer {
         .replace(
           "#include <common>",
           `#include <common>
+attribute float aScorch;
 varying vec3 vTerrainWorldPos;
-varying vec3 vTerrainWorldNormal;`,
+varying vec3 vTerrainWorldNormal;
+varying float vTerrainScorch;`,
         )
         .replace(
           "#include <worldpos_vertex>",
           `#include <worldpos_vertex>
 vec4 terrainWorldPos4 = modelMatrix * vec4( transformed, 1.0 );
 vTerrainWorldPos = terrainWorldPos4.xyz;
-vTerrainWorldNormal = normalize( mat3( modelMatrix ) * objectNormal );`,
+vTerrainWorldNormal = normalize( mat3( modelMatrix ) * objectNormal );
+vTerrainScorch = aScorch;`,
         );
 
       shader.fragmentShader = shader.fragmentShader
@@ -1762,6 +1887,7 @@ vTerrainWorldNormal = normalize( mat3( modelMatrix ) * objectNormal );`,
           `#include <common>
 uniform sampler2D uGrassPaintMap;
 uniform sampler2D uCliffPaintMap;
+uniform vec3 uGrassMeanLinear;
 uniform float uWaterLevel;
 uniform vec3 uSunDir;
 uniform float uTime;
@@ -1769,10 +1895,13 @@ uniform vec3 uCamPos;
 uniform vec3 uFocusPos;
 uniform float uOccludeEnabled;
 uniform float uOccludeRadius;
+uniform vec3 uCaveCutawayTarget;
+uniform float uCaveCutawayStrength;
 uniform vec4 uCraterPosRad[${MAX_ACTIVE_CRATERS}];
 uniform float uCraterHeat[${MAX_ACTIVE_CRATERS}];
 varying vec3 vTerrainWorldPos;
 varying vec3 vTerrainWorldNormal;
+varying float vTerrainScorch;
 
 float bayer4x4( vec2 fragCoord ) {
   int bx = int( mod( floor( fragCoord.x ), 4.0 ) );
@@ -1806,13 +1935,13 @@ if ( uOccludeEnabled > 0.5 ) {
   if ( occSegLen > 2.5 ) {
     float occT = dot( vTerrainWorldPos - uCamPos, occSeg ) / ( occSegLen * occSegLen );
     float distToFocus = occSegLen * ( 1.0 - occT );
-    if ( occT > 0.05 && occT < 0.92 && distToFocus > 1.35 ) {
+    if ( occT > 0.16 && occT < 0.88 && distToFocus > 1.65 ) {
       vec3 occClosest = uCamPos + occSeg * occT;
       float occPerp = length( vTerrainWorldPos - occClosest );
       if ( occPerp < uOccludeRadius ) {
-        float radialFade = 1.0 - smoothstep( 0.55, uOccludeRadius, occPerp );
-        float endFade = smoothstep( 0.05, 0.14, occT ) * ( 1.0 - smoothstep( 0.78, 0.92, occT ) );
-        float occCut = clamp( radialFade * endFade * 0.85, 0.0, 0.85 );
+        float radialFade = 1.0 - smoothstep( 0.35, uOccludeRadius, occPerp );
+        float endFade = smoothstep( 0.16, 0.28, occT ) * ( 1.0 - smoothstep( 0.74, 0.88, occT ) );
+        float occCut = clamp( radialFade * endFade * 0.62, 0.0, 0.62 );
         if ( occCut > bayer4x4( gl_FragCoord.xy ) + 0.02 ) {
           discard;
         }
@@ -1820,14 +1949,27 @@ if ( uOccludeEnabled > 0.5 ) {
     }
   }
 }
+// 4x4 Bayer cave-roof cutaway dithering when active critter enters an enclosed tunnel
+if ( uCaveCutawayStrength > 0.01 ) {
+  float roofHeight = vTerrainWorldPos.y - uCaveCutawayTarget.y;
+  float roofRad = length( vTerrainWorldPos.xz - uCaveCutawayTarget.xz );
+  if ( roofHeight > 0.55 && roofRad < 3.8 ) {
+    float heightMask = smoothstep( 0.55, 1.45, roofHeight );
+    float radMask = 1.0 - smoothstep( 1.25, 3.8, roofRad );
+    float caveCut = clamp( heightMask * radMask * uCaveCutawayStrength * 0.88, 0.0, 0.88 );
+    if ( caveCut > bayer4x4( gl_FragCoord.xy ) + 0.02 ) {
+      discard;
+    }
+  }
+}
 vec3 triN = normalize( vTerrainWorldNormal );
-vec3 triW = pow( max( abs( triN ), vec3( 0.001 ) ), vec3( 4.0 ) );
-triW /= max( triW.x + triW.y + triW.z, 0.0001 );
+vec3 triW = pow( max( abs( triN ), vec3( 1e-4 ) ), vec3( 4.0 ) );
+triW /= max( triW.x + triW.y + triW.z, 1e-4 );
 vec2 wallAbs = abs( triN.xz );
 float wallAbsSum = wallAbs.x + wallAbs.y;
-vec2 wallDir = wallAbsSum > 0.001 ? ( wallAbs / wallAbsSum ) : vec2( 0.5, 0.5 );
-vec2 wallW = pow( wallDir, vec2( 4.0 ) );
-wallW /= ( wallW.x + wallW.y );
+vec2 wallDir = wallAbsSum > 0.001 ? ( wallAbs / max( wallAbsSum, 1e-4 ) ) : vec2( 0.5, 0.5 );
+vec2 wallW = pow( max( wallDir, vec2( 1e-4 ) ), vec2( 4.0 ) );
+wallW /= max( wallW.x + wallW.y, 1e-4 );
 float wallSideMask = 1.0 - smoothstep( 0.78, 0.96, abs( triN.y ) );
 float triScale = 0.16;
 vec2 triUvX = vTerrainWorldPos.zy * triScale;
@@ -1869,38 +2011,39 @@ float rawVertexLum = dot( rawVertexCol, vec3( 0.299, 0.587, 0.114 ) );
 float rawMaxCh = max( rawVertexCol.r, max( rawVertexCol.g, rawVertexCol.b ) );
 float rawMinCh = min( rawVertexCol.r, min( rawVertexCol.g, rawVertexCol.b ) );
 float rawSat = ( rawMaxCh - rawMinCh ) / max( rawMaxCh, 0.001 );
-// True charred blast scorch is both dark AND desaturated, keeping shaded emerald/terracotta crevices lush
+// True charred blast scorch from permanent SDF aScorch attribute + desaturated vertex darks
 float scorchDetect = ( 1.0 - smoothstep( 0.15, 0.34, rawVertexLum ) ) * ( 1.0 - smoothstep( 0.18, 0.42, rawSat ) * 0.65 );
-float unscorchedMask = clamp( 1.0 - scorchDetect, 0.0, 1.0 );
+float persistentScorch = clamp( max( vTerrainScorch, scorchDetect ), 0.0, 1.0 );
+float unscorchedMask = clamp( 1.0 - persistentScorch, 0.0, 1.0 );
 float snowMask = smoothstep( 0.78, 0.90, rawMinCh )
   * smoothstep( 0.45, 0.68, triN.y );
 
-// Evaluate blast crater ring buffer for concentric scorch darkening, charred ash rim & hot ember veins
+// Evaluate recent blast crater ring buffer strictly for glowing fresh-ember heat decay & instant pre-remesh ash
 float freshCraterEmber = 0.0;
 float freshCraterAsh = 0.0;
 for ( int ci = 0; ci < ${MAX_ACTIVE_CRATERS}; ci++ ) {
   vec4 cpr = uCraterPosRad[ci];
   float cHeat = uCraterHeat[ci];
-  if ( cpr.w > 0.05 ) {
+  if ( cpr.w > 0.05 && cHeat > 0.005 ) {
     float cDist = length( vTerrainWorldPos - cpr.xyz );
     float normR = cDist / max( cpr.w, 0.25 );
     float scorchCore = 1.0 - smoothstep( 0.65, 1.18, normR );
     float scorchRim = ( 1.0 - smoothstep( 0.95, 1.42, normR ) ) * 0.42;
-    freshCraterAsh = max( freshCraterAsh, clamp( scorchCore * 0.85 + scorchRim, 0.0, 0.92 ) );
-    if ( cHeat > 0.01 ) {
-      float innerGlow = 1.0 - smoothstep( 0.55, 1.08, normR );
-      freshCraterEmber = max( freshCraterEmber, innerGlow * cHeat );
-    }
+    freshCraterAsh = max( freshCraterAsh, clamp( scorchCore * 0.85 + scorchRim, 0.0, 0.92 ) * min( 1.0, cHeat * 3.0 ) );
+    float innerGlow = 1.0 - smoothstep( 0.55, 1.08, normR );
+    freshCraterEmber = max( freshCraterEmber, innerGlow * cHeat );
   }
 }
-unscorchedMask *= ( 1.0 - freshCraterAsh * 0.72 );
+float combinedScorch = clamp( max( persistentScorch, freshCraterAsh ), 0.0, 1.0 );
+unscorchedMask = clamp( 1.0 - combinedScorch, 0.0, 1.0 );
 
-// Scalloped mossy cliff-lip overhang & clean material masks (grass / sand / snow / crater floor vs steep cliff)
+// Height-lerped scalloped mossy cliff-lip overhang & clean material masks (grass / sand / snow / crater floor vs steep cliff)
 float aboveShore = smoothstep( uWaterLevel + 0.85, uWaterLevel + 1.75, vTerrainWorldPos.y );
 float lipWave =
   sin( vTerrainWorldPos.x * 0.85 ) * cos( vTerrainWorldPos.z * 0.85 ) * 0.135 +
   sin( ( vTerrainWorldPos.x + vTerrainWorldPos.z ) * 1.65 ) * 0.045;
-float scallopedNy = triN.y + lipWave * aboveShore;
+float heightCreviceShift = ( triCliffHeight - 0.5 ) * 0.14;
+float scallopedNy = triN.y + lipWave * aboveShore + heightCreviceShift;
 float grassMask = smoothstep( 0.46, 0.66, scallopedNy ) * aboveShore * ( 1.0 - snowMask ) * unscorchedMask;
 float sandMask = smoothstep( 0.42, 0.64, triN.y ) * ( 1.0 - aboveShore );
 float groundFlatMask = clamp( max( smoothstep( 0.46, 0.68, scallopedNy ), sandMask ), 0.0, 1.0 );
@@ -1917,18 +2060,21 @@ float lipShadowMask =
   aboveShore *
   unscorchedMask;
 
-// Stylized sRGB-to-linear richness curve: deepens mint -> lush emerald & tan -> warm terracotta
-diffuseColor.rgb = pow( max( diffuseColor.rgb, vec3( 0.001 ) ), vec3( 1.44 ) );
+// Exact piecewise IEC 61966-2-1 sRGB-to-Linear vertex color decode
+vec3 rawSrgbSafe = max( diffuseColor.rgb, vec3( 0.0 ) );
+vec3 srgbLinLow = rawSrgbSafe / 12.92;
+vec3 srgbLinHigh = pow( max( ( rawSrgbSafe + 0.055 ) / 1.055, vec3( 1e-4 ) ), vec3( 2.4 ) );
+diffuseColor.rgb = mix( srgbLinLow, srgbLinHigh, step( vec3( 0.04045 ), rawSrgbSafe ) );
 
-// Painterly meadow gouache + world-space dappled warm-sunlit vs cool-teal shadow wave
+// Painterly meadow gouache + per-biome linear grass normalization + dappled warm-sunlit vs cool-teal shadow wave
 float dappleWave =
   sin( vTerrainWorldPos.x * 0.22 + sin( vTerrainWorldPos.z * 0.18 ) * 1.35 ) *
   cos( vTerrainWorldPos.z * 0.21 - cos( vTerrainWorldPos.x * 0.16 ) * 1.15 );
 float sunDapple = smoothstep( -0.68, 0.72, dappleWave );
-vec3 dappleTint = mix( vec3( 0.82, 0.92, 0.98 ), vec3( 1.12, 1.08, 0.86 ), sunDapple );
-vec3 grassPaintFactor = clamp( grassPaint / vec3( 0.30, 0.45, 0.21 ), 0.48, 1.62 );
+vec3 dappleTint = mix( vec3( 0.84, 0.90, 0.94 ), vec3( 1.22, 1.06, 0.78 ), sunDapple );
+vec3 grassPaintFactor = clamp( grassPaint / max( uGrassMeanLinear, vec3( 0.04 ) ), 0.48, 1.62 );
 vec3 paintedGrassCol = diffuseColor.rgb * mix( vec3( 1.0 ), grassPaintFactor, 0.60 ) * dappleTint;
-paintedGrassCol = mix( paintedGrassCol, grassPaint * 1.10 * dappleTint, 0.20 * ( 1.0 - snowMask ) );
+paintedGrassCol = mix( paintedGrassCol, grassPaint * 1.12 * dappleTint, 0.62 * ( 1.0 - snowMask ) );
 
 // Organic horizontal ground shading for meadow, sandy beaches, snow caps & flat scorched craters (zero cliff strata)
 float groundGrain = 0.84 + triGroundHeight * 0.30;
@@ -1952,8 +2098,10 @@ paintedCliffCol = mix( paintedCliffCol, paintedCliffCol * vec3( 1.06, 1.04, 0.98
 
 diffuseColor.rgb = mix( paintedCliffCol, organicGroundCol, groundFlatMask );
 
-// Charred powdery ash darkening inside freshly blasted crater cavities
-diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 0.44, 0.40, 0.38 ), freshCraterAsh * 0.62 );
+// Subtle height-lerped scree crevice darkening + permanent/fresh crater ash
+float screeCrevice = ( 1.0 - smoothstep( 0.26, 0.54, triCliffHeight ) ) * cliffMask * wallSideMask * unscorchedMask;
+diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 0.62, 0.60, 0.58 ), screeCrevice * 0.55 );
+diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( 0.42, 0.38, 0.36 ), combinedScorch * 0.68 );
 
 // Scalloped mossy lip accent + crisp cool overhang shadow band tucked right below the grass rim
 diffuseColor.rgb = mix(
@@ -1967,9 +2115,9 @@ diffuseColor.rgb += vec3( 0.04, 0.05, 0.06 ) * snowMask * ( triGroundHeight - 0.
 // Warm-vs-cool stylized shadow contrast: cool teal-indigo crevices & overhangs vs golden sunlit crests
 vec3 sunDirN = normalize( uSunDir );
 float sunFacing = clamp( dot( triN, sunDirN ), 0.0, 1.0 );
-float overhangCool = clamp( smoothstep( 0.24, -0.32, triN.y ) + ( 1.0 - sunFacing ) * 0.42, 0.0, 1.0 );
-float creviceCool = smoothstep( 0.52, 0.20, rawVertexLum );
-float coolShadowWeight = clamp( max( overhangCool * 0.72, creviceCool * 0.65 ), 0.0, 1.0 );
+float overhangCool = clamp( ( 1.0 - smoothstep( -0.32, 0.24, triN.y ) ) + ( 1.0 - sunFacing ) * 0.42, 0.0, 1.0 );
+float creviceCool = 1.0 - smoothstep( 0.20, 0.52, rawVertexLum );
+float coolShadowWeight = clamp( max( overhangCool * 0.84, creviceCool * 0.68 ), 0.0, 1.0 );
 diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.76, 0.88, 1.04 ), coolShadowWeight * 0.72 );
 float sunlitCrest = grassMask * smoothstep( 0.34, 0.90, sunFacing ) * ( 1.0 - snowMask * 0.6 );
 diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 1.06, 1.04, 0.90 ), sunlitCrest );
@@ -1990,7 +2138,7 @@ if ( subDepth > 0.0 ) {
   vec2 cUv = vTerrainWorldPos.xz * 0.62;
   float ca1 = sin( cUv.x * 1.4 + uTime * 1.7 + sin( cUv.y * 1.15 - uTime * 1.1 ) );
   float ca2 = cos( cUv.y * 1.35 - uTime * 1.45 + cos( cUv.x * 1.25 + uTime * 0.95 ) );
-  float causticNet = pow( clamp( 1.0 - abs( ca1 + ca2 ) * 0.55, 0.0, 1.0 ), 3.2 );
+  float causticNet = pow( max( 1e-4, clamp( 1.0 - abs( ca1 + ca2 ) * 0.55, 0.0, 1.0 ) ), 3.2 );
   diffuseColor.rgb += vec3( 0.20, 0.44, 0.42 ) * causticNet * depthFade * upCatch;
 }`,
         )
@@ -2000,7 +2148,7 @@ if ( subDepth > 0.0 ) {
 float biomeRough = mix( 0.76 + triRough * 0.14, 0.90 + ( triRough - 0.5 ) * 0.06, grassMask );
 biomeRough = mix( biomeRough, 0.84 + ( triGroundHeight - 0.5 ) * 0.08, sandMask );
 biomeRough = mix( biomeRough, 0.62 + triRough * 0.10, snowMask );
-biomeRough = mix( biomeRough, 0.96, clamp( freshCraterAsh + ( 1.0 - unscorchedMask ) * 0.45, 0.0, 1.0 ) );
+biomeRough = mix( biomeRough, 0.96, clamp( combinedScorch * 0.85, 0.0, 1.0 ) );
 roughnessFactor = clamp( mix( biomeRough, 0.24, wetness ), 0.18, 0.98 );`,
         )
         .replace(
@@ -2019,19 +2167,27 @@ if ( freshCraterEmber > 0.01 ) {
           `#ifdef USE_NORMALMAP_TANGENTSPACE
   float wetNormalDamp = mix( 1.0, 0.45, wetness );
   float cliffNormWeight = cliffMask * wallSideMask;
-  if ( cliffNormWeight > 0.001 ) {
-    vec3 tNormX = texture2D( normalMap, triUvX ).xyz * 2.0 - 1.0;
-    vec3 tNormZ = texture2D( normalMap, triUvZ ).xyz * 2.0 - 1.0;
-    tNormX.xy *= normalScale * wetNormalDamp;
-    tNormZ.xy *= normalScale * wetNormalDamp;
-    float signX = triN.x >= 0.0 ? 1.0 : -1.0;
-    float signZ = triN.z >= 0.0 ? 1.0 : -1.0;
-    vec3 worldCliffX = vec3( triN.x, triN.y + tNormX.y, triN.z + tNormX.x * signX );
-    vec3 worldCliffZ = vec3( triN.x + tNormZ.x * signZ, triN.y + tNormZ.y, triN.z );
-    vec3 blendedWorldN = normalize( worldCliffX * wallW.x + worldCliffZ * wallW.y );
-    vec3 cliffViewN = normalize( ( viewMatrix * vec4( blendedWorldN, 0.0 ) ).xyz );
-    normal = normalize( mix( normal, cliffViewN, cliffNormWeight ) );
-  }
+  vec3 tNormX = texture2D( normalMap, triUvX ).xyz * 2.0 - 1.0;
+  vec3 tNormZ = texture2D( normalMap, triUvZ ).xyz * 2.0 - 1.0;
+  vec3 tNormY1 = texture2D( normalMap, triUvY * 1.35 ).xyz * 2.0 - 1.0;
+  vec3 tNormY2 = texture2D( normalMap, ( mat2( 0.8, -0.6, 0.6, 0.8 ) * triUvY ) * 2.15 ).xyz * 2.0 - 1.0;
+  vec3 tNormY = normalize( vec3( ( tNormY1.xy + tNormY2.xy ) * 0.5, 1.0 ) );
+
+  tNormX.xy *= normalScale * 1.38 * wetNormalDamp;
+  tNormZ.xy *= normalScale * 1.38 * wetNormalDamp;
+  float groundNormStr = mix( 0.34, 0.48, sandMask ) * ( 1.0 - snowMask * 0.45 ) * wetNormalDamp;
+  tNormY.xy *= normalScale * groundNormStr;
+
+  float signX = triN.x >= 0.0 ? 1.0 : -1.0;
+  float signY = triN.y >= 0.0 ? 1.0 : -1.0;
+  float signZ = triN.z >= 0.0 ? 1.0 : -1.0;
+  vec3 worldCliffX = vec3( triN.x, triN.y + tNormX.y, triN.z + tNormX.x * signX );
+  vec3 worldCliffZ = vec3( triN.x + tNormZ.x * signZ, triN.y + tNormZ.y, triN.z );
+  vec3 worldCliffN = normalize( worldCliffX * wallW.x + worldCliffZ * wallW.y );
+  vec3 worldGroundN = normalize( vec3( triN.x + tNormY.x, triN.y, triN.z + tNormY.y * signY ) );
+  vec3 blendedWorldN = normalize( mix( worldGroundN, worldCliffN, cliffNormWeight ) );
+  vec3 triViewN = normalize( ( viewMatrix * vec4( blendedWorldN, 0.0 ) ).xyz );
+  normal = normalize( mix( normal, triViewN, max( cliffNormWeight, groundFlatMask * 0.72 ) ) );
 #endif
 #ifdef USE_BUMPMAP
   float groundBumpScale = mix( 0.26, 0.36, sandMask ) * ( 1.0 - snowMask * 0.45 );
@@ -2046,7 +2202,7 @@ if ( freshCraterEmber > 0.01 ) {
     this.rebuildAll(world);
   }
 
-  /** Advance animated underwater seabed caustics and exponential cooling of recent blast-crater embers. */
+  /** Advance animated underwater seabed caustics, smooth cave-roof cutaway fade, and recent crater ember cooling. */
   public update(dtSec: number, elapsedSec: number): void {
     if (Number.isFinite(elapsedSec)) {
       this.timeUniform.value = elapsedSec;
@@ -2054,6 +2210,14 @@ if ( freshCraterEmber > 0.01 ) {
     const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.2)) : 0;
     if (safeDt <= 0) {
       return;
+    }
+    const cutawayDiff =
+      this.targetCaveCutawayStrength - this.caveCutawayStrengthUniform.value;
+    if (Math.abs(cutawayDiff) > 0.002) {
+      const alpha = 1 - Math.exp(-12 * safeDt);
+      this.caveCutawayStrengthUniform.value += cutawayDiff * alpha;
+    } else {
+      this.caveCutawayStrengthUniform.value = this.targetCaveCutawayStrength;
     }
     const decay = Math.exp(-CRATER_HEAT_DECAY_RATE * safeDt);
     const heats = this.craterHeatUniform.value;
@@ -2064,6 +2228,42 @@ if ( freshCraterEmber > 0.01 ) {
         heats[i] = next < 0.008 ? 0 : next;
       }
     }
+  }
+
+  /**
+   * Smoothly 4x4 Bayer-dither overhead cave/tunnel roofs open when the active critter enters
+   * an enclosed cavern (`enclosed = true`) so the player always sees their critter cleanly.
+   */
+  public setCaveCutawayTarget(pos: Vec3 | null, enclosed: boolean): void {
+    if (
+      !enclosed ||
+      !pos ||
+      !Number.isFinite(pos.x) ||
+      !Number.isFinite(pos.y) ||
+      !Number.isFinite(pos.z)
+    ) {
+      this.targetCaveCutawayStrength = 0;
+      return;
+    }
+    this.caveCutawayTargetUniform.value.set(pos.x, pos.y, pos.z);
+    this.targetCaveCutawayStrength = 1;
+  }
+
+  /** Return current cave-roof cutaway state for diagnostics and unit tests. */
+  public getCaveCutawayState(): {
+    target: Vec3;
+    targetStrength: number;
+    currentStrength: number;
+  } {
+    return {
+      target: {
+        x: this.caveCutawayTargetUniform.value.x,
+        y: this.caveCutawayTargetUniform.value.y,
+        z: this.caveCutawayTargetUniform.value.z,
+      },
+      targetStrength: this.targetCaveCutawayStrength,
+      currentStrength: this.caveCutawayStrengthUniform.value,
+    };
   }
 
   /** Register a fresh explosion crater so its cavity displays charred ash and glowing cooling ember veins. */
@@ -2197,6 +2397,7 @@ if ( freshCraterEmber > 0.01 ) {
 
     this.grassPaintUniform.value = this.grassPaintTexture;
     this.cliffPaintUniform.value = this.cliffPaintTexture;
+    this.grassMeanLinearUniform.value.copy(next.grassMeanLinear);
     this.material.roughnessMap = this.reliefTexture;
     this.material.bumpMap = this.reliefTexture;
     this.material.normalMap = this.normalTexture;
@@ -2379,6 +2580,11 @@ if ( freshCraterEmber > 0.01 ) {
     }
 
     const uvs = buildBoxProjectedUvs(meshData.positions, meshData.normals);
+    const vertCount = meshData.positions.length / 3;
+    const scorch =
+      meshData.scorch && meshData.scorch.length === vertCount
+        ? meshData.scorch
+        : new Float32Array(vertCount);
 
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute(
@@ -2393,6 +2599,7 @@ if ( freshCraterEmber > 0.01 ) {
       "color",
       new THREE.BufferAttribute(meshData.colors, 3),
     );
+    geometry.setAttribute("aScorch", new THREE.BufferAttribute(scorch, 1));
     geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
     geometry.setIndex(new THREE.BufferAttribute(meshData.indices, 1));
     geometry.computeBoundingBox();

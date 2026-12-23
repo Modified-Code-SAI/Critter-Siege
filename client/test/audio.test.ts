@@ -384,11 +384,12 @@ describe("MusicEngine & SynthAudio atmospheric adaptive soundtrack and SFX", () 
     );
 
     engine.start();
-    expect(vi.getTimerCount()).toBe(1);
+    expect(vi.getTimerCount()).toBe(2);
     expect(harness.convolvers.length).toBe(1);
     expect(harness.delays.length).toBe(2);
-    expect(harness.compressors.length).toBe(1);
-    expect(harness.compressors[0]?.connect).toHaveBeenCalledWith(customOutput);
+    expect(harness.compressors.length).toBe(0);
+    expect(harness.gains[6]?.connect).toHaveBeenCalledWith(customOutput);
+    expect(harness.gains[7]?.connect).toHaveBeenCalledWith(customOutput);
 
     // Core StudioAudioBus node indices (created deterministically at bus init)
     const reverbWetGain = harness.gains[4];
@@ -795,25 +796,26 @@ describe("MusicEngine & SynthAudio atmospheric adaptive soundtrack and SFX", () 
     audio.setMusicMuted(true);
     audio.unlockAndStartMusic();
 
-    // compressors[0] = SynthAudio sharedSafetyLimiter; compressors[1] = MusicEngine glue compressor
-    expect(harness.compressors.length).toBe(2);
+    // compressors[0] = SynthAudio sharedSafetyLimiter (single master compressor)
+    expect(harness.compressors.length).toBe(1);
     const sharedLimiter = harness.compressors[0];
-    const musicGlueCompressor = harness.compressors[1];
     const sfxMasterGain = harness.gains[0];
     const mixGraph = audio.getMixGraph();
 
     expect(sharedLimiter).toBeDefined();
-    expect(sharedLimiter?.threshold.value).toBe(-2);
+    expect(sharedLimiter?.threshold.value).toBe(-10);
     expect(sharedLimiter?.knee.value).toBe(6);
-    expect(sharedLimiter?.ratio.value).toBe(10);
-    expect(sharedLimiter?.attack.value).toBe(0.003);
-    expect(sharedLimiter?.release.value).toBe(0.12);
+    expect(sharedLimiter?.ratio.value).toBe(2.2);
+    expect(sharedLimiter?.attack.value).toBe(0.02);
+    expect(sharedLimiter?.release.value).toBe(0.32);
     expect(sharedLimiter?.connect).toHaveBeenCalledWith(harness.ctx.destination);
 
     expect(sfxMasterGain?.connect).toHaveBeenCalledWith(sharedLimiter);
-    expect(musicGlueCompressor?.connect).toHaveBeenCalledWith(mixGraph?.musicBus);
     expect(
       (mixGraph?.musicDuckGain as unknown as MockGainNode)?.connect,
+    ).toHaveBeenCalledWith(sharedLimiter);
+    expect(
+      (mixGraph?.ambienceBus as unknown as MockGainNode)?.connect,
     ).toHaveBeenCalledWith(sharedLimiter);
 
     // Ambience loop sources start even when musicMuted === true

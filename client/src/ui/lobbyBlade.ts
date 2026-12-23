@@ -35,6 +35,7 @@ import {
   getSpeciesTraitIcon,
   getUiIcon,
 } from "./icons.js";
+import { formatNumber, t } from "../i18n/index.js";
 
 /** Subset of HudCallbacks needed by the Left-Blade Lobby renderer and event binder. */
 export interface LobbyBladeCallbacks {
@@ -90,14 +91,19 @@ export interface LobbyBladeSelection {
   tutorialEnabled?: boolean;
 }
 
-/** Interactive drawer & transient network state held by HudController for the Left-Blade Lobby. */
+/** Mode selected from Beat 1 Title Screen when entering Beat 2 Squad & Island Staging. */
+export type TitleStageMode = "skirmish" | "gauntlet" | "online" | "daily";
+
+/** Interactive drawer & transient network state held by HudController for the 2-Beat Lobby. */
 export interface LobbyBladeViewFlags {
+  stagingOpen?: boolean;
+  selectedTitleMode?: TitleStageMode;
   rulesExpanded: boolean;
   multiplayerOpen: boolean;
   shopOpen: boolean;
-  backupOpen: boolean;
+  backupOpen?: boolean;
   loadoutOpen: boolean;
-  exportedCodePreview: string;
+  exportedCodePreview?: string;
   publicRooms: readonly PublicRoomSummary[];
   publicRoomsError: string | null;
   multiplayerError: string | null;
@@ -110,16 +116,18 @@ export interface LobbyBladeViewFlags {
 
 /** Helper actions exposed from HudController to {@link bindLobbyBladeEvents}. */
 export interface LobbyBladeActions {
+  onEnterStaging?: (mode: TitleStageMode) => void;
+  onBackToTitle?: () => void;
   onToggleRules: () => void;
   onToggleLoadout: () => void;
   onCloseLoadout: () => void;
   onToggleMultiplayer: () => void;
   onToggleShop: () => void;
   onCloseShop: () => void;
-  onToggleBackup: () => void;
-  onCloseBackup: () => void;
+  onToggleBackup?: () => void;
+  onCloseBackup?: () => void;
   onOpenCodexDialog: () => void;
-  onExportCodePreview: (code: string) => void;
+  onExportCodePreview?: (code: string) => void;
   onShowToast: (message: string, tone?: "info" | "success" | "error") => void;
 }
 
@@ -374,7 +382,7 @@ export function renderLobbyBladeHtml(params: {
     const priceLabel = isStarter
       ? "FREE"
       : isSelected
-        ? `✓ ${def.shopCost} ${getUiIcon("coin", 12)}`
+        ? `EQUIPPED · ${def.shopCost} ${getUiIcon("coin", 12)}`
         : `${def.shopCost} ${getUiIcon("coin", 12)}`;
 
     return `
@@ -428,10 +436,11 @@ export function renderLobbyBladeHtml(params: {
   const readyHumanCount = connectedHumans.length - unreadyHumans.length;
   const allHumansReady =
     connectedHumans.length > 0 && unreadyHumans.length === 0;
+  const minPlayersToStart = activeMode === "gauntlet" ? 1 : 2;
   const canLaunchOnline =
     isOnlineRoom &&
     onlineLobby.connected &&
-    onlineLobby.players.length >= 2 &&
+    onlineLobby.players.length >= minPlayersToStart &&
     (!supportsReadyCheck || allHumansReady);
   const waitingOnLabels = unreadyHumans.map((p) =>
     p.id === onlineLobby?.playerId ? "You" : p.name,
@@ -528,8 +537,8 @@ export function renderLobbyBladeHtml(params: {
                 supportsReadyCheck &&
                 !p.isBot &&
                 p.id !== onlineLobby.hostId
-                  ? `<button type="button" class="cs-host-act-btn" data-transfer-host="${escapeHtml(p.id)}" title="Promote to Host">★</button>
-                     <button type="button" class="cs-host-act-btn cs-danger-pill" data-kick-player="${escapeHtml(p.id)}" title="Kick Player">✕</button>`
+                  ? `<button type="button" class="cs-host-act-btn" data-transfer-host="${escapeHtml(p.id)}" title="Promote to Host"><svg viewBox="0 0 14 14" width="12" height="12" aria-hidden="true"><polygon points="7,1.2 8.8,4.9 12.9,5.5 9.9,8.3 10.6,12.4 7,10.5 3.4,12.4 4.1,8.3 1.1,5.5 5.2,4.9" fill="currentColor"/></svg></button>
+                     <button type="button" class="cs-host-act-btn cs-danger-pill" data-kick-player="${escapeHtml(p.id)}" title="Kick Player"><svg viewBox="0 0 14 14" width="12" height="12" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></button>`
                   : ""
               }
             </div>
@@ -540,17 +549,19 @@ export function renderLobbyBladeHtml(params: {
         <div class="cs-room-bottom-actions">
           ${
             !isSpectator && supportsReadyCheck
-              ? `<button type="button" class="cs-btn cs-btn-secondary ${localReady ? "cs-btn-open" : ""}" data-action="toggle-ready" ${onlineLobby.connected ? "" : "disabled"}>${localReady ? "✓ Ready" : "Ready Up"}</button>`
+              ? `<button type="button" class="cs-btn cs-btn-secondary ${localReady ? "cs-btn-open" : ""}" data-action="toggle-ready" ${onlineLobby.connected ? "" : "disabled"}>${localReady ? escapeHtml(t("lobby.staging.ready_done")) : escapeHtml(t("lobby.staging.ready_up"))}</button>`
               : ""
           }
           ${
             isHost
               ? `<button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-action="start-online" ${canLaunchOnline ? "" : "disabled"}>${
-                  onlineLobby.players.length < 2
-                    ? `Need 2+ Players (${onlineLobby.players.length})`
+                  onlineLobby.players.length < minPlayersToStart
+                    ? minPlayersToStart === 1
+                      ? `Need 1+ Player (${onlineLobby.players.length})`
+                      : escapeHtml(t("lobby.staging.need_players", { count: onlineLobby.players.length }))
                     : supportsReadyCheck && !allHumansReady
-                      ? `Waiting on Ready (${readyHumanCount}/${connectedHumans.length})`
-                      : `Launch Match (${onlineLobby.players.length})`
+                      ? escapeHtml(t("lobby.staging.waiting_ready", { ready: readyHumanCount, total: connectedHumans.length }))
+                      : escapeHtml(t("lobby.staging.launch", { count: onlineLobby.players.length }))
                 }</button>${
                   supportsReadyCheck && waitingOnLabels.length > 0
                     ? `<div class="cs-wait-note" data-ref="ready-wait-note">Waiting on: ${escapeHtml(waitingOnLabels.join(", "))}</div>`
@@ -660,28 +671,6 @@ export function renderLobbyBladeHtml(params: {
     `
     : "";
 
-  const backupDrawerHtml = flags.backupOpen
-    ? `
-      <aside class="cs-shop-drawer cs-glass">
-        <div class="cs-shop-head">
-          <span class="cs-shop-head-title">${getUiIcon("shield", 16)}<span>Profile Backup &amp; Transfer</span></span>
-          <button type="button" class="cs-close-btn" data-action="close-backup" aria-label="Close Profile Backup">×</button>
-        </div>
-        <div class="cs-backup-card">
-          <div class="cs-backup-note">Export a signed <strong>CS1.*</strong> save token to back up or move your Siege Essence and unlocks across browsers.</div>
-          <div class="cs-backup-row">
-            <input type="text" class="cs-input cs-backup-input" data-ref="profile-export-code" readonly value="${escapeHtml(flags.exportedCodePreview)}" placeholder="Click Copy Code to generate CS1.* token" aria-label="Exported Profile Backup Code" />
-            <button type="button" class="cs-btn cs-btn-secondary" data-action="export-profile-code">Copy Code</button>
-          </div>
-          <div class="cs-backup-row">
-            <input type="text" class="cs-input cs-backup-input" data-ref="profile-import-code" placeholder="Paste CS1.* backup code..." aria-label="Import Profile Backup Code" />
-            <button type="button" class="cs-btn cs-btn-primary" data-action="import-profile-code">Restore</button>
-          </div>
-        </div>
-      </aside>
-    `
-    : "";
-
   const dailyPuzzle = flags.dailyPuzzle;
   const dailyThemeMeta = THEME_META.find((t) => t.id === dailyPuzzle.theme);
   const dailySpeciesMeta = LOBBY_SPECIES_META[dailyPuzzle.playerSpecies];
@@ -712,64 +701,176 @@ export function renderLobbyBladeHtml(params: {
 
   const playerRank = getPlayerRank(profile.xp ?? 0);
   const rankProgressPct = Math.round(playerRank.progress * 100);
+  const selectedTitleMode: TitleStageMode =
+    flags.selectedTitleMode ??
+    (isOnlineRoom || flags.multiplayerOpen
+      ? "online"
+      : activeMode === "gauntlet"
+        ? "gauntlet"
+        : "skirmish");
+  const showStagingPanel =
+    Boolean(flags.stagingOpen) ||
+    isOnlineRoom ||
+    flags.multiplayerOpen ||
+    flags.shopOpen ||
+    flags.loadoutOpen;
 
-  const primaryModesHtml = isOnlineRoom
-    ? ""
-    : `
-      <nav class="cs-mode-blade-list" aria-label="Game Modes">
-        <button type="button" class="cs-blade-mode-btn cs-blade-mode-primary" data-action="play-sandbox" data-mode-cta="skirmish" data-start="true">
-          <span class="cs-blade-mode-icon">${getModeSvgIcon("skirmish", 18)}</span>
-          <span class="cs-blade-mode-copy">
-            <span class="cs-blade-mode-title">SKIRMISH</span>
-            <span class="cs-blade-mode-sub">${escapeHtml(activeThemeMeta?.shortLabel ?? "Emerald")} · ${modeLabel}</span>
-          </span>
-        </button>
-        <button type="button" class="cs-blade-mode-btn cs-blade-mode-gauntlet" data-action="start-gauntlet" data-mode-cta="gauntlet">
-          <span class="cs-blade-mode-icon">${getModeSvgIcon("gauntlet", 18)}</span>
-          <span class="cs-blade-mode-copy">
-            <span class="cs-blade-mode-title">GAUNTLET</span>
-            <span class="cs-blade-mode-sub">4-Stage Boss Siege</span>
-          </span>
-        </button>
-        <button type="button" class="cs-blade-mode-btn ${flags.multiplayerOpen ? "cs-btn-open" : ""}" data-action="toggle-mp" data-mode-cta="online">
-          <span class="cs-blade-mode-icon">${getModeSvgIcon("online", 18)}</span>
-          <span class="cs-blade-mode-copy">
-            <span class="cs-blade-mode-title">ONLINE CO-OP / PVP</span>
-            <span class="cs-blade-mode-sub">Room Code &amp; Browser</span>
-          </span>
-        </button>
-        <button type="button" class="cs-blade-mode-btn cs-daily-puzzle-btn" data-action="play-daily-puzzle" data-mode-cta="daily" title="Play today's seeded 1-Round challenge (${escapeHtml(dailyPuzzle.dateKey)})">
-          <span class="cs-blade-mode-icon">${getModeSvgIcon("daily", 18)}</span>
-          <span class="cs-blade-mode-copy">
-            <span class="cs-blade-mode-title">DAILY SIEGE</span>
-            <span class="cs-blade-mode-sub">${escapeHtml(dailySpeciesMeta.shortName)} · ${escapeHtml(dailyThemeMeta?.shortLabel ?? "Spire")}</span>
-          </span>
-        </button>
+  const crestSvg = `
+    <svg class="cs-title-crest" viewBox="0 0 120 44" width="96" height="36" aria-hidden="true">
+      <defs>
+        <linearGradient id="cs-wood-crest" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#4e3422"/>
+          <stop offset="100%" stop-color="#291a10"/>
+        </linearGradient>
+        <linearGradient id="cs-brass-rim" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#f0cb7e"/>
+          <stop offset="50%" stop-color="#d4a14e"/>
+          <stop offset="100%" stop-color="#8b6220"/>
+        </linearGradient>
+      </defs>
+      <path d="M10 10 L60 4 L110 10 L102 36 L60 41 L18 36 Z" fill="url(#cs-wood-crest)" stroke="url(#cs-brass-rim)" stroke-width="2.2"/>
+      <path d="M18 14 L60 9 L102 14 L96 32 L60 36 L24 32 Z" fill="none" stroke="rgba(212,161,78,0.45)" stroke-width="1"/>
+      <circle cx="22" cy="15" r="2" fill="#f0cb7e"/>
+      <circle cx="98" cy="15" r="2" fill="#f0cb7e"/>
+      <path d="M46 28 L74 14 M74 28 L46 14" stroke="#f0cb7e" stroke-width="2.2" stroke-linecap="round"/>
+      <circle cx="60" cy="21" r="6.5" fill="#171d2a" stroke="#d4a14e" stroke-width="1.8"/>
+      <path d="M56 21 L60 16.5 L64 21 L60 25.5 Z" fill="#e84b5a"/>
+    </svg>
+  `;
+
+  const nineSliceCornersHtml = `
+    <span class="cs-9slice-corner cs-9slice-tl" aria-hidden="true"></span>
+    <span class="cs-9slice-corner cs-9slice-tr" aria-hidden="true"></span>
+    <span class="cs-9slice-corner cs-9slice-bl" aria-hidden="true"></span>
+    <span class="cs-9slice-corner cs-9slice-br" aria-hidden="true"></span>
+  `;
+
+  const titleBeatHtml = `
+    <div class="cs-title-stage" data-ref="lobby-blade" data-lobby-beat="title">
+      <header class="cs-title-header">
+        ${crestSvg}
+        <p class="cs-title-eyebrow">${escapeHtml(t("title.eyebrow"))}</p>
+        <h1 class="cs-title-wordmark">${escapeHtml(GAME_TITLE.toUpperCase())}</h1>
+        <div class="cs-title-divider" aria-hidden="true">
+          <span class="cs-title-divider-line"></span>
+          <span class="cs-title-divider-gem">◆</span>
+          <span class="cs-title-divider-line"></span>
+        </div>
+      </header>
+
+      <nav class="cs-title-rail" aria-label="Main Menu">
+        <div class="cs-title-rail-tier" role="group" aria-label="Game Modes">
+          <button type="button" class="cs-title-cmd" data-action="enter-staging" data-stage-mode="skirmish" data-mode-cta="skirmish">
+            <span class="cs-title-cmd-ptr" aria-hidden="true">▸</span>
+            <span class="cs-title-cmd-copy">
+              <span class="cs-title-cmd-label">${escapeHtml(t("title.mode.skirmish"))}</span>
+              <span class="cs-title-cmd-sub">${escapeHtml(t("title.mode.skirmish_sub", { theme: activeThemeMeta?.shortLabel ?? "Emerald", mode: modeLabel }))}</span>
+            </span>
+          </button>
+          <button type="button" class="cs-title-cmd" data-action="enter-staging" data-stage-mode="gauntlet" data-mode-cta="gauntlet">
+            <span class="cs-title-cmd-ptr" aria-hidden="true">▸</span>
+            <span class="cs-title-cmd-copy">
+              <span class="cs-title-cmd-label">${escapeHtml(t("title.mode.gauntlet"))}</span>
+              <span class="cs-title-cmd-sub">${escapeHtml(t("title.mode.gauntlet_sub"))}</span>
+            </span>
+          </button>
+          <button type="button" class="cs-title-cmd" data-action="enter-staging" data-stage-mode="online" data-mode-cta="online">
+            <span class="cs-title-cmd-ptr" aria-hidden="true">▸</span>
+            <span class="cs-title-cmd-copy">
+              <span class="cs-title-cmd-label">${escapeHtml(t("title.mode.online"))}</span>
+              <span class="cs-title-cmd-sub">${escapeHtml(t("title.mode.online_sub"))}</span>
+            </span>
+          </button>
+          <button type="button" class="cs-title-cmd" data-action="enter-staging" data-stage-mode="daily" data-mode-cta="daily">
+            <span class="cs-title-cmd-ptr" aria-hidden="true">▸</span>
+            <span class="cs-title-cmd-copy">
+              <span class="cs-title-cmd-label">${escapeHtml(t("title.mode.daily"))}</span>
+              <span class="cs-title-cmd-sub">${escapeHtml(t("title.mode.daily_sub", { species: dailySpeciesMeta.shortName, theme: dailyThemeMeta?.shortLabel ?? "Spire" }))}</span>
+            </span>
+          </button>
+        </div>
+
+        <div class="cs-title-rail-tier cs-title-rail-tier-mid">
+          <button type="button" class="cs-title-cmd cs-title-cmd-accent" data-action="quick-match">
+            <span class="cs-title-cmd-ptr" aria-hidden="true">▸</span>
+            <span class="cs-title-cmd-copy">
+              <span class="cs-title-cmd-label">${escapeHtml(t("title.utility.quick_match").toUpperCase())}</span>
+              <span class="cs-title-cmd-sub">Instant Auto-Queue</span>
+            </span>
+          </button>
+        </div>
+
+        <div class="cs-title-rail-sep" aria-hidden="true"></div>
+
+        <div class="cs-title-rail-tier cs-title-rail-utility">
+          <button type="button" class="cs-title-cmd cs-title-cmd-util" data-action="open-codex">
+            <span class="cs-title-cmd-ptr" aria-hidden="true">▸</span>
+            <span class="cs-title-cmd-label">${escapeHtml(t("title.utility.codex"))}</span>
+          </button>
+          <button type="button" class="cs-title-cmd cs-title-cmd-util" data-action="toggle-shop">
+            <span class="cs-title-cmd-ptr" aria-hidden="true">▸</span>
+            <span class="cs-title-cmd-label">${escapeHtml(t("title.utility.shop"))}</span>
+            <span class="cs-title-cmd-meta">${getUiIcon("essence", 13)} ${escapeHtml(formatNumber(profile.essence))}</span>
+          </button>
+          <button type="button" class="cs-title-cmd cs-title-cmd-util" data-action="open-settings">
+            <span class="cs-title-cmd-ptr" aria-hidden="true">▸</span>
+            <span class="cs-title-cmd-label">${escapeHtml(t("title.utility.settings"))}</span>
+          </button>
+        </div>
       </nav>
-      <div class="cs-quick-match-bar">
-        <button type="button" class="cs-btn cs-btn-secondary cs-quick-match-btn" data-action="quick-match">
-          ${getModeSvgIcon("quick_match", 14)}<span>Quick Match</span>
-        </button>
-        <button type="button" class="cs-btn cs-btn-secondary cs-codex-trigger-btn" data-action="open-codex" title="Open Shattered Archipelago Guild Codex">
-          ${getModeSvgIcon("codex", 14)}<span>Guild Codex</span>
-        </button>
-      </div>
-    `;
 
-  const html = `
-    <div class="cs-dock-wrap">
-      <div class="cs-left-dock cs-left-blade cs-glass" data-ref="lobby-blade">
+      <footer class="cs-title-meta-foot">
+        <span class="cs-title-rank-label">Lv.${playerRank.level} · ${escapeHtml(playerRank.title)}</span>
+        <span class="cs-title-hero-caption">${escapeHtml(activeSpecDef.name)} (${escapeHtml(profile.displayName)})</span>
+      </footer>
+    </div>
+  `;
+
+  const stagingPrimaryActionHtml = isOnlineRoom
+    ? ""
+    : selectedTitleMode === "online" || flags.multiplayerOpen
+      ? `
+        <div class="cs-staging-mode-banner">
+          <span class="cs-staging-mode-title">${escapeHtml(t("title.mode.online"))}</span>
+          <button type="button" class="cs-mini-pill-btn" data-action="quick-match">${getModeSvgIcon("quick_match", 14)}<span>${escapeHtml(t("title.utility.quick_match"))}</span></button>
+        </div>
+      `
+      : selectedTitleMode === "gauntlet"
+        ? `
+          <div class="cs-staging-launch-row">
+            <button type="button" class="cs-btn cs-btn-primary cs-btn-full cs-launch-cta" data-action="start-gauntlet" data-mode-cta="gauntlet" data-start="true">
+              ${getModeSvgIcon("gauntlet", 18)}<span>${escapeHtml(t("title.mode.gauntlet"))} · LAUNCH</span>
+            </button>
+          </div>
+        `
+        : selectedTitleMode === "daily"
+          ? `
+            <div class="cs-staging-launch-row">
+              <button type="button" class="cs-btn cs-btn-primary cs-btn-full cs-launch-cta" data-action="play-daily-puzzle" data-mode-cta="daily" data-start="true">
+                ${getModeSvgIcon("daily", 18)}<span>${escapeHtml(t("title.mode.daily"))} · ${escapeHtml(dailySpeciesMeta.shortName)}</span>
+              </button>
+            </div>
+          `
+          : `
+            <div class="cs-staging-launch-row">
+              <button type="button" class="cs-btn cs-btn-primary cs-btn-full cs-launch-cta" data-action="play-sandbox" data-mode-cta="skirmish" data-start="true">
+                ${getModeSvgIcon("skirmish", 18)}<span>LAUNCH ${escapeHtml(t("title.mode.skirmish"))}</span>
+              </button>
+            </div>
+          `;
+
+  const stagingBeatHtml = `
+    <div class="cs-dock-wrap" data-lobby-beat="staging">
+      <div class="cs-left-dock cs-left-blade cs-staging-panel cs-glass" data-ref="lobby-blade">
+        ${nineSliceCornersHtml}
         <header class="cs-dock-head">
           <div class="cs-brand">
-            <div class="cs-brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 32 32" width="26" height="26">
-                <circle cx="16" cy="16" r="15" fill="rgba(200,156,84,0.18)" stroke="#c89c54" stroke-width="1.6"/>
-                <path d="M6 20c4-7 16-7 20 0-3 5-17 5-20 0z" fill="#34d399"/>
-                <path d="M9 22c3 4 11 4 14 0-2.5 6-11.5 6-14 0z" fill="#d97742"/>
-                <circle cx="16" cy="12" r="4.2" fill="#f5b942"/>
-              </svg>
-            </div>
-            <h1 class="cs-title">${escapeHtml(GAME_TITLE.toUpperCase())}</h1>
+            ${
+              isOnlineRoom
+                ? `<div class="cs-brand-mark" aria-hidden="true">${crestSvg}</div>`
+                : `<button type="button" class="cs-back-title-btn" data-action="back-to-title" aria-label="${escapeHtml(t("title.utility.back_to_modes"))}">← ${escapeHtml(t("title.utility.back_to_modes"))}</button>`
+            }
+            <h1 class="cs-title">${escapeHtml(t("lobby.staging.roster"))}</h1>
           </div>
           <div class="cs-head-badges">
             <div class="cs-rank-pill" title="Rank ${playerRank.level}: ${escapeHtml(playerRank.title)} (${playerRank.xp} XP)">
@@ -782,7 +883,7 @@ export function renderLobbyBladeHtml(params: {
           </div>
         </header>
 
-        ${primaryModesHtml}
+        ${stagingPrimaryActionHtml}
         ${multiplayerDrawerHtml}
 
         <div class="cs-species-strip-wrap">
@@ -847,7 +948,7 @@ export function renderLobbyBladeHtml(params: {
             <span class="cs-loadout-coins">${getUiIcon("coin", 13)}<span>${remainingStartCoins} left</span></span>
           </div>
           <button type="button" class="cs-loadout-toggle ${flags.loadoutOpen ? "cs-active" : ""}" data-action="toggle-loadout">
-            ${getUiIcon("armory", 15)}<span>Customize Abilities (${STANDARD_GADGET_IDS.length} Arsenal)</span>
+            ${getUiIcon("armory", 15)}<span>${escapeHtml(t("lobby.staging.loadout", { count: STANDARD_GADGET_IDS.length }))}</span>
           </button>
         </div>
 
@@ -857,14 +958,14 @@ export function renderLobbyBladeHtml(params: {
             <div class="cs-swatches">${colorSwatchesHtml}</div>
           </div>
           <div class="cs-footer-actions">
-            <button type="button" class="cs-shop-toggle cs-settings-lobby-btn" data-action="open-settings" title="Graphics, Audio, Controls &amp; Accessibility Settings" aria-label="Open Settings">
-              ${getUiIcon("settings", 14)}<span>Settings</span>
-            </button>
-            <button type="button" class="cs-shop-toggle cs-backup-toggle ${flags.backupOpen ? "cs-active" : ""}" data-action="toggle-backup" title="Export or Restore Profile Save Code">
-              <span>Backup</span>
+            <button type="button" class="cs-shop-toggle cs-codex-trigger-btn" data-action="open-codex" title="Open Shattered Archipelago Guild Codex">
+              ${getModeSvgIcon("codex", 14)}<span>${escapeHtml(t("title.utility.codex"))}</span>
             </button>
             <button type="button" class="cs-shop-toggle ${flags.shopOpen ? "cs-active" : ""}" data-action="toggle-shop">
-              ${getUiIcon("essence", 14)}<span>Shop</span>${canAffordAnything ? `<span class="cs-notif-dot"></span>` : ""}
+              ${getUiIcon("essence", 14)}<span>${escapeHtml(t("title.utility.shop"))}</span>${canAffordAnything ? `<span class="cs-essence-avail">${escapeHtml(String(profile.essence))}</span>` : ""}
+            </button>
+            <button type="button" class="cs-shop-toggle cs-settings-lobby-btn" data-action="open-settings" title="Graphics, Audio, Controls, Accessibility &amp; Backup Settings" aria-label="Open Settings">
+              ${getUiIcon("settings", 14)}<span>${escapeHtml(t("title.utility.settings"))}</span>
             </button>
           </div>
         </footer>
@@ -872,7 +973,6 @@ export function renderLobbyBladeHtml(params: {
 
       ${loadoutDrawerHtml}
       ${shopDrawerHtml}
-      ${backupDrawerHtml}
     </div>
 
     <div class="cs-hero-stage-badge cs-glass" style="--sp-accent:${activeSpecMeta.accent}">
@@ -903,6 +1003,13 @@ export function renderLobbyBladeHtml(params: {
         <span>${escapeHtml(activeThemeMeta?.label ?? "Emerald Spire")}</span>
         <span>${modeLabel} · ${escapeHtml(activeRoundsMeta?.label ?? "5 Rds")}</span>
       </div>
+    </div>
+  `;
+
+  const html = `
+    <div class="cs-title-scrim ${showStagingPanel ? "cs-title-scrim-staging" : ""}" aria-hidden="true"></div>
+    <div class="cs-lobby-safezone" data-aaa-hud-safezone="true">
+      ${showStagingPanel ? stagingBeatHtml : titleBeatHtml}
     </div>
   `;
 
@@ -943,7 +1050,7 @@ export function bindLobbyBladeEvents(params: {
     const hoverCb = callbacks.onUiHover;
     lobbyLayer
       .querySelectorAll(
-        ".cs-btn, .cs-blade-mode-btn, .cs-sp-tile, .cs-daily-puzzle-btn, .cs-loadout-toggle, .cs-shop-toggle",
+        ".cs-btn, .cs-title-cmd, .cs-blade-mode-btn, .cs-sp-tile, .cs-daily-puzzle-btn, .cs-loadout-toggle, .cs-shop-toggle",
       )
       .forEach((el) => {
         el.addEventListener("pointerenter", () => hoverCb());
@@ -1135,6 +1242,43 @@ export function bindLobbyBladeEvents(params: {
       callbacks.onStartingLoadoutChange?.([...DEFAULT_LOADOUT_STARTERS]);
     });
 
+  const isTitleBeat = Boolean(
+    lobbyLayer.querySelector('[data-lobby-beat="title"]'),
+  );
+  if (isTitleBeat) {
+    const titleModes: readonly TitleStageMode[] = [
+      "skirmish",
+      "gauntlet",
+      "online",
+      "daily",
+    ];
+    for (const mode of titleModes) {
+      const btn = lobbyLayer.querySelector<HTMLButtonElement>(
+        `[data-mode-cta="${mode}"]`,
+      );
+      btn?.addEventListener("click", () => {
+        callbacks.onUiTabSwitch?.();
+        actions.onEnterStaging?.(mode);
+      });
+    }
+  }
+  lobbyLayer
+    .querySelectorAll<HTMLButtonElement>('[data-action="enter-staging"]')
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        callbacks.onUiTabSwitch?.();
+        const mode = (btn.dataset.stageMode ?? "skirmish") as TitleStageMode;
+        actions.onEnterStaging?.(mode);
+      });
+    });
+
+  lobbyLayer
+    .querySelector('[data-action="back-to-title"]')
+    ?.addEventListener("click", () => {
+      callbacks.onUiTabSwitch?.();
+      actions.onBackToTitle?.();
+    });
+
   lobbyLayer
     .querySelector('[data-action="toggle-mp"]')
     ?.addEventListener("click", () => actions.onToggleMultiplayer());
@@ -1152,57 +1296,6 @@ export function bindLobbyBladeEvents(params: {
     ?.addEventListener("click", () => {
       actions.onOpenCodexDialog();
       callbacks.onOpenCodex?.();
-    });
-  lobbyLayer
-    .querySelector('[data-action="toggle-backup"]')
-    ?.addEventListener("click", () => actions.onToggleBackup());
-  lobbyLayer
-    .querySelector('[data-action="close-backup"]')
-    ?.addEventListener("click", () => actions.onCloseBackup());
-
-  lobbyLayer
-    .querySelector('[data-action="export-profile-code"]')
-    ?.addEventListener("click", () => {
-      const code = callbacks.onExportProfileCode?.() ?? "";
-      if (!code) return;
-      actions.onExportCodePreview(code);
-      const outInput = lobbyLayer.querySelector<HTMLInputElement>(
-        '[data-ref="profile-export-code"]',
-      );
-      if (outInput) {
-        outInput.value = code;
-        outInput.focus();
-        outInput.select();
-      }
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(code).catch(() => {});
-      }
-      actions.onShowToast("Backup code copied to clipboard!", "success");
-    });
-
-  lobbyLayer
-    .querySelector('[data-action="import-profile-code"]')
-    ?.addEventListener("click", () => {
-      const inEl = lobbyLayer.querySelector<HTMLInputElement>(
-        '[data-ref="profile-import-code"]',
-      );
-      const rawCode = inEl?.value.trim() ?? "";
-      if (!rawCode) {
-        actions.onShowToast("Paste a CS1.* backup code first.", "error");
-        return;
-      }
-      actions.onExportCodePreview("");
-      callbacks.onImportProfileCode?.(rawCode);
-      if (callbacks.onExportProfileCode) {
-        const nextCode = callbacks.onExportProfileCode();
-        actions.onExportCodePreview(nextCode);
-        const outInput = lobbyLayer.querySelector<HTMLInputElement>(
-          '[data-ref="profile-export-code"]',
-        );
-        if (outInput) {
-          outInput.value = nextCode;
-        }
-      }
     });
 
   lobbyLayer

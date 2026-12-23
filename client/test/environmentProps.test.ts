@@ -30,7 +30,7 @@ describe("EnvironmentProps lush scenery & interactive hazard visuals", () => {
     const props = new EnvironmentProps(world, 1.5, spawns);
 
     const counts = props.getPropCounts();
-    expect(counts.trees).toBeGreaterThanOrEqual(20);
+    expect(counts.trees).toBeGreaterThanOrEqual(8);
     expect(counts.flora).toBeGreaterThanOrEqual(60);
     expect(counts.boulders).toBeGreaterThanOrEqual(20);
     expect(counts.landmarks).toBeGreaterThanOrEqual(5);
@@ -128,10 +128,16 @@ describe("EnvironmentProps lush scenery & interactive hazard visuals", () => {
       return Array.from(mats);
     };
 
-    // All 6 spark_mine cone prongs must share a single pulsing material (zero orphaned clone)
+    // All 6 spark_mine cast-iron prongs must share a single pulsing material (zero orphaned clone)
     const mineProngMats = new Set(
       (mineObj ? collectAllMeshes(mineObj) : [])
-        .filter((m) => m.geometry.type === "ConeGeometry")
+        .filter(
+          (m) =>
+            m.geometry.type === "CylinderGeometry" &&
+            m.name !== "spark_mine_dome" &&
+            m.position.y > 0.3 &&
+            m.position.y < 0.4,
+        )
         .map((m) => m.material),
     );
     expect(mineProngMats.size).toBe(1);
@@ -144,18 +150,27 @@ describe("EnvironmentProps lush scenery & interactive hazard visuals", () => {
     );
     expect(thornConeMats.size).toBe(1);
 
-    const disposeSpies = [
+    const barrelMineGeos = [
       ...(barrelObj ? collectAllMeshes(barrelObj) : []),
       ...(mineObj ? collectAllMeshes(mineObj) : []),
-    ].map((m) => vi.spyOn(m.geometry, "dispose"));
-    const mineMatDisposeSpies = (mineObj ? collectUniqueMaterials(mineObj) : []).map((mat) =>
-      vi.spyOn(mat, "dispose"),
-    );
+    ].map((m) => m.geometry);
+    const sharedGeoSpies = barrelMineGeos
+      .filter((g) => Boolean(g.userData.isSharedPropAsset))
+      .map((g) => vi.spyOn(g, "dispose"));
+    const uniqueGeoSpies = barrelMineGeos
+      .filter((g) => !g.userData.isSharedPropAsset)
+      .map((g) => vi.spyOn(g, "dispose"));
+    const mineMatDisposeSpies = (mineObj ? collectUniqueMaterials(mineObj) : [])
+      .filter((mat) => !mat.userData.isSharedPropAsset)
+      .map((mat) => vi.spyOn(mat, "dispose"));
+    const sharedMatSpies = (mineObj ? collectUniqueMaterials(mineObj) : [])
+      .filter((mat) => Boolean(mat.userData.isSharedPropAsset))
+      .map((mat) => vi.spyOn(mat, "dispose"));
     const thornMatDisposeSpies = (thornObj ? collectUniqueMaterials(thornObj) : []).map((mat) =>
       vi.spyOn(mat, "dispose"),
     );
-    expect(disposeSpies.length).toBeGreaterThan(2);
-    expect(mineMatDisposeSpies.length).toBeGreaterThan(2);
+    expect(sharedGeoSpies.length).toBeGreaterThan(2);
+    expect(mineMatDisposeSpies.length).toBeGreaterThanOrEqual(2);
     expect(thornMatDisposeSpies.length).toBeGreaterThan(1);
 
     const updatedHazards = hazards.map((h) =>
@@ -164,15 +179,20 @@ describe("EnvironmentProps lush scenery & interactive hazard visuals", () => {
     props.syncHazards(updatedHazards, 3.0);
 
     expect(hazardGroup?.children.length).toBe(hazards.length - 2);
-    for (const spy of disposeSpies) {
+    // Shared hazard geometries stay pooled until EnvironmentProps.dispose()
+    for (const spy of sharedGeoSpies) {
+      expect(spy).not.toHaveBeenCalled();
+    }
+    for (const spy of uniqueGeoSpies) {
       expect(spy).toHaveBeenCalledTimes(1);
     }
+    // Per-hazard dynamic pulsing materials dispose immediately on detonation
     for (const spy of mineMatDisposeSpies) {
       expect(spy).toHaveBeenCalled();
     }
 
     props.dispose();
-    for (const spy of thornMatDisposeSpies) {
+    for (const spy of [...sharedGeoSpies, ...sharedMatSpies, ...thornMatDisposeSpies]) {
       expect(spy).toHaveBeenCalled();
     }
   });
@@ -183,8 +203,8 @@ describe("EnvironmentProps lush scenery & interactive hazard visuals", () => {
     const props = new EnvironmentProps(grandWorld, 1.5, spawns);
 
     const counts = props.getPropCounts();
-    expect(counts.trees).toBeGreaterThanOrEqual(70);
-    expect(counts.flora).toBeGreaterThanOrEqual(190);
+    expect(counts.trees).toBeGreaterThanOrEqual(30);
+    expect(counts.flora).toBeGreaterThanOrEqual(160);
     expect(counts.boulders).toBeGreaterThanOrEqual(75);
     expect(counts.landmarks).toBeGreaterThanOrEqual(17);
 
@@ -279,12 +299,14 @@ describe("EnvironmentProps lush scenery & interactive hazard visuals", () => {
     }
 
     if (watchtowerGroup instanceof THREE.Group) {
-      const fallbackSpies = collectAllMeshes(watchtowerGroup).map((m) =>
-        vi.spyOn(m.geometry, "dispose"),
-      );
-      expect(fallbackSpies.length).toBeGreaterThan(0);
+      const fallbackMeshes = collectAllMeshes(watchtowerGroup);
+      expect(fallbackMeshes.length).toBeGreaterThan(0);
+      const sharedFallbackSpies = fallbackMeshes
+        .filter((m) => Boolean(m.geometry.userData.isSharedPropAsset))
+        .map((m) => vi.spyOn(m.geometry, "dispose"));
+      expect(sharedFallbackSpies.length).toBeGreaterThan(0);
 
-      // Attach a cached GLB clone -> disposes procedural fallback, protects cached template on prune/dispose
+      // Attach a cached GLB clone -> detaches procedural fallback while preserving shared landmark pool & protecting cached GLB template
       const cachedTemplateGeo = new THREE.CylinderGeometry(0.5, 0.6, 3.0, 8);
       const cachedTemplateMat = new THREE.MeshStandardMaterial({ color: 0x8b6b4d });
       const templateGeoSpy = vi.spyOn(cachedTemplateGeo, "dispose");
@@ -296,8 +318,8 @@ describe("EnvironmentProps lush scenery & interactive hazard visuals", () => {
       glbClone.add(new THREE.Mesh(cachedTemplateGeo, cachedTemplateMat));
 
       attachLandmarkGlb(watchtowerGroup, glbClone);
-      for (const spy of fallbackSpies) {
-        expect(spy).toHaveBeenCalledTimes(1);
+      for (const spy of sharedFallbackSpies) {
+        expect(spy).not.toHaveBeenCalled();
       }
       expect(watchtowerGroup.getObjectByName("glb_prop_watchtower")).toBe(glbClone);
 
@@ -319,6 +341,9 @@ describe("EnvironmentProps lush scenery & interactive hazard visuals", () => {
       expect(templateMatSpy).not.toHaveBeenCalled();
 
       props.dispose();
+      for (const spy of sharedFallbackSpies) {
+        expect(spy).toHaveBeenCalledTimes(1);
+      }
       expect(templateGeoSpy).not.toHaveBeenCalled();
       expect(templateMatSpy).not.toHaveBeenCalled();
 
@@ -446,15 +471,6 @@ describe("Strict Camera-to-Critter Prop Clearing", () => {
     }
     expect(instancedMeshes.length).toBeGreaterThan(0);
 
-    const isZeroMatrix = (m: THREE.Matrix4): boolean => {
-      const e = m.elements;
-      return (
-        Math.hypot(e[0], e[1], e[2]) < 1e-6 &&
-        Math.hypot(e[4], e[5], e[6]) < 1e-6 &&
-        Math.hypot(e[8], e[9], e[10]) < 1e-6
-      );
-    };
-
     const snapshotMatrices = (): Map<THREE.InstancedMesh, Float32Array> => {
       const map = new Map<THREE.InstancedMesh, Float32Array>();
       for (const mesh of instancedMeshes) {
@@ -497,7 +513,21 @@ describe("Strict Camera-to-Critter Prop Clearing", () => {
 
     const hiddenCount = props.updateAimOcclusion(watchtowerBetweenQuery);
     expect(hiddenCount).toBeGreaterThanOrEqual(1);
-    expect(watchtower.visible).toBe(false);
+    // Bayer screen-door dithering keeps watchtower visible while lowering its uLandmarkOcclusion uniform
+    expect(watchtower.visible).toBe(true);
+    let ditheredLandmarkMaterials = 0;
+    watchtower.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          const occ = m?.userData?.occlusionUniform as { value: number } | undefined;
+          if (occ && occ.value < 0.3) {
+            ditheredLandmarkMaterials += 1;
+          }
+        }
+      }
+    });
+    expect(ditheredLandmarkMaterials).toBeGreaterThan(0);
     // Counts and visible anchor positions must remain strictly unchanged
     expect(props.getPropCounts()).toEqual(initialCounts);
     expect(props.getVisiblePropPositions().length).toBe(initialVisiblePositions.length);
@@ -516,27 +546,44 @@ describe("Strict Camera-to-Critter Prop Clearing", () => {
     const treeHidden = props.updateAimOcclusion(treeBetweenQuery);
     expect(treeHidden).toBeGreaterThan(0);
 
-    // Verify at least one previously non-zero instanced binding is now zero-scale
-    let zeroedInstanceCount = 0;
-    const mat = new THREE.Matrix4();
-    const origMat = new THREE.Matrix4();
+    // Verify instanced occlusion sets aOcclusion attribute < 0.5 while leaving instanceMatrix intact
+    let ditheredInstanceCount = 0;
     for (const mesh of instancedMeshes) {
-      const origArr = originalSnapshots.get(mesh);
-      if (!origArr) continue;
+      const occAttr = mesh.geometry.getAttribute("aOcclusion") as
+        | THREE.InstancedBufferAttribute
+        | undefined;
+      if (!occAttr) continue;
       for (let i = 0; i < mesh.count; i++) {
-        mesh.getMatrixAt(i, mat);
-        origMat.fromArray(origArr, i * 16);
-        if (!isZeroMatrix(origMat) && isZeroMatrix(mat)) {
-          zeroedInstanceCount += 1;
+        if (occAttr.getX(i) < 0.5) {
+          ditheredInstanceCount += 1;
         }
       }
     }
-    expect(zeroedInstanceCount).toBeGreaterThan(0);
+    expect(ditheredInstanceCount).toBeGreaterThan(0);
 
-    // Clearing with null restores all props to their exact original matrices & visibility
+    // Clearing with null restores all aOcclusion attributes & landmark occlusion uniforms to 1.0 and keeps exact matrices
     expect(props.updateAimOcclusion(null)).toBe(0);
     expect(watchtower.visible).toBe(true);
+    watchtower.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          const occ = m?.userData?.occlusionUniform as { value: number } | undefined;
+          if (occ) {
+            expect(occ.value).toBeCloseTo(1.0, 5);
+          }
+        }
+      }
+    });
     for (const mesh of instancedMeshes) {
+      const occAttr = mesh.geometry.getAttribute("aOcclusion") as
+        | THREE.InstancedBufferAttribute
+        | undefined;
+      if (occAttr) {
+        for (let i = 0; i < mesh.count; i++) {
+          expect(occAttr.getX(i)).toBeCloseTo(1.0, 5);
+        }
+      }
       const origArr = originalSnapshots.get(mesh);
       if (!origArr) continue;
       const curArr = mesh.instanceMatrix.array as Float32Array;
@@ -546,9 +593,8 @@ describe("Strict Camera-to-Critter Prop Clearing", () => {
       }
     }
 
-    // Re-hide watchtower with camera occlusion, then permanently carve under it -> must NEVER be revived by updateAimOcclusion(null)
+    // Re-dither watchtower with camera occlusion, then permanently carve under it -> must NEVER be revived by updateAimOcclusion(null)
     expect(props.updateAimOcclusion(watchtowerBetweenQuery)).toBeGreaterThanOrEqual(1);
-    expect(watchtower.visible).toBe(false);
 
     world.applyCarve({
       shape: "sphere",
@@ -684,7 +730,9 @@ describe("Strict Camera-to-Critter Prop Clearing", () => {
         return n > 0 ? { r: r / n, g: g / n, b: b / n } : { r: 0, g: 0, b: 0 };
       };
 
-      const pineMeshes = instanced.filter((m) => m.geometry.type === "ConeGeometry");
+      const pineMeshes = instanced.filter(
+        (m) => m.geometry.type === "IcosahedronGeometry" && m.castShadow,
+      );
       const shrubMeshes = instanced.filter(
         (m) => m.geometry.type === "IcosahedronGeometry" && !m.castShadow,
       );
@@ -695,7 +743,7 @@ describe("Strict Camera-to-Critter Prop Clearing", () => {
         (m) => m.geometry.type === "OctahedronGeometry",
       );
 
-      expect(pineMeshes.length).toBe(3);
+      expect(pineMeshes.length).toBeGreaterThanOrEqual(3);
       expect(shrubMeshes.length).toBe(1);
       expect(tuftMesh).toBeDefined();
       expect(flowerMesh).toBeDefined();

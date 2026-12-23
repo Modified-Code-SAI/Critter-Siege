@@ -150,7 +150,7 @@ export function computeMaxMoveDistance(
   equipped: Partial<Record<HardpointSlot, MutationId>>,
 ): number {
   const base = mapScale === "grand" ? 20.0 : 14.0;
-  const speciesMult = species === "norway_rat" ? 1.18 : 1.0;
+  const speciesMult = species === "norway_rat" ? 1.12 : 1.0;
   const mutMult = equipped.legs === "spring_paws" ? 1.2 : 1.0;
   return Number((base * speciesMult * mutMult).toFixed(4));
 }
@@ -162,11 +162,11 @@ export function computeRetreatMoveDistance(
   equipped: Partial<Record<HardpointSlot, MutationId>>,
 ): number {
   const base = mapScale === "grand" ? 7.0 : 5.0;
-  const speciesMult = species === "norway_rat" ? 1.18 : 1.0;
+  const speciesMult = species === "norway_rat" ? 1.12 : 1.0;
   const mutMult =
     equipped.legs === "spring_paws"
       ? 1.2
-      : equipped.legs === "strider_spurs"
+      : equipped.legs === "strider_spurs" || equipped.legs === "mag_greaves"
         ? 1.25
         : 1.0;
   const rollMult = SPECIES_CATALOG[species].retreatRollBoost;
@@ -202,11 +202,11 @@ export const SPECIES_CATALOG: Readonly<Record<SpeciesId, SpeciesDefinition>> = {
     id: "norway_rat",
     name: "Norway Rat",
     description:
-      "Nimble scavenger with +18% move speed/stamina, 2.3m pod magnet, +20% bonus Siege Coins, and Scrap Barrage.",
+      "Nimble scavenger with +12% move speed/stamina, 2.3m pod magnet, +12% bonus Siege Coins, and Scrap Barrage.",
     starter: true,
     unlockCost: 0,
     baseHp: UNIFORM_CRITTER_MAX_HP,
-    moveSpeed: 4.2,
+    moveSpeed: 4.05,
     jumpImpulse: 10.8,
     carveBonus: 1.0,
     knockbackResist: 0,
@@ -216,7 +216,7 @@ export const SPECIES_CATALOG: Readonly<Record<SpeciesId, SpeciesDefinition>> = {
     retreatRollBoost: 1.0,
     meleeThorns: 0,
     skillId: "scrap_barrage",
-    coinBonusMult: 1.2,
+    coinBonusMult: 1.12,
   },
   badger: {
     id: "badger",
@@ -390,7 +390,7 @@ export const SPECIES_SKILL_IDS: readonly SpeciesSkillId[] = Object.keys(
   SPECIES_SKILL_CATALOG,
 ) as SpeciesSkillId[];
 
-/** Complete catalog of 8 physical offensive & mobility hardpoint mutations (2 per slot, zero defensive stats). */
+/** Complete catalog of 16 physical hardpoint mutations (4 per slot) with offensive, mobility & resilience traits. */
 export const MUTATION_CATALOG: Readonly<
   Record<MutationId, MutationDefinition>
 > = {
@@ -411,14 +411,34 @@ export const MUTATION_CATALOG: Readonly<
     mobilityBonus: 25,
     knockbackBonus: 0.15,
   },
+  wind_vane: {
+    id: "wind_vane",
+    name: "Gale Fin",
+    slot: "back",
+    description:
+      "Aerodynamic tailfin granting +20% mobility, +12% launch speed, and +10% crater carve.",
+    mobilityBonus: 20,
+    carveBonus: 10,
+    projectileSpeedBonus: 0.12,
+  },
+  amber_shell: {
+    id: "amber_shell",
+    name: "Amber Carapace",
+    slot: "back",
+    description:
+      "Resin-plated shell granting 20% knockback resistance and a 1-hit per-round shock shield.",
+    knockbackResist: 0.2,
+    roundShieldHits: 1,
+  },
   spring_paws: {
     id: "spring_paws",
     name: "Spring Paws",
     slot: "legs",
     description:
-      "Coiled hind limbs boosting mobility +30%, +20% move stamina, and jump impulse +22%.",
+      "Coiled hind limbs boosting mobility +30%, +20% move stamina, jump impulse +22%, and -50% fall damage.",
     mobilityBonus: 30,
     jumpBonus: 0.22,
+    fallDamageResist: 0.5,
   },
   strider_spurs: {
     id: "strider_spurs",
@@ -429,6 +449,27 @@ export const MUTATION_CATALOG: Readonly<
     mobilityBonus: 20,
     retreatDistanceBonus: 0.25,
     slopeCling: true,
+  },
+  moss_cleats: {
+    id: "moss_cleats",
+    name: "Moss Cleats",
+    slot: "legs",
+    description:
+      "Rooted cliff-gripping cleats granting +15% mobility, steep slope cling, and 20% knockback resistance.",
+    mobilityBonus: 15,
+    slopeCling: true,
+    knockbackResist: 0.2,
+  },
+  mag_greaves: {
+    id: "mag_greaves",
+    name: "Mag Greaves",
+    slot: "legs",
+    description:
+      "Brass magnetic boots granting +15% mobility, +25% retreat dash, +15% jump, and -35% fall damage.",
+    mobilityBonus: 15,
+    retreatDistanceBonus: 0.25,
+    jumpBonus: 0.15,
+    fallDamageResist: 0.35,
   },
   twin_pod: {
     id: "twin_pod",
@@ -448,6 +489,24 @@ export const MUTATION_CATALOG: Readonly<
     carveBonus: 30,
     enablesRetreatBurrow: true,
   },
+  scatter_rack: {
+    id: "scatter_rack",
+    name: "Blast Rack",
+    slot: "offense",
+    description:
+      "Pressurized mortar rack boosting blast knockback +20% and crater carve +25%.",
+    carveBonus: 25,
+    knockbackBonus: 0.2,
+  },
+  plasma_core: {
+    id: "plasma_core",
+    name: "Molten Core",
+    slot: "offense",
+    description:
+      "Superheated ordnance chamber amplifying weapon damage +15% and crater carve +20%.",
+    damageBonus: 0.15,
+    carveBonus: 20,
+  },
   optic_visor: {
     id: "optic_visor",
     name: "Optic Visor",
@@ -466,9 +525,28 @@ export const MUTATION_CATALOG: Readonly<
     damageBonus: 0.14,
     carveBonus: 15,
   },
+  echo_crown: {
+    id: "echo_crown",
+    name: "Echo Crown",
+    slot: "crest",
+    description:
+      "Acoustic crest amplifying weapon damage +12% and blast knockback +15%.",
+    damageBonus: 0.12,
+    knockbackBonus: 0.15,
+  },
+  iron_horn: {
+    id: "iron_horn",
+    name: "Ironhorn Helm",
+    slot: "crest",
+    description:
+      "Heavy brass ram-crest granting +25% knockback resistance, +10% weapon damage, and a 1-hit per-round shock shield.",
+    damageBonus: 0.1,
+    knockbackResist: 0.25,
+    roundShieldHits: 1,
+  },
 };
 
-/** Apex synergy metadata for HUD badges and visual highlights. */
+/** Apex synergy metadata for HUD badges and visual highlights (8 named 2-piece synergies + Apex Hybrid). */
 export const APEX_CATALOG: Readonly<Record<ApexId, ApexDefinition>> = {
   sky_bomber: {
     id: "sky_bomber",
@@ -492,6 +570,30 @@ export const APEX_CATALOG: Readonly<Record<ApexId, ApexDefinition>> = {
     name: "Siege Sniper",
     description:
       "Twin Shoulder Pod + Optic Visor: pinpoint long-range demolition with +10% damage at 22m+.",
+  },
+  juggernaut: {
+    id: "juggernaut",
+    name: "Iron Juggernaut",
+    description:
+      "Amber Carapace + Ironhorn Helm: fortress anchor with +15% knockback resistance and +1 bonus round shield hit.",
+  },
+  shock_artillerist: {
+    id: "shock_artillerist",
+    name: "Shock Artillerist",
+    description:
+      "Blast Rack + Echo Crown: concussive specialist with +15% blast knockback and +8% weapon damage.",
+  },
+  orbital_striker: {
+    id: "orbital_striker",
+    name: "Orbital Striker",
+    description:
+      "Gale Fin + Molten Core: hyper-velocity cannon with +10% launch speed and +10% weapon damage.",
+  },
+  cliff_stalker: {
+    id: "cliff_stalker",
+    name: "Cliff Stalker",
+    description:
+      "Moss Cleats + Mag Greaves or Optic Visor: ridge acrobat with -25% extra fall damage and +12% move speed.",
   },
   apex_hybrid: {
     id: "apex_hybrid",
@@ -544,13 +646,13 @@ export const GADGET_CATALOG: Readonly<
     id: "vine_grapple",
     name: "Vine Grapple",
     description:
-      "Snap-tether rope (6/round, 1/turn) that zips up cliffs or rappels safely down without ending the turn.",
+      "Snap-tether rope (3/round, 1/turn) that zips up cliffs or rappels safely down without ending the turn.",
     bonusLobbyOnly: false,
     unlockCost: 0,
-    chargesPerRound: 6,
-    startingCharges: 6,
-    shopCost: 30,
-    refillCost: 15,
+    chargesPerRound: 3,
+    startingCharges: 3,
+    shopCost: 45,
+    refillCost: 20,
     turnEnding: false,
     windAffected: false,
     baseDamage: 0,
@@ -845,6 +947,30 @@ export function computeApexSynergy(
   ) {
     return "siege_sniper";
   }
+  if (
+    equipped.back === "amber_shell" &&
+    equipped.crest === "iron_horn"
+  ) {
+    return "juggernaut";
+  }
+  if (
+    equipped.offense === "scatter_rack" &&
+    equipped.crest === "echo_crown"
+  ) {
+    return "shock_artillerist";
+  }
+  if (
+    equipped.back === "wind_vane" &&
+    equipped.offense === "plasma_core"
+  ) {
+    return "orbital_striker";
+  }
+  if (
+    equipped.legs === "moss_cleats" &&
+    equipped.crest === "optic_visor"
+  ) {
+    return "cliff_stalker";
+  }
 
   let equippedCount = 0;
   for (const slot of HARDPOINT_SLOTS) {
@@ -869,6 +995,10 @@ export function computeCritterStats(
   let carveBonusPercent = 0;
   let mutDamageBonus = 0;
   let mutKnockbackBonus = 0;
+  let mutKnockbackResist = 0;
+  let mutFallDamageResist = 0;
+  let mutRoundShieldHits = 0;
+  let mutProjectileSpeedBonus = 0;
   let mutRetreatDistanceBonus = 0;
   let jumpBonus = 0;
   let enablesGlide = Boolean(base.builtInGlide);
@@ -887,6 +1017,10 @@ export function computeCritterStats(
     carveBonusPercent += mut.carveBonus ?? 0;
     mutDamageBonus += mut.damageBonus ?? 0;
     mutKnockbackBonus += mut.knockbackBonus ?? 0;
+    mutKnockbackResist += mut.knockbackResist ?? 0;
+    mutFallDamageResist += mut.fallDamageResist ?? 0;
+    mutRoundShieldHits += mut.roundShieldHits ?? 0;
+    mutProjectileSpeedBonus += mut.projectileSpeedBonus ?? 0;
     mutRetreatDistanceBonus += mut.retreatDistanceBonus ?? 0;
     jumpBonus += mut.jumpBonus ?? 0;
     if (mut.enablesGlide) enablesGlide = true;
@@ -897,8 +1031,20 @@ export function computeCritterStats(
   }
 
   const apex = computeApexSynergy(equipped);
-  const apexMoveMult = apex === "blitz_raider" ? 1.2 : 1.0;
-  const apexKbBonus = apex === "blitz_raider" ? 0.15 : 0;
+  const apexMoveMult =
+    apex === "blitz_raider" ? 1.2 : apex === "cliff_stalker" ? 1.12 : 1.0;
+  const apexKbBonus =
+    apex === "blitz_raider" || apex === "shock_artillerist" ? 0.15 : 0;
+  const apexDmgBonus =
+    apex === "orbital_striker"
+      ? 0.1
+      : apex === "shock_artillerist"
+        ? 0.08
+        : 0;
+  const apexKbResist = apex === "juggernaut" ? 0.15 : 0;
+  const apexFallResist = apex === "cliff_stalker" ? 0.25 : 0;
+  const apexShieldHits = apex === "juggernaut" ? 1 : 0;
+  const apexProjSpeed = apex === "orbital_striker" ? 0.1 : 0;
 
   return {
     species,
@@ -910,22 +1056,39 @@ export function computeCritterStats(
     carveMultiplier: Number(
       (base.carveBonus * (1 + carveBonusPercent / 100)).toFixed(4),
     ),
-    knockbackResist: 0,
+    knockbackResist: Number(
+      Math.max(
+        0,
+        Math.min(0.75, base.knockbackResist + mutKnockbackResist + apexKbResist),
+      ).toFixed(4),
+    ),
     grappleReachBonus: base.grappleReachBonus,
     podMagnetRadius: base.podMagnetRadius,
     airControl: base.airControl,
     retreatRollBoost: base.retreatRollBoost,
     meleeThorns: 0,
-    fallDamageResist: 0,
-    roundShieldHits: 0,
-    damageBonus: Number(((base.damageBonus ?? 0) + mutDamageBonus).toFixed(4)),
+    fallDamageResist: Number(
+      Math.max(
+        0,
+        Math.min(0.9, mutFallDamageResist + apexFallResist),
+      ).toFixed(4),
+    ),
+    roundShieldHits: mutRoundShieldHits + apexShieldHits,
+    damageBonus: Number(
+      ((base.damageBonus ?? 0) + mutDamageBonus + apexDmgBonus).toFixed(4),
+    ),
     closeRangeDamageBonus: base.closeRangeDamageBonus ?? 0,
     closeRangeMaxDistM: base.closeRangeMaxDistM ?? 0,
     knockbackBonus: Number(
       ((base.knockbackBonus ?? 0) + mutKnockbackBonus + apexKbBonus).toFixed(4),
     ),
     projectileSpeedMultiplier: Number(
-      (1 + (base.projectileSpeedBonus ?? 0)).toFixed(4),
+      (
+        1 +
+        (base.projectileSpeedBonus ?? 0) +
+        mutProjectileSpeedBonus +
+        apexProjSpeed
+      ).toFixed(4),
     ),
     coinBonusMult: base.coinBonusMult ?? 1.0,
     directHitBonus: base.directHitBonus ?? 0,

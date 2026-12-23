@@ -962,7 +962,23 @@ describe("Milestone 4 Audit Fixes — ScatterPlayback, InputController, Trajecto
         startingLoadout: ["gale_mortar", "quake_club", "vine_grapple"],
         joinCodeInput: "",
       };
-      hud.showLobby(profile, selection, null);
+      hud.showLobby(profile, selection, {
+        mode: "online",
+        roomCode: "ROOM",
+        hostId: "p1",
+        playerId: "p1",
+        gameMode: "ffa",
+        theme: "emerald_spire",
+        mapScale: "auto",
+        maxRounds: 5,
+        botCount: 0,
+        botDifficulty: "tactical",
+        isPublic: false,
+        connected: true,
+        error: null,
+        bonusGadget: null,
+        players: [],
+      });
       const lobbyLayer = dom.root.children.find((c) =>
         c.classList.contains("cs-lobby-layer"),
       );

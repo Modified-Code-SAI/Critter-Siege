@@ -108,9 +108,9 @@ describe("AAA Progression, Ranks, Achievements, Integrity & GameClient RTT/Remat
     });
   });
 
-  it("exposes 12 unique achievements, deterministic getPlayerRank tiers, and awards skill/milestone achievements once", () => {
-    expect(ACHIEVEMENT_CATALOG.length).toBe(12);
-    expect(new Set(ACHIEVEMENT_CATALOG.map((a) => a.id)).size).toBe(12);
+  it("exposes 18 unique achievements, deterministic getPlayerRank tiers, and awards skill/milestone achievements once", () => {
+    expect(ACHIEVEMENT_CATALOG.length).toBe(18);
+    expect(new Set(ACHIEVEMENT_CATALOG.map((a) => a.id)).size).toBe(18);
 
     const rank0 = getPlayerRank(0);
     expect(rank0.level).toBe(1);

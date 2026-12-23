@@ -1,4 +1,5 @@
 import type { TurnPhase } from "@critter/shared";
+import { t } from "../i18n/index.js";
 
 /** Live interactive beat IDs for the 3-beat First-60-Second Onboarding Coach. */
 export type OnboardingBeatId = "move" | "fire" | "retreat_or_brace";
@@ -13,8 +14,8 @@ export interface OnboardingBeatSpec {
 /** Ordered 3-beat Turn-1 interactive coach sequence (zero text walls). */
 export const ONBOARDING_BEATS: readonly OnboardingBeatSpec[] = [
   { id: "move", index: 0, label: "1. MOVE (WASD)" },
-  { id: "fire", index: 1, label: "2. POINT & HOLD TO FIRE" },
-  { id: "retreat_or_brace", index: 2, label: "3. RETREAT OR BRACE" },
+  { id: "fire", index: 1, label: "2. AIM & HOLD TO FIRE" },
+  { id: "retreat_or_brace", index: 2, label: "3. RETREAT OR BRACE (B)" },
 ] as const;
 
 /** Serializable runtime snapshot of {@link OnboardingCoach}. */
@@ -39,8 +40,8 @@ export interface OnboardingCoachFrame {
 
 /**
  * Compact 3-Beat First-60-Second Interactive Coach.
- * Renders a crisp floating 2-4 word pill (`aria-live="polite"`) stepping through:
- * `1. MOVE (WASD)` -> `2. POINT & HOLD TO FIRE` -> `3. RETREAT OR BRACE`
+ * Renders a crisp floating diegetic 2-4 word pill (`aria-live="polite"`) stepping through:
+ * `1. MOVE ({key})` -> `2. AIM & HOLD TO FIRE` -> `3. RETREAT OR BRACE ({key})`
  * with a 3-pip progress bar and instant dismiss button.
  */
 export class OnboardingCoach {
@@ -50,6 +51,8 @@ export class OnboardingCoach {
   private readonly dismissBtnEl: HTMLButtonElement;
   private readonly onDismiss: (() => void) | undefined;
 
+  private moveKeyLabel = "WASD";
+  private retreatBraceKeyLabel = "B";
   private currentBeatIndex = 0;
   private readonly completedSet = new Set<OnboardingBeatId>();
   private completed = false;
@@ -75,7 +78,7 @@ export class OnboardingCoach {
         <span class="cs-coach-pip" data-coach-pip="1"></span>
         <span class="cs-coach-pip" data-coach-pip="2"></span>
       </div>
-      <span class="cs-coach-label" data-ref="coach-label">${ONBOARDING_BEATS[0]?.label ?? "1. MOVE (WASD)"}</span>
+      <span class="cs-coach-label" data-ref="coach-label">${this.formatBeatLabel("move")}</span>
       <button type="button" class="cs-coach-dismiss" data-action="dismiss-onboarding" aria-label="Dismiss Coach">×</button>
     `;
     parent.appendChild(this.rootEl);
@@ -104,6 +107,25 @@ export class OnboardingCoach {
     this.syncVisuals();
   }
 
+  /** Update dynamic keybind labels displayed inside the 3-beat Turn-1 coach. */
+  public setKeybinds(labels: {
+    moveKeyLabel?: string;
+    retreatBraceKeyLabel?: string;
+  }): void {
+    const nextMove = labels.moveKeyLabel?.trim() || "WASD";
+    const nextBrace = labels.retreatBraceKeyLabel?.trim() || "B";
+    if (
+      nextMove === this.moveKeyLabel &&
+      nextBrace === this.retreatBraceKeyLabel
+    ) {
+      return;
+    }
+    this.moveKeyLabel = nextMove;
+    this.retreatBraceKeyLabel = nextBrace;
+    this.lastRenderSig = "";
+    this.syncVisuals();
+  }
+
   /** Return the container element for testing or layout queries. */
   public getElement(): HTMLDivElement {
     return this.rootEl;
@@ -119,12 +141,19 @@ export class OnboardingCoach {
     };
   }
 
-  /** Return the active beat spec, or null once completed/dismissed. */
+  /** Return the active beat spec (with localized/key-bound label), or null once completed/dismissed. */
   public getActiveBeat(): OnboardingBeatSpec | null {
     if (this.completed || this.dismissed) {
       return null;
     }
-    return ONBOARDING_BEATS[this.currentBeatIndex] ?? null;
+    const base = ONBOARDING_BEATS[this.currentBeatIndex];
+    if (!base) {
+      return null;
+    }
+    return {
+      ...base,
+      label: this.formatBeatLabel(base.id),
+    };
   }
 
   /** Record a live player action to advance the 3-beat Turn-1 coach. Returns true if state advanced. */
@@ -136,7 +165,6 @@ export class OnboardingCoach {
     if (!active) {
       return false;
     }
-    // Allow direct completion of current beat OR jumping forward if player fires/retreats early
     const actionBeat = ONBOARDING_BEATS.find((b) => b.id === action);
     if (!actionBeat || actionBeat.index < active.index) {
       return false;
@@ -219,9 +247,32 @@ export class OnboardingCoach {
     this.rootEl.remove();
   }
 
+  private formatBeatLabel(id: OnboardingBeatId): string {
+    const isTouchNarrow =
+      typeof window !== "undefined" &&
+      (window.innerWidth <= 640 ||
+        Boolean(window.matchMedia?.("(pointer: coarse)")?.matches));
+    if (isTouchNarrow) {
+      if (id === "move") {
+        return "1. DRAG STICK TO MOVE";
+      }
+      if (id === "fire") {
+        return t("onboarding.beat.fire");
+      }
+      return "3. RETREAT OR BRACE";
+    }
+    if (id === "move") {
+      return t("onboarding.beat.move", { key: this.moveKeyLabel });
+    }
+    if (id === "fire") {
+      return t("onboarding.beat.fire");
+    }
+    return t("onboarding.beat.retreat", { key: this.retreatBraceKeyLabel });
+  }
+
   private syncVisuals(): void {
     const active = this.getActiveBeat();
-    const sig = `${this.currentBeatIndex}|${this.completed ? 1 : 0}|${this.dismissed ? 1 : 0}|${this.completedSet.size}`;
+    const sig = `${this.currentBeatIndex}|${this.completed ? 1 : 0}|${this.dismissed ? 1 : 0}|${this.completedSet.size}|${this.moveKeyLabel}|${this.retreatBraceKeyLabel}`;
     if (sig === this.lastRenderSig) {
       return;
     }

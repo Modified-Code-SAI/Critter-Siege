@@ -135,6 +135,111 @@ describe("AAA Vertical Islands: Bridges, Watchtowers & Arched Cave Networks", ()
     expect(grandBridges.length).toBeLessThanOrEqual(3);
   });
 
+  it("never produces X-intersecting or turf-burrowing bridges on seed 1890795374 or across all 4 biomes", () => {
+    const ptSegSq = (
+      px: number,
+      pz: number,
+      ax: number,
+      az: number,
+      bx: number,
+      bz: number,
+    ): number => {
+      const abx = bx - ax;
+      const abz = bz - az;
+      const l2 = abx * abx + abz * abz;
+      if (l2 <= 1e-9) return (px - ax) * (px - ax) + (pz - az) * (pz - az);
+      const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / l2));
+      const cx = ax + abx * t;
+      const cz = az + abz * t;
+      return (px - cx) * (px - cx) + (pz - cz) * (pz - cz);
+    };
+    const segDist = (
+      ax: number,
+      az: number,
+      bx: number,
+      bz: number,
+      cx: number,
+      cz: number,
+      dx: number,
+      dz: number,
+    ): number => {
+      const orient = (
+        ox: number,
+        oz: number,
+        px: number,
+        pz: number,
+        qx: number,
+        qz: number,
+      ): number => (px - ox) * (qz - oz) - (pz - oz) * (qx - ox);
+      const o1 = orient(ax, az, bx, bz, cx, cz);
+      const o2 = orient(ax, az, bx, bz, dx, dz);
+      const o3 = orient(cx, cz, dx, dz, ax, az);
+      const o4 = orient(cx, cz, dx, dz, bx, bz);
+      if (((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0))) {
+        return 0;
+      }
+      return Math.sqrt(
+        Math.min(
+          ptSegSq(ax, az, cx, cz, dx, dz),
+          ptSegSq(bx, bz, cx, cz, dx, dz),
+          ptSegSq(cx, cz, ax, az, bx, bz),
+          ptSegSq(dx, dz, ax, az, bx, bz),
+        ),
+      );
+    };
+
+    const cases: Array<{ theme: (typeof THEME_IDS)[number]; scale: "duel" | "grand"; seed: number }> = [
+      { theme: "emerald_spire", scale: "grand", seed: 1890795374 },
+      ...THEME_IDS.flatMap((theme) => [
+        { theme, scale: "duel" as const, seed: 202612 },
+        { theme, scale: "grand" as const, seed: 202612 },
+      ]),
+    ];
+
+    for (const c of cases) {
+      const w = new SdfWorld(c.seed, c.theme, c.scale);
+      const spawns = w.findSpawnPoints(4);
+      const list = w.findBridgeSpans(spawns);
+      if (c.scale === "duel") {
+        expect(list.length).toBeGreaterThanOrEqual(1);
+        expect(list.length).toBeLessThanOrEqual(2);
+      } else {
+        expect(list.length).toBeGreaterThanOrEqual(2);
+        expect(list.length).toBeLessThanOrEqual(3);
+      }
+      for (let i = 0; i < list.length; i++) {
+        const bi = list[i];
+        if (!bi) continue;
+        const span = Math.hypot(bi.end.x - bi.start.x, bi.end.z - bi.start.z);
+        const maxSag = Math.min(0.85, span * 0.045);
+        for (const frac of [0.2, 0.28, 0.38, 0.5, 0.62, 0.72, 0.8] as const) {
+          const px = bi.start.x + (bi.end.x - bi.start.x) * frac;
+          const pz = bi.start.z + (bi.end.z - bi.start.z) * frac;
+          const deckY = bi.start.y + (bi.end.y - bi.start.y) * frac - 4 * frac * (1 - frac) * maxSag;
+          const surfY = w.getSurfaceY(px, pz);
+          if (surfY !== null) {
+            expect(surfY).toBeLessThanOrEqual(deckY + (frac === 0.2 || frac === 0.8 ? 0.38 : 0.35));
+          }
+        }
+        for (let j = i + 1; j < list.length; j++) {
+          const bj = list[j];
+          if (!bj) continue;
+          const d = segDist(
+            bi.start.x,
+            bi.start.z,
+            bi.end.x,
+            bi.end.z,
+            bj.start.x,
+            bj.start.z,
+            bj.end.x,
+            bj.end.z,
+          );
+          expect(d).toBeGreaterThanOrEqual(bi.width * 1.8);
+        }
+      }
+    }
+  });
+
   it("carves deterministic arched cave tunnel networks inside all 4 biomes", () => {
     // emerald_spire: N-S vaulted grotto beneath central spire intersects E-W spire tunnel
     const emerald = new SdfWorld(42, "emerald_spire", "duel");

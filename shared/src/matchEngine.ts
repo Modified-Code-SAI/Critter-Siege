@@ -33,19 +33,23 @@ import {
 import * as Hazards from "./hazards.js";
 import { clamp, isFiniteVec3 } from "./math.js";
 import {
+  BOSS_BODY_CENTER_Y,
   BOSS_BODY_RADIUS,
   CRITTER_HEIGHT_CENTER,
   DIRECT_HIT_RADIUS_M,
   FALL_DAMAGE_THRESHOLD_M,
   GRAND_CARVE_MULTIPLIER,
+  GRAVITY,
   applyBraceDamageMitigation,
   applyImpactsToBoss,
   computeFallDamage,
   findRayGrapplePod,
+  getBossTurretPositions,
   getBraceKnockbackMultiplier,
   safeNormalizeVec3,
   sampleBridgeSupport,
   sampleGrappleTarget,
+  sampleWatchtowerSupport,
   settleCritterPosition,
   simulateShot,
   simulateSpeciesSkill,
@@ -55,8 +59,10 @@ import {
 import { createSeededRng } from "./rng.js";
 import { SdfWorld } from "./sdf.js";
 import type {
+  BossHitSummary,
   BossPhase,
   BossState,
+  BossStrikeTrajectory,
   BossTelegraphZone,
   CarveOp,
   CritterHitResult,
@@ -93,6 +99,7 @@ import type {
 
 export type { EngineEvent, MatchConfig, MatchPlayerSeed };
 
+const FIXED_TICK_DT = 1 / 60;
 const DUEL_TURN_DURATION_SEC = 35.0;
 const GRAND_TURN_DURATION_SEC = 42.0;
 const DEFAULT_RETREAT_DURATION_SEC = 6.0;
@@ -227,6 +234,29 @@ function cloneBoss(b: BossState): BossState {
   };
 }
 
+function buildBossArcPath(
+  origin: Vec3,
+  target: Vec3,
+  steps = 8,
+): Vec3[] {
+  const path: Vec3[] = [];
+  const dist = Math.hypot(target.x - origin.x, target.z - origin.z);
+  const apexBoost = Math.max(4.5, Math.min(12.0, dist * 0.32));
+  const peakY = Math.max(origin.y, target.y) + apexBoost;
+  const n = Math.max(2, steps);
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const baseY = origin.y + (target.y - origin.y) * t;
+    const arcY = 4 * t * (1 - t) * (peakY - (origin.y + target.y) * 0.5);
+    path.push({
+      x: Number((origin.x + (target.x - origin.x) * t).toFixed(3)),
+      y: Number((baseY + arcY).toFixed(3)),
+      z: Number((origin.z + (target.z - origin.z) * t).toFixed(3)),
+    });
+  }
+  return path;
+}
+
 function cloneGauntlet(g: GauntletRunState): GauntletRunState {
   const persistentMutations: Record<
     string,
@@ -291,6 +321,8 @@ export class MatchEngine {
   private readonly thornTriggeredThisTurn = new Set<string>();
   private readonly geyserCushioned = new Set<string>();
   private readonly fallPeakY = new Map<string, number>();
+  private readonly lastGroundedY = new Map<string, number>();
+  private tickAccumulatorSec = 0;
   private readonly roundKills = new Map<string, number>();
   private pendingDrafts: PendingDraftState[] = [];
   private teamScores: Record<TeamId, number> = { A: 0, B: 0 };
@@ -440,6 +472,7 @@ export class MatchEngine {
     position: Vec3,
     yaw: number,
     pitch: number,
+    velocity?: Vec3,
   ): EngineEvent[] {
     if (
       (this.phase !== "ACTIVE" && this.phase !== "RETREAT") ||
@@ -457,15 +490,46 @@ export class MatchEngine {
 
     const prevPos: Vec3 = { ...critter.position };
     const prevStamina = critter.moveStamina;
+    const prevWasGrounded = this.isGroundedAt(prevPos.x, prevPos.y, prevPos.z);
+    if (prevWasGrounded) {
+      this.lastGroundedY.set(playerId, prevPos.y);
+    }
+    const lastGroundY = this.lastGroundedY.get(playerId) ?? prevPos.y;
+    const stats = computeCritterStats(critter.species, critter.equipped);
+    const maxJumpRise =
+      (stats.jumpImpulse * 1.48 * (stats.jumpImpulse * 1.48)) / (2 * GRAVITY) +
+      1.6;
+    const geyserExtra = this.geyserCushioned.has(playerId)
+      ? this.mapScale === "grand"
+        ? 16.0
+        : 11.5
+      : 0;
+    const legalMaxAirY =
+      Math.max(
+        lastGroundY + maxJumpRise,
+        this.fallPeakY.get(playerId) ?? lastGroundY,
+      ) + geyserExtra;
+
     const maxStepUp = this.mapScale === "grand" ? 20.0 : 16.0;
+    const clampedX = clamp(position.x, 0.5, this._world.worldWidth - 0.5);
+    const clampedZ = clamp(position.z, 0.5, this._world.worldDepth - 0.5);
+    const rawDxz = Math.hypot(clampedX - prevPos.x, clampedZ - prevPos.z);
+    const targetGrounded =
+      rawDxz > 0.05 &&
+      position.y <= prevPos.y + 5.5 &&
+      this.isGroundedAt(clampedX, position.y, clampedZ);
+    const maxAllowedY = targetGrounded
+      ? Math.min(prevPos.y + maxStepUp, prevPos.y + 5.5)
+      : Math.min(prevPos.y + maxStepUp, legalMaxAirY);
+
     const boundedPos: Vec3 = {
-      x: clamp(position.x, 0.5, this._world.worldWidth - 0.5),
+      x: clampedX,
       y: clamp(
-        Math.min(position.y, prevPos.y + maxStepUp),
+        Math.min(position.y, maxAllowedY),
         -10,
         this._world.worldHeight + 12,
       ),
-      z: clamp(position.z, 0.5, this._world.worldDepth - 0.5),
+      z: clampedZ,
     };
     const dxz = Math.hypot(boundedPos.x - prevPos.x, boundedPos.z - prevPos.z);
     const isRetreat = this.phase === "RETREAT";
@@ -480,7 +544,7 @@ export class MatchEngine {
       // Block horizontal movement AND upward vertical climbing once stamina is depleted
       const geyserAllowedY = this.geyserCushioned.has(playerId)
         ? Math.max(prevPos.y, this.fallPeakY.get(playerId) ?? prevPos.y) + 3.0
-        : prevPos.y + 0.15;
+        : Math.min(prevPos.y + 0.15, legalMaxAirY);
       nextPos = {
         x: prevPos.x,
         y: Math.min(boundedPos.y, geyserAllowedY),
@@ -494,7 +558,7 @@ export class MatchEngine {
           0.5,
           this._world.worldWidth - 0.5,
         ),
-        y: boundedPos.y,
+        y: Math.min(boundedPos.y, legalMaxAirY),
         z: clamp(
           prevPos.z + (boundedPos.z - prevPos.z) * scale,
           0.5,
@@ -545,28 +609,59 @@ export class MatchEngine {
       }
     }
 
-    // Guard against stepping/teleporting deep inside solid rock while allowing valid slopes & water plunges
+    // Guard against stepping/teleporting deep inside solid rock while preserving underground cave pockets
     if (
       nextPos.y > this.waterLevel &&
       this._world.sample(nextPos.x, nextPos.y + 0.5, nextPos.z) < -1.5
     ) {
-      const surfY = this._world.getSurfaceY(nextPos.x, nextPos.z);
-      if (
-        surfY !== null &&
-        surfY >= nextPos.y &&
-        surfY <= prevPos.y + 3.5 &&
-        !this._world.isSolid(nextPos.x, surfY + 0.5, nextPos.z)
-      ) {
-        nextPos = { x: nextPos.x, y: surfY, z: nextPos.z };
+      let localCaveFloorY: number | null = null;
+      const minLocalY = Math.max(this.waterLevel + 0.2, nextPos.y - 3.0);
+      const maxLocalY = Math.min(this._world.worldHeight - 1.5, nextPos.y + 4.0);
+      let bestDelta = Infinity;
+      for (let candY = minLocalY; candY <= maxLocalY; candY += 0.25) {
+        if (
+          !this._world.isSolid(nextPos.x, candY + 0.5, nextPos.z) &&
+          !this._world.isSolid(nextPos.x, candY + 1.3, nextPos.z) &&
+          this._world.isSolid(nextPos.x, candY - 0.35, nextPos.z)
+        ) {
+          const delta = Math.abs(candY - nextPos.y);
+          if (delta < bestDelta) {
+            bestDelta = delta;
+            localCaveFloorY = Number(candY.toFixed(3));
+          }
+        }
+      }
+      if (localCaveFloorY !== null) {
+        nextPos = { x: nextPos.x, y: localCaveFloorY, z: nextPos.z };
       } else {
-        nextPos = { ...prevPos };
-        critter.moveStamina = prevStamina;
+        const surfY = this._world.getSurfaceY(nextPos.x, nextPos.z);
+        if (
+          surfY !== null &&
+          surfY >= nextPos.y &&
+          surfY <= prevPos.y + 3.5 &&
+          !this._world.isSolid(nextPos.x, surfY + 0.5, nextPos.z)
+        ) {
+          nextPos = { x: nextPos.x, y: surfY, z: nextPos.z };
+        } else {
+          nextPos = { ...prevPos };
+          critter.moveStamina = prevStamina;
+        }
       }
     }
 
     critter.position = { ...nextPos };
     critter.yaw = yaw;
     critter.pitch = pitch;
+    if (velocity && isFiniteVec3(velocity)) {
+      const spd = Math.hypot(velocity.x, velocity.y, velocity.z);
+      const maxVel = 40;
+      const vScale = spd > maxVel && spd > 1e-6 ? maxVel / spd : 1;
+      critter.velocity = {
+        x: Number((velocity.x * vScale).toFixed(4)),
+        y: Number((velocity.y * vScale).toFixed(4)),
+        z: Number((velocity.z * vScale).toFixed(4)),
+      };
+    }
 
     const events: EngineEvent[] = [];
     events.push(...this.collectPodsInRange(critter));
@@ -609,9 +704,11 @@ export class MatchEngine {
         this.geyserCushioned.add(playerId);
       }
       this.fallPeakY.set(playerId, critter.position.y);
+      this.lastGroundedY.set(playerId, critter.position.y);
     } else if (hitSparkMine) {
       this.geyserCushioned.delete(playerId);
       this.fallPeakY.set(playerId, critter.position.y);
+      this.lastGroundedY.set(playerId, critter.position.y);
     } else if (critter.alive && critter.position.y > this.waterLevel) {
       const grounded = this.isGroundedAt(nextPos.x, nextPos.y, nextPos.z);
       if (!grounded) {
@@ -625,7 +722,7 @@ export class MatchEngine {
           this.geyserCushioned.delete(playerId);
         } else {
           const prevPeak = this.fallPeakY.get(playerId) ?? prevPos.y;
-          const prevWasGrounded = this.isGroundedAt(
+          const prevWasGroundedNow = this.isGroundedAt(
             prevPos.x,
             prevPos.y,
             prevPos.z,
@@ -635,11 +732,11 @@ export class MatchEngine {
             nextPos.z - prevPos.z,
           );
           // Only bypass fall damage on single-step grounded-to-grounded walks; airborne falls always track peakY
-          if (!(prevWasGrounded && stepHoriz > 3.5 && prevPeak <= prevPos.y + 0.1)) {
+          if (!(prevWasGroundedNow && stepHoriz > 3.5 && prevPeak <= prevPos.y + 0.1)) {
             const peakY = Math.max(prevPeak, prevPos.y);
             const drop = peakY - nextPos.y;
             if (drop > FALL_DAMAGE_THRESHOLD_M) {
-              const fallDmg = computeFallDamage(drop);
+              const fallDmg = computeFallDamage(drop, stats.fallDamageResist);
               if (fallDmg > 0) {
                 critter.hp = Math.max(0, critter.hp - fallDmg);
                 if (critter.hp <= 0) {
@@ -650,6 +747,7 @@ export class MatchEngine {
           }
         }
         this.fallPeakY.set(playerId, nextPos.y);
+        this.lastGroundedY.set(playerId, nextPos.y);
       }
     }
 
@@ -733,6 +831,8 @@ export class MatchEngine {
         return [];
       }
       critter.skyBomberDropUsedThisTurn = true;
+      const stageIdx = this.gauntlet?.stageIndex ?? 1;
+      const dropKbScale = stageIdx <= 1 ? 0.25 : stageIdx === 2 ? 0.3 : 0.36;
       const dropParams: ShotParams = {
         shooterId: playerId,
         gadgetId: "gale_mortar",
@@ -746,6 +846,9 @@ export class MatchEngine {
         species: critter.species,
         equipped: { ...critter.equipped },
         apex: critter.apex,
+        ...(this.config.mode === "gauntlet" && critter.team === "B"
+          ? { knockbackScale: dropKbScale }
+          : {}),
       };
       // Exclude shooter from drop blast so airborne Sky Bomber cannot self-blast
       const otherCritters = this.critters.filter((c) => c.id !== playerId);
@@ -758,6 +861,7 @@ export class MatchEngine {
         this.geyserCushioned,
         this.bridges,
         this.boss,
+        this.watchtowers,
       );
       events.push(
         ...this.applySimulationOutcome(
@@ -995,6 +1099,7 @@ export class MatchEngine {
         critter.velocity = { x: 0, y: 0, z: 0 };
         this.geyserCushioned.delete(playerId);
         this.fallPeakY.set(playerId, destination.y);
+        this.lastGroundedY.set(playerId, destination.y);
         events.push({
           type: "VINE_GRAPPLED",
           playerId,
@@ -1250,7 +1355,14 @@ export class MatchEngine {
       equipped: { ...shooter.equipped },
       apex: shooter.apex,
       ...(this.config.mode === "gauntlet" && shooter.team === "B"
-        ? { knockbackScale: 0.48 }
+        ? {
+            knockbackScale:
+              (this.gauntlet?.stageIndex ?? 1) <= 1
+                ? 0.25
+                : (this.gauntlet?.stageIndex ?? 1) === 2
+                  ? 0.3
+                  : 0.36,
+          }
         : {}),
     };
 
@@ -1263,6 +1375,7 @@ export class MatchEngine {
       this.geyserCushioned,
       this.bridges,
       this.boss,
+      this.watchtowers,
     );
 
     const events: EngineEvent[] = this.applySimulationOutcome(
@@ -1333,7 +1446,14 @@ export class MatchEngine {
       equipped: { ...caster.equipped },
       apex: caster.apex,
       ...(this.config.mode === "gauntlet" && caster.team === "B"
-        ? { knockbackScale: 0.48 }
+        ? {
+            knockbackScale:
+              (this.gauntlet?.stageIndex ?? 1) <= 1
+                ? 0.25
+                : (this.gauntlet?.stageIndex ?? 1) === 2
+                  ? 0.3
+                  : 0.36,
+          }
         : {}),
     };
 
@@ -1346,6 +1466,7 @@ export class MatchEngine {
       this.geyserCushioned,
       this.bridges,
       this.boss,
+      this.watchtowers,
     );
 
     const events: EngineEvent[] = [];
@@ -1573,7 +1694,8 @@ export class MatchEngine {
       this.config.mode !== "gauntlet" ||
       !this.gauntlet ||
       this.gauntlet.runComplete ||
-      this.gauntlet.stageIndex >= GAUNTLET_MAX_STAGES
+      this.gauntlet.stageIndex >= GAUNTLET_MAX_STAGES ||
+      this.pendingDrafts.length > 0
     ) {
       return [];
     }
@@ -1599,6 +1721,7 @@ export class MatchEngine {
     this.thornTriggeredThisTurn.clear();
     this.geyserCushioned.clear();
     this.fallPeakY.clear();
+    this.lastGroundedY.clear();
     this.boss = null;
     this.bossPhase2Spawned = false;
     this.bossTelegraphCounter = 0;
@@ -1642,11 +1765,17 @@ export class MatchEngine {
       if (hero.loadout.includes("mend_brew")) {
         refilledCharges.mend_brew = draftMendBrewCharges;
       }
+      const wasDowned = !hero.alive;
+      const heroStats = computeCritterStats(hero.species, hero.equipped);
       hero.position = { ...spawn };
       hero.velocity = { x: 0, y: 0, z: 0 };
       hero.alive = true;
       hero.maxHp = UNIFORM_CRITTER_MAX_HP;
-      hero.hp = UNIFORM_CRITTER_MAX_HP;
+      // Surviving heroes heal to 100% HP; downed Co-op allies revive at 50% HP
+      hero.hp = wasDowned
+        ? Math.round(UNIFORM_CRITTER_MAX_HP * 0.5)
+        : UNIFORM_CRITTER_MAX_HP;
+      hero.roundShieldRemaining = heroStats.roundShieldHits;
       hero.moveStamina = 100;
       hero.maxMoveDistance = this.computeMaxMoveDistance(
         hero.species,
@@ -1665,6 +1794,7 @@ export class MatchEngine {
       hero.pendingEvoDraft = hero.evoCharge >= 100;
       hero.seatIndex = i;
       this.fallPeakY.set(hero.id, spawn.y);
+      this.lastGroundedY.set(hero.id, spawn.y);
       nextCritters.push(hero);
     }
 
@@ -1688,6 +1818,7 @@ export class MatchEngine {
         nextStageIdx,
       );
       this.fallPeakY.set(enemy.id, spawn.y);
+      this.lastGroundedY.set(enemy.id, spawn.y);
       nextCritters.push(enemy);
       usedSpawns.push({ ...spawn });
     }
@@ -1705,28 +1836,44 @@ export class MatchEngine {
       usedSpawns,
     );
     this.bridges = this._world.findBridgeSpans(usedSpawns);
-    this.watchtowers = this._world.findWatchtowerAnchors(usedSpawns);
+    this.watchtowers = this._world.findWatchtowerAnchors(usedSpawns, this.bridges);
+
+    if (this.boss && this.boss.alive) {
+      this.queueNextBossTelegraphs(this.boss, nextCritters.filter((c) => c.team === "A" && c.alive));
+    }
 
     this.syncGauntletPersistence(heroes);
     this.rollWind();
     this.activePlayerId = this.selectInitialActiveCritter();
     this.phase = "ACTIVE";
     this.phaseTimeRemainingSec = this.turnDurationSec;
+    this.tickAccumulatorSec = 0;
 
-    return [
+    const stageEvents: EngineEvent[] = [
       {
         type: "PHASE_CHANGED",
         phase: "ACTIVE",
         activePlayerId: this.activePlayerId,
       },
     ];
+    if (this.boss && this.boss.telegraphs.length > 0) {
+      stageEvents.push({
+        type: "BOSS_TELEGRAPH_UPDATED",
+        bossId: this.boss.id,
+        phase: this.boss.phase,
+        telegraphs: this.boss.telegraphs.map(cloneTelegraph),
+      });
+    }
+    return stageEvents;
   }
 
   /**
    * Execute one deterministic Ironback Tortoise Dreadnought turn:
-   * resolves queued ground telegraphs whose countdown reached 0 (carving craters, collapsing bridges,
-   * detonating nearby barrels, and damaging heroes with Retreat Brace mitigation), checks Boss phase
-   * escalations & Phase 2 reinforcements, and queues next turn's fair 1-turn-warning telegraph rings.
+   * resolves queued ground telegraphs whose countdown reached 0 (emitting `BOSS_STRIKE_RESOLVED`
+   * with launch origins and arcing trajectories, carving craters, collapsing bridges/watchtowers,
+   * detonating nearby barrels, and damaging heroes with Retreat Brace mitigation), settles Boss
+   * under gravity, pivots & lumbers toward threats, checks Boss phase escalations & Phase 2
+   * reinforcements, and queues next turn's fair 1-turn-warning telegraph rings with true disarmament.
    */
   public executeBossTurn(): EngineEvent[] {
     if (!this.boss || !this.boss.alive || this.phase === "MATCH_OVER") {
@@ -1750,8 +1897,39 @@ export class MatchEngine {
     boss.telegraphs = remaining;
 
     const carveScale = this.mapScale === "grand" ? GRAND_CARVE_MULTIPLIER : 1.0;
+    const turrets = getBossTurretPositions(boss);
+    const coreOrigin: Vec3 = {
+      x: boss.position.x,
+      y: Number((boss.position.y + BOSS_BODY_CENTER_Y + 0.6).toFixed(4)),
+      z: boss.position.z,
+    };
+    const strikes: BossStrikeTrajectory[] = [];
+    let anyBossCarve = false;
 
-    for (const zone of detonating) {
+    for (let zIdx = 0; zIdx < detonating.length; zIdx++) {
+      const zone = detonating[zIdx];
+      if (!zone) continue;
+
+      let originPart: BossStrikeTrajectory["originPart"] = "core";
+      let launchOrigin: Vec3 = coreOrigin;
+      if (zone.kind === "mortar_barrage") {
+        if (boss.leftTurretHp > 0 && (zIdx % 2 === 0 || boss.rightTurretHp <= 0)) {
+          originPart = "turret_left";
+          launchOrigin = turrets.left;
+        } else if (boss.rightTurretHp > 0) {
+          originPart = "turret_right";
+          launchOrigin = turrets.right;
+        }
+      } else if (zone.kind === "overdrive_salvo") {
+        if (zIdx === 1 && boss.leftTurretHp > 0) {
+          originPart = "turret_left";
+          launchOrigin = turrets.left;
+        } else if (zIdx === 2 && boss.rightTurretHp > 0) {
+          originPart = "turret_right";
+          launchOrigin = turrets.right;
+        }
+      }
+
       const baseCarveR =
         zone.kind === "overdrive_salvo"
           ? 3.4
@@ -1765,6 +1943,7 @@ export class MatchEngine {
       };
       const dirtyChunks = this._world.applyCarve(carveOp);
       if (dirtyChunks.length > 0) {
+        anyBossCarve = true;
         events.push({ type: "TERRAIN_CARVED", op: carveOp, dirtyChunks });
       }
 
@@ -1773,6 +1952,7 @@ export class MatchEngine {
         preImpactPositions.set(c.id, { ...c.position });
       }
 
+      const hitCritterIds: string[] = [];
       // Damage and knock back heroes caught inside the detonating telegraph ring
       for (const target of this.critters) {
         if (!target.alive || target.team !== "A") continue;
@@ -1782,6 +1962,7 @@ export class MatchEngine {
         const dist = Math.hypot(dx, dy, dz);
         if (dist > zone.radius) continue;
 
+        hitCritterIds.push(target.id);
         const isDirect = dist <= DIRECT_HIT_RADIUS_M + 0.5;
         const falloff = isDirect
           ? 1.0
@@ -1797,12 +1978,23 @@ export class MatchEngine {
                   ),
                 2,
               );
+        const targetStats = computeCritterStats(target.species, target.equipped);
         const rawDmg = Math.round(zone.damage * falloff);
-        const dmg = applyBraceDamageMitigation(rawDmg, target.braced, isDirect);
+        const mitigated = applyBraceDamageMitigation(rawDmg, target.braced, isDirect);
+        const shieldLeft = target.roundShieldRemaining ?? 0;
+        const dmg =
+          shieldLeft > 0 && mitigated > 0
+            ? Math.max(1, Math.round(mitigated * 0.5))
+            : mitigated;
+        if (shieldLeft > 0 && mitigated > 0) {
+          target.roundShieldRemaining = Math.max(0, shieldLeft - 1);
+        }
+        const bossKbFactor = this.gauntletHeroIds.size <= 1 ? 0.34 : 0.42;
         const kbMag =
           zone.knockback *
-          0.65 *
+          bossKbFactor *
           falloff *
+          (1 - targetStats.knockbackResist) *
           getBraceKnockbackMultiplier(target.braced);
         const kbDir = safeNormalizeVec3(
           dist < 0.05
@@ -1821,8 +2013,12 @@ export class MatchEngine {
           kbVel,
           this.waterLevel,
           this.bridges,
+          this.watchtowers,
         );
-        const fallDmg = computeFallDamage(settled.fallDrop);
+        const fallDmg = computeFallDamage(
+          settled.fallDrop,
+          targetStats.fallDamageResist,
+        );
         const totalDmg = dmg + fallDmg;
         target.position = settled.position;
         target.velocity = { x: 0, y: 0, z: 0 };
@@ -1841,7 +2037,23 @@ export class MatchEngine {
           }
         }
         this.fallPeakY.set(target.id, target.position.y);
+        if (this.isGroundedAt(target.position.x, target.position.y, target.position.z)) {
+          this.lastGroundedY.set(target.id, target.position.y);
+        }
       }
+
+      strikes.push({
+        zoneId: zone.id,
+        kind: zone.kind,
+        originPart,
+        origin: { ...launchOrigin },
+        target: { ...zone.position },
+        path: buildBossArcPath(launchOrigin, zone.position, 8),
+        damage: zone.damage,
+        radius: zone.radius,
+        carveOp,
+        hitCritterIds,
+      });
 
       const syntheticImpact: ImpactEvent = {
         time: 0,
@@ -1854,6 +2066,23 @@ export class MatchEngine {
       events.push(
         ...Hazards.resolveBridgeCollapseFromImpacts({
           world: this._world,
+          bridges: this.bridges,
+          watchtowers: this.watchtowers,
+          critters: this.critters,
+          shooter: null,
+          impacts: [syntheticImpact],
+          waterLevel: this.waterLevel,
+          turnNumber: this.turnNumber,
+          preImpactPositions,
+          areTeammates: (a, b) => this.areTeammates(a, b),
+          onEnemyKo: () => [],
+          onWaterContact: (t, atk) => this.resolveWaterContact(t, atk, true),
+        }),
+      );
+      events.push(
+        ...Hazards.resolveWatchtowerCollapseFromImpacts({
+          world: this._world,
+          watchtowers: this.watchtowers,
           bridges: this.bridges,
           critters: this.critters,
           shooter: null,
@@ -1880,9 +2109,28 @@ export class MatchEngine {
           onWaterContact: (t, atk) => this.resolveWaterContact(t, atk, true),
           cushionedCritterIds: this.geyserCushioned,
           bridges: this.bridges,
+          watchtowers: this.watchtowers,
           turnNumber: this.turnNumber,
         }),
       );
+    }
+
+    if (anyBossCarve) {
+      Hazards.pruneSubmergedHazards(this._world, this.hazards, this.waterLevel);
+    }
+
+    if (strikes.length > 0) {
+      events.push({
+        type: "BOSS_STRIKE_RESOLVED",
+        bossId: boss.id,
+        phase: boss.phase,
+        strikes,
+      });
+    }
+
+    events.push(...this.settleBossUnderGravity(null));
+    if (!boss.alive) {
+      return events;
     }
 
     // Stop early if boss detonations wiped out all heroes
@@ -1894,17 +2142,74 @@ export class MatchEngine {
     // Check HP-driven Boss phase escalation & Phase 2 reinforcement spawn
     events.push(...this.checkBossPhaseTransition());
 
-    // Aim boss body toward closest alive hero
-    const leadHero = aliveHeroes[0];
-    if (!leadHero) {
+    // Aim & lumber Boss smoothly toward closest alive hero when dry ground permits
+    let closestHero = aliveHeroes[0];
+    let closestDist = Infinity;
+    for (const h of aliveHeroes) {
+      const d = Math.hypot(
+        h.position.x - boss.position.x,
+        h.position.z - boss.position.z,
+      );
+      if (d < closestDist) {
+        closestDist = d;
+        closestHero = h;
+      }
+    }
+    if (!closestHero) {
       return events;
     }
     boss.yaw = Number(
       Math.atan2(
-        leadHero.position.x - boss.position.x,
-        leadHero.position.z - boss.position.z,
+        closestHero.position.x - boss.position.x,
+        closestHero.position.z - boss.position.z,
       ).toFixed(4),
     );
+    if (closestDist > 8.5) {
+      const stepDist = 1.6;
+      const nx = clamp(
+        boss.position.x + Math.sin(boss.yaw) * stepDist,
+        4.0,
+        this._world.worldWidth - 4.0,
+      );
+      const nz = clamp(
+        boss.position.z + Math.cos(boss.yaw) * stepDist,
+        4.0,
+        this._world.worldDepth - 4.0,
+      );
+      const ny = this._world.getSurfaceY(nx, nz);
+      if (
+        ny !== null &&
+        ny > this.waterLevel + 1.8 &&
+        Math.abs(ny - boss.position.y) <= 1.15 &&
+        this._world.isSolid(nx, ny - 1.1, nz) &&
+        !this._world.isSolid(nx, ny + 1.8, nz) &&
+        this._world.sampleNormal(nx, ny, nz).y >= 0.62
+      ) {
+        boss.position = {
+          x: Number(nx.toFixed(3)),
+          y: Number(ny.toFixed(3)),
+          z: Number(nz.toFixed(3)),
+        };
+      }
+    }
+
+    this.queueNextBossTelegraphs(boss, aliveHeroes);
+    events.push({
+      type: "BOSS_TELEGRAPH_UPDATED",
+      bossId: boss.id,
+      phase: boss.phase,
+      telegraphs: boss.telegraphs.map(cloneTelegraph),
+    });
+
+    return events;
+  }
+
+  private queueNextBossTelegraphs(
+    boss: BossState,
+    aliveHeroes: readonly CritterState[],
+  ): void {
+    const leadHero = aliveHeroes[0];
+    if (!leadHero) return;
 
     const makeZone = (
       targetPos: Vec3,
@@ -1917,7 +2222,10 @@ export class MatchEngine {
       const gx = clamp(targetPos.x, 3.0, this._world.worldWidth - 3.0);
       const gz = clamp(targetPos.z, 3.0, this._world.worldDepth - 3.0);
       const sy = this._world.getSurfaceY(gx, gz);
-      const gy = sy !== null ? sy + 0.15 : Math.max(this.waterLevel + 0.5, targetPos.y);
+      const gy =
+        sy !== null
+          ? sy + 0.15
+          : Math.max(this.waterLevel + 0.5, targetPos.y);
       return {
         id: `boss-tel-${this.turnNumber}-${this.bossTelegraphCounter}`,
         position: {
@@ -1933,59 +2241,77 @@ export class MatchEngine {
       };
     };
 
+    const leftIntact = boss.leftTurretHp > 0;
+    const rightIntact = boss.rightTurretHp > 0;
     const queued: BossTelegraphZone[] = [];
+
     if (boss.phase === 1) {
-      // Phase 1 (100-66% HP): 2 telegraphed Mortar Barrage rings
-      queued.push(makeZone(leadHero.position, 4.2, "mortar_barrage", 34, 11));
-      const secondTarget = aliveHeroes[1]
-        ? aliveHeroes[1].position
-        : {
-            x: leadHero.position.x + Math.cos(this.turnNumber * 1.7) * 5.2,
-            y: leadHero.position.y,
-            z: leadHero.position.z + Math.sin(this.turnNumber * 1.7) * 5.2,
-          };
-      queued.push(makeZone(secondTarget, 4.2, "mortar_barrage", 34, 11));
+      // Phase 1 (100-66% HP): 1 mortar shot per intact turret; breaking BOTH leaves 1 weaker core shot
+      if (leftIntact) {
+        queued.push(makeZone(leadHero.position, 4.2, "mortar_barrage", 34, 11));
+      }
+      if (rightIntact) {
+        const secondTarget = aliveHeroes[1]
+          ? aliveHeroes[1].position
+          : leftIntact
+            ? {
+                x: leadHero.position.x + Math.cos(this.turnNumber * 1.7) * 5.2,
+                y: leadHero.position.y,
+                z: leadHero.position.z + Math.sin(this.turnNumber * 1.7) * 5.2,
+              }
+            : leadHero.position;
+        queued.push(makeZone(secondTarget, 4.2, "mortar_barrage", 34, 11));
+      }
+      if (!leftIntact && !rightIntact) {
+        queued.push(makeZone(leadHero.position, 3.5, "mortar_barrage", 26, 9));
+      }
     } else if (boss.phase === 2) {
-      // Phase 2 (65-33% HP): Seismic Shell Slam + Crossfire Mortar Volley
+      // Phase 2 (65-33% HP): Core Seismic Shell Slam + Crossfire Mortar Volley if a turret remains intact
       queued.push(makeZone(leadHero.position, 5.5, "seismic_slam", 42, 16));
-      const flankTarget = aliveHeroes[1]
-        ? aliveHeroes[1].position
-        : {
-            x: (leadHero.position.x + boss.position.x) * 0.5,
-            y: leadHero.position.y,
-            z: (leadHero.position.z + boss.position.z) * 0.5,
-          };
-      queued.push(makeZone(flankTarget, 4.0, "mortar_barrage", 32, 11));
+      if (leftIntact || rightIntact) {
+        const flankTarget = aliveHeroes[1]
+          ? aliveHeroes[1].position
+          : {
+              x: (leadHero.position.x + boss.position.x) * 0.5,
+              y: leadHero.position.y,
+              z: (leadHero.position.z + boss.position.z) * 0.5,
+            };
+        queued.push(makeZone(flankTarget, 4.0, "mortar_barrage", 32, 11));
+      }
     } else {
-      // Phase 3 (<=32% HP): 3 Citadel Overdrive Salvo rings
+      // Phase 3 (<=32% HP): Core Overdrive Salvo + 1 bonus salvo per intact turret
       queued.push(makeZone(leadHero.position, 4.8, "overdrive_salvo", 46, 15));
-      const secondBase = aliveHeroes[1]?.position ?? leadHero.position;
-      queued.push(
-        makeZone(
-          {
-            x: secondBase.x + Math.cos(this.turnNumber * 1.3 + 0.8) * 4.5,
-            y: secondBase.y,
-            z: secondBase.z + Math.sin(this.turnNumber * 1.3 + 0.8) * 4.5,
-          },
-          4.8,
-          "overdrive_salvo",
-          46,
-          15,
-        ),
-      );
-      queued.push(
-        makeZone(
-          {
-            x: leadHero.position.x + Math.cos(this.turnNumber * 1.3 - 1.2) * 5.8,
-            y: leadHero.position.y,
-            z: leadHero.position.z + Math.sin(this.turnNumber * 1.3 - 1.2) * 5.8,
-          },
-          4.8,
-          "overdrive_salvo",
-          46,
-          15,
-        ),
-      );
+      if (leftIntact) {
+        const secondBase = aliveHeroes[1]?.position ?? leadHero.position;
+        queued.push(
+          makeZone(
+            {
+              x: secondBase.x + Math.cos(this.turnNumber * 1.3 + 0.8) * 4.5,
+              y: secondBase.y,
+              z: secondBase.z + Math.sin(this.turnNumber * 1.3 + 0.8) * 4.5,
+            },
+            4.8,
+            "overdrive_salvo",
+            46,
+            15,
+          ),
+        );
+      }
+      if (rightIntact) {
+        queued.push(
+          makeZone(
+            {
+              x: leadHero.position.x + Math.cos(this.turnNumber * 1.3 - 1.2) * 5.8,
+              y: leadHero.position.y,
+              z: leadHero.position.z + Math.sin(this.turnNumber * 1.3 - 1.2) * 5.8,
+            },
+            4.8,
+            "overdrive_salvo",
+            46,
+            15,
+          ),
+        );
+      }
     }
 
     // Turret-break stagger reduces queued salvo count by 1 (minimum 1) as a tactical reward
@@ -1997,14 +2323,66 @@ export class MatchEngine {
     }
 
     boss.telegraphs.push(...queued);
-    events.push({
-      type: "BOSS_TELEGRAPH_UPDATED",
-      bossId: boss.id,
-      phase: boss.phase,
-      telegraphs: boss.telegraphs.map(cloneTelegraph),
-    });
+  }
 
-    return events;
+  private settleBossUnderGravity(killer: CritterState | null): EngineEvent[] {
+    if (!this.boss || !this.boss.alive) {
+      return [];
+    }
+    const boss = this.boss;
+    const bx = boss.position.x;
+    const bz = boss.position.z;
+    const footOff = 1.1;
+    const hasSupport =
+      this._world.isSolid(bx, boss.position.y - 0.55, bz) ||
+      this._world.isSolid(bx + footOff, boss.position.y - 0.55, bz) ||
+      this._world.isSolid(bx - footOff, boss.position.y - 0.55, bz) ||
+      this._world.isSolid(bx, boss.position.y - 0.55, bz + footOff) ||
+      this._world.isSolid(bx, boss.position.y - 0.55, bz - footOff);
+    if (hasSupport) {
+      return [];
+    }
+
+    // Search straight down for solid ground beneath the Ironback Dreadnought
+    let landedY: number | null = null;
+    for (let y = boss.position.y - 0.5; y > this.waterLevel; y -= 0.4) {
+      if (this._world.isSolid(bx, y, bz)) {
+        let lo = y;
+        let hi = Math.min(boss.position.y, y + 0.4);
+        for (let step = 0; step < 5; step++) {
+          const mid = (lo + hi) * 0.5;
+          if (this._world.isSolid(bx, mid, bz)) {
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+        landedY = Number(hi.toFixed(3));
+        break;
+      }
+    }
+
+    if (landedY !== null && landedY > this.waterLevel + 0.15) {
+      boss.position = { ...boss.position, y: landedY };
+      return [];
+    }
+
+    // Terrain beneath boss was blasted completely into the ocean -> Boss sinks & is defeated!
+    boss.position = { ...boss.position, y: this.waterLevel };
+    boss.hp = 0;
+    boss.alive = false;
+    const out: EngineEvent[] = [
+      {
+        type: "BOSS_DEFEATED",
+        bossId: boss.id,
+        position: { ...boss.position },
+        killerId: killer?.id ?? null,
+      },
+    ];
+    if (killer && killer.team !== "B") {
+      out.push(...this.awardEnemyKo(killer));
+    }
+    return out;
   }
 
   /** Carve a protective foxhole capsule once per turn during RETREAT if Burrow Claws are equipped. */
@@ -2055,6 +2433,7 @@ export class MatchEngine {
     const dirtyChunks = this._world.applyCarve(op);
     const events: EngineEvent[] = [];
     if (dirtyChunks.length > 0) {
+      Hazards.pruneSubmergedHazards(this._world, this.hazards, this.waterLevel);
       events.push({ type: "TERRAIN_CARVED", op, dirtyChunks });
     }
 
@@ -2207,12 +2586,22 @@ export class MatchEngine {
       return [];
     }
 
+    const prevStats = computeCritterStats(critter.species, critter.equipped);
     critter.equipped = {
       ...critter.equipped,
       [mutDef.slot]: mutationId,
     };
 
     critter.apex = computeApexSynergy(critter.equipped);
+    const nextStats = computeCritterStats(critter.species, critter.equipped);
+    const shieldGain = Math.max(
+      0,
+      nextStats.roundShieldHits - prevStats.roundShieldHits,
+    );
+    if (shieldGain > 0) {
+      critter.roundShieldRemaining =
+        (critter.roundShieldRemaining ?? 0) + shieldGain;
+    }
     critter.maxHp = UNIFORM_CRITTER_MAX_HP;
     critter.maxMoveDistance = this.computeMaxMoveDistance(
       critter.species,
@@ -2265,60 +2654,73 @@ export class MatchEngine {
     return [];
   }
 
-  /** Advance per-turn shot clock and phase countdown timers (never expires rounds on elapsed time). */
+  /** Advance per-turn shot clock and phase countdown timers using a fixed 1/60s accumulator. */
   public tick(dtSec: number): EngineEvent[] {
     if (!Number.isFinite(dtSec) || dtSec <= 0) {
       return [];
     }
     if (this.phase === "MATCH_OVER" || this.phase === "LOBBY") {
+      this.tickAccumulatorSec = 0;
       return [];
     }
 
     const events: EngineEvent[] = [];
+    this.tickAccumulatorSec += dtSec;
 
-    this.phaseTimeRemainingSec = Math.max(0, this.phaseTimeRemainingSec - dtSec);
-    if (this.phaseTimeRemainingSec > 0) {
-      return events;
-    }
+    while (this.tickAccumulatorSec + 1e-9 >= FIXED_TICK_DT) {
+      this.tickAccumulatorSec = Math.max(
+        0,
+        this.tickAccumulatorSec - FIXED_TICK_DT,
+      );
 
-    if (this.phase === "ACTIVE") {
-      events.push(...this.enterDraftOrNextTurn());
-      return events;
-    }
-    if (this.phase === "RESOLVING") {
-      events.push(...this.completeResolving());
-      return events;
-    }
-    if (this.phase === "RETREAT") {
-      events.push(...this.enterDraftOrNextTurn());
-      return events;
-    }
-    if (this.phase === "DRAFT_IF_READY" || this.phase === "ROUND_DRAFT") {
-      const pendingCopy = [...this.pendingDrafts];
-      for (const d of pendingCopy) {
-        const critter = this.findCritter(d.playerId);
-        const fallback = critter
-          ? this.pickTimeoutMutation(critter, d.options)
-          : d.options[0];
-        if (fallback) {
-          events.push(...this.applyMutationPick(d.playerId, fallback));
-        } else {
-          const idx = this.pendingDrafts.findIndex(
-            (item) => item.playerId === d.playerId,
-          );
-          if (idx !== -1) {
-            this.pendingDrafts.splice(idx, 1);
-          }
-          if (this.pendingDrafts.length === 0) {
-            events.push(
-              ...(this.phase === "DRAFT_IF_READY"
-                ? this.advanceToNextTurn()
-                : this.startNextRound()),
+      this.phaseTimeRemainingSec = Math.max(
+        0,
+        this.phaseTimeRemainingSec - FIXED_TICK_DT,
+      );
+      if (this.phaseTimeRemainingSec > 0) {
+        continue;
+      }
+
+      this.tickAccumulatorSec = 0;
+      if (this.phase === "ACTIVE") {
+        events.push(...this.enterDraftOrNextTurn());
+        break;
+      }
+      if (this.phase === "RESOLVING") {
+        events.push(...this.completeResolving());
+        break;
+      }
+      if (this.phase === "RETREAT") {
+        events.push(...this.enterDraftOrNextTurn());
+        break;
+      }
+      if (this.phase === "DRAFT_IF_READY" || this.phase === "ROUND_DRAFT") {
+        const pendingCopy = [...this.pendingDrafts];
+        for (const d of pendingCopy) {
+          const critter = this.findCritter(d.playerId);
+          const fallback = critter
+            ? this.pickTimeoutMutation(critter, d.options)
+            : d.options[0];
+          if (fallback) {
+            events.push(...this.applyMutationPick(d.playerId, fallback));
+          } else {
+            const idx = this.pendingDrafts.findIndex(
+              (item) => item.playerId === d.playerId,
             );
+            if (idx !== -1) {
+              this.pendingDrafts.splice(idx, 1);
+            }
+            if (this.pendingDrafts.length === 0) {
+              events.push(
+                ...(this.phase === "DRAFT_IF_READY"
+                  ? this.advanceToNextTurn()
+                  : this.startNextRound()),
+              );
+            }
           }
         }
+        break;
       }
-      return events;
     }
 
     return events;
@@ -2368,10 +2770,16 @@ export class MatchEngine {
   }
 
   private isGroundedAt(x: number, y: number, z: number): boolean {
-    if (this._world.isSolid(x, y - 0.55, z)) {
+    if (
+      this._world.isSolid(x, y - 0.55, z) ||
+      this._world.isSolid(x, y - 0.85, z)
+    ) {
       return true;
     }
-    return sampleBridgeSupport(x, z, this.bridges, y) !== null;
+    if (sampleBridgeSupport(x, z, this.bridges, y) !== null) {
+      return true;
+    }
+    return sampleWatchtowerSupport(x, z, this.watchtowers, y) !== null;
   }
 
   private syncGauntletPersistence(heroes: readonly CritterState[]): void {
@@ -2683,6 +3091,7 @@ export class MatchEngine {
     const centerX = this._world.centerX;
     const centerZ = this._world.centerZ;
     this.fallPeakY.clear();
+    this.lastGroundedY.clear();
     this.geyserCushioned.clear();
     this.gauntletHeroIds.clear();
     this.boss = null;
@@ -2728,6 +3137,7 @@ export class MatchEngine {
         const speciesSkillCharges =
           SPECIES_SKILL_CATALOG[speciesSkillId].chargesPerRound;
         this.fallPeakY.set(p.id, spawn.y);
+        this.lastGroundedY.set(p.id, spawn.y);
         this.gauntletHeroIds.add(p.id);
         nextCritters.push({
           id: p.id,
@@ -2833,7 +3243,13 @@ export class MatchEngine {
         usedSpawns,
       );
       this.bridges = this._world.findBridgeSpans(usedSpawns);
-      this.watchtowers = this._world.findWatchtowerAnchors(usedSpawns);
+      this.watchtowers = this._world.findWatchtowerAnchors(usedSpawns, this.bridges);
+      if (this.boss && this.boss.alive) {
+        this.queueNextBossTelegraphs(
+          this.boss,
+          this.critters.filter((c) => c.team === "A" && c.alive),
+        );
+      }
       this.thornTriggeredThisTurn.clear();
       this.roundKills.clear();
       return;
@@ -2851,6 +3267,7 @@ export class MatchEngine {
       const speciesSkillCharges =
         SPECIES_SKILL_CATALOG[speciesSkillId].chargesPerRound;
       this.fallPeakY.set(p.id, spawn.y);
+      this.lastGroundedY.set(p.id, spawn.y);
       return {
         id: p.id,
         name: p.name,
@@ -2895,7 +3312,7 @@ export class MatchEngine {
     });
     this.hazards = Hazards.createRoundHazards(this._world, this.round, spawns);
     this.bridges = this._world.findBridgeSpans(spawns);
-    this.watchtowers = this._world.findWatchtowerAnchors(spawns);
+    this.watchtowers = this._world.findWatchtowerAnchors(spawns, this.bridges);
     this.thornTriggeredThisTurn.clear();
     this.roundKills.clear();
   }
@@ -2949,6 +3366,10 @@ export class MatchEngine {
   }
 
   private rollWind(): void {
+    if (this.config.fixedWind && isFiniteVec3(this.config.fixedWind)) {
+      this.wind = { ...this.config.fixedWind };
+      return;
+    }
     const angle = this.rng() * Math.PI * 2;
     const speed = MIN_WIND_SPEED + this.rng() * (3.0 - MIN_WIND_SPEED);
     this.wind = clampWind({
@@ -2959,6 +3380,10 @@ export class MatchEngine {
   }
 
   private shiftWindSlightly(): void {
+    if (this.config.fixedWind && isFiniteVec3(this.config.fixedWind)) {
+      this.wind = { ...this.config.fixedWind };
+      return;
+    }
     const dx = (this.rng() * 2 - 1) * 0.45;
     const dz = (this.rng() * 2 - 1) * 0.45;
     this.wind = this.enforceMinimumBreeze({
@@ -3225,9 +3650,11 @@ export class MatchEngine {
       preImpactPositions.set(c.id, { ...c.position });
     }
 
+    let anyTerrainCarve = false;
     for (const op of simulation.carveOps) {
       const dirtyChunks = this._world.applyCarve(op);
       if (dirtyChunks.length > 0) {
+        anyTerrainCarve = true;
         events.push({ type: "TERRAIN_CARVED", op, dirtyChunks });
       }
     }
@@ -3239,6 +3666,9 @@ export class MatchEngine {
         ...hit,
         knockbackVelocity: { ...hit.knockbackVelocity },
         newPosition: { ...hit.newPosition },
+        ...(hit.knockbackPath
+          ? { knockbackPath: hit.knockbackPath.map((pt) => ({ ...pt })) }
+          : {}),
       };
       resolvedHits.push(resolvedHit);
 
@@ -3258,18 +3688,25 @@ export class MatchEngine {
       if (this.config.mode === "gauntlet" && !isSelf && !isFriendly && !hit.drowned && hit.damage > 0) {
         const stageIdx = this.gauntlet?.stageIndex ?? 1;
         if (shooter.team === "B" && target.team === "A") {
-          const baseScale = stageIdx <= 1 ? 0.45 : stageIdx === 2 ? 0.55 : 0.68;
+          const baseScale = stageIdx <= 1 ? 0.48 : stageIdx === 2 ? 0.58 : 0.7;
           const minionScale = isSoloGauntlet ? baseScale * 0.78 : baseScale;
           adjustedDamage = Math.max(1, Math.round(hit.damage * minionScale));
         } else if (shooter.team === "A" && target.team === "B") {
           adjustedDamage = Math.max(
             1,
-            Math.round(hit.damage * (isSoloGauntlet ? 1.4 : 1.25)),
+            Math.round(hit.damage * (isSoloGauntlet ? 1.45 : 1.28)),
           );
         }
         resolvedHit.damage = adjustedDamage;
         resolvedHit.newHp = Math.max(0, target.hp - adjustedDamage);
         resolvedHit.knockedOut = resolvedHit.newHp <= 0;
+      }
+
+      if ((target.roundShieldRemaining ?? 0) > 0 && adjustedDamage > 0) {
+        target.roundShieldRemaining = Math.max(
+          0,
+          (target.roundShieldRemaining ?? 0) - 1,
+        );
       }
 
       const totalCreditDamage = adjustedDamage;
@@ -3375,17 +3812,28 @@ export class MatchEngine {
         finalSimulation.trickshotTags = Array.from(shotSimTags);
       }
     };
+    const onWatchtowerCollapsed = (
+      _wt: WatchtowerAnchor,
+      droppedEnemyIds: string[],
+    ): void => {
+      if (droppedEnemyIds.length > 0) {
+        shotSimTags.add("tower_drop");
+        finalSimulation.trickshotTags = Array.from(shotSimTags);
+      }
+    };
 
-    if (this.bridges.length > 0 && damagingImpacts.length > 0) {
+    if (this.bridges.length > 0 && (damagingImpacts.length > 0 || anyTerrainCarve)) {
       const bridgeEvents = Hazards.resolveBridgeCollapseFromImpacts({
         world: this._world,
         bridges: this.bridges,
+        watchtowers: this.watchtowers,
         critters: this.critters,
         shooter,
         impacts: damagingImpacts,
         waterLevel: this.waterLevel,
         turnNumber: this.turnNumber,
         preImpactPositions,
+        cushionedCritterIds: this.geyserCushioned,
         areTeammates: (a, b) => this.areTeammates(a, b),
         onEnemyDamage: (attacker, damage) =>
           damage > 0
@@ -3405,6 +3853,40 @@ export class MatchEngine {
       events.push(...bridgeEvents);
     }
 
+    if (
+      this.watchtowers.length > 0 &&
+      (damagingImpacts.length > 0 || anyTerrainCarve)
+    ) {
+      const towerEvents = Hazards.resolveWatchtowerCollapseFromImpacts({
+        world: this._world,
+        watchtowers: this.watchtowers,
+        bridges: this.bridges,
+        critters: this.critters,
+        shooter,
+        impacts: damagingImpacts,
+        waterLevel: this.waterLevel,
+        turnNumber: this.turnNumber,
+        preImpactPositions,
+        cushionedCritterIds: this.geyserCushioned,
+        areTeammates: (a, b) => this.areTeammates(a, b),
+        onEnemyDamage: (attacker, damage) =>
+          damage > 0
+            ? [
+                this.awardCoins(
+                  attacker,
+                  Math.max(5, Math.floor(damage / 3)),
+                  "tower_drop",
+                ),
+              ]
+            : [],
+        onEnemyKo: (attacker) => this.awardEnemyKo(attacker),
+        onWaterContact: (target, attacker) =>
+          this.resolveWaterContact(target, attacker, true),
+        onWatchtowerCollapsed,
+      });
+      events.push(...towerEvents);
+    }
+
     const chainEvents = Hazards.resolveBarrelChainDetonations({
       world: this._world,
       hazards: this.hazards,
@@ -3421,8 +3903,10 @@ export class MatchEngine {
         this.resolveWaterContact(target, attacker, true),
       cushionedCritterIds: this.geyserCushioned,
       bridges: this.bridges,
+      watchtowers: this.watchtowers,
       turnNumber: this.turnNumber,
       onBridgeCollapsed,
+      onWatchtowerCollapsed,
     });
     events.push(...chainEvents);
 
@@ -3435,6 +3919,9 @@ export class MatchEngine {
     ) {
       shotSimTags.add("barrel_chain");
       finalSimulation.trickshotTags = Array.from(shotSimTags);
+    }
+    if (anyTerrainCarve || chainEvents.length > 0) {
+      Hazards.pruneSubmergedHazards(this._world, this.hazards, this.waterLevel);
     }
 
     // Evaluate Stage 4 Ironback Dreadnought Boss carapace & dual weak-point turret hits
@@ -3484,7 +3971,9 @@ export class MatchEngine {
       }
       const bothBroken =
         this.boss.leftTurretHp <= 0 && this.boss.rightTurretHp <= 0;
+      let brokenSide: "left" | "right" | undefined;
       if (bossEval.brokeLeftTurret) {
+        brokenSide = "left";
         shotSimTags.add("boss_turret_break");
         finalSimulation.trickshotTags = Array.from(shotSimTags);
         events.push({
@@ -3497,6 +3986,7 @@ export class MatchEngine {
         });
       }
       if (bossEval.brokeRightTurret) {
+        brokenSide = "right";
         shotSimTags.add("boss_turret_break");
         finalSimulation.trickshotTags = Array.from(shotSimTags);
         events.push({
@@ -3508,6 +3998,7 @@ export class MatchEngine {
           attackerId: shooter.id,
         });
       }
+      let bossPhaseChangedTo: BossPhase | undefined;
       if (bossEval.defeated) {
         events.push({
           type: "BOSS_DEFEATED",
@@ -3517,7 +4008,60 @@ export class MatchEngine {
         });
         events.push(...this.awardEnemyKo(shooter));
       } else {
-        events.push(...this.checkBossPhaseTransition());
+        const phaseEvents = this.checkBossPhaseTransition();
+        events.push(...phaseEvents);
+        const phaseEv = phaseEvents.find(
+          (e): e is Extract<EngineEvent, { type: "BOSS_PHASE_CHANGED" }> =>
+            e.type === "BOSS_PHASE_CHANGED",
+        );
+        if (phaseEv) {
+          bossPhaseChangedTo = phaseEv.phase;
+        }
+      }
+      if (bossEval.totalBossDamage > 0) {
+        const turrets = getBossTurretPositions(this.boss);
+        const part: BossHitSummary["part"] = bossEval.hitLeftTurret
+          ? "turret_left"
+          : bossEval.hitRightTurret
+            ? "turret_right"
+            : this.boss.vulnerable
+              ? "core"
+              : "carapace";
+        const hitPoint =
+          part === "turret_left"
+            ? turrets.left
+            : part === "turret_right"
+              ? turrets.right
+              : bossImpacts[0]?.position ?? {
+                  x: this.boss.position.x,
+                  y: this.boss.position.y + BOSS_BODY_CENTER_Y,
+                  z: this.boss.position.z,
+                };
+        finalSimulation.bossHit = {
+          damage: bossEval.totalBossDamage,
+          crit:
+            bossEval.hitLeftTurret ||
+            bossEval.hitRightTurret ||
+            this.boss.vulnerable,
+          part,
+          hitPoint: { ...hitPoint },
+          ...(brokenSide ? { turretBroken: brokenSide } : {}),
+          ...(bossPhaseChangedTo !== undefined
+            ? { phaseChanged: bossPhaseChangedTo }
+            : {}),
+          ...(bossEval.defeated ? { bossDefeated: true } : {}),
+        };
+      }
+    }
+
+    if (anyTerrainCarve || chainEvents.length > 0) {
+      const gravityEvents = this.settleBossUnderGravity(shooter);
+      events.push(...gravityEvents);
+      if (
+        gravityEvents.some((e) => e.type === "BOSS_DEFEATED") &&
+        finalSimulation.bossHit
+      ) {
+        finalSimulation.bossHit.bossDefeated = true;
       }
     }
 
@@ -3563,8 +4107,10 @@ export class MatchEngine {
             settleGeyserLanding: true,
             cushionedCritterIds: this.geyserCushioned,
             bridges: this.bridges,
+            watchtowers: this.watchtowers,
             turnNumber: this.turnNumber,
             onBridgeCollapsed,
+            onWatchtowerCollapsed,
           },
         );
         events.push(...postHazEvs);
@@ -3573,6 +4119,9 @@ export class MatchEngine {
 
     for (const c of this.critters) {
       this.fallPeakY.set(c.id, c.position.y);
+      if (this.isGroundedAt(c.position.x, c.position.y, c.position.z)) {
+        this.lastGroundedY.set(c.id, c.position.y);
+      }
     }
 
     return events;
@@ -3611,6 +4160,7 @@ export class MatchEngine {
         { x: 0, y: 0, z: 0 },
         this.waterLevel,
         this.bridges,
+        this.watchtowers,
       );
 
       // If a cushioned glider/geyser landing straight down hits water (e.g. own updraft_dive crater near shore),
@@ -3635,6 +4185,7 @@ export class MatchEngine {
             { x: gx * 3.8, y: 0, z: gz * 3.8 },
             this.waterLevel,
             this.bridges,
+            this.watchtowers,
           );
           if (!glideSettled.drowned) {
             settled = glideSettled;
@@ -3656,9 +4207,10 @@ export class MatchEngine {
         events.push(...this.resolveWaterContact(critter, null, true));
       } else {
         if (!isCushioned) {
+          const critterStats = computeCritterStats(critter.species, critter.equipped);
           const peakY = Math.max(this.fallPeakY.get(critter.id) ?? prevY, prevY);
           const drop = Math.max(settled.fallDrop, peakY - settled.position.y);
-          const fallDmg = computeFallDamage(drop);
+          const fallDmg = computeFallDamage(drop, critterStats.fallDamageResist);
           if (fallDmg > 0) {
             critter.hp = Math.max(0, critter.hp - fallDmg);
             if (critter.hp <= 0) {
@@ -4449,6 +5001,7 @@ export class MatchEngine {
     const centerX = this._world.centerX;
     const centerZ = this._world.centerZ;
     this.fallPeakY.clear();
+    this.lastGroundedY.clear();
     this.geyserCushioned.clear();
 
     for (let idx = 0; idx < this.critters.length; idx++) {
@@ -4459,11 +5012,13 @@ export class MatchEngine {
         y: this.waterLevel + 2.0,
         z: centerZ,
       };
+      const cStats = computeCritterStats(c.species, c.equipped);
       c.position = { ...spawn };
       c.velocity = { x: 0, y: 0, z: 0 };
       c.alive = true;
       c.maxHp = UNIFORM_CRITTER_MAX_HP;
       c.hp = UNIFORM_CRITTER_MAX_HP;
+      c.roundShieldRemaining = cStats.roundShieldHits;
       c.moveStamina = 100;
       c.maxMoveDistance = this.computeMaxMoveDistance(c.species, c.equipped);
       c.droneNudgeUsedThisTurn = false;
@@ -4491,14 +5046,17 @@ export class MatchEngine {
         SPECIES_SKILL_CATALOG[c.speciesSkillId].chargesPerRound;
       c.pendingEvoDraft = c.evoCharge >= 100;
       this.fallPeakY.set(c.id, spawn.y);
+      this.lastGroundedY.set(c.id, spawn.y);
     }
 
-    // Spawn fresh tactical hazards on dry remaining terrain
+    // Spawn fresh tactical hazards on dry remaining terrain & repair/respawn bridges + watchtowers
     this.hazards = Hazards.createRoundHazards(
       this._world,
       this.round,
       spawns,
     ).filter((h) => h.position.y > this.waterLevel + 0.5);
+    this.bridges = this._world.findBridgeSpans(spawns);
+    this.watchtowers = this._world.findWatchtowerAnchors(spawns, this.bridges);
     this.thornTriggeredThisTurn.clear();
 
     this.rollWind();

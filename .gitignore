@@ -1,9 +1,36 @@
+# Dependencies & build outputs
 node_modules/
 dist/
-.superpowers/
+*.tsbuildinfo
+
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Raw DCC masters & unsafe model weights (keep inert runtime assets only)
+*.blend
+*.blend1
+*.blend2
+*.fbx
+*.psd
+*.kra
+*.xcf
+*.ckpt
+*.pt
+*.pkl
+
+# Studio scratch & generated temp artifacts (keep .agents/skills/ tracked)
+studio/
+assets/references/
 .agents/*
 !.agents/environment.json
 !.agents/skills/
-*.tsbuildinfo
+.agents/qa_captures/
+.agents/design-game-active.json
+.agents/hooks.json
+
+# Tooling & Python caches
+.superpowers/
 __pycache__/
 *.pyc

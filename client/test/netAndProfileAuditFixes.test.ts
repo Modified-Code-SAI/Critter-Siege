@@ -582,7 +582,7 @@ describe("Milestone 2 client networking & profile security audit fixes", () => {
     };
     expect(readRoomCodeFromUrl()).toBe("WXYZ");
 
-    // ServerWarmupController skips localhost probes and rejects non-{ok:true} JSON
+    // ServerWarmupController probes localhost /health with short timeout and rejects non-{ok:true} JSON
     const fetchSpy = vi.fn(async () => ({
       ok: true,
       json: async () => ({ ok: false }),
@@ -592,12 +592,13 @@ describe("Milestone 2 client networking & profile security audit fixes", () => {
 
     const warmup = new ServerWarmupController();
     warmup.startWarmup("ws://localhost:3001/ws");
-    expect(fetchSpy).not.toHaveBeenCalled();
-    expect(warmup.getSnapshot().status).toBe("ready");
+    await new Promise((r) => setTimeout(r, 15));
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(warmup.getSnapshot().status).toBe("unreachable");
 
     warmup.startWarmup("wss://remote.example.com/ws", 1);
     await new Promise((r) => setTimeout(r, 15));
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(warmup.getSnapshot().status).toBe("unreachable");
     warmup.stop();
   });

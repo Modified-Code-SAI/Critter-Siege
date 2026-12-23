@@ -119,7 +119,19 @@ describe("Milestone 2 server audit fixes: security, HTTP Range, BotWorkerPool & 
       fs.writeFileSync(path.join(tmpDir, "clip.mp3"), "0123456789abcdef");
       const secretFile = path.join(outsideDir, "secret.txt");
       fs.writeFileSync(secretFile, "TOP_SECRET");
-      fs.symlinkSync(secretFile, path.join(tmpDir, "escape.txt"));
+      let symlinkCreated = false;
+      try {
+        fs.symlinkSync(secretFile, path.join(tmpDir, "escape.txt"));
+        symlinkCreated = true;
+      } catch (err: unknown) {
+        const code =
+          typeof err === "object" && err !== null && "code" in err
+            ? String((err as { code?: unknown }).code)
+            : "";
+        if (!(process.platform === "win32" && code === "EPERM")) {
+          throw err;
+        }
+      }
 
       const srv = await startServer(0, {
         host: "127.0.0.1",
@@ -134,9 +146,11 @@ describe("Milestone 2 server audit fixes: security, HTTP Range, BotWorkerPool & 
       expect(headHealth.headers.get("x-active-connections")).toBe("0");
       expect(await headHealth.text()).toBe("");
 
-      // Symlink escape is rejected with 404
-      const symlinkRes = await fetch(`${base}/escape.txt`);
-      expect(symlinkRes.status).toBe(404);
+      // Symlink escape is rejected with 404 (skipped on unprivileged Windows hosts lacking SeCreateSymbolicLinkPrivilege)
+      if (symlinkCreated) {
+        const symlinkRes = await fetch(`${base}/escape.txt`);
+        expect(symlinkRes.status).toBe(404);
+      }
 
       // Non-GET/HEAD returns 405 with Allow: GET, HEAD
       const postRes = await fetch(`${base}/clip.mp3`, { method: "POST" });

@@ -351,6 +351,71 @@ export function getMutationSvgIcon(mutId: MutationId, size = 24): string {
          <path d="M12 3.2v3" stroke="#fde68a" stroke-width="1.6" stroke-linecap="round"/>`,
         s,
       );
+
+    case "wind_vane":
+      return wrapSvg(
+        `<path d="M4 17.5V6.5m0 0l13.5 3.5-5.5 2.5L4 12.5" fill="#0ea5e9" fill-opacity="0.45" stroke="#38f5ff" stroke-width="1.6" stroke-linejoin="round"/>
+         <path d="M8 17.5c3-2.2 7.5-2.2 11.5 0" stroke="#fbbf24" stroke-width="1.8" stroke-linecap="round"/>
+         <circle cx="4" cy="6.5" r="1.8" fill="#fde68a"/>`,
+        s,
+      );
+
+    case "amber_shell":
+      return wrapSvg(
+        `<path d="M5 17.5c0-6.8 3.2-12 7-12s7 5.2 7 12c-4.5 1.8-9.5 1.8-14 0z" fill="#b45309" fill-opacity="0.7" stroke="#fbbf24" stroke-width="1.7" stroke-linejoin="round"/>
+         <path d="M8.5 16.2c.6-4.2 1.8-7.4 3.5-8.5M15.5 16.2c-.6-4.2-1.8-7.4-3.5-8.5" stroke="#fde68a" stroke-width="1.3" stroke-linecap="round"/>
+         <circle cx="12" cy="13.2" r="2" fill="#f97316" stroke="#fef08a" stroke-width="1"/>`,
+        s,
+      );
+
+    case "moss_cleats":
+      return wrapSvg(
+        `<path d="M4.5 15.5l2.5 4.2 2.4-4.2 2.6 4.2 2.6-4.2 2.4 4.2 2.5-4.2" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+         <rect x="4.5" y="9.2" width="15" height="6" rx="2.6" fill="#065f46" stroke="#6ee7b7" stroke-width="1.4"/>
+         <path d="M7.5 9.2c1.2-2.5 7.8-2.5 9 0" stroke="#fbbf24" stroke-width="1.5" stroke-linecap="round"/>`,
+        s,
+      );
+
+    case "mag_greaves":
+      return wrapSvg(
+        `<path d="M7 5.5v7.5a5 5 0 0 0 10 0V5.5" fill="none" stroke="#38bdf8" stroke-width="3.2" stroke-linecap="round"/>
+         <path d="M5.5 5.5h3M15.5 5.5h3" stroke="#fb7185" stroke-width="2.4" stroke-linecap="round"/>
+         <path d="M12 17.5v3" stroke="#fbbf24" stroke-width="2" stroke-linecap="round"/>`,
+        s,
+      );
+
+    case "scatter_rack":
+      return wrapSvg(
+        `<circle cx="7.2" cy="15.8" r="2.6" fill="#f97316" stroke="#fde68a" stroke-width="1.3"/>
+         <circle cx="12" cy="8.2" r="2.8" fill="#fb7185" stroke="#fde68a" stroke-width="1.3"/>
+         <circle cx="16.8" cy="15.8" r="2.6" fill="#fbbf24" stroke="#fef08a" stroke-width="1.3"/>
+         <path d="M7.2 13.2L12 11l4.8 2.2" stroke="#38f5ff" stroke-width="1.4" stroke-linecap="round"/>`,
+        s,
+      );
+
+    case "plasma_core":
+      return wrapSvg(
+        `<circle cx="12" cy="12" r="5.2" fill="#0891b2" fill-opacity="0.7" stroke="#38f5ff" stroke-width="1.6"/>
+         <circle cx="12" cy="12" r="2.2" fill="#fef08a"/>
+         <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.2 2.2M16.2 16.2l2.2 2.2" stroke="#c084fc" stroke-width="1.6" stroke-linecap="round"/>`,
+        s,
+      );
+
+    case "echo_crown":
+      return wrapSvg(
+        `<path d="M4 16.5l2.5-8 5.5 4.2 5.5-4.2 2.5 8z" fill="#312e81" fill-opacity="0.7" stroke="#c084fc" stroke-width="1.6" stroke-linejoin="round"/>
+         <path d="M7 5.5c2.8-2.2 7.2-2.2 10 0" stroke="#38f5ff" stroke-width="1.6" stroke-linecap="round"/>
+         <circle cx="12" cy="12.5" r="1.8" fill="#fbbf24"/>`,
+        s,
+      );
+
+    case "iron_horn":
+      return wrapSvg(
+        `<path d="M5 17.5c1.5-6.5 6.8-11 14-12.5-2.5 5.2-6 9.8-11 12.5z" fill="#64748b" stroke="#e2e8f0" stroke-width="1.6" stroke-linejoin="round"/>
+         <path d="M4.5 18.5h8" stroke="#fbbf24" stroke-width="2" stroke-linecap="round"/>
+         <circle cx="13.5" cy="9.5" r="1.5" fill="#f97316"/>`,
+        s,
+      );
   }
 }
 
@@ -453,52 +518,48 @@ export function getSpeciesTraitIcon(species: SpeciesId, size = 14): string {
   const s = sanitizeSize(size, 14);
   switch (species) {
     case "mole":
-      // Excavator pickaxe
+      // Excavator pickaxe (editorial brass & parchment)
       return wrapSvg(
-        `<path d="M5.2 19L15.4 8.8" stroke="#d97706" stroke-width="2.4" stroke-linecap="round"/>
-         <path d="M9.6 4.4c3.6.6 7.4 3.4 9.6 8.4l-2.6 1c-1.8-3.4-4.2-5.4-7.4-6.2z" fill="#fbbf24" stroke="#fde68a" stroke-width="1.2" stroke-linejoin="round"/>
-         <circle cx="14.6" cy="9.4" r="1.4" fill="#38f5ff"/>`,
+        `<path d="M5.2 19L15.4 8.8" stroke="#b4833e" stroke-width="2.4" stroke-linecap="round"/>
+         <path d="M9.6 4.4c3.6.6 7.4 3.4 9.6 8.4l-2.6 1c-1.8-3.4-4.2-5.4-7.4-6.2z" fill="#e8c67c" stroke="#f4efe4" stroke-width="1.2" stroke-linejoin="round"/>`,
         s,
       );
 
     case "norway_rat":
-      // Lightning sprint bolt
+      // Lightning sprint bolt (editorial brass & ivory)
       return wrapSvg(
-        `<path d="M13.6 2.5L5.2 13h5.4l-1.4 8.5 9.6-11.2h-5.4z" fill="#38f5ff" stroke="#fde68a" stroke-width="1.3" stroke-linejoin="round"/>
-         <path d="M12.2 6.8L9 11.4h3.2" stroke="#ffffff" stroke-width="1.2" stroke-linecap="round"/>`,
+        `<path d="M13.6 2.5L5.2 13h5.4l-1.4 8.5 9.6-11.2h-5.4z" fill="#e8c67c" stroke="#f4efe4" stroke-width="1.3" stroke-linejoin="round"/>`,
         s,
       );
 
     case "badger":
-      // Crested iron tank shield
+      // Crested iron tank shield (editorial slate & brass)
       return wrapSvg(
-        `<path d="M12 3l7.4 3.2v5.6c0 4.6-3.1 7.8-7.4 9.2-4.3-1.4-7.4-4.6-7.4-9.2V6.2z" fill="#166534" stroke="#34d399" stroke-width="1.6" stroke-linejoin="round"/>
-         <path d="M12 5.6v12.8M7.5 10.6h9" stroke="#fbbf24" stroke-width="1.6" stroke-linecap="round"/>`,
+        `<path d="M12 3l7.4 3.2v5.6c0 4.6-3.1 7.8-7.4 9.2-4.3-1.4-7.4-4.6-7.4-9.2V6.2z" fill="#2b3644" stroke="#d4a14e" stroke-width="1.6" stroke-linejoin="round"/>
+         <path d="M12 5.6v12.8M7.5 10.6h9" stroke="#f4efe4" stroke-width="1.5" stroke-linecap="round"/>`,
         s,
       );
 
     case "glider_squirrel":
-      // Soaring patagium wing
+      // Soaring patagium wing (editorial parchment & bronze)
       return wrapSvg(
-        `<path d="M3.5 16.5C5.2 9.4 10.6 5.2 20 4.5c-1.2 4.6-4.4 8.6-9.4 10.4 2.4.2 4.8-.2 7-.9-2.8 3.2-6.8 4.4-14.1 2.5z" fill="#fb7185" stroke="#fde68a" stroke-width="1.3" stroke-linejoin="round"/>
-         <path d="M6.4 14.6c3-2.6 6.2-4.6 10.4-6.4" stroke="#38f5ff" stroke-width="1.3" stroke-linecap="round"/>`,
+        `<path d="M3.5 16.5C5.2 9.4 10.6 5.2 20 4.5c-1.2 4.6-4.4 8.6-9.4 10.4 2.4.2 4.8-.2 7-.9-2.8 3.2-6.8 4.4-14.1 2.5z" fill="#d4a14e" stroke="#f4efe4" stroke-width="1.3" stroke-linejoin="round"/>`,
         s,
       );
 
     case "hedgehog":
-      // Radiating golden-amber thorns
+      // Radiating brass thorns
       return wrapSvg(
-        `<polygon points="12,2.2 14.1,7.8 20.2,6.2 16.6,11.2 21.4,14.8 15.2,15.6 15.6,21.2 12,17.2 8.4,21.2 8.8,15.6 2.6,14.8 7.4,11.2 3.8,6.2 9.9,7.8" fill="#f59e0b" stroke="#fde68a" stroke-width="1.1" stroke-linejoin="round"/>
-         <circle cx="12" cy="12" r="2.8" fill="#fb7185"/>`,
+        `<polygon points="12,2.2 14.1,7.8 20.2,6.2 16.6,11.2 21.4,14.8 15.2,15.6 15.6,21.2 12,17.2 8.4,21.2 8.8,15.6 2.6,14.8 7.4,11.2 3.8,6.2 9.9,7.8" fill="#d4a14e" stroke="#f4efe4" stroke-width="1.1" stroke-linejoin="round"/>
+         <circle cx="12" cy="12" r="2.6" fill="#2b3644"/>`,
         s,
       );
 
     case "armadillo":
       // Plated armored roll spiral
       return wrapSvg(
-        `<circle cx="12" cy="12" r="8.4" fill="#581c87" fill-opacity="0.45" stroke="#c084fc" stroke-width="1.8"/>
-         <path d="M12 5.4a6.6 6.6 0 1 1-6.2 8.8 4.6 4.6 0 1 1 8.4-2.8 2.4 2.4 0 1 1-3.2 1.2" stroke="#38f5ff" stroke-width="1.8" stroke-linecap="round"/>
-         <circle cx="12" cy="12" r="1.6" fill="#fbbf24"/>`,
+        `<circle cx="12" cy="12" r="8.4" fill="#2b3644" fill-opacity="0.72" stroke="#d4a14e" stroke-width="1.8"/>
+         <path d="M12 5.4a6.6 6.6 0 1 1-6.2 8.8 4.6 4.6 0 1 1 8.4-2.8 2.4 2.4 0 1 1-3.2 1.2" stroke="#f4efe4" stroke-width="1.7" stroke-linecap="round"/>`,
         s,
       );
   }
@@ -536,17 +597,17 @@ export function getUiIcon(name: UiIconName, size = 16): string {
     case "lock":
       return wrapSvg(
         `<path d="M7.6 10.6V7.8a4.4 4.4 0 0 1 8.8 0v2.8" stroke="#cbd5e1" stroke-width="2" stroke-linecap="round"/>
-         <rect x="5.2" y="10.4" width="13.6" height="9.8" rx="2.6" fill="#d97706" stroke="#fde68a" stroke-width="1.5"/>
-         <circle cx="12" cy="14.6" r="1.5" fill="#1e293b"/>
-         <path d="M12 16v2" stroke="#1e293b" stroke-width="1.6" stroke-linecap="round"/>`,
+         <rect x="5.2" y="10.4" width="13.6" height="9.8" rx="2.6" fill="#8f6b36" stroke="#e8c67c" stroke-width="1.5"/>
+         <circle cx="12" cy="14.6" r="1.5" fill="#0e121b"/>
+         <path d="M12 16v2" stroke="#0e121b" stroke-width="1.6" stroke-linecap="round"/>`,
         s,
       );
 
     case "armory":
       return wrapSvg(
-        `<path d="M5 19L18.4 5.6M15 4.8l4.2.4-.4 4.2" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-         <path d="M19 19L5.6 5.6M9 4.8l-4.2.4.4 4.2" stroke="#38f5ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-         <path d="M7 14.4l2.6 2.6M17 14.4l-2.6 2.6" stroke="#fb7185" stroke-width="2" stroke-linecap="round"/>`,
+        `<path d="M5 19L18.4 5.6M15 4.8l4.2.4-.4 4.2" stroke="#e8c67c" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+         <path d="M19 19L5.6 5.6M9 4.8l-4.2.4.4 4.2" stroke="#f4efe4" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+         <path d="M7 14.4l2.6 2.6M17 14.4l-2.6 2.6" stroke="#d4a14e" stroke-width="2" stroke-linecap="round"/>`,
         s,
       );
 
@@ -715,6 +776,20 @@ export function getEmoteUiIcon(size = 16): string {
      <circle cx="8.4" cy="11.4" r="1.25" fill="#fde68a"/>
      <circle cx="12" cy="11.4" r="1.25" fill="#fbbf24"/>
      <circle cx="15.6" cy="11.4" r="1.25" fill="#fb7185"/>`,
+    s,
+  );
+}
+
+/**
+ * Stylized brass/parchment podium-bars SVG icon for the collapsible Standings drawer toggle.
+ * Keeps `UI_ICON_NAMES` length fixed at 24.
+ */
+export function getStandingsUiIcon(size = 15): string {
+  const s = sanitizeSize(size, 15);
+  return wrapSvg(
+    `<rect x="3" y="11" width="5" height="9" rx="1.2" fill="#334155" stroke="#e8c67c" stroke-width="1.5"/>
+     <rect x="9.5" y="4.5" width="5" height="15.5" rx="1.2" fill="#d4a14e" stroke="#f4efe4" stroke-width="1.5"/>
+     <rect x="16" y="8.5" width="5" height="11.5" rx="1.2" fill="#334155" stroke="#e8c67c" stroke-width="1.5"/>`,
     s,
   );
 }
@@ -1041,8 +1116,19 @@ export function getShapeMarkerSvg(
         title,
       );
     case "square":
+      if (danger) {
+        return wrapSvg(
+          `<polygon points="12,1.6 22.4,12 12,22.4 1.6,12" fill="#0f172a" stroke="#0f172a" stroke-width="1.2" stroke-linejoin="round"/>
+           <polygon points="12,3 21,12 12,21 3,12" fill="#7f1d1d" stroke="#fca5a5" stroke-width="1.7" stroke-linejoin="round"/>
+           <path d="M12 7.4v5.6" stroke="#f4efe4" stroke-width="2.3" stroke-linecap="round"/>
+           <circle cx="12" cy="16.2" r="1.3" fill="#f4efe4"/>`,
+          s,
+          "0 0 24 24",
+          title,
+        );
+      }
       return wrapSvg(
-        `<rect x="4" y="4" width="16" height="16" rx="2.4" fill="${fill}" stroke="#ffffff" stroke-width="2.1"/>${hatch}`,
+        `<rect x="4" y="4" width="16" height="16" rx="2.4" fill="${fill}" stroke="#ffffff" stroke-width="2.1"/>`,
         s,
         "0 0 24 24",
         title,
@@ -1062,8 +1148,9 @@ export function getModeSvgIcon(
   switch (mode) {
     case "skirmish":
       return wrapSvg(
-        `<path d="M5 19L18.4 5.6M14.6 4.8l4.4.4-.4 4.4" stroke="#f5b942" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-         <path d="M19 19L5.6 5.6M9.4 4.8l-4.4.4.4 4.4" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`,
+        `<path d="M5 19L18.4 5.6M14.6 4.8l4.4.4-.4 4.4" stroke="#f4efe4" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+         <path d="M19 19L5.6 5.6M9.4 4.8l-4.4.4.4 4.4" stroke="#1e1810" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+         <path d="M6.6 14.2l3 3M17.4 14.2l-3 3" stroke="#1e1810" stroke-width="2" stroke-linecap="round"/>`,
         s,
         "0 0 24 24",
         accessibleTitle,

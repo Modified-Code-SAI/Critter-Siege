@@ -361,8 +361,15 @@ function assertNoIllegalDuplicateBinds(keybinds: KeybindMap): void {
   }
   for (const [code, actions] of owners.entries()) {
     if (actions.length > 1) {
-      expect(code).toBe("Mouse2");
-      expect(actions.slice().sort()).toEqual(["cancelAim", "orbitCamera"]);
+      const sorted = actions.slice().sort();
+      const allowed =
+        (code === "Mouse2" &&
+          JSON.stringify(sorted) === '["cancelAim","orbitCamera"]') ||
+        (code === "KeyB" &&
+          JSON.stringify(sorted) === '["openArmory","retreatBrace"]') ||
+        (code === "KeyX" &&
+          JSON.stringify(sorted) === '["droneNudge","endRetreat"]');
+      expect(allowed).toBe(true);
     }
   }
 }
@@ -536,9 +543,9 @@ describe("Milestone 2 — Fully Customizable Player Controls", () => {
   });
 
   describe("Suite 1: SettingsStore — All 36 Bindings, Aim Preferences, Formatting & Persistence", () => {
-    it("exports all 36 frozen BINDABLE_ACTIONS, exact DEFAULT_KEYBINDS, AimControlMode, and targetSnapAssist defaults", () => {
-      expect(BINDABLE_ACTIONS).toHaveLength(36);
-      expect(Object.keys(DEFAULT_KEYBINDS)).toHaveLength(36);
+    it("exports all 38 frozen BINDABLE_ACTIONS, exact DEFAULT_KEYBINDS, AimControlMode, and targetSnapAssist defaults", () => {
+      expect(BINDABLE_ACTIONS).toHaveLength(38);
+      expect(Object.keys(DEFAULT_KEYBINDS)).toHaveLength(38);
       expect(AIM_CONTROL_MODES).toEqual(["cursor", "drag", "keyboard"]);
 
       expect(DEFAULT_KEYBINDS).toEqual({
@@ -561,6 +568,7 @@ describe("Milestone 2 — Fully Customizable Player Controls", () => {
         speciesSkill: "KeyV",
         useUtility: "KeyG",
         retreatBurrow: "KeyF",
+        retreatBrace: "KeyB",
         endRetreat: "KeyX",
         slot1: "Digit1",
         slot2: "Digit2",
@@ -575,8 +583,9 @@ describe("Milestone 2 — Fully Customizable Player Controls", () => {
         zoomIn: "WheelUp",
         zoomOut: "WheelDown",
         overviewZoom: "Tab",
-        droneNudge: "KeyN",
+        droneNudge: "KeyX",
         openArmory: "KeyB",
+        toggleTutorial: "F1",
         pause: "KeyP",
       });
 
@@ -816,7 +825,7 @@ describe("Milestone 2 — Fully Customizable Player Controls", () => {
       expect(badValues.fov).toBe(85);
       expect(badValues.mouseSensitivity).toBe(2.5);
       expect(badValues.gamepadDeadzone).toBe(0.05);
-      expect(badValues.uiScale).toBe(1.25);
+      expect(badValues.uiScale).toBe(1.5);
       expect(badValues.aimControlMode).toBe("cursor");
       expect(badValues.targetSnapAssist).toBe(true);
       expect(badValues.keybinds.fire).toBe("Mouse0");

@@ -345,28 +345,28 @@ describe("SarcasticAnnouncer live broadcast engine", () => {
   });
 
   it("resolves announcer clip URLs cleanly under root and subpath bases with cache-busting query and zero double slashes", () => {
-    expect(ANNOUNCER_AUDIO_VERSION).toBe("v2");
+    expect(ANNOUNCER_AUDIO_VERSION).toBe("v3");
     expect(getAnnouncerClipUrl("match_start_01", "/")).toBe(
-      `/audio/announcer/match_start_01.mp3?v=${ANNOUNCER_AUDIO_VERSION}`,
+      `/audio/announcer/match_start_01.ogg?v=${ANNOUNCER_AUDIO_VERSION}`,
     );
     expect(getAnnouncerClipUrl("match_start_01", "/Critter-Siege/")).toBe(
-      `/Critter-Siege/audio/announcer/match_start_01.mp3?v=${ANNOUNCER_AUDIO_VERSION}`,
+      `/Critter-Siege/audio/announcer/match_start_01.ogg?v=${ANNOUNCER_AUDIO_VERSION}`,
     );
     expect(getAnnouncerClipUrl("ko_04", "/Critter-Siege")).toBe(
-      `/Critter-Siege/audio/announcer/ko_04.mp3?v=${ANNOUNCER_AUDIO_VERSION}`,
+      `/Critter-Siege/audio/announcer/ko_04.ogg?v=${ANNOUNCER_AUDIO_VERSION}`,
     );
     expect(getAnnouncerClipUrl("whiff_02", "")).toBe(
-      `/audio/announcer/whiff_02.mp3?v=${ANNOUNCER_AUDIO_VERSION}`,
+      `/audio/announcer/whiff_02.ogg?v=${ANNOUNCER_AUDIO_VERSION}`,
     );
     expect(getAnnouncerClipUrl("/whiff_02", "/")).toBe(
-      `/audio/announcer/whiff_02.mp3?v=${ANNOUNCER_AUDIO_VERSION}`,
+      `/audio/announcer/whiff_02.ogg?v=${ANNOUNCER_AUDIO_VERSION}`,
     );
     expect(getAnnouncerClipUrl("match_start_01", "/Critter-Siege/")).not.toContain(
       "//",
     );
   });
 
-  it("ships all 99 pre-rendered neural voice MP3 files on disk under client/public/audio/announcer with > 1500 bytes each", () => {
+  it("ships all 99 pre-rendered neural voice OGG files on disk under client/public/audio/announcer with > 1500 bytes each", () => {
     expect(ANNOUNCER_CLIP_IDS.length).toBe(99);
     const uniqueIds = new Set(ANNOUNCER_CLIP_IDS);
     expect(uniqueIds.size).toBe(99);
@@ -375,7 +375,7 @@ describe("SarcasticAnnouncer live broadcast engine", () => {
     const audioDir = resolve(testDir, "../public/audio/announcer");
 
     for (const clipId of ANNOUNCER_CLIP_IDS) {
-      const filePath = resolve(audioDir, `${clipId}.mp3`);
+      const filePath = resolve(audioDir, `${clipId}.ogg`);
       const stats = statSync(filePath);
       expect(stats.isFile()).toBe(true);
       expect(stats.size).toBeGreaterThan(1500);

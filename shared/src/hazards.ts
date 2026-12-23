@@ -1,12 +1,17 @@
+import { computeCritterStats } from "./catalog.js";
 import {
   BRIDGE_DROP_EXTRA_VY,
   CRITTER_HEIGHT_CENTER,
   GRAND_CARVE_MULTIPLIER,
+  WATCHTOWER_DECK_HEIGHT_M,
+  WATCHTOWER_DROP_EXTRA_VY,
   applyBraceDamageMitigation,
   computeFallDamage,
   evaluateImpactBridgeHit,
+  evaluateImpactWatchtowerHit,
   getBraceKnockbackMultiplier,
   isPositionOnBridge,
+  isPositionOnWatchtower,
   safeNormalizeVec3,
   sampleBridgeDeckY,
   sampleBridgeSupport,
@@ -21,6 +26,7 @@ import type {
   HazardState,
   ImpactEvent,
   Vec3,
+  WatchtowerAnchor,
 } from "./types.js";
 
 export const BARREL_CARVE_RADIUS = 2.8;
@@ -86,11 +92,18 @@ export interface GroundHazardContext {
   cushionedCritterIds?: ReadonlySet<string>;
   /** Optional active destructible bridges on the island for surface support & barrel-triggered collapse. */
   bridges?: DestructibleBridgeState[];
-  /** Optional current turn number recorded when a bridge collapses. */
+  /** Optional active destructible watchtowers on the island for surface support & collapse. */
+  watchtowers?: WatchtowerAnchor[];
+  /** Optional current turn number recorded when a bridge or watchtower collapses. */
   turnNumber?: number;
   /** Optional callback invoked when a bridge collapses and drops one or more enemy critters. */
   onBridgeCollapsed?: (
     bridge: DestructibleBridgeState,
+    droppedEnemyIds: string[],
+  ) => void;
+  /** Optional callback invoked when a watchtower collapses and drops one or more enemy critters. */
+  onWatchtowerCollapsed?: (
+    watchtower: WatchtowerAnchor,
     droppedEnemyIds: string[],
   ) => void;
 }
@@ -444,6 +457,7 @@ export function applyGroundHazardsForCritter(
           ? { cushionedCritterIds: context.cushionedCritterIds }
           : {}),
         ...(context?.bridges ? { bridges: context.bridges } : {}),
+        ...(context?.watchtowers ? { watchtowers: context.watchtowers } : {}),
       });
       events.push(...blastRes.events);
 
@@ -503,11 +517,15 @@ export function applyGroundHazardsForCritter(
             ? { cushionedCritterIds: context.cushionedCritterIds }
             : {}),
           ...(context?.bridges ? { bridges: context.bridges } : {}),
+          ...(context?.watchtowers ? { watchtowers: context.watchtowers } : {}),
           ...(context?.turnNumber !== undefined
             ? { turnNumber: context.turnNumber }
             : {}),
           ...(context?.onBridgeCollapsed
             ? { onBridgeCollapsed: context.onBridgeCollapsed }
+            : {}),
+          ...(context?.onWatchtowerCollapsed
+            ? { onWatchtowerCollapsed: context.onWatchtowerCollapsed }
             : {}),
         }),
       );
@@ -598,6 +616,7 @@ export function applyGroundHazardsForCritter(
           launchVel,
           waterLevel,
           context.bridges,
+          context.watchtowers,
         );
         // Steam Geyser cushions landing (zero fall damage)
         critter.position = settled.position;
@@ -781,9 +800,14 @@ export interface BarrelChainParams {
   ) => EngineEvent[];
   cushionedCritterIds?: ReadonlySet<string>;
   bridges?: DestructibleBridgeState[];
+  watchtowers?: WatchtowerAnchor[];
   turnNumber?: number;
   onBridgeCollapsed?: (
     bridge: DestructibleBridgeState,
+    droppedEnemyIds: string[],
+  ) => void;
+  onWatchtowerCollapsed?: (
+    watchtower: WatchtowerAnchor,
     droppedEnemyIds: string[],
   ) => void;
 }
@@ -792,12 +816,14 @@ export interface BarrelChainParams {
 export interface BridgeCollapseParams {
   world: SdfWorld;
   bridges: DestructibleBridgeState[];
+  watchtowers?: WatchtowerAnchor[];
   critters: CritterState[];
   shooter: CritterState | null;
   impacts: readonly ImpactEvent[];
   waterLevel: number;
   turnNumber: number;
   preImpactPositions?: ReadonlyMap<string, Vec3>;
+  cushionedCritterIds?: ReadonlySet<string>;
   areTeammates: (a: CritterState, b: CritterState) => boolean;
   onEnemyDamage?: (shooter: CritterState, damage: number) => EngineEvent[];
   onEnemyKo: (shooter: CritterState) => EngineEvent[];
@@ -811,11 +837,160 @@ export interface BridgeCollapseParams {
   ) => void;
 }
 
+/** Input parameters for deterministic Fortress Watchtower collapse (impacts or anchor undercut). */
+export interface WatchtowerCollapseParams {
+  world: SdfWorld;
+  watchtowers: WatchtowerAnchor[];
+  bridges?: DestructibleBridgeState[];
+  critters: CritterState[];
+  shooter: CritterState | null;
+  impacts: readonly ImpactEvent[];
+  waterLevel: number;
+  turnNumber: number;
+  preImpactPositions?: ReadonlyMap<string, Vec3>;
+  cushionedCritterIds?: ReadonlySet<string>;
+  areTeammates: (a: CritterState, b: CritterState) => boolean;
+  onEnemyDamage?: (shooter: CritterState, damage: number) => EngineEvent[];
+  onEnemyKo: (shooter: CritterState) => EngineEvent[];
+  onWaterContact?: (
+    critter: CritterState,
+    attacker?: CritterState | null,
+  ) => EngineEvent[];
+  onWatchtowerCollapsed?: (
+    watchtower: WatchtowerAnchor,
+    droppedEnemyIds: string[],
+  ) => void;
+}
+
+function dropCrittersFromCollapsedStructure(params: {
+  world: SdfWorld;
+  bridges?: DestructibleBridgeState[];
+  watchtowers?: WatchtowerAnchor[];
+  critters: CritterState[];
+  shooter: CritterState | null;
+  waterLevel: number;
+  extraDownVy: number;
+  isOnStructureNow: (pos: Readonly<Vec3>) => boolean;
+  isOnStructureBefore?: (pos: Readonly<Vec3>) => boolean;
+  areTeammates: (a: CritterState, b: CritterState) => boolean;
+  onEnemyDamage?: (shooter: CritterState, damage: number) => EngineEvent[];
+  onEnemyKo: (shooter: CritterState) => EngineEvent[];
+  onWaterContact?: (
+    critter: CritterState,
+    attacker?: CritterState | null,
+  ) => EngineEvent[];
+  preImpactPositions?: ReadonlyMap<string, Vec3>;
+  cushionedCritterIds?: ReadonlySet<string>;
+}): {
+  droppedCritterIds: string[];
+  droppedEnemyIds: string[];
+  postDropEvents: EngineEvent[];
+} {
+  const {
+    world,
+    bridges,
+    watchtowers,
+    critters,
+    shooter,
+    waterLevel,
+    extraDownVy,
+    isOnStructureNow,
+    isOnStructureBefore,
+    areTeammates,
+    onEnemyDamage,
+    onEnemyKo,
+    onWaterContact,
+    preImpactPositions,
+    cushionedCritterIds,
+  } = params;
+
+  const droppedCritterIds: string[] = [];
+  const droppedEnemyIds: string[] = [];
+  const postDropEvents: EngineEvent[] = [];
+
+  for (const target of critters) {
+    if (!target.alive) continue;
+    if (
+      shooter !== null &&
+      target.id === shooter.id &&
+      cushionedCritterIds?.has(target.id)
+    ) {
+      continue;
+    }
+    const prePos = preImpactPositions?.get(target.id);
+    const onNow = isOnStructureNow(target.position);
+    const onBefore =
+      isOnStructureBefore !== undefined &&
+      prePos !== undefined &&
+      isOnStructureBefore(prePos) &&
+      !world.isSolid(target.position.x, target.position.y - 0.35, target.position.z);
+
+    if (!onNow && !onBefore) continue;
+
+    droppedCritterIds.push(target.id);
+    const isSelf = shooter !== null && target.id === shooter.id;
+    const isFriendly =
+      shooter !== null && !isSelf && areTeammates(shooter, target);
+    if (!isSelf && !isFriendly) {
+      droppedEnemyIds.push(target.id);
+    }
+
+    const settled = settleCritterPosition(
+      world,
+      EMPTY_CARVE_OPS,
+      target.position,
+      { x: 0, y: extraDownVy, z: 0 },
+      waterLevel,
+      bridges,
+      watchtowers,
+    );
+    const targetStats = computeCritterStats(target.species, target.equipped);
+    const fallDmg = computeFallDamage(
+      settled.fallDrop,
+      targetStats.fallDamageResist,
+    );
+    target.position = settled.position;
+    target.velocity = { x: 0, y: 0, z: 0 };
+    if (fallDmg > 0) {
+      target.hp = Math.max(0, target.hp - fallDmg);
+    }
+
+    if (shooter && !isSelf && !isFriendly && fallDmg > 0) {
+      shooter.damageDealt += fallDmg;
+      if (onEnemyDamage) {
+        postDropEvents.push(...onEnemyDamage(shooter, fallDmg));
+      }
+    }
+
+    if (target.hp <= 0) {
+      target.alive = false;
+      target.hp = 0;
+      if (shooter && !isSelf && !isFriendly) {
+        postDropEvents.push(...onEnemyKo(shooter));
+      }
+    } else if (settled.drowned || target.position.y <= waterLevel) {
+      target.position = {
+        ...target.position,
+        y: Math.min(target.position.y, waterLevel),
+      };
+      if (onWaterContact) {
+        postDropEvents.push(...onWaterContact(target, shooter));
+      } else {
+        target.alive = false;
+        target.hp = 0;
+        if (shooter && !isSelf && !isFriendly) {
+          postDropEvents.push(...onEnemyKo(shooter));
+        }
+      }
+    }
+  }
+
+  return { droppedCritterIds, droppedEnemyIds, postDropEvents };
+}
+
 /**
- * Resolve explosion damage and collapse against all intact destructible rope bridges.
- * Collapses a bridge when hit with >= 30 blast damage or within <= 4.5m of an anchor/midpoint,
- * dropping standing critters downward with extra momentum (`BRIDGE_DROP_EXTRA_VY`),
- * applying fall damage or ocean ring-out KO attribution, and emitting `BRIDGE_COLLAPSED`.
+ * Resolve explosion damage and collapse against all intact destructible rope bridges,
+ * plus anchor-undercut checks when terrain beneath either bridge post was carved away.
  */
 export function resolveBridgeCollapseFromImpacts(
   params: BridgeCollapseParams,
@@ -823,12 +998,14 @@ export function resolveBridgeCollapseFromImpacts(
   const {
     world,
     bridges,
+    watchtowers,
     critters,
     shooter,
     impacts,
     waterLevel,
     turnNumber,
     preImpactPositions,
+    cushionedCritterIds,
     areTeammates,
     onEnemyDamage,
     onEnemyKo,
@@ -836,7 +1013,7 @@ export function resolveBridgeCollapseFromImpacts(
     onBridgeCollapsed,
   } = params;
 
-  if (bridges.length === 0 || impacts.length === 0) {
+  if (bridges.length === 0) {
     return [];
   }
 
@@ -858,6 +1035,18 @@ export function resolveBridgeCollapseFromImpacts(
       }
     }
 
+    // Collapse bridge if either terrain anchor lost SDF solid support due to crater carving
+    if (
+      !collapsed &&
+      (!world.isSolid(bridge.start.x, bridge.start.y - 0.95, bridge.start.z) ||
+        !world.isSolid(bridge.end.x, bridge.end.y - 0.95, bridge.end.z))
+    ) {
+      bridge.hp = 0;
+      bridge.intact = false;
+      bridge.collapsedAtTurn = turnNumber;
+      collapsed = true;
+    }
+
     if (!collapsed) continue;
 
     const midPos: Vec3 = {
@@ -865,85 +1054,140 @@ export function resolveBridgeCollapseFromImpacts(
       y: Number(sampleBridgeDeckY(bridge, 0.5).toFixed(3)),
       z: Number(((bridge.start.z + bridge.end.z) * 0.5).toFixed(3)),
     };
-    const droppedCritterIds: string[] = [];
-    const droppedEnemyIds: string[] = [];
-    const postDropEvents: EngineEvent[] = [];
-
-    for (const target of critters) {
-      if (!target.alive) continue;
-      const prePos = preImpactPositions?.get(target.id);
-      const onBridgeNow = isPositionOnBridge(target.position, bridge);
-      const onBridgeBefore =
-        prePos !== undefined &&
-        isPositionOnBridge(prePos, bridge) &&
-        !world.isSolid(target.position.x, target.position.y - 0.35, target.position.z);
-
-      if (!onBridgeNow && !onBridgeBefore) continue;
-
-      droppedCritterIds.push(target.id);
-      const isSelf = shooter !== null && target.id === shooter.id;
-      const isFriendly =
-        shooter !== null && !isSelf && areTeammates(shooter, target);
-      if (!isSelf && !isFriendly) {
-        droppedEnemyIds.push(target.id);
-      }
-
-      const settled = settleCritterPosition(
-        world,
-        EMPTY_CARVE_OPS,
-        target.position,
-        { x: 0, y: BRIDGE_DROP_EXTRA_VY, z: 0 },
-        waterLevel,
-        bridges,
-      );
-      const fallDmg = computeFallDamage(settled.fallDrop);
-      target.position = settled.position;
-      target.velocity = { x: 0, y: 0, z: 0 };
-      if (fallDmg > 0) {
-        target.hp = Math.max(0, target.hp - fallDmg);
-      }
-
-      if (shooter && !isSelf && !isFriendly && fallDmg > 0) {
-        shooter.damageDealt += fallDmg;
-        if (onEnemyDamage) {
-          postDropEvents.push(...onEnemyDamage(shooter, fallDmg));
-        }
-      }
-
-      if (target.hp <= 0) {
-        target.alive = false;
-        target.hp = 0;
-        if (shooter && !isSelf && !isFriendly) {
-          postDropEvents.push(...onEnemyKo(shooter));
-        }
-      } else if (settled.drowned || target.position.y <= waterLevel) {
-        target.position = {
-          ...target.position,
-          y: Math.min(target.position.y, waterLevel),
-        };
-        if (onWaterContact) {
-          postDropEvents.push(...onWaterContact(target, shooter));
-        } else {
-          target.alive = false;
-          target.hp = 0;
-          if (shooter && !isSelf && !isFriendly) {
-            postDropEvents.push(...onEnemyKo(shooter));
-          }
-        }
-      }
-    }
+    const dropped = dropCrittersFromCollapsedStructure({
+      world,
+      bridges,
+      ...(watchtowers ? { watchtowers } : {}),
+      critters,
+      shooter,
+      waterLevel,
+      extraDownVy: BRIDGE_DROP_EXTRA_VY,
+      isOnStructureNow: (pos) => isPositionOnBridge(pos, bridge),
+      isOnStructureBefore: (pos) => isPositionOnBridge(pos, bridge),
+      areTeammates,
+      ...(onEnemyDamage ? { onEnemyDamage } : {}),
+      onEnemyKo,
+      ...(onWaterContact ? { onWaterContact } : {}),
+      ...(preImpactPositions ? { preImpactPositions } : {}),
+      ...(cushionedCritterIds ? { cushionedCritterIds } : {}),
+    });
 
     events.push({
       type: "BRIDGE_COLLAPSED",
       bridgeId: bridge.id,
       position: midPos,
-      droppedCritterIds,
+      droppedCritterIds: dropped.droppedCritterIds,
       triggeredBy: shooter?.id ?? null,
     });
-    events.push(...postDropEvents);
+    events.push(...dropped.postDropEvents);
 
     if (onBridgeCollapsed) {
-      onBridgeCollapsed(bridge, droppedEnemyIds);
+      onBridgeCollapsed(bridge, dropped.droppedEnemyIds);
+    }
+  }
+
+  return events;
+}
+
+/**
+ * Resolve explosion damage, terrain undercut, and structural collapse against intact Fortress Watchtowers,
+ * dropping elevated deck occupants downward and emitting `WATCHTOWER_COLLAPSED`.
+ */
+export function resolveWatchtowerCollapseFromImpacts(
+  params: WatchtowerCollapseParams,
+): EngineEvent[] {
+  const {
+    world,
+    watchtowers,
+    bridges,
+    critters,
+    shooter,
+    impacts,
+    waterLevel,
+    turnNumber,
+    preImpactPositions,
+    cushionedCritterIds,
+    areTeammates,
+    onEnemyDamage,
+    onEnemyKo,
+    onWaterContact,
+    onWatchtowerCollapsed,
+  } = params;
+
+  if (watchtowers.length === 0) {
+    return [];
+  }
+
+  const events: EngineEvent[] = [];
+
+  for (const wt of watchtowers) {
+    if (wt.intact === false) continue;
+    let collapsed = false;
+    const curHp = wt.hp ?? 70;
+    wt.hp = curHp;
+    wt.maxHp = wt.maxHp ?? 70;
+
+    for (const imp of impacts) {
+      const check = evaluateImpactWatchtowerHit(imp, wt);
+      if (!check.hit) continue;
+      wt.hp = Math.max(0, wt.hp - check.damage);
+      if (check.collapses || wt.hp <= 0) {
+        wt.hp = 0;
+        wt.intact = false;
+        wt.collapsedAtTurn = turnNumber;
+        collapsed = true;
+        break;
+      }
+    }
+
+    if (
+      !collapsed &&
+      !world.isSolid(wt.position.x, wt.position.y - 1.0, wt.position.z)
+    ) {
+      wt.hp = 0;
+      wt.intact = false;
+      wt.collapsedAtTurn = turnNumber;
+      collapsed = true;
+    }
+
+    if (!collapsed) continue;
+
+    const deckPos: Vec3 = {
+      x: wt.position.x,
+      y: Number((wt.position.y + WATCHTOWER_DECK_HEIGHT_M).toFixed(3)),
+      z: wt.position.z,
+    };
+    const dropped = dropCrittersFromCollapsedStructure({
+      world,
+      ...(bridges ? { bridges } : {}),
+      watchtowers,
+      critters,
+      shooter,
+      waterLevel,
+      extraDownVy: WATCHTOWER_DROP_EXTRA_VY,
+      isOnStructureNow: (pos) =>
+        isPositionOnWatchtower(pos, { ...wt, intact: true }),
+      isOnStructureBefore: (pos) =>
+        isPositionOnWatchtower(pos, { ...wt, intact: true }),
+      areTeammates,
+      ...(onEnemyDamage ? { onEnemyDamage } : {}),
+      onEnemyKo,
+      ...(onWaterContact ? { onWaterContact } : {}),
+      ...(preImpactPositions ? { preImpactPositions } : {}),
+      ...(cushionedCritterIds ? { cushionedCritterIds } : {}),
+    });
+
+    events.push({
+      type: "WATCHTOWER_COLLAPSED",
+      watchtowerId: wt.id,
+      position: deckPos,
+      droppedCritterIds: dropped.droppedCritterIds,
+      triggeredBy: shooter?.id ?? null,
+    });
+    events.push(...dropped.postDropEvents);
+
+    if (onWatchtowerCollapsed) {
+      onWatchtowerCollapsed(wt, dropped.droppedEnemyIds);
     }
   }
 
@@ -972,8 +1216,10 @@ export function resolveBarrelChainDetonations(
     onWaterContact,
     cushionedCritterIds,
     bridges,
+    watchtowers,
     turnNumber,
     onBridgeCollapsed,
+    onWatchtowerCollapsed,
   } = params;
 
   const events: EngineEvent[] = [];
@@ -1058,8 +1304,8 @@ export function resolveBarrelChainDetonations(
 
     events.push(...blastRes.events);
 
-    // Blast Barrels & Spark Mines near rope bridges collapse them and drop standing critters!
-    if (bridges && bridges.length > 0) {
+    // Blast Barrels & Spark Mines near rope bridges or watchtowers collapse them and drop standing critters!
+    if ((bridges && bridges.length > 0) || (watchtowers && watchtowers.length > 0)) {
       const barrelImpact: ImpactEvent = {
         time: 0,
         position: { ...hazard.position },
@@ -1068,28 +1314,56 @@ export function resolveBarrelChainDetonations(
         baseDamage: isMine ? SPARK_MINE_DAMAGE : BARREL_DAMAGE,
         knockback: isMine ? SPARK_MINE_KNOCKBACK : BARREL_KNOCKBACK,
       };
-      events.push(
-        ...resolveBridgeCollapseFromImpacts({
-          world,
-          bridges,
-          critters,
-          shooter,
-          impacts: [barrelImpact],
-          waterLevel,
-          turnNumber: turnNumber ?? 1,
-          ...(depth === 1 && preImpactPositions ? { preImpactPositions } : {}),
-          areTeammates,
-          ...(onEnemyDamage
-            ? {
-                onEnemyDamage: (atk, dmg) =>
-                  onEnemyDamage(atk, dmg, isMine ? "spark_mine" : "blast_barrel"),
-              }
-            : {}),
-          onEnemyKo,
-          ...(onWaterContact ? { onWaterContact } : {}),
-          ...(onBridgeCollapsed ? { onBridgeCollapsed } : {}),
-        }),
-      );
+      if (bridges && bridges.length > 0) {
+        events.push(
+          ...resolveBridgeCollapseFromImpacts({
+            world,
+            bridges,
+            ...(watchtowers ? { watchtowers } : {}),
+            critters,
+            shooter,
+            impacts: [barrelImpact],
+            waterLevel,
+            turnNumber: turnNumber ?? 1,
+            ...(depth === 1 && preImpactPositions ? { preImpactPositions } : {}),
+            areTeammates,
+            ...(onEnemyDamage
+              ? {
+                  onEnemyDamage: (atk, dmg) =>
+                    onEnemyDamage(atk, dmg, isMine ? "spark_mine" : "blast_barrel"),
+                }
+              : {}),
+            onEnemyKo,
+            ...(onWaterContact ? { onWaterContact } : {}),
+            ...(onBridgeCollapsed ? { onBridgeCollapsed } : {}),
+          }),
+        );
+      }
+      if (watchtowers && watchtowers.length > 0) {
+        events.push(
+          ...resolveWatchtowerCollapseFromImpacts({
+            world,
+            watchtowers,
+            ...(bridges ? { bridges } : {}),
+            critters,
+            shooter,
+            impacts: [barrelImpact],
+            waterLevel,
+            turnNumber: turnNumber ?? 1,
+            ...(depth === 1 && preImpactPositions ? { preImpactPositions } : {}),
+            areTeammates,
+            ...(onEnemyDamage
+              ? {
+                  onEnemyDamage: (atk, dmg) =>
+                    onEnemyDamage(atk, dmg, isMine ? "spark_mine" : "blast_barrel"),
+                }
+              : {}),
+            onEnemyKo,
+            ...(onWaterContact ? { onWaterContact } : {}),
+            ...(onWatchtowerCollapsed ? { onWatchtowerCollapsed } : {}),
+          }),
+        );
+      }
     }
 
     enqueueNearbyExplosives(

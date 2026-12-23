@@ -3310,6 +3310,82 @@ export class SdfWorld {
       return best;
     };
 
+    const pointToSegDistSq2D = (
+      px: number,
+      pz: number,
+      ax: number,
+      az: number,
+      bx: number,
+      bz: number,
+    ): number => {
+      const abx = bx - ax;
+      const abz = bz - az;
+      const lenSq = abx * abx + abz * abz;
+      if (lenSq <= 1e-9) {
+        return (px - ax) * (px - ax) + (pz - az) * (pz - az);
+      }
+      const t = Math.max(
+        0,
+        Math.min(1, ((px - ax) * abx + (pz - az) * abz) / lenSq),
+      );
+      const cx = ax + abx * t;
+      const cz = az + abz * t;
+      return (px - cx) * (px - cx) + (pz - cz) * (pz - cz);
+    };
+
+    const segmentDistance2D = (
+      ax: number,
+      az: number,
+      bx: number,
+      bz: number,
+      cx: number,
+      cz: number,
+      dx: number,
+      dz: number,
+    ): number => {
+      const orient = (
+        ox: number,
+        oz: number,
+        px: number,
+        pz: number,
+        qx: number,
+        qz: number,
+      ): number => (px - ox) * (qz - oz) - (pz - oz) * (qx - ox);
+      const onSeg = (
+        sx: number,
+        sz: number,
+        ex: number,
+        ez: number,
+        qx: number,
+        qz: number,
+      ): boolean =>
+        qx >= Math.min(sx, ex) - 1e-6 &&
+        qx <= Math.max(sx, ex) + 1e-6 &&
+        qz >= Math.min(sz, ez) - 1e-6 &&
+        qz <= Math.max(sz, ez) + 1e-6;
+      const o1 = orient(ax, az, bx, bz, cx, cz);
+      const o2 = orient(ax, az, bx, bz, dx, dz);
+      const o3 = orient(cx, cz, dx, dz, ax, az);
+      const o4 = orient(cx, cz, dx, dz, bx, bz);
+      if ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) {
+        if ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0)) {
+          return 0;
+        }
+      }
+      if (Math.abs(o1) <= 1e-6 && onSeg(ax, az, bx, bz, cx, cz)) return 0;
+      if (Math.abs(o2) <= 1e-6 && onSeg(ax, az, bx, bz, dx, dz)) return 0;
+      if (Math.abs(o3) <= 1e-6 && onSeg(cx, cz, dx, dz, ax, az)) return 0;
+      if (Math.abs(o4) <= 1e-6 && onSeg(cx, cz, dx, dz, bx, bz)) return 0;
+      return Math.sqrt(
+        Math.min(
+          pointToSegDistSq2D(ax, az, cx, cz, dx, dz),
+          pointToSegDistSq2D(bx, bz, cx, cz, dx, dz),
+          pointToSegDistSq2D(cx, cz, ax, az, bx, bz),
+          pointToSegDistSq2D(dx, dz, ax, az, bx, bz),
+        ),
+      );
+    };
+
     const bridges: DestructibleBridgeState[] = [];
 
     const tryAddBridge = (
@@ -3326,16 +3402,38 @@ export class SdfWorld {
       }
 
       const midX = (a.x + b.x) * 0.5;
-      const midY = (a.y + b.y) * 0.5;
       const midZ = (a.z + b.z) * 0.5;
+      const perpX = -(b.z - a.z) / horizSpan;
+      const perpZ = (b.x - a.x) / horizSpan;
+      const latOff = bridgeWidth * 0.4;
+      const maxSag = Math.min(0.85, horizSpan * 0.045);
 
-      // Ensure deck headroom is clear along the span and does not plow through a rock wall
-      for (const frac of [0.28, 0.5, 0.72]) {
+      // Full-span deck & lateral-edge clearance check so bridges never burrow through turf or walls
+      const spanFracs = [0.14, 0.2, 0.28, 0.38, 0.5, 0.62, 0.72, 0.8, 0.86] as const;
+      for (const frac of spanFracs) {
         const px = a.x + (b.x - a.x) * frac;
         const py = a.y + (b.y - a.y) * frac;
         const pz = a.z + (b.z - a.z) * frac;
-        if (this.isSolid(px, py + 0.9, pz) || this.isSolid(px, py + 1.8, pz)) {
+        const sag = 4 * frac * (1 - frac) * maxSag;
+        const deckY = py - sag;
+        if (
+          this.isSolid(px, deckY + 0.35, pz) ||
+          this.isSolid(px, deckY + 1.0, pz) ||
+          this.isSolid(px, deckY + 1.8, pz)
+        ) {
           return false;
+        }
+        if (frac >= 0.2 && frac <= 0.8) {
+          const surfY = this.getSurfaceY(px, pz);
+          if (surfY !== null && surfY > deckY + 0.25) {
+            return false;
+          }
+          if (
+            this.isSolid(px + perpX * latOff, deckY + 0.45, pz + perpZ * latOff) ||
+            this.isSolid(px - perpX * latOff, deckY + 0.45, pz - perpZ * latOff)
+          ) {
+            return false;
+          }
         }
         for (const sp of spawns) {
           if (Math.hypot(px - sp.x, py - sp.y, pz - sp.z) < spawnClearance * 0.85) {
@@ -3344,8 +3442,7 @@ export class SdfWorld {
         }
       }
 
-      // Verify the bridge actually spans a real drop / chasm below its deck
-      const midSurf = this.getSurfaceY(midX, midZ);
+      // Verify the bridge actually spans a real drop / chasm below midpoint AND at least one flank
       const dipThreshold = requireStrictChasm
         ? isGrand
           ? 2.0
@@ -3353,19 +3450,42 @@ export class SdfWorld {
         : isGrand
           ? 1.1
           : 0.75;
-      const hasChasmDip =
-        !this.isSolid(midX, midY - dipThreshold, midZ) ||
-        midSurf === null ||
-        midSurf < midY - dipThreshold;
-      if (!hasChasmDip) {
+      const hasDropAt = (frac: number): boolean => {
+        const px = a.x + (b.x - a.x) * frac;
+        const py = a.y + (b.y - a.y) * frac;
+        const pz = a.z + (b.z - a.z) * frac;
+        const deckY = py - 4 * frac * (1 - frac) * maxSag;
+        const surf = this.getSurfaceY(px, pz);
+        return (
+          !this.isSolid(px, deckY - dipThreshold, pz) ||
+          surf === null ||
+          surf < deckY - dipThreshold
+        );
+      };
+      if (!hasDropAt(0.5) || (!hasDropAt(0.35) && !hasDropAt(0.65))) {
         return false;
       }
 
-      // Avoid overlapping existing bridges
+      // Avoid midpoint crowding AND mathematically prevent 2D segment-segment X-intersections
+      const minSegClearance = bridgeWidth * 1.9;
       for (const existing of bridges) {
         const exMidX = (existing.start.x + existing.end.x) * 0.5;
         const exMidZ = (existing.start.z + existing.end.z) * 0.5;
         if (Math.hypot(midX - exMidX, midZ - exMidZ) < minBridgeSep) {
+          return false;
+        }
+        if (
+          segmentDistance2D(
+            a.x,
+            a.z,
+            b.x,
+            b.z,
+            existing.start.x,
+            existing.start.z,
+            existing.end.x,
+            existing.end.z,
+          ) < minSegClearance
+        ) {
           return false;
         }
       }
@@ -3479,6 +3599,7 @@ export class SdfWorld {
    */
   public findWatchtowerAnchors(
     spawns: readonly Vec3[] = [],
+    bridges: readonly DestructibleBridgeState[] = [],
   ): WatchtowerAnchor[] {
     const isGrand = this.mapScale === "grand";
     const halfSpan = this.worldWidth * 0.44;
@@ -3557,6 +3678,18 @@ export class SdfWorld {
         }
         if (tooCloseToSpawn) continue;
 
+        let tooCloseToBridge = false;
+        for (const b of bridges) {
+          if (
+            Math.hypot(x - b.start.x, z - b.start.z) < 4.5 ||
+            Math.hypot(x - b.end.x, z - b.end.z) < 4.5
+          ) {
+            tooCloseToBridge = true;
+            break;
+          }
+        }
+        if (tooCloseToBridge) continue;
+
         const u = (x - this.centerX) / halfSpan;
         const v = (z - this.centerZ) / halfSpan;
         let zoneBonus = 0;
@@ -3596,6 +3729,9 @@ export class SdfWorld {
         },
         yaw: Number(yaw.toFixed(4)),
         guild,
+        hp: 70,
+        maxHp: 70,
+        intact: true,
       });
     }
 

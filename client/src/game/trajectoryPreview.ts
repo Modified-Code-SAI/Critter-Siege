@@ -9,9 +9,14 @@ import {
   isFiniteVec3,
   sampleAimArc,
   sampleGrappleTarget,
+  simulateSpeciesSkill,
   type EvoPodState,
   type GadgetId,
+  type HardpointSlot,
+  type MutationId,
   type SdfWorld,
+  type SpeciesId,
+  type SpeciesSkillId,
   type Vec3,
   type WindDriftZone,
 } from "@critter/shared";
@@ -146,6 +151,55 @@ export function computeShotBracketHint(
     return `${latM}m ${latErr > 0 ? "RIGHT" : "LEFT"}`;
   }
   return "CLOSE!";
+}
+
+/**
+ * Sample deterministic 3D preview trajectories/fan/drill points for an armed
+ * Species Signature Skill using `simulateSpeciesSkill()` against empty dummy enemies.
+ */
+export function sampleSpeciesSkillPreviewPoints(
+  world: SdfWorld,
+  params: {
+    skillId: SpeciesSkillId;
+    origin: Vec3;
+    direction: Vec3;
+    power?: number;
+    wind?: Vec3;
+    waterLevel?: number;
+    species: SpeciesId;
+    equipped: Partial<Record<HardpointSlot, MutationId>>;
+  },
+): {
+  path: Vec3[];
+  impactPoints: Vec3[];
+  blastRadius: number;
+} {
+  const sim = simulateSpeciesSkill(
+    world,
+    [],
+    {
+      shooterId: "__preview__",
+      skillId: params.skillId,
+      origin: params.origin,
+      direction: params.direction,
+      power: params.power ?? 0.75,
+      species: params.species,
+      equipped: params.equipped,
+      apex: null,
+    },
+    params.wind ?? { x: 0, y: 0, z: 0 },
+    params.waterLevel ?? DEFAULT_WATER_LEVEL,
+  );
+  const impactPoints = sim.impacts.map((imp) => ({ ...imp.position }));
+  const blastRadius =
+    sim.impacts[0]?.damageRadius ??
+    sim.carveOps[0]?.radius ??
+    2.5;
+  return {
+    path: sim.path,
+    impactPoints,
+    blastRadius,
+  };
 }
 
 /**
@@ -909,7 +963,8 @@ export class TrajectoryPreview {
       isFiniteVec3(resolvedCursorTarget.point)
     ) {
       const kind = resolvedCursorTarget.kind;
-      const isEnemyHover = kind === "enemy";
+      const isEnemyHover =
+        kind === "enemy" || kind === "rival" || kind === "boss";
       const isPodHover = kind === "pod";
       this.cursorRingMaterial.color.setHex(
         isEnemyHover ? 0xfb7185 : isPodHover ? 0xfacc15 : 0x38f5ff,
@@ -1543,6 +1598,78 @@ export class TrajectoryPreview {
       this.lastLandingInWater = false;
     }
 
+    return dotCount;
+  }
+
+  /**
+   * Render a crisp preview for an armed Species Signature Skill (drill tunnel, 3-quill fan,
+   * bouncing scrap cluster, siege boulder arc, roll line, or updraft blast radius).
+   */
+  public previewSpeciesSkill(
+    world: SdfWorld,
+    params: {
+      skillId: SpeciesSkillId;
+      origin: Vec3;
+      direction: Vec3;
+      power?: number;
+      wind?: Vec3;
+      waterLevel?: number;
+      species: SpeciesId;
+      equipped: Partial<Record<HardpointSlot, MutationId>>;
+      arcScale?: number;
+    },
+  ): number {
+    this.scatterConeGroup.visible = false;
+    this.grapplePreviewGroup.visible = false;
+    this.cursorReticleGroup.visible = false;
+
+    const preview = sampleSpeciesSkillPreviewPoints(world, params);
+    const points = preview.path;
+    const dotCount = Math.min(points.length, MAX_ARC_DOTS);
+    if (dotCount === 0) {
+      this.hideBallisticArcs();
+      this.group.visible = false;
+      return 0;
+    }
+
+    const arcScale = params.arcScale ?? 1.0;
+    const denom = Math.max(1, dotCount - 1);
+    for (let i = 0; i < dotCount; i++) {
+      const pt = points[i];
+      if (!pt) continue;
+      const progress = i / denom;
+      const scale = (1.12 - progress * 0.45) * arcScale;
+      this.dummy.position.set(pt.x, pt.y, pt.z);
+      this.dummy.rotation.set(0, 0, 0);
+      this.dummy.scale.setScalar(scale);
+      this.dummy.updateMatrix();
+      this.instancedDots.setMatrixAt(i, this.dummy.matrix);
+      this.dummy.scale.setScalar(scale * 1.48);
+      this.dummy.updateMatrix();
+      this.instancedDotHalos.setMatrixAt(i, this.dummy.matrix);
+      this.arcColorScratch.setHex(progress > 0.7 ? 0xfacc15 : 0x38bdf8);
+      this.instancedDots.setColorAt(i, this.arcColorScratch);
+    }
+    this.instancedDots.count = dotCount;
+    this.instancedDots.instanceMatrix.needsUpdate = true;
+    if (this.instancedDots.instanceColor) {
+      this.instancedDots.instanceColor.needsUpdate = true;
+    }
+    this.instancedDotHalos.count = dotCount;
+    this.instancedDotHalos.instanceMatrix.needsUpdate = true;
+
+    const landing =
+      preview.impactPoints[preview.impactPoints.length - 1] ??
+      points[dotCount - 1];
+    if (landing) {
+      this.landingRing.visible = true;
+      this.alignMeshToSurface(this.landingRing, world, landing, 0.1, 0.06);
+      this.blastRing.visible = true;
+      this.blastRing.scale.setScalar(Math.max(0.5, preview.blastRadius));
+      this.alignMeshToSurface(this.blastRing, world, landing, 0.08, 0.04);
+      this.lastLandingPoint = { ...landing };
+    }
+    this.group.visible = true;
     return dotCount;
   }
 

@@ -1,23 +1,33 @@
 import {
+  BOSS_BODY_CENTER_Y,
+  BOSS_TURRET_RADIUS,
   clamp,
   getArcPresetPitch,
+  getBossTurretPositions,
   isEnemyCritter,
+  sampleBridgeSupport,
+  sampleWatchtowerSupport,
   type BallisticArcMode,
+  type BossState,
   type CritterState,
+  type DestructibleBridgeState,
   type EvoPodState,
   type GadgetId,
   type GameMode,
   type SdfWorld,
   type Vec3,
+  type WatchtowerAnchor,
 } from "@critter/shared";
 
-/** Result of resolving a Tabletop cursor ray against rivals, Evo Pods, terrain SDF, or water plane. */
+/** Result of resolving a Tabletop cursor ray against rivals, Boss weakpoints, Evo Pods, terrain SDF, or water plane. */
 export interface TabletopCursorTarget {
   readonly point: Vec3;
   readonly hoveredEnemyId: string | null;
   readonly hoveredEnemyName: string | null;
   readonly hoveredPod: boolean;
   readonly hitTerrain: boolean;
+  readonly hoveredBoss?: boolean;
+  readonly hoveredBossPart?: "carapace" | "turret_left" | "turret_right";
 }
 
 /** Input parameters for {@link resolveTabletopCursorTarget}. */
@@ -36,6 +46,9 @@ export interface TabletopCursorTargetParams {
   readonly grappleReach?: number;
   /** Enable or disable 2.2m rival ray snap-assist (defaults to `true`). */
   readonly snapAssist?: boolean;
+  readonly boss?: BossState | null;
+  readonly bridges?: readonly DestructibleBridgeState[];
+  readonly watchtowers?: readonly WatchtowerAnchor[];
 }
 
 /** Result of sphere-tracing a cursor ray against the island SDF or fallback horizontal plane. */
@@ -72,6 +85,8 @@ export function raymarchSdfSurface(
   rayOrigin: Vec3,
   rayDir: Vec3,
   fallbackPlaneY: number,
+  bridges?: readonly DestructibleBridgeState[],
+  watchtowers?: readonly WatchtowerAnchor[],
 ): SdfRaymarchHit | null {
   if (!isFiniteCoord(rayOrigin) || !isFiniteCoord(rayDir)) {
     return null;
@@ -134,6 +149,26 @@ export function raymarchSdfSurface(
       const px = ox + dx * t;
       const py = oy + dy * t;
       const pz = oz + dz * t;
+      const bridgeSup =
+        bridges && bridges.length > 0
+          ? sampleBridgeSupport(px, pz, bridges, py + 0.45)
+          : null;
+      if (bridgeSup && Math.abs(py - bridgeSup.y) <= 0.45) {
+        return {
+          point: { x: px, y: bridgeSup.y, z: pz },
+          hitTerrain: true,
+        };
+      }
+      const towerSup =
+        watchtowers && watchtowers.length > 0
+          ? sampleWatchtowerSupport(px, pz, watchtowers, py + 0.45)
+          : null;
+      if (towerSup && Math.abs(py - towerSup.y) <= 0.45) {
+        return {
+          point: { x: px, y: towerSup.y, z: pz },
+          hitTerrain: true,
+        };
+      }
       const sdf = world.sample(px, py, pz);
       if (sdf <= 0) {
         let hitT = t;
@@ -278,6 +313,94 @@ export function resolveTabletopCursorTarget(
       }
     }
 
+    // Check Stage 4 Ironback Dreadnought carapace + L/R turret snap targets
+    let bestBossHit: {
+      point: Vec3;
+      part: "carapace" | "turret_left" | "turret_right";
+      name: string;
+      perpDist: number;
+      t: number;
+    } | null = null;
+    if (params.boss && params.boss.alive && localCritter?.team !== "B") {
+      const turrets = getBossTurretPositions(params.boss);
+      const candidates: Array<{
+        center: Vec3;
+        snapR: number;
+        part: "carapace" | "turret_left" | "turret_right";
+        label: string;
+      }> = [];
+      if (params.boss.leftTurretHp > 0) {
+        candidates.push({
+          center: turrets.left,
+          snapR: BOSS_TURRET_RADIUS + 0.85,
+          part: "turret_left",
+          label: `${params.boss.name} (Left Turret)`,
+        });
+      }
+      if (params.boss.rightTurretHp > 0) {
+        candidates.push({
+          center: turrets.right,
+          snapR: BOSS_TURRET_RADIUS + 0.85,
+          part: "turret_right",
+          label: `${params.boss.name} (Right Turret)`,
+        });
+      }
+      candidates.push({
+        center: {
+          x: params.boss.position.x,
+          y: params.boss.position.y + BOSS_BODY_CENTER_Y,
+          z: params.boss.position.z,
+        },
+        snapR: params.boss.radius + 0.85,
+        part: "carapace",
+        label: params.boss.name,
+      });
+
+      for (const cand of candidates) {
+        const vx = cand.center.x - ox;
+        const vy = cand.center.y - oy;
+        const vz = cand.center.z - oz;
+        const t = vx * nx + vy * ny + vz * nz;
+        if (t <= 0) continue;
+        const px = vx - nx * t;
+        const py = vy - ny * t;
+        const pz = vz - nz * t;
+        const perpDist = Math.hypot(px, py, pz);
+        if (perpDist <= cand.snapR) {
+          const isTurret = cand.part !== "carapace";
+          const better =
+            !bestBossHit ||
+            (isTurret && bestBossHit.part === "carapace") ||
+            (isTurret === (bestBossHit.part !== "carapace") &&
+              perpDist < bestBossHit.perpDist - RAY_TIE_EPSILON);
+          if (better) {
+            bestBossHit = {
+              point: { ...cand.center },
+              part: cand.part,
+              name: cand.label,
+              perpDist,
+              t,
+            };
+          }
+        }
+      }
+    }
+
+    if (
+      bestBossHit &&
+      (!bestEnemy || bestBossHit.t < bestEnemyT - RAY_TIE_EPSILON)
+    ) {
+      return {
+        point: bestBossHit.point,
+        hoveredEnemyId: params.boss?.id ?? "boss-ironback-dreadnought",
+        hoveredEnemyName: bestBossHit.name,
+        hoveredPod: false,
+        hitTerrain: false,
+        hoveredBoss: true,
+        hoveredBossPart: bestBossHit.part,
+      };
+    }
+
     if (bestEnemy) {
       return {
         point: {
@@ -362,12 +485,14 @@ export function resolveTabletopCursorTarget(
     }
   }
 
-  // 3. Sculpted SDF terrain hit + ocean/ground plane fallback
+  // 3. Sculpted SDF terrain / bridge / watchtower hit + ocean/ground plane fallback
   const sdfHit = raymarchSdfSurface(
     params.world,
     params.rayOrigin,
     params.rayDir,
     params.fallbackPlaneY,
+    params.bridges,
+    params.watchtowers,
   );
   if (!sdfHit) {
     return null;

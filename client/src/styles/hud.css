@@ -2,7 +2,12 @@
 /* ── In-Game HUD (Ultra-Clean & Minimal) ──────────────────────────── */
 .cs-game-layer {
   position: fixed;
-  inset: 0;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  margin-inline: auto;
+  width: min(100vw, calc(100vh * 16 / 9));
   pointer-events: none;
   z-index: 12;
 }
@@ -23,13 +28,13 @@
 /* Unified Collision-Free Top-Center Notification Stack */
 .cs-top-stack {
   position: fixed;
-  top: 60px;
+  top: 58px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
   width: min(640px, calc(100vw - 440px));
   pointer-events: none;
   z-index: 24;
@@ -61,27 +66,27 @@
   padding: 2px 7px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.12);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 800;
 }
 
 .cs-phase-badge {
   padding: 3px 9px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.05em;
   background: rgba(255, 255, 255, 0.14);
 }
 
 .cs-phase-badge[data-tone="mine"] {
-  background: color-mix(in srgb, var(--emerald) 30%, transparent);
-  color: #a7f3d0;
+  background: var(--emerald);
+  color: #0e121b;
 }
 
 .cs-phase-badge[data-tone="retreat"] {
-  background: color-mix(in srgb, var(--amber) 34%, transparent);
-  color: #fef3c7;
+  background: var(--amber);
+  color: #0e121b;
 }
 
 .cs-timer-readout {
@@ -161,7 +166,7 @@
   gap: 4px;
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   background: rgba(255, 255, 255, 0.08);
@@ -208,10 +213,11 @@
 .cs-compass-strip {
   position: relative;
   width: 248px;
-  height: 22px;
+  height: 24px;
   border-radius: 999px;
   overflow: hidden;
-  background: rgba(9, 19, 34, 0.44);
+  background: rgba(14, 18, 27, 0.90);
+  border: 1px solid rgba(212, 161, 78, 0.34);
 }
 
 .cs-compass-pip {
@@ -219,7 +225,7 @@
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -230,7 +236,7 @@
 
 .cs-compass-rival {
   color: var(--pip-color, var(--coral));
-  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.8);
+  text-shadow: 0 1px 5px rgba(8, 10, 16, 0.8);
 }
 
 .cs-compass-pod {
@@ -248,11 +254,25 @@
   pointer-events: auto;
 }
 
+.cs-top-right-controls .cs-top-utils-toggle {
+  display: none;
+}
+
+/* Consolidate secondary desktop audio/help buttons behind clean primary rail; always reachable via hotkeys */
+@media (min-width: 641px) {
+  .cs-top-right-controls [data-ref="emote-toggle"],
+  .cs-top-right-controls [data-ref="help-toggle"],
+  .cs-top-right-controls [data-ref="music-mute"],
+  .cs-top-right-controls [data-ref="narrator-mute"] {
+    display: none;
+  }
+}
+
 .cs-mini-icon-btn {
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  color: #ffffff;
+  color: #f4f1ea;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -273,7 +293,7 @@
 /* Brief Animated Center Turn Banner (1.6s auto-fade) */
 .cs-turn-banner {
   position: fixed;
-  top: 24%;
+  top: 48%;
   left: 50%;
   transform: translate(-50%, -50%);
   text-align: center;
@@ -288,7 +308,7 @@
   border: 1.5px solid color-mix(in srgb, var(--banner-accent, var(--cyan)) 68%, transparent);
   border-left: 4px solid var(--banner-accent, var(--cyan));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 18px 46px rgba(0, 0, 0, 0.54);
+    0 18px 46px rgba(8, 10, 16, 0.54);
   z-index: 28;
 }
 
@@ -317,7 +337,7 @@
   color: #fffdf7;
   paint-order: stroke fill;
   -webkit-text-stroke: 4px rgba(7, 17, 32, 0.9);
-  text-shadow: 0 4px 0 rgba(7, 17, 32, 0.85), 0 6px 18px rgba(0, 0, 0, 0.55);
+  text-shadow: 0 4px 0 rgba(7, 17, 32, 0.85), 0 6px 18px rgba(8, 10, 16, 0.55);
 }
 
 .cs-turn-banner[data-tone="retreat"] .cs-banner-title {
@@ -366,7 +386,7 @@
 /* Kinetic Combat Callout Stamp (Direct Hit / Multi-Hit / Ring Out / Trickshot) */
 .cs-combat-callout {
   position: fixed;
-  top: 34%;
+  top: 38%;
   left: 50%;
   transform: translate(-50%, -50%);
   pointer-events: none;
@@ -375,7 +395,7 @@
   border-radius: 999px;
   background: rgba(8, 17, 32, 0.9);
   border: 1.5px solid var(--amber);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
+  box-shadow: 0 12px 32px rgba(8, 10, 16, 0.52);
   z-index: 29;
 }
 
@@ -411,7 +431,7 @@
 }
 
 .cs-cc-sub {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.05em;
   color: #e2f1ff;
@@ -465,8 +485,8 @@
 .cs-status-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 10px 5px 7px;
+  gap: 6px;
+  padding: 4px 8px 4px 6px;
   border-radius: 999px;
 }
 
@@ -481,7 +501,7 @@
 
 .cs-evo-ring-text {
   position: absolute;
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 800;
   color: var(--cyan);
   font-variant-numeric: tabular-nums;
@@ -491,7 +511,7 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  min-width: 88px;
+  min-width: 78px;
 }
 
 .cs-hp-num-row {
@@ -510,7 +530,7 @@
 }
 
 .cs-bl-team {
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 800;
   padding: 1px 6px;
   border-radius: 999px;
@@ -526,7 +546,7 @@
 }
 
 .cs-bl-guard {
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.07em;
   padding: 1.5px 6px;
@@ -586,7 +606,7 @@
 }
 
 .cs-move-label {
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.08em;
   color: rgba(224, 242, 254, 0.78);
@@ -612,7 +632,7 @@
 }
 
 .cs-move-fill[data-tier="low"] {
-  background: linear-gradient(90deg, #f59e0b, var(--amber));
+  background: linear-gradient(90deg, var(--amber), var(--amber));
   box-shadow: 0 0 8px color-mix(in srgb, var(--amber) 50%, transparent);
 }
 
@@ -651,7 +671,7 @@
   gap: 4px;
   padding: 4px 10px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.08em;
   background: linear-gradient(
@@ -688,7 +708,7 @@
   gap: 10px;
   padding: 6px 14px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   color: #e2f1ff;
   white-space: nowrap;
@@ -704,26 +724,26 @@
 .cs-gadget-dock {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 6px;
+  gap: 4px;
+  padding: 4px 5px;
   border-radius: 17px;
   pointer-events: auto;
 }
 
 .cs-dock-slot {
   position: relative;
-  width: 52px;
-  height: 58px;
+  width: 60px;
+  height: 64px;
   border-radius: 13px;
   border: 1.5px solid
     color-mix(in srgb, var(--slot-accent, #94a3b8) 42%, rgba(255, 255, 255, 0.16));
   background: linear-gradient(
     165deg,
-    color-mix(in srgb, var(--slot-accent, #38bdf8) 16%, rgba(12, 24, 42, 0.82)) 0%,
+    color-mix(in srgb, var(--slot-accent, var(--cyan)) 16%, rgba(12, 24, 42, 0.82)) 0%,
     rgba(8, 17, 32, 0.86) 100%
   );
   box-shadow: 0 0 12px
-      color-mix(in srgb, var(--slot-accent, #38bdf8) 18%, transparent),
+      color-mix(in srgb, var(--slot-accent, var(--cyan)) 18%, transparent),
     inset 0 1px 0 rgba(255, 255, 255, 0.12);
   color: #f1f5f9;
   display: inline-flex;
@@ -732,30 +752,30 @@
   justify-content: center;
   gap: 2px;
   cursor: pointer;
-  padding: 11px 3px 4px;
+  padding: 11px 3px 7px;
   transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease,
     box-shadow 0.12s ease;
 }
 
 .cs-dock-slot:hover:not(:disabled) {
   transform: translateY(-3px);
-  border-color: color-mix(in srgb, var(--slot-accent, #ffffff) 78%, #ffffff);
+  border-color: color-mix(in srgb, var(--slot-accent, #f4f1ea) 78%, #f4f1ea);
   box-shadow: 0 0 18px
-      color-mix(in srgb, var(--slot-accent, #38f5ff) 42%, transparent),
+      color-mix(in srgb, var(--slot-accent, var(--cyan)) 42%, transparent),
     0 6px 16px rgba(4, 10, 22, 0.48);
 }
 
 .cs-dock-slot.cs-slot-active {
-  border-color: color-mix(in srgb, var(--slot-accent, #38f5ff) 65%, #ffffff);
+  border-color: color-mix(in srgb, var(--slot-accent, var(--cyan)) 65%, #f4f1ea);
   background: linear-gradient(
     165deg,
-    color-mix(in srgb, var(--slot-accent, #38f5ff) 36%, rgba(14, 116, 144, 0.86)) 0%,
+    color-mix(in srgb, var(--slot-accent, var(--cyan)) 36%, rgba(14, 116, 144, 0.86)) 0%,
     rgba(10, 25, 46, 0.92) 100%
   );
-  color: #ffffff;
+  color: #f4f1ea;
   box-shadow: 0 0 0 1.5px
-      color-mix(in srgb, var(--slot-accent, #38f5ff) 65%, #ffffff),
-    0 0 22px color-mix(in srgb, var(--slot-accent, #38f5ff) 55%, transparent);
+      color-mix(in srgb, var(--slot-accent, var(--cyan)) 65%, #f4f1ea),
+    0 0 22px color-mix(in srgb, var(--slot-accent, var(--cyan)) 55%, transparent);
   transform: translateY(-2px);
 }
 
@@ -776,7 +796,7 @@
   background: rgba(9, 19, 34, 0.94);
   border: 1px solid rgba(77, 244, 255, 0.42);
   color: #f8fafc;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
   opacity: 0;
@@ -795,7 +815,7 @@
   position: absolute;
   top: 4px;
   left: 5px;
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 800;
   line-height: 1;
   color: var(--cyan);
@@ -805,17 +825,24 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.45));
+  height: 20px;
+  filter: drop-shadow(0 2px 4px rgba(8, 10, 16, 0.45));
+}
+
+.cs-slot-svg svg {
+  width: 20px;
+  height: 20px;
 }
 
 .cs-slot-label {
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 800;
-  letter-spacing: 0.03em;
-  line-height: 1.05;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+  padding-bottom: 1px;
   color: #f8fafc;
   text-shadow: 0 1px 3px rgba(4, 10, 22, 0.85);
-  max-width: 52px;
+  max-width: 58px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -832,7 +859,7 @@
   position: absolute;
   top: 4px;
   right: 5px;
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 800;
   line-height: 1;
   color: #fde68a;
@@ -840,7 +867,7 @@
 
 .cs-slot-ping {
   color: var(--cyan);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 /* ── Tabletop & Spectator Floating Player Tags Overlay ─────────────── */
@@ -857,7 +884,7 @@
   left: 20px;
   padding: 6px 12px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.08em;
   color: var(--cyan);
@@ -897,7 +924,7 @@
 }
 
 .cs-drone-marker.cs-dm-clickable:hover .cs-dm-pill {
-  border-color: #38f5ff;
+  border-color: var(--cyan);
   box-shadow: 0 0 22px rgba(56, 245, 255, 0.72),
     0 6px 18px rgba(4, 10, 22, 0.58);
   filter: brightness(1.12);
@@ -911,10 +938,10 @@
   border-radius: 999px;
   background: rgba(9, 19, 34, 0.92);
   border: 1.5px solid var(--dm-color, var(--cyan));
-  box-shadow: 0 0 14px color-mix(in srgb, var(--dm-color, #4df4ff) 36%, transparent),
+  box-shadow: 0 0 14px color-mix(in srgb, var(--dm-color, var(--cyan)) 36%, transparent),
     0 6px 16px rgba(4, 10, 22, 0.52);
   color: #f8fafc;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   white-space: nowrap;
   line-height: 1.2;
@@ -932,7 +959,7 @@
 }
 
 .cs-dm-active .cs-dm-pill {
-  box-shadow: 0 0 18px color-mix(in srgb, var(--dm-color, #4df4ff) 62%, transparent),
+  box-shadow: 0 0 18px color-mix(in srgb, var(--dm-color, var(--cyan)) 62%, transparent),
     0 6px 18px rgba(4, 10, 22, 0.55);
 }
 
@@ -958,12 +985,12 @@
 }
 
 .cs-dm-name {
-  color: #ffffff;
+  color: #f4f1ea;
   font-weight: 800;
 }
 
 .cs-dm-team {
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.06em;
   padding: 1px 6px;
@@ -974,7 +1001,7 @@
 }
 
 .cs-dm-guard {
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.07em;
   padding: 1px 6px;
@@ -988,8 +1015,8 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #34d399;
-  box-shadow: 0 0 9px #34d399;
+  background: var(--emerald);
+  box-shadow: 0 0 9px var(--emerald);
   flex-shrink: 0;
   animation: csDroneTurnPulse 1s ease-in-out infinite;
 }
@@ -1007,7 +1034,7 @@
 
 .cs-dm-hp,
 .cs-dm-meta {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
@@ -1019,12 +1046,12 @@
 }
 
 .cs-dm-dist {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 800;
   padding: 1px 6px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
+  color: #f4f1ea;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1156,7 +1183,7 @@
   overflow: hidden;
   border: 2px solid rgba(255, 255, 255, 0.2);
   box-shadow: 0 4px 12px rgba(4, 10, 22, 0.45),
-    0 0 12px color-mix(in srgb, var(--sp-accent, #4df4ff) 28%, transparent);
+    0 0 12px color-mix(in srgb, var(--sp-accent, var(--cyan)) 28%, transparent);
   background: rgba(8, 18, 34, 0.72);
   flex-shrink: 0;
   transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
@@ -1176,7 +1203,7 @@
 .cs-sp-tile.cs-selected .cs-sp-portrait {
   border-color: var(--sp-accent, var(--cyan));
   box-shadow: 0 0 0 1.5px var(--sp-accent, var(--cyan)),
-    0 0 16px color-mix(in srgb, var(--sp-accent, #4df4ff) 55%, transparent);
+    0 0 16px color-mix(in srgb, var(--sp-accent, var(--cyan)) 55%, transparent);
 }
 
 .cs-sp-tile.cs-locked .cs-sp-portrait img {
@@ -1199,7 +1226,7 @@
   border-radius: 14px;
   object-fit: cover;
   border: 2px solid var(--sp-accent, var(--cyan));
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.48),
+  box-shadow: 0 4px 16px rgba(8, 10, 16, 0.48),
     0 0 14px color-mix(in srgb, var(--sp-accent, var(--cyan)) 42%, transparent);
   flex-shrink: 0;
 }
@@ -1265,7 +1292,7 @@
 .cs-help-btn.cs-cam-active {
   background: rgba(77, 244, 255, 0.28);
   border-color: var(--cyan);
-  color: #ffffff;
+  color: #f4f1ea;
 }
 
 .cs-help-card {
@@ -1318,20 +1345,20 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.4;
   color: var(--text-dim);
 }
 
 .cs-help-text strong {
   font-size: 12.5px;
-  color: #ffffff;
+  color: #f4f1ea;
 }
 
 .cs-look-hint-pill {
   padding: 3px 11px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 700;
   color: rgba(226, 246, 255, 0.88);
   border-color: rgba(77, 244, 255, 0.24);
@@ -1341,7 +1368,7 @@
 
 .cs-look-hint-pill.cs-look-locked {
   opacity: 0.7;
-  font-size: 10px;
+  font-size: 12px;
   padding: 3px 10px;
 }
 
@@ -1379,7 +1406,7 @@
 }
 
 .cs-power-bar-wrap.cs-power-locked .cs-power-bar-pct {
-  color: #fda4af;
+  color: var(--alert-danger);
 }
 
 .cs-power-bar-wrap.cs-power-water {
@@ -1412,7 +1439,7 @@
   gap: 4px;
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.04em;
   background: rgba(56, 189, 248, 0.16);
@@ -1430,7 +1457,7 @@
 
 .cs-wind-rel-arrow {
   display: inline-block;
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1;
   color: #7dd3fc;
   transition: transform 0.1s linear;
@@ -1445,7 +1472,7 @@
   align-items: center;
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.04em;
   background: rgba(251, 191, 36, 0.2);
@@ -1466,7 +1493,7 @@
   cursor: pointer;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.05em;
   background: rgba(56, 245, 255, 0.16);
@@ -1478,7 +1505,7 @@
 
 .cs-arc-mode-btn:hover {
   background: rgba(56, 245, 255, 0.28);
-  color: #ffffff;
+  color: #f4f1ea;
   transform: translateY(-1px);
 }
 
@@ -1497,7 +1524,7 @@
 .cs-power-bar-label {
   display: inline-flex;
   align-items: center;
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.05em;
   color: #fde68a;
@@ -1525,7 +1552,7 @@
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.14);
   overflow: visible;
-  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45);
+  box-shadow: inset 0 2px 5px rgba(8, 10, 16, 0.45);
 }
 
 .cs-power-tick {
@@ -1621,10 +1648,10 @@
   min-width: 132px;
   padding: 0 14px;
   border-radius: 15px;
-  border: 1.5px solid rgba(254, 240, 138, 0.88);
-  background: linear-gradient(135deg, #fbbf24 0%, #f97316 46%, #fb7185 100%);
-  color: #ffffff;
-  text-shadow: 0 1px 4px rgba(15, 10, 24, 0.62);
+  border: 1.5px solid rgba(254, 240, 138, 0.92);
+  background: linear-gradient(135deg, #f0cb7e 0%, #d4a14e 52%, #e8893a 100%);
+  color: #0e121b;
+  text-shadow: none;
   font-size: 13px;
   font-weight: 800;
   letter-spacing: 0.06em;
@@ -1651,7 +1678,7 @@
 
 .cs-hold-fire-btn.cs-charging {
   border-color: #fde68a;
-  background: linear-gradient(135deg, #f59e0b 0%, #f43f5e 100%);
+  background: linear-gradient(135deg, var(--amber) 0%, var(--alert-danger) 100%);
   box-shadow: 0 0 28px rgba(251, 113, 133, 0.65);
 }
 
@@ -1695,7 +1722,7 @@
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.1);
   border: 1px solid rgba(255, 255, 255, 0.16);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.04em;
@@ -1765,7 +1792,7 @@
   border: 1.5px solid rgba(254, 205, 211, 0.85);
   box-shadow: 0 0 32px rgba(244, 63, 94, 0.58),
     0 10px 28px rgba(4, 12, 24, 0.48);
-  color: #ffffff;
+  color: #f4f1ea;
   font-size: 12.5px;
   font-weight: 800;
   letter-spacing: 0.08em;
@@ -1790,10 +1817,10 @@
 /* ── Bottom Hotbar Open Slots & Glowing Armory Pill Button ───────── */
 .cs-slot-open {
   border-style: dashed;
-  border-color: rgba(251, 191, 36, 0.38);
-  background: rgba(251, 191, 36, 0.06);
+  border-color: rgba(212, 161, 78, 0.48);
+  background: rgba(14, 18, 27, 0.88);
   box-shadow: none;
-  color: rgba(254, 240, 138, 0.78);
+  color: var(--brass-bright);
   flex-direction: column;
   padding: 4px;
   gap: 2px;
@@ -1802,7 +1829,7 @@
 .cs-slot-open:hover {
   border-color: var(--amber);
   background: rgba(251, 191, 36, 0.18);
-  color: #ffffff;
+  color: #f4f1ea;
 }
 
 .cs-slot-open-plus {
@@ -1812,7 +1839,7 @@
 }
 
 .cs-slot-open-key {
-  font-size: 8.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.04em;
   opacity: 0.85;
@@ -1857,7 +1884,7 @@
     rgba(245, 158, 11, 0.46) 0%,
     rgba(180, 83, 9, 0.55) 100%
   );
-  color: #ffffff;
+  color: #f4f1ea;
 }
 
 .cs-armory-pill-btn:disabled {
@@ -1869,7 +1896,7 @@
 
 /* ── Collapsible Live 5-Round Standings Panel ([L]) ───────────────── */
 .cs-standings-panel {
-  position: fixed;
+  position: absolute;
   top: 66px;
   right: 16px;
   width: 228px;
@@ -1892,8 +1919,10 @@
 }
 
 .cs-standings-panel.cs-standings-collapsed {
+  width: auto;
+  min-width: 0;
   gap: 0;
-  padding-bottom: 8px;
+  padding: 6px 10px;
 }
 
 .cs-standings-head {
@@ -1906,7 +1935,7 @@
 }
 
 .cs-standings-title {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.08em;
   color: var(--cyan);
@@ -1920,14 +1949,26 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   padding: 0;
   cursor: pointer;
 }
 
+.cs-standings-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--brass-bright);
+  line-height: 0;
+}
+
+.cs-standings-mobile-label {
+  display: none;
+}
+
 .cs-standings-toggle kbd {
-  font-size: 9px;
+  font-size: 12px;
   padding: 1px 4px;
 }
 
@@ -1945,7 +1986,7 @@
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .cs-standings-row.cs-st-active {
@@ -1987,24 +2028,24 @@
 
 .cs-st-name {
   font-weight: 800;
-  color: #ffffff;
+  color: #f4f1ea;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .cs-st-you {
-  font-size: 8.5px;
+  font-size: 12px;
   font-weight: 800;
   padding: 1px 4px;
   border-radius: 999px;
   background: rgba(52, 211, 153, 0.28);
-  color: #a7f3d0;
+  color: var(--emerald);
   flex-shrink: 0;
 }
 
 .cs-st-team {
-  font-size: 8.5px;
+  font-size: 12px;
   font-weight: 800;
   padding: 1px 4px;
   border-radius: 999px;
@@ -2039,7 +2080,7 @@
 }
 
 .cs-st-ko-tag {
-  font-size: 8.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.08em;
   color: var(--coral);
@@ -2052,7 +2093,7 @@
 }
 
 .cs-st-kills {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 800;
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
@@ -2089,7 +2130,7 @@
 
 .cs-dock-slot.cs-slot-overdrive {
   margin-left: 4px;
-  border: 1.5px solid #fbbf24;
+  border: 1.5px solid var(--amber);
   background: linear-gradient(
     145deg,
     rgba(249, 115, 22, 0.42) 0%,
@@ -2123,33 +2164,41 @@
 .cs-slot-charges-od {
   padding: 0 4px;
   border-radius: 999px;
-  background: linear-gradient(135deg, #f59e0b, #fb7185);
-  color: #ffffff;
-  font-size: 9px;
+  background: linear-gradient(135deg, var(--amber), var(--alert-danger));
+  color: #f4f1ea;
+  font-size: 12px;
   line-height: 1.35;
   box-shadow: 0 0 8px rgba(251, 113, 133, 0.65);
 }
 
 .cs-species-skill-btn {
   position: relative;
-  min-width: 72px;
-  padding: 6px 8px 5px;
-  border: 1.5px solid color-mix(in srgb, var(--slot-accent, #38bdf8) 70%, rgba(255, 255, 255, 0.25));
+  min-width: 88px;
+  width: auto;
+  padding: 6px 10px 5px;
+  white-space: nowrap;
+  border: 1.5px solid color-mix(in srgb, var(--slot-accent, var(--cyan)) 70%, rgba(255, 255, 255, 0.25));
   background: linear-gradient(
     145deg,
-    color-mix(in srgb, var(--slot-accent, #38bdf8) 24%, rgba(15, 23, 42, 0.85)),
+    color-mix(in srgb, var(--slot-accent, var(--cyan)) 24%, rgba(15, 23, 42, 0.85)),
     rgba(15, 23, 42, 0.92)
   );
   transition: transform 0.14s ease, box-shadow 0.16s ease, opacity 0.16s ease;
 }
 
+.cs-species-skill-btn .cs-slot-label {
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+}
+
 .cs-species-skill-btn.cs-skill-ready {
-  box-shadow: 0 0 14px color-mix(in srgb, var(--slot-accent, #38bdf8) 45%, transparent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--slot-accent, var(--cyan)) 45%, transparent);
 }
 
 .cs-species-skill-btn.cs-skill-ready:hover:not(:disabled) {
   transform: translateY(-2px);
-  box-shadow: 0 0 20px color-mix(in srgb, var(--slot-accent, #38bdf8) 65%, transparent);
+  box-shadow: 0 0 20px color-mix(in srgb, var(--slot-accent, var(--cyan)) 65%, transparent);
 }
 
 .cs-species-skill-btn.cs-skill-used,
@@ -2163,7 +2212,7 @@
   margin-left: 6px;
   padding: 1px 5px;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   background: rgba(255, 255, 255, 0.14);
 }
@@ -2191,9 +2240,10 @@
   display: flex;
   align-items: center;
   gap: 11px;
-  background: rgba(8, 17, 32, 0.88);
+  font-size: var(--cs-subtitle-size, 14px);
+  background: rgba(14, 18, 27, var(--cs-subtitle-bg-alpha, 0.88));
   border: 1.5px solid rgba(56, 245, 255, 0.5);
-  border-left: 4px solid #38f5ff;
+  border-left: 4px solid var(--cyan);
   box-shadow: 0 12px 32px rgba(4, 10, 22, 0.56),
     0 0 22px rgba(56, 245, 255, 0.22);
   pointer-events: none;
@@ -2209,7 +2259,7 @@
 
 .cs-broadcast-ticker[data-tone="hype"] {
   border-color: rgba(251, 191, 36, 0.78);
-  border-left-color: #fb7185;
+  border-left-color: var(--alert-danger);
   background: linear-gradient(
     115deg,
     rgba(32, 12, 24, 0.92) 0%,
@@ -2249,7 +2299,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #fb7185;
+  background: var(--alert-danger);
   flex-shrink: 0;
 }
 
@@ -2259,7 +2309,7 @@
 }
 
 .cs-bt-tag {
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.09em;
   text-transform: uppercase;
@@ -2272,7 +2322,7 @@
 }
 
 .cs-broadcast-ticker[data-tone="hype"] .cs-bt-tag {
-  color: #fda4af;
+  color: var(--alert-danger);
 }
 
 .cs-bt-text {
@@ -2280,7 +2330,7 @@
   font-weight: 700;
   line-height: 1.32;
   color: #f8fafc;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  text-shadow: 0 1px 4px rgba(8, 10, 16, 0.65);
 }
 
 
@@ -2295,7 +2345,7 @@
   border: 1.5px solid rgba(56, 245, 255, 0.72);
   box-shadow: 0 0 18px rgba(56, 245, 255, 0.32), 0 6px 18px rgba(4, 10, 22, 0.45);
   color: #e0f2fe;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -2320,7 +2370,7 @@
   border-radius: 999px;
   background: linear-gradient(90deg, rgba(15, 23, 42, 0.92) 0%, rgba(30, 58, 138, 0.9) 50%, rgba(15, 23, 42, 0.92) 100%);
   border: 1.5px solid var(--amber);
-  box-shadow: 0 0 24px color-mix(in srgb, var(--amber) 45%, transparent), 0 8px 20px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 0 24px color-mix(in srgb, var(--amber) 45%, transparent), 0 8px 20px rgba(8, 10, 16, 0.45);
   color: #fef08a;
   font-size: 12px;
   font-weight: 800;
@@ -2430,7 +2480,7 @@
 
 /* ── Compact Tactical Combat Event Feed ── */
 .cs-combat-feed {
-  position: fixed;
+  position: absolute;
   top: 108px;
   left: 18px;
   z-index: 16;
@@ -2453,7 +2503,7 @@
   border: 1px solid rgba(148, 163, 184, 0.24);
   border-left: 3px solid var(--cyan);
   box-shadow: 0 6px 16px rgba(2, 8, 20, 0.38);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   color: #f1f5f9;
   line-height: 1.25;
@@ -2467,7 +2517,7 @@
 }
 
 .cs-cf-glyph {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   flex-shrink: 0;
   color: var(--cyan);
@@ -2531,7 +2581,7 @@
 /* ── Big Bold Top-Center Interactive Tutorial Banner + Real-Button Spotlights ── */
 .cs-timer-paused {
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.08em;
   color: #fde047;
@@ -2550,7 +2600,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
   white-space: nowrap;
@@ -2559,7 +2609,7 @@
 }
 
 .cs-tutorial-btn:hover {
-  color: #ffffff;
+  color: #f4f1ea;
   border-color: var(--cyan);
   transform: translateY(-1px);
 }
@@ -2567,12 +2617,12 @@
 .cs-tutorial-btn.cs-cam-active {
   background: rgba(77, 244, 255, 0.22);
   border-color: rgba(77, 244, 255, 0.72);
-  color: #ffffff;
+  color: #f4f1ea;
   box-shadow: 0 0 14px rgba(77, 244, 255, 0.24);
 }
 
 .cs-tutorial-btn kbd {
-  font-size: 9.5px;
+  font-size: 12px;
   padding: 1px 4px;
   opacity: 0.85;
 }
@@ -2591,7 +2641,7 @@
   box-shadow: 0 14px 38px rgba(2, 8, 22, 0.62),
     0 0 26px rgba(250, 204, 21, 0.22);
   pointer-events: auto;
-  color: #ffffff;
+  color: #f4f1ea;
   transition: border-color 0.16s ease;
 }
 
@@ -2645,7 +2695,7 @@
 }
 
 .cs-tut-step-pill {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.08em;
   color: #071324;
@@ -2669,7 +2719,7 @@
 }
 
 .cs-tut-pip.cs-done {
-  background: #34d399;
+  background: var(--emerald);
 }
 
 .cs-tut-pip.cs-active {
@@ -2678,10 +2728,10 @@
 }
 
 .cs-tut-clock-chip {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.04em;
-  color: #a7f3d0;
+  color: var(--emerald);
   background: rgba(16, 185, 129, 0.2);
   border: 1px solid rgba(52, 211, 153, 0.45);
   border-radius: 999px;
@@ -2702,7 +2752,7 @@
   color: #e2e8f0;
   border-radius: 999px;
   padding: 3px 9px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   display: inline-flex;
   align-items: center;
@@ -2715,17 +2765,17 @@
 .cs-tut-mini-btn:hover {
   background: rgba(77, 244, 255, 0.2);
   border-color: rgba(77, 244, 255, 0.65);
-  color: #ffffff;
+  color: #f4f1ea;
 }
 
 .cs-tut-mini-off:hover {
   background: rgba(251, 113, 133, 0.24);
   border-color: rgba(251, 113, 133, 0.72);
-  color: #ffffff;
+  color: #f4f1ea;
 }
 
 .cs-tut-mini-btn kbd {
-  font-size: 9px;
+  font-size: 12px;
   padding: 0 4px;
 }
 
@@ -2735,8 +2785,8 @@
   font-weight: 700;
   line-height: 1.15;
   letter-spacing: 0.02em;
-  color: #ffffff;
-  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+  color: #f4f1ea;
+  text-shadow: 0 2px 10px rgba(8, 10, 16, 0.55);
 }
 
 .cs-tut-subline {
@@ -2767,7 +2817,7 @@
   border-radius: 12px;
   border: 1.5px solid rgba(77, 244, 255, 0.62);
   background: rgba(14, 116, 144, 0.42);
-  color: #ffffff;
+  color: #f4f1ea;
   font-size: 14px;
   font-weight: 800;
   letter-spacing: 0.01em;
@@ -2806,7 +2856,7 @@
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.22);
   background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
+  color: #f4f1ea;
   font-size: 15px;
   font-weight: 800;
   cursor: pointer;
@@ -2839,8 +2889,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in srgb, var(--slot-accent, #38bdf8) 22%, rgba(15, 23, 42, 0.9));
-  border: 1.5px solid color-mix(in srgb, var(--slot-accent, #38bdf8) 70%, #ffffff);
+  background: color-mix(in srgb, var(--slot-accent, var(--cyan)) 22%, rgba(15, 23, 42, 0.9));
+  border: 1.5px solid color-mix(in srgb, var(--slot-accent, var(--cyan)) 70%, #f4f1ea);
   flex-shrink: 0;
 }
 
@@ -2848,7 +2898,7 @@
   font-size: 14.5px;
   font-weight: 800;
   line-height: 1.2;
-  color: #ffffff;
+  color: #f4f1ea;
   letter-spacing: 0.01em;
 }
 
@@ -2865,7 +2915,7 @@
   border-radius: 999px;
   border: 1px solid rgba(77, 244, 255, 0.55);
   background: rgba(14, 116, 144, 0.44);
-  color: #ffffff;
+  color: #f4f1ea;
   font-size: 12px;
   font-weight: 800;
   cursor: pointer;
@@ -2897,15 +2947,15 @@
   border-radius: 999px;
   background: #facc15;
   color: #071324;
-  border: 2px solid #ffffff;
+  border: 2px solid #f4f1ea;
   font-family: var(--font-ui);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.05em;
   line-height: 1.1;
   white-space: nowrap;
   pointer-events: none;
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 8px 22px rgba(8, 10, 16, 0.6);
   z-index: 40;
 }
 
@@ -2965,17 +3015,17 @@
   border-radius: 999px;
   background: #facc15;
   color: #071324;
-  border: 2px solid #ffffff;
-  font-size: 11px;
+  border: 2px solid #f4f1ea;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.05em;
   white-space: nowrap;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.58);
+  box-shadow: 0 6px 18px rgba(8, 10, 16, 0.58);
 }
 
 /* Accessible Directional Visual Sound Cues Overlay */
 .cs-sound-cues {
-  position: fixed;
+  position: absolute;
   bottom: 196px;
   left: 50%;
   transform: translateX(-50%);
@@ -2990,11 +3040,11 @@
 .cs-sound-cue-pill {
   padding: 5px 12px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: #ffffff;
+  color: #f4f1ea;
   border-color: var(--amber);
   background: rgba(8, 18, 34, 0.92);
   white-space: nowrap;
@@ -3019,7 +3069,7 @@
   border-color: rgba(56, 245, 255, 0.65);
   background: rgba(8, 22, 40, 0.88);
   color: #cffafe;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.08em;
   pointer-events: none;
@@ -3027,7 +3077,7 @@
 
 /* Quick-Emote & Team Ping Bar ([H]) */
 .cs-emote-bar {
-  position: fixed;
+  position: absolute;
   top: 58px;
   right: 16px;
   width: 268px;
@@ -3046,7 +3096,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -3071,7 +3121,7 @@
   color: #f8fafc;
   border-radius: 10px;
   padding: 7px 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   cursor: pointer;
   transition: background 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
@@ -3096,7 +3146,7 @@
   letter-spacing: 0.02em;
   white-space: nowrap;
   pointer-events: none;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.44);
+  box-shadow: 0 10px 26px rgba(8, 10, 16, 0.44);
 }
 
 .cs-emote-anim {
@@ -3129,11 +3179,11 @@
   border-color: rgba(77, 244, 255, 0.48);
   pointer-events: auto;
   z-index: 36;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 12px 30px rgba(8, 10, 16, 0.45);
 }
 
 .cs-replay-tag {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.08em;
   color: var(--cyan);
@@ -3150,10 +3200,10 @@
 .cs-replay-btn {
   border: 1px solid rgba(255, 255, 255, 0.18);
   background: rgba(255, 255, 255, 0.09);
-  color: #ffffff;
+  color: #f4f1ea;
   border-radius: 999px;
   padding: 5px 11px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
   transition: background 0.12s ease, border-color 0.12s ease;
@@ -3168,7 +3218,7 @@
 .cs-replay-btn.cs-replay-primary {
   background: rgba(14, 165, 233, 0.34);
   border-color: var(--cyan);
-  color: #ffffff;
+  color: #f4f1ea;
 }
 
 .cs-replay-btn:disabled {
@@ -3249,7 +3299,7 @@
   border: 1px solid rgba(245, 185, 66, 0.65);
   color: #fef3c7;
   font-family: var(--font-telemetry);
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.06em;
 }
@@ -3318,7 +3368,7 @@
 }
 
 .cs-brace-meta {
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 700;
   color: #fde68a;
   letter-spacing: 0.03em;
@@ -3333,7 +3383,7 @@
   border-radius: 999px;
   border-color: rgba(200, 156, 84, 0.46);
   font-family: var(--font-telemetry);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.06em;
   color: #fffbeb;
@@ -3344,8 +3394,17 @@
   opacity: 0;
 }
 
+.cs-boss-identity .cs-shape-danger {
+  background-image: none;
+}
+
 /* ── 3-Beat First-60-Second Interactive Coach Pill ──────────────────── */
 .cs-onboarding-coach {
+  position: absolute;
+  top: 64px;
+  left: 16px;
+  transform: none;
+  z-index: 25;
   display: inline-flex;
   align-items: center;
   gap: 10px;
@@ -3371,7 +3430,7 @@
 }
 
 .cs-coach-pip.cs-coach-pip-active {
-  background: var(--brass-bright, #f5b942);
+  background: var(--brass-bright, var(--amber));
   transform: scaleX(1.15);
 }
 
@@ -3381,7 +3440,7 @@
 
 .cs-coach-label {
   font-family: var(--font-telemetry);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.07em;
   color: #fffbeb;
@@ -3404,10 +3463,10 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 14px;
+  padding: 4px 12px;
   border-radius: 999px;
   border-color: rgba(200, 156, 84, 0.58);
-  background: rgba(15, 24, 34, 0.88);
+  background: rgba(15, 24, 34, 0.90);
 }
 
 .cs-gauntlet-guild-crest {
@@ -3418,7 +3477,7 @@
 
 .cs-gauntlet-stage-text {
   font-family: var(--font-telemetry);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.08em;
   color: #fef3c7;
@@ -3445,13 +3504,13 @@
 
 .cs-boss-hud {
   width: min(560px, calc(100vw - 32px));
-  padding: 9px 14px 10px;
+  padding: 7px 12px 8px;
   border-radius: 12px;
   border: 1.5px solid rgba(245, 185, 66, 0.62);
-  background: rgba(15, 24, 34, 0.92);
+  background: rgba(15, 24, 34, 0.94);
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 5px;
   clip-path: polygon(
     0 0,
     calc(100% - 12px) 0,
@@ -3491,7 +3550,7 @@
   background: rgba(200, 156, 84, 0.24);
   border: 1px solid rgba(245, 185, 66, 0.56);
   font-family: var(--font-telemetry);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   color: #fef08a;
 }
@@ -3509,7 +3568,7 @@
   border: 1px solid #fde047;
   color: #fef08a;
   font-family: var(--font-telemetry);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.06em;
 }
@@ -3520,7 +3579,7 @@
   border: 1px solid rgba(251, 113, 133, 0.65);
   color: #fecdd3;
   font-family: var(--font-telemetry);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.05em;
 }
@@ -3534,7 +3593,7 @@
 .cs-boss-hp-num {
   font-size: 12px;
   font-weight: 700;
-  color: #ffffff;
+  color: #f4f1ea;
 }
 
 .cs-boss-hp-track {
@@ -3559,7 +3618,7 @@
 }
 
 .cs-boss-hp-fill[data-phase="3"] {
-  background: linear-gradient(90deg, #e11d48 0%, #fb7185 100%);
+  background: linear-gradient(90deg, #e11d48 0%, var(--alert-danger) 100%);
 }
 
 .cs-boss-phase-tick {
@@ -3594,7 +3653,7 @@
 
 .cs-turret-label {
   font-family: var(--font-telemetry);
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.06em;
   color: var(--text-dim);
@@ -3611,18 +3670,18 @@
 
 .cs-turret-fill {
   height: 100%;
-  background: linear-gradient(90deg, #38bdf8, #f5b942);
+  background: linear-gradient(90deg, var(--cyan), var(--amber));
   transition: width 0.2s ease;
 }
 
 .cs-turret-val {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   color: #fef3c7;
 }
 
 .cs-boss-turret.cs-turret-broken .cs-turret-val {
-  color: #fda4af;
+  color: var(--alert-danger);
 }
 
 /* Between-Stages Gauntlet Advance Card */
@@ -3684,13 +3743,13 @@
   border-radius: 999px;
   background: rgba(77, 244, 255, 0.14);
   border: 1px solid rgba(77, 244, 255, 0.36);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   color: #e0f2fe;
 }
 
 .cs-gauntlet-carry-empty {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-dim);
 }
 
@@ -3699,6 +3758,73 @@
   font-family: var(--font-telemetry);
   letter-spacing: 0.08em;
 }
+
+.cs-gauntlet-wait-banner {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(14, 18, 27, 0.90);
+  border: 1px solid rgba(212, 161, 78, 0.36);
+  color: var(--brass-bright);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+
+/* 4-Island Archipelago Progression Strip */
+.cs-arch-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 8px;
+  border-left: 1px solid rgba(212, 161, 78, 0.32);
+}
+
+.cs-arch-island-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid rgba(244, 239, 228, 0.22);
+  background: rgba(14, 18, 27, 0.88);
+  color: rgba(244, 239, 228, 0.72);
+}
+
+.cs-arch-island-node.cs-island-cleared {
+  border-color: var(--emerald);
+  color: var(--emerald);
+}
+
+.cs-arch-island-node.cs-island-active {
+  border-color: var(--brass-bright);
+  background: rgba(212, 161, 78, 0.22);
+  color: var(--brass-bright);
+}
+
+.cs-arch-island-link {
+  width: 8px;
+  height: 1.5px;
+  background: rgba(212, 161, 78, 0.42);
+}
+
+.cs-round-badge,
+.cs-wind-speed,
+.cs-boss-hp-num,
+.cs-turret-val,
+.cs-bl-hp-val,
+.cs-dm-meta,
+.cs-dm-dist,
+.cs-armory-pill-btn,
+.cs-power-bar-pct,
+.cs-slot-charges,
+.cs-st-score,
+.cs-popup {
+  font-variant-numeric: tabular-nums;
+}
+
 
 
 

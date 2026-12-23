@@ -80,7 +80,7 @@ export function createEvoPodVisual(
       emissive: palette.emissive,
       emissiveIntensity: 0.95,
       roughness: 0.22,
-      metalness: kind === "coin_cache" ? 0.55 : kind === "super_gadget" ? 0.45 : 0.22,
+      metalness: kind === "coin_cache" ? 0.92 : 0.0,
     }),
   );
   podCore.castShadow = true;
@@ -93,8 +93,8 @@ export function createEvoPodVisual(
       color: palette.collar,
       emissive: palette.collarEmissive,
       emissiveIntensity: 0.65,
-      roughness: 0.3,
-      metalness: 0.68,
+      roughness: 0.28,
+      metalness: 0.9,
       side: THREE.DoubleSide,
     }),
   );
@@ -107,18 +107,18 @@ export function createEvoPodVisual(
     const coinsGroup = new THREE.Group();
     coinsGroup.name = "coin_cache_coins";
     const coinMat = new THREE.MeshStandardMaterial({
-      color: 0xffe066,
+      color: 0xedd866,
       emissive: 0xf59e0b,
       emissiveIntensity: 0.85,
-      roughness: 0.18,
-      metalness: 0.78,
+      roughness: 0.2,
+      metalness: 0.94,
     });
     const coinRimMat = new THREE.MeshStandardMaterial({
-      color: 0xfef9c3,
+      color: 0xf0e8b8,
       emissive: 0xfacc15,
       emissiveIntensity: 0.95,
       roughness: 0.22,
-      metalness: 0.85,
+      metalness: 0.96,
     });
     const coinDiscGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.045, 14);
     const coinRimGeo = new THREE.TorusGeometry(0.11, 0.012, 6, 16);
@@ -244,14 +244,14 @@ export function createGrappleTetherVisual(
   const hookHead = new THREE.Group();
   hookHead.name = "grapple_hook_head";
   const ironMat = new THREE.MeshStandardMaterial({
-    color: 0x475569,
+    color: 0xbac4d0,
     roughness: 0.3,
-    metalness: 0.78,
+    metalness: 0.92,
   });
   const brassMat = new THREE.MeshStandardMaterial({
-    color: 0xd97706,
-    roughness: 0.32,
-    metalness: 0.72,
+    color: 0xd9a84e,
+    roughness: 0.3,
+    metalness: 0.92,
     emissive: 0x451a03,
     emissiveIntensity: 0.18,
   });

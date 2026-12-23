@@ -267,7 +267,7 @@ describe("Audit Fixes #2 — MatchEngine, Hazards & Protocol (Section A)", () =>
       target: { x: -5, y: 10, z: 10 },
     });
     expect(oobEvs).toHaveLength(0);
-    expect(engine.getCritter("p1")?.gadgetCharges.vine_grapple).toBe(6);
+    expect(engine.getCritter("p1")?.gadgetCharges.vine_grapple).toBe(3);
 
     // High open-sky mid-air teleport rejected
     const skyEvs = engine.applyUtility("p1", {
@@ -280,7 +280,7 @@ describe("Audit Fixes #2 — MatchEngine, Hazards & Protocol (Section A)", () =>
       },
     });
     expect(skyEvs).toHaveLength(0);
-    expect(engine.getCritter("p1")?.gadgetCharges.vine_grapple).toBe(6);
+    expect(engine.getCritter("p1")?.gadgetCharges.vine_grapple).toBe(3);
   });
 
   it("allows sky_bomber_drop with omitted/zero direction and protects the shooter from self-damage", () => {

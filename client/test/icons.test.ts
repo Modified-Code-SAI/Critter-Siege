@@ -55,15 +55,15 @@ describe("Custom Multi-Tone Stylized SVG Icon Library (icons.ts)", () => {
     assertValidMultiToneSvg(resized, 32);
   });
 
-  it("renders unique, valid, multi-tone SVGs with zero emojis for all 8 hardpoint mutations", () => {
-    expect(MUTATION_IDS).toHaveLength(8);
+  it("renders unique, valid, multi-tone SVGs with zero emojis for all hardpoint mutations", () => {
+    expect(MUTATION_IDS.length).toBeGreaterThanOrEqual(8);
     const seen = new Set<string>();
     for (const mutId of MUTATION_IDS) {
       const svg = getMutationSvgIcon(mutId);
       assertValidMultiToneSvg(svg, 24);
       seen.add(svg);
     }
-    expect(seen.size).toBe(8);
+    expect(seen.size).toBe(MUTATION_IDS.length);
   });
 
   it("renders unique, valid, multi-tone SVGs with zero emojis for all 4 hardpoint slots", () => {

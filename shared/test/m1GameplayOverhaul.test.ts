@@ -31,9 +31,9 @@ import {
 } from "../src/index.js";
 
 describe("M1 Gameplay Overhaul — Uniform 150 HP, Offensive Mutations, Mend Brew Cap & KO-Only Rounds", () => {
-  it("enforces uniform 150 HP and zero defensive bonuses across all 6 species and all 8 offensive/mobility mutations", () => {
+  it("enforces uniform 150 HP and zero default defensive bonuses across all 6 species and 16 mutations", () => {
     expect(UNIFORM_CRITTER_MAX_HP).toBe(150);
-    expect(Object.keys(MUTATION_CATALOG)).toHaveLength(8);
+    expect(Object.keys(MUTATION_CATALOG)).toHaveLength(16);
     expect(APEX_CATALOG.blitz_raider).toBeDefined();
 
     for (const species of SPECIES_IDS) {
@@ -212,17 +212,17 @@ describe("M1 Gameplay Overhaul — Uniform 150 HP, Offensive Mutations, Mend Bre
     );
     expect(koCoinEv).toBeDefined();
     if (koCoinEv && koCoinEv.type === "COINS_EARNED") {
-      expect(koCoinEv.amount).toBe(48); // Math.round(40 * 1.2)
+      expect(koCoinEv.amount).toBe(45); // Math.round(40 * 1.12)
     }
 
-    // Complete resolving -> Round 1 ends -> stipends awarded (rat gets 35 * 1.2 = 42, trailing mole gets 50 * 1.0 = 50)
+    // Complete resolving -> Round 1 ends -> stipends awarded (rat gets 35 * 1.12 = 39, trailing mole gets 50 * 1.0 = 50)
     const endEvs = engine.completeResolving();
     const ratStipend = endEvs.find(
       (e) => e.type === "COINS_EARNED" && e.playerId === "rat",
     );
     expect(ratStipend).toBeDefined();
     if (ratStipend && ratStipend.type === "COINS_EARNED") {
-      expect(ratStipend.amount).toBe(42);
+      expect(ratStipend.amount).toBe(39);
     }
   });
 
@@ -1264,9 +1264,11 @@ describe("M1 Gameplay Overhaul — Uniform 150 HP, Offensive Mutations, Mend Bre
       critters: CritterState[];
       hazards: HazardState[];
       evoPods: EvoPodState[];
+      watchtowers: unknown[];
     };
     raw.hazards = [];
     raw.evoPods = [];
+    raw.watchtowers = [];
     const p1 = raw.critters.find((c) => c.id === "p1");
     expect(p1).toBeDefined();
     if (!p1) return;

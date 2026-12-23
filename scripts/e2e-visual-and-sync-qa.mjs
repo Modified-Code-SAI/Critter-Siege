@@ -123,11 +123,18 @@ async function main() {
     fs.existsSync(distServerEntry) && fs.existsSync(clientIndexHtml);
   const useDevServer = forceDev || !hasProdBuild;
 
-  const tsxBin = path.join(REPO_ROOT, "node_modules/.bin/tsx");
+  const isWin = process.platform === "win32";
+  const tsxBin = path.join(
+    REPO_ROOT,
+    "node_modules/.bin",
+    isWin ? "tsx.cmd" : "tsx",
+  );
   const serverCmd = useDevServer
     ? fs.existsSync(tsxBin)
       ? tsxBin
-      : "npx"
+      : isWin
+        ? "npx.cmd"
+        : "npx"
     : process.execPath;
   const serverArgs = useDevServer
     ? fs.existsSync(tsxBin)
@@ -142,6 +149,7 @@ async function main() {
   const serverLogs = [];
   const serverProc = spawn(serverCmd, serverArgs, {
     cwd: REPO_ROOT,
+    shell: isWin && useDevServer,
     env: {
       ...process.env,
       PORT: String(port),
@@ -204,10 +212,16 @@ async function main() {
     );
 
     fs.mkdirSync(outDir, { recursive: true });
+    const pythonCmd =
+      process.env.QA_PYTHON ??
+      (process.platform === "win32"
+        ? "C:\\Users\\austi\\AppData\\Local\\Programs\\Python\\Python312\\python.exe"
+        : "python3");
+    const resolvedPython = fs.existsSync(pythonCmd) ? pythonCmd : (process.platform === "win32" ? "python" : "python3");
     console.log(
-      `[e2e-qa] Launching Python Playwright E2E suite -> ${outDir}`,
+      `[e2e-qa] Launching Python Playwright E2E suite (${resolvedPython}) -> ${outDir}`,
     );
-    qaExitCode = await runCommandAsync("python3", [
+    qaExitCode = await runCommandAsync(resolvedPython, [
       path.join(REPO_ROOT, "scripts/e2e_browser_qa.py"),
       "--url",
       serverBaseUrl,

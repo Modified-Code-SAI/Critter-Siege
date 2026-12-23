@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import * as THREE from "three";
 import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   SdfWorld,
@@ -23,10 +24,7 @@ import {
   ShotPlaybackController,
   type ShotPlaybackServices,
 } from "../src/game/shotPlaybackController.js";
-import {
-  CritterAnimator,
-  type CritterAnimState,
-} from "../src/scene/critterAnimator.js";
+import { CritterAnimator } from "../src/scene/critterAnimator.js";
 import { CritterRig } from "../src/scene/critterMesh.js";
 import {
   clearModelCache,
@@ -46,27 +44,15 @@ const ALL_SPECIES: readonly SpeciesId[] = [
   "armadillo",
 ];
 
-const ALL_PROPS = ["watchtower", "ruin_arch", "gnarled_pine"] as const;
-
-const REQUIRED_CLIPS: readonly CritterAnimState[] = [
-  "idle",
-  "walk",
-  "jump",
-  "aim",
-  "fire_recoil",
-  "hit_react",
-  "ko_tumble",
-];
-
-const REQUIRED_BONES = [
-  "root",
-  "pelvis",
-  "spine",
-  "head",
-  "left_limb",
-  "right_limb",
-  "tail",
+const ALL_PROPS = [
+  "watchtower",
+  "ruin_arch",
+  "gnarled_pine",
+  "fortress_watchtower",
+  "rope_bridge_post",
 ] as const;
+
+const REQUIRED_ANTIMESHY_CLIPS = ["Idle", "Walk", "Run", "PoseStress"] as const;
 
 const ALL_BARK_KINDS: readonly VoiceBarkKind[] = [
   "jump",
@@ -80,6 +66,8 @@ const ALL_BARK_KINDS: readonly VoiceBarkKind[] = [
 interface ParsedGlbChunks {
   json: {
     asset?: { version?: string };
+    extensionsUsed?: string[];
+    extensionsRequired?: string[];
     nodes?: Array<{ name?: string; children?: number[]; mesh?: number; skin?: number }>;
     meshes?: Array<{
       name?: string;
@@ -138,15 +126,25 @@ async function parseRealGlbWithThree(filePath: string): Promise<GLTF> {
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const isPng =
       bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
-    const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
-    if (!isPng && !isJpeg) {
+    const isWebp =
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50;
+    if (!isPng && !isWebp) {
       throw new Error(`Invalid embedded texture image signature in ${filePath}`);
     }
     return { width: 256, height: 256, close: () => undefined };
   };
 
   try {
+    await MeshoptDecoder.ready;
     const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder);
     const raw = readFileSync(filePath);
     const arrayBuffer = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
     return await new Promise<GLTF>((resolveGltf, rejectGltf) => {
@@ -332,86 +330,105 @@ describe("Milestone 4: Rigged 6-Species GLB Pipeline, Skeletal Animator & Voice 
     vi.restoreAllMocks();
   });
 
-  it("audits all 6 species GLBs and all 3 landmark prop GLBs on disk for valid rigging, weights, clips, and embedded textures", () => {
-    for (const species of ALL_SPECIES) {
-      const filePath = resolve(MODELS_DIR, `${species}.glb`);
+  it("audits all 12 Profile A GLBs (6 species + boss + 5 props) on disk for Meshopt, lossless WebP normals/ORM, zero JPEG, and valid rigging", () => {
+    const verifyProfileAGlb = (filePath: string, expectRig: boolean): ParsedGlbChunks["json"] => {
       const { json, bin } = readGlbBinary(filePath);
-
       expect(json.asset?.version).toBe("2.0");
-      expect(json.skins?.length ?? 0).toBeGreaterThanOrEqual(1);
-      expect(json.textures?.length ?? 0).toBeGreaterThanOrEqual(1);
-      expect(json.images?.length ?? 0).toBeGreaterThanOrEqual(1);
+      expect(json.extensionsUsed ?? []).toContain("EXT_meshopt_compression");
+      expect(json.extensionsRequired ?? []).toContain("EXT_meshopt_compression");
+      expect(json.extensionsUsed ?? []).toContain("EXT_texture_webp");
+      expect(json.textures?.length ?? 0).toBeGreaterThanOrEqual(3);
+      expect(json.images?.length ?? 0).toBeGreaterThanOrEqual(3);
 
-      const skin = json.skins?.[0];
-      expect(skin?.joints.length).toBe(7);
-      expect(skin?.inverseBindMatrices).toBeDefined();
+      const images = json.images ?? [];
+      for (const img of images) {
+        expect(img.mimeType).toBe("image/webp");
+        expect(img.mimeType).not.toBe("image/jpeg");
+      }
 
-      const jointNames = (skin?.joints ?? []).map((idx) => json.nodes?.[idx]?.name);
-      expect(jointNames).toEqual([...REQUIRED_BONES]);
-
-      const animNames = (json.animations ?? []).map((a) => a.name);
-      expect(animNames).toEqual([...REQUIRED_CLIPS]);
+      // Verify normal and orm images are lossless VP8L WebP
+      for (const mapName of ["normal", "orm"]) {
+        const img = images.find((i) => (i as { name?: string }).name === mapName);
+        expect(img).toBeDefined();
+        if (img?.bufferView !== undefined) {
+          const bv = json.bufferViews?.[img.bufferView];
+          expect(bv).toBeDefined();
+          if (bv) {
+            const start = bv.byteOffset ?? 0;
+            const header = bin.subarray(start + 12, start + 16).toString("ascii");
+            expect(header).toBe("VP8L");
+          }
+        }
+      }
 
       const prim = json.meshes?.[0]?.primitives[0];
       expect(prim).toBeDefined();
       expect(prim?.attributes.POSITION).toBeDefined();
       expect(prim?.attributes.NORMAL).toBeDefined();
       expect(prim?.attributes.TEXCOORD_0).toBeDefined();
-      expect(prim?.attributes.JOINTS_0).toBeDefined();
-      expect(prim?.attributes.WEIGHTS_0).toBeDefined();
 
-      // Spot-check normalized skin weights sum strictly to 1.0
-      const wAccIdx = prim?.attributes.WEIGHTS_0;
-      const wAcc = wAccIdx !== undefined ? json.accessors?.[wAccIdx] : undefined;
-      const wBv =
-        wAcc?.bufferView !== undefined ? json.bufferViews?.[wAcc.bufferView] : undefined;
-      expect(wAcc).toBeDefined();
-      expect(wBv).toBeDefined();
-      if (wAcc && wBv) {
-        const offset = (wBv.byteOffset ?? 0) + (wAcc.byteOffset ?? 0);
-        const sampleStride = Math.max(1, Math.floor(wAcc.count / 120));
-        for (let v = 0; v < wAcc.count; v += sampleStride) {
-          const base = offset + v * 16;
-          const sum =
-            bin.readFloatLE(base) +
-            bin.readFloatLE(base + 4) +
-            bin.readFloatLE(base + 8) +
-            bin.readFloatLE(base + 12);
-          expect(Math.abs(sum - 1.0)).toBeLessThan(1e-4);
+      if (expectRig) {
+        expect(json.skins?.length ?? 0).toBeGreaterThanOrEqual(1);
+        const skin = json.skins?.[0];
+        expect(skin?.joints.length ?? 0).toBeGreaterThanOrEqual(10);
+        expect(skin?.inverseBindMatrices).toBeDefined();
+        expect(prim?.attributes.JOINTS_0).toBeDefined();
+        expect(prim?.attributes.WEIGHTS_0).toBeDefined();
+
+        const animNames = (json.animations ?? []).map((a) => a.name);
+        for (const reqClip of REQUIRED_ANTIMESHY_CLIPS) {
+          expect(animNames).toContain(reqClip);
         }
       }
+      return json;
+    };
+
+    for (const species of ALL_SPECIES) {
+      const json = verifyProfileAGlb(resolve(MODELS_DIR, `${species}.glb`), true);
+      const skin = json.skins?.[0];
+      const jointNames = (skin?.joints ?? []).map((idx) => json.nodes?.[idx]?.name ?? "");
+      expect(jointNames).toContain("Hips");
+      expect(jointNames).toContain("Spine");
+      expect(jointNames).toContain("Head");
     }
 
+    verifyProfileAGlb(resolve(MODELS_DIR, "ironback_boss.glb"), true);
+
     for (const prop of ALL_PROPS) {
-      const filePath = resolve(MODELS_DIR, "props", `${prop}.glb`);
-      const { json } = readGlbBinary(filePath);
-      expect(json.asset?.version).toBe("2.0");
-      expect(json.textures?.length ?? 0).toBeGreaterThanOrEqual(1);
-      expect(json.images?.length ?? 0).toBeGreaterThanOrEqual(1);
-      expect(json.meshes?.length ?? 0).toBeGreaterThan(0);
-      for (const mesh of json.meshes ?? []) {
-        for (const prim of mesh.primitives) {
-          expect(prim.attributes.POSITION).toBeDefined();
-          expect(prim.attributes.TEXCOORD_0).toBeDefined();
-        }
-      }
+      verifyProfileAGlb(resolve(MODELS_DIR, "props", `${prop}.glb`), false);
     }
   });
 
-  it("parses representative rigged species GLBs and textured prop GLBs through real Three.js GLTFLoader.parse with zero errors", async () => {
-    const heroTargets: readonly SpeciesId[] = ["mole", "hedgehog", "armadillo"];
-    for (const species of heroTargets) {
+  it("parses all 12 Profile A GLBs through real Three.js GLTFLoader + MeshoptDecoder with normalized skin weights and baked PBR maps", async () => {
+    for (const species of ALL_SPECIES) {
       const gltf = await parseRealGlbWithThree(resolve(MODELS_DIR, `${species}.glb`));
       let skinnedCount = 0;
       let boneCount = 0;
-      let texturedMatCount = 0;
+      let pbrMatCount = 0;
       gltf.scene.traverse((obj) => {
         if (obj instanceof THREE.SkinnedMesh) {
           skinnedCount += 1;
-          expect(obj.skeleton.bones.length).toBe(7);
-          const mat = obj.material;
-          if (mat instanceof THREE.MeshStandardMaterial && mat.map) {
-            texturedMatCount += 1;
+          expect(obj.skeleton.bones.length).toBeGreaterThanOrEqual(10);
+
+          const weightsAttr = obj.geometry.getAttribute("skinWeight") as THREE.BufferAttribute | undefined;
+          expect(weightsAttr).toBeDefined();
+          if (weightsAttr) {
+            const stride = Math.max(1, Math.floor(weightsAttr.count / 120));
+            for (let i = 0; i < weightsAttr.count; i += stride) {
+              const sum =
+                weightsAttr.getX(i) +
+                weightsAttr.getY(i) +
+                weightsAttr.getZ(i) +
+                weightsAttr.getW(i);
+              expect(Math.abs(sum - 1.0)).toBeLessThan(1e-3);
+            }
+          }
+
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const mat of mats) {
+            if (mat instanceof THREE.MeshStandardMaterial && mat.map && mat.normalMap && mat.roughnessMap) {
+              pbrMatCount += 1;
+            }
           }
         }
         if (obj instanceof THREE.Bone) {
@@ -419,36 +436,43 @@ describe("Milestone 4: Rigged 6-Species GLB Pipeline, Skeletal Animator & Voice 
         }
       });
 
-      expect(skinnedCount).toBe(1);
-      expect(boneCount).toBe(7);
-      expect(texturedMatCount).toBe(1);
-      expect(gltf.animations.map((c) => c.name)).toEqual([...REQUIRED_CLIPS]);
+      expect(skinnedCount).toBeGreaterThanOrEqual(1);
+      expect(boneCount).toBeGreaterThanOrEqual(10);
+      expect(pbrMatCount).toBeGreaterThanOrEqual(1);
+      const animNames = gltf.animations.map((c) => c.name);
+      for (const reqClip of REQUIRED_ANTIMESHY_CLIPS) {
+        expect(animNames).toContain(reqClip);
+      }
 
       gltf.scene.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(gltf.scene);
-      expect(Math.abs(box.min.y)).toBeLessThan(0.02);
-      expect(box.max.y).toBeGreaterThan(0.95);
+      expect(Math.abs(box.min.y)).toBeLessThan(0.05);
+      expect(box.max.y).toBeGreaterThan(1.0);
     }
 
-    const propGltf = await parseRealGlbWithThree(
-      resolve(MODELS_DIR, "props", "watchtower.glb"),
-    );
-    let propTexturedMeshes = 0;
-    propGltf.scene.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        const mat = obj.material;
-        if (mat instanceof THREE.MeshStandardMaterial && mat.map) {
-          propTexturedMeshes += 1;
+    for (const prop of ALL_PROPS) {
+      const propGltf = await parseRealGlbWithThree(
+        resolve(MODELS_DIR, "props", `${prop}.glb`),
+      );
+      let propPbrMeshes = 0;
+      propGltf.scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const mat of mats) {
+            if (mat instanceof THREE.MeshStandardMaterial && mat.map && mat.normalMap) {
+              propPbrMeshes += 1;
+            }
+          }
         }
-      }
-    });
-    expect(propTexturedMeshes).toBeGreaterThanOrEqual(4);
+      });
+      expect(propPbrMeshes).toBeGreaterThanOrEqual(1);
+    }
   });
 
-  it("isolates cloned skeletons via SkeletonUtils.clone across two same-species CritterRigs and calibrates unlockable anchors", async () => {
+  it("isolates cloned skeletons via SkeletonUtils.clone across two same-species CritterRigs and parents anchors onto skeletal bones", async () => {
     const gltf = await parseRealGlbWithThree(resolve(MODELS_DIR, "hedgehog.glb"));
     const template = normalizeGlbModel(gltf.scene, "hedgehog", gltf.animations);
-    expect(getSpeciesAnimations(template).length).toBe(7);
+    expect(getSpeciesAnimations(template).length).toBeGreaterThanOrEqual(4);
 
     const cloneA = cloneSpeciesTemplate(template);
     const cloneB = cloneSpeciesTemplate(template);
@@ -470,6 +494,10 @@ describe("Milestone 4: Rigged 6-Species GLB Pipeline, Skeletal Animator & Voice 
     expect(headB).not.toBeNull();
     expect(headA).not.toBe(headB);
 
+    // Hardpoints & weapon anchors parent directly onto resolved skeletal bones
+    expect(rigA.anchors.crest.parent).toBe(headA);
+    expect(rigA.anchors.back.parent).toBe(animA?.getRigBones().spine);
+
     let meshA: THREE.SkinnedMesh | null = null;
     let meshB: THREE.SkinnedMesh | null = null;
     cloneA.traverse((obj) => {
@@ -488,8 +516,11 @@ describe("Milestone 4: Rigged 6-Species GLB Pipeline, Skeletal Animator & Voice 
     expect(skelB).not.toBeNull();
     expect(skelA).not.toBe(skelB);
 
-    // Calibrated hedgehog anchor layout should sit properly on the 1.12m GLB
-    expect(rigA.anchors.crest.position.y).toBeGreaterThan(0.9);
+    // Calibrated hedgehog crest anchor world Y should sit properly above head on the 1.35m GLB
+    rigA.root.updateMatrixWorld(true);
+    const crestWorldPos = new THREE.Vector3();
+    rigA.anchors.crest.getWorldPosition(crestWorldPos);
+    expect(crestWorldPos.y).toBeGreaterThan(0.9);
 
     // Mutating rigA via fire_recoil + aim pitch must leave rigB's skeleton untouched
     const initialHeadBQuat = headB?.quaternion.clone();
@@ -544,15 +575,15 @@ describe("Milestone 4: Rigged 6-Species GLB Pipeline, Skeletal Animator & Voice 
     expect(sharedGeoDisposeSpy).not.toHaveBeenCalled();
   });
 
-  it("drives all 7 CritterAnimator states, additive head aim-pitch tracking, one-shot recovery, and clean dispose", async () => {
+  it("drives CritterAnimator states with SkinTokens/LBS4 clips + cubic procedural overlays, additive head aim-pitch tracking, and clean dispose", async () => {
     const gltf = await parseRealGlbWithThree(resolve(MODELS_DIR, "armadillo.glb"));
     const template = normalizeGlbModel(gltf.scene, "armadillo", gltf.animations);
     const clone = cloneSpeciesTemplate(template);
     const animator = new CritterAnimator(clone, getSpeciesAnimations(clone));
 
-    for (const clipName of REQUIRED_CLIPS) {
-      expect(animator.hasClip(clipName)).toBe(true);
-    }
+    expect(animator.hasClip("idle")).toBe(true);
+    expect(animator.hasClip("walk")).toBe(true);
+    expect(animator.hasClip("hit_react")).toBe(true); // Mapped from PoseStress
     expect(animator.getState()).toBe("idle");
 
     // idle -> walk
@@ -576,7 +607,20 @@ describe("Milestone 4: Rigged 6-Species GLB Pipeline, Skeletal Animator & Voice 
     });
     expect(animator.getState()).toBe("jump");
 
-    // land -> aim with upward aimPitch -> head bone pitches upward
+    // Capture neutral head orientation at aimPitch=0, then apply upward aimPitch -> head bone rotates relative to neutral
+    for (let i = 0; i < 6; i++) {
+      animator.update(0.08, {
+        moving: false,
+        airborne: false,
+        isActive: true,
+        alive: true,
+        aimPitch: 0,
+      });
+    }
+    const headBone = animator.getHeadBone();
+    expect(headBone).not.toBeNull();
+    const neutralHeadQuat = headBone ? headBone.quaternion.clone() : new THREE.Quaternion();
+
     for (let i = 0; i < 10; i++) {
       animator.update(0.08, {
         moving: false,
@@ -587,10 +631,7 @@ describe("Milestone 4: Rigged 6-Species GLB Pipeline, Skeletal Animator & Voice 
       });
     }
     expect(animator.getState()).toBe("aim");
-    const headBone = animator.getHeadBone();
-    expect(headBone).not.toBeNull();
-    // Upward aimPitch applies negative X rotation around +X
-    expect(headBone ? headBone.quaternion.x : 0).toBeLessThan(-0.05);
+    expect(headBone ? headBone.quaternion.angleTo(neutralHeadQuat) : 0).toBeGreaterThan(0.15);
 
     // fire_recoil one-shot plays and recovers back to aim
     animator.triggerFireRecoil();

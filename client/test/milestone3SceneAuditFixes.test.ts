@@ -196,7 +196,8 @@ describe("Milestone 3 — Client 3D Scene, GPU Memory Leaks & VFX Audit Fixes", 
     expect(vfx.getActiveCraterSmolderCount()).toBe(0);
     expect(vfx.group.getObjectByName("grapple_tether_t1")).toBeUndefined();
     expect(blastLight.intensity).toBe(0);
-    expect(blastLight.visible).toBe(false);
+    expect(blastLight.visible).toBe(true);
+    expect(blastLight.position.y).toBe(-50);
 
     // 5. Finite guards on spawn / sync / wind methods
     expect(() =>
@@ -504,7 +505,7 @@ describe("Milestone 3 — Client 3D Scene, GPU Memory Leaks & VFX Audit Fixes", 
     const spawns = world.findSpawnPoints(4);
     const props = new EnvironmentProps(world, 1.5, spawns);
 
-    // All wind-swayed foliage materials must share ONE compiled shader program cache key
+    // Wind-swayed flora & trees share at most two compiled shader program cache keys (with & without Bayer aim dithering)
     const windKeys = new Set<string>();
     const scenery = props.group.getObjectByName("scenery_props");
     scenery?.traverse((obj) => {
@@ -515,8 +516,9 @@ describe("Milestone 3 — Client 3D Scene, GPU Memory Leaks & VFX Audit Fixes", 
         }
       }
     });
-    expect(windKeys.size).toBe(1);
+    expect(windKeys.size).toBe(2);
     expect(windKeys.has("critter_foliage_wind_v1")).toBe(true);
+    expect(windKeys.has("critter_foliage_wind_dither_v1")).toBe(true);
 
     // Non-finite hazard coordinates are safely ignored
     const badHazards: HazardState[] = [

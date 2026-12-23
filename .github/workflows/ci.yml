@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev
+
+      - name: Verify types, lint, tests, and build
+        run: npm run verify
+
+      - name: Run deterministic balance gate
+        run: npm run qa:balance
+
+      - name: Enforce clean dist/ staging
+        run: |
+          test -z "$(find client/dist -type f \( -name '*.blend*' -o -name '*.fbx' -o -name '*.psd' -o -name '*.ckpt' -o -name '*.pt' -o -name '*.pkl' -o -name '.env*' \))"
+          test ! -d client/dist/studio && test ! -d client/dist/.agents
