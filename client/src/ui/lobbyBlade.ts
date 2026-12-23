@@ -1,4 +1,5 @@
 import {
+  BIOME_MAP_CATALOG,
   DEFAULT_STARTING_COINS,
   GADGET_CATALOG,
   GAME_TITLE,
@@ -157,12 +158,26 @@ const BOT_DIFFICULTY_META: ReadonlyArray<{
   { id: "grandmaster", label: "GM", title: "Grandmaster pinpoint aim & hazard chains" },
 ];
 
-const THEME_META: ReadonlyArray<{ id: ThemeId; shortLabel: string; label: string }> = [
-  { id: "emerald_spire", shortLabel: "Emerald", label: "Emerald Spire" },
-  { id: "canyon_arch", shortLabel: "Canyon", label: "Canyon Arch" },
-  { id: "twin_pillars", shortLabel: "Pillars", label: "Twin Pillars" },
-  { id: "mountain_spine", shortLabel: "Spine", label: "Mountain Spine" },
-];
+const THEME_META: ReadonlyArray<{
+  id: ThemeId;
+  shortLabel: string;
+  label: string;
+  title: string;
+  playstyleTag: string;
+  mechanicName: string;
+}> = (
+  ["emerald_spire", "canyon_arch", "twin_pillars", "mountain_spine"] as const
+).map((id) => {
+  const spec = BIOME_MAP_CATALOG[id];
+  return {
+    id,
+    shortLabel: spec.shortLabel,
+    label: spec.displayName,
+    title: `${spec.playstyleTag} — ${spec.mechanicName}: ${spec.mechanicSummary}`,
+    playstyleTag: spec.playstyleTag,
+    mechanicName: spec.mechanicName,
+  };
+});
 
 const MAP_SCALE_META: ReadonlyArray<{ id: MapScaleChoice; label: string; title: string }> = [
   { id: "auto", label: "Auto", title: "2p = 60m Duel · 3–4p = 144m Grand" },
@@ -311,7 +326,7 @@ export function renderLobbyBladeHtml(params: {
 
   const themePillsHtml = THEME_META.map(
     (t) => `
-      <button type="button" class="cs-chip-btn ${activeTheme === t.id ? "cs-active" : ""}" data-theme="${t.id}" ${isHost ? "" : "disabled"}>
+      <button type="button" class="cs-chip-btn ${activeTheme === t.id ? "cs-active" : ""}" data-theme="${t.id}" title="${escapeHtml(t.title)}" ${isHost ? "" : "disabled"}>
         ${escapeHtml(t.shortLabel)}
       </button>
     `,
@@ -905,6 +920,9 @@ export function renderLobbyBladeHtml(params: {
             <div class="cs-setting-line">
               <span class="cs-set-label">Island</span>
               <div class="cs-chip-group">${themePillsHtml}</div>
+            </div>
+            <div class="cs-biome-tactic-line" style="font-size:12px;opacity:0.86;padding:2px 0 6px;color:#e6dcc8;" title="${escapeHtml(activeThemeMeta?.title ?? "")}">
+              <strong>${escapeHtml(activeThemeMeta?.playstyleTag ?? "Classic Coastal Siege")}</strong> · ${escapeHtml(activeThemeMeta?.mechanicName ?? "Windmill Crossfire")}
             </div>
             <div class="cs-setting-line">
               <span class="cs-set-label">Map</span>

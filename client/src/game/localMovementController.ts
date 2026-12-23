@@ -7,12 +7,16 @@ import {
   computeCritterStats,
   computeMaxMoveDistance,
   computeRetreatMoveDistance,
+  getBiomeMapSpec,
   sampleBridgeSupport,
+  sampleUpdraftAt,
   sampleWatchtowerSupport,
   type CritterState,
   type DestructibleBridgeState,
   type MatchState,
   type SdfWorld,
+  type ThemeId,
+  type UpdraftZone,
   type Vec3,
   type WatchtowerAnchor,
 } from "@critter/shared";
@@ -246,10 +250,21 @@ export class LocalMovementController {
     }
   }
 
-  public launchGeyser(isGrand: boolean): void {
-    const targetHeight = isGrand
-      ? GRAND_GEYSER_LAUNCH_HEIGHT
-      : GEYSER_LAUNCH_HEIGHT;
+  private cachedUpdraftsWorld: SdfWorld | null = null;
+  private cachedUpdrafts: UpdraftZone[] = [];
+
+  private getUpdrafts(world: SdfWorld): readonly UpdraftZone[] {
+    if (this.cachedUpdraftsWorld !== world) {
+      this.cachedUpdraftsWorld = world;
+      this.cachedUpdrafts = world.findUpdraftZones();
+    }
+    return this.cachedUpdrafts;
+  }
+
+  public launchGeyser(isGrand: boolean, theme?: ThemeId): void {
+    const geyserBoost = theme ? getBiomeMapSpec(theme).geyserBoostMult : 1.0;
+    const targetHeight =
+      (isGrand ? GRAND_GEYSER_LAUNCH_HEIGHT : GEYSER_LAUNCH_HEIGHT) * geyserBoost;
     this.grounded = false;
     this.geyserLaunched = true;
     this.vel.y = Math.sqrt(2 * GRAVITY * targetHeight);
@@ -780,7 +795,8 @@ export class LocalMovementController {
       (this.grounded || this.timeSinceGroundedSec <= COYOTE_TIME_SEC)
     ) {
       this.jumpBufferSec = 0;
-      this.vel.y = stats.jumpImpulse;
+      const updraft = sampleUpdraftAt(this.pos, this.getUpdrafts(world));
+      this.vel.y = stats.jumpImpulse * (updraft ? updraft.jumpBoostMult : 1.0);
       this.grounded = false;
       this.visualStepOffsetY = 0;
       hooks.onPlayJump();

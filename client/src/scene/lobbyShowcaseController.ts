@@ -354,11 +354,24 @@ export class LobbyShowcaseController {
       );
     }
 
-    this.svc.environmentProps.rebuild(world, 1.8, [
+    const basePreviewAvoid: Vec3[] = [
       ...previewSpawns,
       ...this.previewHazards.map((h) => h.position),
       ...camAvoidPoints,
-    ]);
+    ];
+    const previewBridges = world.findBridgeSpans(basePreviewAvoid);
+    const previewAvoidWithBridges: Vec3[] = [...basePreviewAvoid];
+    for (const bridge of previewBridges) {
+      previewAvoidWithBridges.push(bridge.start, bridge.end);
+      for (const t of [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875] as const) {
+        previewAvoidWithBridges.push({
+          x: bridge.start.x + (bridge.end.x - bridge.start.x) * t,
+          y: bridge.start.y + (bridge.end.y - bridge.start.y) * t,
+          z: bridge.start.z + (bridge.end.z - bridge.start.z) * t,
+        });
+      }
+    }
+    this.svc.environmentProps.rebuild(world, 1.8, previewAvoidWithBridges);
     this.svc.environmentProps.syncHazards(this.previewHazards, elapsedSec);
 
     this.spawnShowcaseCritters(profile);

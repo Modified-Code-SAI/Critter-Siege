@@ -5,6 +5,7 @@ import {
   KO_SCENARIO_IDS,
   SPECIES_SKILL_CATALOG,
   computeCritterStats,
+  getBiomeMapSpec,
 } from "./catalog.js";
 import { distToSegment3DScalars, isFiniteVec3 } from "./math.js";
 import type { SdfWorld } from "./sdf.js";
@@ -26,6 +27,7 @@ import type {
   SpeciesId,
   SpeciesSkillId,
   TrickshotTag,
+  UpdraftZone,
   Vec3,
   WatchtowerAnchor,
 } from "./types.js";
@@ -1312,6 +1314,74 @@ export interface CalmAimArcResult {
   flightTimeSec: number;
 }
 
+/** Zero-allocation helper returning the active vertical updraft column containing `pos`, or null. */
+export function sampleUpdraftAt(
+  pos: Vec3,
+  updrafts?: readonly UpdraftZone[],
+): UpdraftZone | null {
+  if (!updrafts || updrafts.length === 0 || !isFiniteVec3(pos)) {
+    return null;
+  }
+  for (let i = 0; i < updrafts.length; i++) {
+    const z = updrafts[i];
+    if (!z) continue;
+    if (pos.y < z.baseY || pos.y > z.topY) continue;
+    const dx = pos.x - z.position.x;
+    const dz = pos.z - z.position.z;
+    if (dx * dx + dz * dz <= z.radius * z.radius) {
+      return z;
+    }
+  }
+  return null;
+}
+
+/**
+ * Sample the biome-modulated wind acceleration vector at `pos`:
+ * - `mountain_spine`: zero wind when sheltered under a solid rock tunnel roof.
+ * - `canyon_arch`: 1.35x horizontal crosswind funnel inside the central gorge.
+ * - `twin_pillars`: vertical +liftAccel inside Moon-Well updraft vortex columns.
+ * Writes directly into `out` when provided to avoid per-step heap allocations.
+ */
+export function sampleEffectiveWindAt(
+  world: SdfWorld,
+  baseWind: Vec3,
+  pos: Vec3,
+  updrafts?: readonly UpdraftZone[],
+  out: Vec3 = { x: 0, y: 0, z: 0 },
+): Vec3 {
+  const bx = Number.isFinite(baseWind.x) ? baseWind.x : 0;
+  const by = Number.isFinite(baseWind.y) ? baseWind.y : 0;
+  const bz = Number.isFinite(baseWind.z) ? baseWind.z : 0;
+  const spec = getBiomeMapSpec(world.theme);
+
+  if (spec.tunnelWindShelter && world.isUnderSolidRoof(pos.x, pos.y, pos.z)) {
+    out.x = 0;
+    out.y = 0;
+    out.z = 0;
+    return out;
+  }
+
+  let wx = bx;
+  let wy = by;
+  let wz = bz;
+  if (spec.gorgeWindBoost !== 1.0 && world.isInCanyonGorge(pos.x, pos.z)) {
+    wx *= spec.gorgeWindBoost;
+    wz *= spec.gorgeWindBoost;
+  }
+
+  if (updrafts && updrafts.length > 0) {
+    const zone = sampleUpdraftAt(pos, updrafts);
+    if (zone) {
+      wy += zone.liftAccel;
+    }
+  }
+
+  out.x = wx;
+  out.y = wy;
+  out.z = wz;
+  return out;
+}
+
 const ZERO_WIND: Vec3 = { x: 0, y: 0, z: 0 };
 
 /**
@@ -1468,6 +1538,8 @@ function sampleAimArcInternal(
 
   const gadget = GADGET_CATALOG[params.gadgetId];
   const safeWind = isFiniteVec3(wind) ? wind : ZERO_WIND;
+  const biomeUpdrafts = world.findUpdraftZones();
+  const effWindScratch: Vec3 = { x: 0, y: 0, z: 0 };
   const speed = computeLaunchSpeed(
     params.gadgetId,
     params.power,
@@ -1496,9 +1568,15 @@ function sampleAimArcInternal(
       steerSeekerFirefly(world, pos, vel, dir, seekerTarget, speed, dt);
     } else {
       const gravScale = getGravityScale(params.gadgetId);
-      const ax = gadget.windAffected ? safeWind.x : 0;
-      const ay = -GRAVITY * gravScale + (gadget.windAffected ? safeWind.y : 0);
-      const az = gadget.windAffected ? safeWind.z : 0;
+      let ax = 0;
+      let ay = -GRAVITY * gravScale;
+      let az = 0;
+      if (gadget.windAffected) {
+        sampleEffectiveWindAt(world, safeWind, pos, biomeUpdrafts, effWindScratch);
+        ax = effWindScratch.x;
+        ay += effWindScratch.y;
+        az = effWindScratch.z;
+      }
       vel.x += ax * dt;
       vel.y += ay * dt;
       vel.z += az * dt;
@@ -1696,6 +1774,8 @@ export function simulateAimLandingPoint(
 
   const gadget = GADGET_CATALOG[params.gadgetId];
   const safeWind = isFiniteVec3(wind) ? wind : { x: 0, y: 0, z: 0 };
+  const biomeUpdrafts = world.findUpdraftZones();
+  const effWindScratch: Vec3 = { x: 0, y: 0, z: 0 };
   const speed = computeLaunchSpeed(
     params.gadgetId,
     params.power,
@@ -1705,9 +1785,7 @@ export function simulateAimLandingPoint(
   const dt = SIM_DT;
   const maxSimSteps = world.mapScale === "grand" ? 340 : 220;
   const gravScale = getGravityScale(params.gadgetId);
-  const ax = gadget.windAffected ? safeWind.x : 0;
-  const ay = -GRAVITY * gravScale + (gadget.windAffected ? safeWind.y : 0);
-  const az = gadget.windAffected ? safeWind.z : 0;
+  const baseGravityAy = -GRAVITY * gravScale;
 
   const prevPos: Vec3 = { ...params.origin };
   const pos: Vec3 = { ...params.origin };
@@ -1727,10 +1805,13 @@ export function simulateAimLandingPoint(
 
     if (params.gadgetId === "seeker_firefly" && seekerTarget) {
       steerSeekerFirefly(world, pos, vel, dir, seekerTarget, speed, dt);
+    } else if (gadget.windAffected) {
+      sampleEffectiveWindAt(world, safeWind, pos, biomeUpdrafts, effWindScratch);
+      vel.x += effWindScratch.x * dt;
+      vel.y += (baseGravityAy + effWindScratch.y) * dt;
+      vel.z += effWindScratch.z * dt;
     } else {
-      vel.x += ax * dt;
-      vel.y += ay * dt;
-      vel.z += az * dt;
+      vel.y += baseGravityAy * dt;
     }
 
     pos.x += vel.x * dt;
@@ -2408,6 +2489,9 @@ export function simulateShot(
   let impactDir: Vec3 = { ...normDir };
   let hitTerrainForBore = false;
 
+  const biomeUpdrafts = world.findUpdraftZones();
+  const effWindScratch: Vec3 = { x: 0, y: 0, z: 0 };
+
   for (let step = 1; step <= maxSimSteps; step++) {
     const t = step * SIM_DT;
     durationSec = Number(t.toFixed(4));
@@ -2417,9 +2501,15 @@ export function simulateShot(
       steerSeekerFirefly(world, pos, vel, normDir, seekerTarget, speed, SIM_DT);
     } else {
       const gravScale = getGravityScale(params.gadgetId);
-      const ax = gadget.windAffected ? safeWind.x : 0;
-      const ay = -GRAVITY * gravScale + (gadget.windAffected ? safeWind.y : 0);
-      const az = gadget.windAffected ? safeWind.z : 0;
+      let ax = 0;
+      let ay = -GRAVITY * gravScale;
+      let az = 0;
+      if (gadget.windAffected) {
+        sampleEffectiveWindAt(world, safeWind, pos, biomeUpdrafts, effWindScratch);
+        ax = effWindScratch.x;
+        ay += effWindScratch.y;
+        az = effWindScratch.z;
+      }
       vel.x += ax * SIM_DT;
       vel.y += ay * SIM_DT;
       vel.z += az * SIM_DT;

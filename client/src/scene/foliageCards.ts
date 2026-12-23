@@ -508,7 +508,19 @@ export class FoliageCardField {
           continue;
         }
         const n = world.sampleNormal(jx, sy, jz);
-        if (!Number.isFinite(n.y) || n.y < 0.64) {
+        if (!Number.isFinite(n.y) || n.y < 0.78) {
+          continue;
+        }
+        // S2-03: 4-point perimeter check so foliage shrubs never protrude sideways off sheer cliffs
+        let cardFootOk = true;
+        for (const [fx, fz] of [[0.75, 0], [-0.75, 0], [0, 0.75], [0, -0.75]] as const) {
+          const fsy = world.getSurfaceY(jx + fx, jz + fz);
+          if (fsy === null || Math.abs(fsy - sy) > 0.52) {
+            cardFootOk = false;
+            break;
+          }
+        }
+        if (!cardFootOk) {
           continue;
         }
         if (
@@ -518,7 +530,7 @@ export class FoliageCardField {
           continue;
         }
         const pos: Vec3 = { x: jx, y: sy, z: jz };
-        if (!isClearOfAvoid(pos, 1.4)) {
+        if (!isClearOfAvoid(pos, 2.2)) {
           continue;
         }
         spots.push({

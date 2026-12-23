@@ -206,6 +206,11 @@ export interface AgentGameInspection {
     visibleUcxCount: number;
     heroGlbReady: boolean;
     cameraPos: [number, number, number];
+    heroCenterpiecePos?: [number, number, number];
+    heroCenterpieceYaw?: number;
+    firstWaterfallTop?: [number, number, number];
+    firstWaterfallNormal?: [number, number, number];
+    firstGeyserPos?: [number, number, number];
   };
   critterPositions: Array<{
     id: string;
@@ -2120,7 +2125,7 @@ class CritterSiegeApp {
     const previewBridges = this.activeWorld.findBridgeSpans(previewAvoid);
     for (const bridge of previewBridges) {
       previewAvoid.push(bridge.start, bridge.end);
-      for (const t of [0.25, 0.5, 0.75] as const) {
+      for (const t of [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875] as const) {
         previewAvoid.push({
           x: bridge.start.x + (bridge.end.x - bridge.start.x) * t,
           y: bridge.start.y + (bridge.end.y - bridge.start.y) * t,
@@ -2129,7 +2134,10 @@ class CritterSiegeApp {
       }
     }
     this.foliageCards.setSunDirection(getThemeSunDirection(theme));
-    this.foliageCards.rebuild(this.activeWorld, 1.8, previewAvoid);
+    this.foliageCards.rebuild(this.activeWorld, 1.8, [
+      ...previewAvoid,
+      ...this.environmentProps.getFoliageExclusionPoints(),
+    ]);
     this.environmentProps.syncBridges(previewBridges, this.elapsedSec);
     this.environmentProps.syncWatchtowers(
       this.activeWorld.findWatchtowerAnchors(previewAvoid, previewBridges),
@@ -2822,7 +2830,7 @@ class CritterSiegeApp {
       }
       for (const bridge of state.bridges ?? []) {
         avoidPoints.push(bridge.start, bridge.end);
-        for (const t of [0.25, 0.5, 0.75] as const) {
+        for (const t of [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875] as const) {
           avoidPoints.push({
             x: bridge.start.x + (bridge.end.x - bridge.start.x) * t,
             y: bridge.start.y + (bridge.end.y - bridge.start.y) * t,
@@ -2830,6 +2838,8 @@ class CritterSiegeApp {
           });
         }
       }
+      this.environmentProps.clearBridges();
+      this.environmentProps.clearWatchtowers();
       this.environmentProps.rebuild(
         this.activeWorld,
         state.waterLevel,
@@ -2846,7 +2856,10 @@ class CritterSiegeApp {
       );
 
       this.foliageCards.setSunDirection(getThemeSunDirection(this.activeWorld.theme));
-      this.foliageCards.rebuild(this.activeWorld, state.waterLevel, avoidPoints);
+      this.foliageCards.rebuild(this.activeWorld, state.waterLevel, [
+        ...avoidPoints,
+        ...this.environmentProps.getFoliageExclusionPoints(),
+      ]);
       if (state.carveLog.length > 0) {
         for (const op of state.carveLog) {
           this.foliageCards.clearInCrater(op.center, op.radius);
@@ -5333,6 +5346,11 @@ class CritterSiegeApp {
       ? true
       : (this.rigSync.get("preview-hero")?.isUsingCustomModel() ?? false);
     const cp = this.cameraRig.camera.position;
+    const heroPos = this.environmentProps.getHeroCenterpiecePos();
+    const firstWf = this.environmentProps.getFirstWaterfallAnchor();
+    const firstGeyser = (state?.hazards ?? []).find(
+      (h) => h.active && h.type === "steam_geyser",
+    )?.position;
     return {
       mode: this.inMatch ? (state?.mode ?? "ffa") : "lobby",
       phase: this.inMatch ? (state?.phase ?? null) : "LOBBY",
@@ -5370,6 +5388,41 @@ class CritterSiegeApp {
           Number(cp.y.toFixed(2)),
           Number(cp.z.toFixed(2)),
         ],
+        ...(heroPos
+          ? {
+              heroCenterpiecePos: [
+                Number(heroPos.x.toFixed(2)),
+                Number(heroPos.y.toFixed(2)),
+                Number(heroPos.z.toFixed(2)),
+              ] as [number, number, number],
+              heroCenterpieceYaw: Number(
+                this.environmentProps.getHeroCenterpieceYaw().toFixed(3),
+              ),
+            }
+          : {}),
+        ...(firstWf
+          ? {
+              firstWaterfallTop: [
+                Number(firstWf.top.x.toFixed(2)),
+                Number(firstWf.top.y.toFixed(2)),
+                Number(firstWf.top.z.toFixed(2)),
+              ] as [number, number, number],
+              firstWaterfallNormal: [
+                Number(firstWf.normal.x.toFixed(3)),
+                Number(firstWf.normal.y.toFixed(3)),
+                Number(firstWf.normal.z.toFixed(3)),
+              ] as [number, number, number],
+            }
+          : {}),
+        ...(firstGeyser
+          ? {
+              firstGeyserPos: [
+                Number(firstGeyser.x.toFixed(2)),
+                Number(firstGeyser.y.toFixed(2)),
+                Number(firstGeyser.z.toFixed(2)),
+              ] as [number, number, number],
+            }
+          : {}),
       },
       critterPositions: (state?.critters ?? []).map((c) => {
         const live = this.rigSync.getLivePosition(c);
@@ -5444,7 +5497,7 @@ class CritterSiegeApp {
           const cx = worldCx + ox;
           const cz = worldCz + oz;
           const cy = this.activeWorld.getSurfaceY(cx, cz);
-          if (cy === null || cy < 5.0) continue;
+          if (cy === null || cy < 5.0 || cy > 17.5) continue;
           let maxDiff = 0;
           let supported = true;
           for (const [dx, dz] of [
@@ -5486,7 +5539,10 @@ class CritterSiegeApp {
       this.lobbyShowcase.previewHazards = [];
       this.environmentProps.syncHazards([], this.elapsedSec);
       this.environmentProps.rebuild(this.activeWorld, 1.8, clearRingPoints);
-      this.foliageCards.rebuild(this.activeWorld, 1.8, clearRingPoints);
+      this.foliageCards.rebuild(this.activeWorld, 1.8, [
+        ...clearRingPoints,
+        ...this.environmentProps.getFoliageExclusionPoints(),
+      ]);
       this.foliageCards.clearInCrater(base, 2.3);
       let bestAng = Math.PI * 0.25;
       let bestScore = Number.NEGATIVE_INFINITY;
@@ -5620,8 +5676,8 @@ class CritterSiegeApp {
         const inwardPref = Math.atan2(cx - tx, cz - tz) + Math.PI;
         this.worldScene.setRoundAtmosphere(4, 5);
         this.qaCameraOverride = {
-          pos: pickClearCam(tx, ty, tz, 5.6, 2.15, inwardPref),
-          lookAt: [tx, ty + 0.5, tz],
+          pos: pickClearCam(tx, ty, tz, 4.15, 2.65, inwardPref),
+          lookAt: [tx, ty - 0.72, tz],
         };
       }
       this.stepDeterministic(64);
@@ -5707,7 +5763,10 @@ class CritterSiegeApp {
       this.environmentProps.syncBridges([], this.elapsedSec);
       this.environmentProps.syncHazards([], this.elapsedSec);
       this.environmentProps.rebuild(this.activeWorld, 1.8, clearPts);
-      this.foliageCards.rebuild(this.activeWorld, 1.8, clearPts);
+      this.foliageCards.rebuild(this.activeWorld, 1.8, [
+        ...clearPts,
+        ...this.environmentProps.getFoliageExclusionPoints(),
+      ]);
       this.foliageCards.clearInCrater({ x: center.x, y: center.y, z: center.z + 2.2 }, 5.2);
       this.foliageCards.clearInCrater({ x: center.x + 1.85, y: center.y, z: center.z + 4.85 }, 3.8);
 

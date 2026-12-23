@@ -1,4 +1,4 @@
-import { computeCritterStats } from "./catalog.js";
+import { computeCritterStats, getBiomeMapSpec } from "./catalog.js";
 import {
   BRIDGE_DROP_EXTRA_VY,
   CRITTER_HEIGHT_CENTER,
@@ -534,11 +534,12 @@ export function applyGroundHazardsForCritter(
     }
   }
 
-  // 2. Thermal Steam Geyser launchpad (+9m duel / +14m grand vertical catapult from lower tiers to upper ledges)
+  // 2. Thermal Steam Geyser launchpad (+9m duel / +14m grand vertical catapult, scaled by biome geyserBoostMult)
+  const geyserBoost = getBiomeMapSpec(world.theme).geyserBoostMult;
   const launchHeight =
-    world.mapScale === "grand"
+    (world.mapScale === "grand"
       ? GRAND_GEYSER_LAUNCH_HEIGHT
-      : GEYSER_LAUNCH_HEIGHT;
+      : GEYSER_LAUNCH_HEIGHT) * geyserBoost;
   for (const h of hazards) {
     if (!h.active || h.type !== "steam_geyser") continue;
     const horizDist = Math.hypot(

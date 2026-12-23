@@ -13,6 +13,7 @@ let scratchPositions = new Float32Array(4096 * 3);
 let scratchNormals = new Float32Array(4096 * 3);
 let scratchColors = new Float32Array(4096 * 3);
 let scratchScorch = new Float32Array(4096);
+let scratchPathMask = new Float32Array(4096);
 let scratchIndices = new Uint32Array(8192 * 3);
 
 function ensureVertexScratchCapacity(neededFloats: number): void {
@@ -32,9 +33,13 @@ function ensureVertexScratchCapacity(neededFloats: number): void {
   const nextCol = new Float32Array(nextCap);
   nextCol.set(scratchColors);
   scratchColors = nextCol;
-  const nextScorch = new Float32Array(Math.ceil(nextCap / 3));
+  const nextVertCap = Math.ceil(nextCap / 3);
+  const nextScorch = new Float32Array(nextVertCap);
   nextScorch.set(scratchScorch);
   scratchScorch = nextScorch;
+  const nextPath = new Float32Array(nextVertCap);
+  nextPath.set(scratchPathMask);
+  scratchPathMask = nextPath;
 }
 
 function ensureIndexScratchCapacity(neededIndices: number): void {
@@ -56,6 +61,7 @@ export interface ChunkMeshData {
   normals: Float32Array;
   colors: Float32Array;
   scorch?: Float32Array;
+  pathMask?: Float32Array;
   indices: Uint32Array;
 }
 
@@ -602,6 +608,7 @@ export function meshChunkSurfaceNets(
       normals: new Float32Array(0),
       colors: new Float32Array(0),
       scorch: new Float32Array(0),
+      pathMask: new Float32Array(0),
       indices: new Uint32Array(0),
     };
   }
@@ -668,6 +675,7 @@ export function meshChunkSurfaceNets(
     normals: scratchNormals.slice(0, floatLen),
     colors: scratchColors.slice(0, floatLen),
     scorch: scratchScorch.slice(0, vertCount),
+    pathMask: scratchPathMask.slice(0, vertCount),
     indices: scratchIndices.slice(0, indexCount),
   };
 }
@@ -701,23 +709,23 @@ function applyCarveScorchInto(
   let b = outRgb[2] ?? 0.5;
   let scorchIntensity = 0;
 
-  if (bestAbsDist < 1.15) {
-    const coreFalloff = 1.0 - smoothstep(0.32, 1.15, bestAbsDist);
-    const charWeight = coreFalloff * 0.86;
-    r += (0.19 - r) * charWeight;
-    g += (0.17 - g) * charWeight;
-    b += (0.16 - b) * charWeight;
+  if (bestAbsDist < 1.25) {
+    const coreFalloff = 1.0 - smoothstep(0.32, 1.25, bestAbsDist);
+    const charWeight = coreFalloff * 0.92;
+    r += (0.14 - r) * charWeight;
+    g += (0.12 - g) * charWeight;
+    b += (0.11 - b) * charWeight;
     scorchIntensity = Math.max(scorchIntensity, coreFalloff);
   }
-  if (bestSignedDist > 0.85 && bestSignedDist < 1.95) {
+  if (bestSignedDist > 0.82 && bestSignedDist < 2.1) {
     const rimFalloff =
-      smoothstep(0.85, 1.18, bestSignedDist) *
-      (1.0 - smoothstep(1.38, 1.95, bestSignedDist));
-    const rimWeight = rimFalloff * 0.46;
-    r += (0.42 - r) * rimWeight;
-    g += (0.34 - g) * rimWeight;
-    b += (0.27 - b) * rimWeight;
-    scorchIntensity = Math.max(scorchIntensity, rimFalloff * 0.55);
+      smoothstep(0.82, 1.16, bestSignedDist) *
+      (1.0 - smoothstep(1.38, 2.1, bestSignedDist));
+    const rimWeight = rimFalloff * 0.52;
+    r += (0.38 - r) * rimWeight;
+    g += (0.30 - g) * rimWeight;
+    b += (0.24 - b) * rimWeight;
+    scorchIntensity = Math.max(scorchIntensity, rimFalloff * 0.6);
   }
 
   outRgb[0] = r;
@@ -974,6 +982,10 @@ function extractSurfaceVertices(
         scratchColors[floatOff + 1] = g;
         scratchColors[floatOff + 2] = b;
         scratchScorch[vertIdx] = scorchAmt;
+        scratchPathMask[vertIdx] =
+          normal.y >= 0.58 && wy > 3.1 && scorchAmt < 0.25
+            ? clamp01(world.samplePathMask(wx, wy, wz))
+            : 0;
         vertCount += 1;
 
         cellToVert[lx + rowOffset] = vertIdx;

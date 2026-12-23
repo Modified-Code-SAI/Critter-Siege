@@ -1,6 +1,7 @@
 import type {
   ApexDefinition,
   ApexId,
+  BiomeMapSpec,
   BotDifficulty,
   ComputedCritterStats,
   CritterState,
@@ -1344,6 +1345,95 @@ export function getGuildForTheme(theme: ThemeId): GuildId {
     case "mountain_spine":
       return "ironback_citadel";
   }
+}
+
+/** Authoritative biome-specific map specs, wind profiles, and signature tactical mechanics. */
+export const BIOME_MAP_CATALOG: Readonly<Record<ThemeId, BiomeMapSpec>> = {
+  emerald_spire: {
+    id: "emerald_spire",
+    displayName: "Emerald Bastion",
+    shortLabel: "Emerald",
+    playstyleTag: "Classic Coastal Siege",
+    mechanicName: "Windmill Crossfire",
+    mechanicSummary:
+      "Balanced coastal breezes, breachable gate plugs, and multi-tier bastion courtyards.",
+    windMin: 0.9,
+    windMax: 2.6,
+    windShiftMax: 0.55,
+    gorgeWindBoost: 1.0,
+    tunnelWindShelter: false,
+    hasUpdraftZones: false,
+    geyserBoostMult: 1.0,
+    barrelQuotaDuel: 4,
+    barrelQuotaGrand: 6,
+    mineQuotaDuel: 2,
+    mineQuotaGrand: 4,
+  },
+  canyon_arch: {
+    id: "canyon_arch",
+    displayName: "Sunscorch Gorge",
+    shortLabel: "Canyon",
+    playstyleTag: "Demolition & Crosswind",
+    mechanicName: "Gorge Crosswind Funnel",
+    mechanicSummary:
+      "1.35x crosswind inside the central gorge, 1.25x geyser boost, and volatile barrel chains.",
+    windMin: 1.1,
+    windMax: 3.0,
+    windShiftMax: 0.65,
+    gorgeWindBoost: 1.35,
+    tunnelWindShelter: false,
+    hasUpdraftZones: false,
+    geyserBoostMult: 1.25,
+    barrelQuotaDuel: 5,
+    barrelQuotaGrand: 8,
+    mineQuotaDuel: 1,
+    mineQuotaGrand: 3,
+  },
+  twin_pillars: {
+    id: "twin_pillars",
+    displayName: "Sanctuary Colonnade",
+    shortLabel: "Pillars",
+    playstyleTag: "Two-Story Aerial",
+    mechanicName: "Moon-Well Updrafts",
+    mechanicSummary:
+      "Vertical wind columns beside the moon-wells lift arcing shells and boost jumps 1.45x.",
+    windMin: 1.0,
+    windMax: 2.7,
+    windShiftMax: 0.55,
+    gorgeWindBoost: 1.0,
+    tunnelWindShelter: false,
+    hasUpdraftZones: true,
+    geyserBoostMult: 1.1,
+    barrelQuotaDuel: 4,
+    barrelQuotaGrand: 6,
+    mineQuotaDuel: 2,
+    mineQuotaGrand: 3,
+  },
+  mountain_spine: {
+    id: "mountain_spine",
+    displayName: "Ironback Summit",
+    shortLabel: "Spine",
+    playstyleTag: "Fortified Alpine",
+    mechanicName: "Alpine Gales & Sheltered Tunnels",
+    mechanicSummary:
+      "Strong 1.4-3.6 m/s alpine gusts, zero-wind rock tunnels, and fortified high-ground bastions.",
+    windMin: 1.4,
+    windMax: 3.6,
+    windShiftMax: 0.75,
+    gorgeWindBoost: 1.0,
+    tunnelWindShelter: true,
+    hasUpdraftZones: false,
+    geyserBoostMult: 1.0,
+    barrelQuotaDuel: 4,
+    barrelQuotaGrand: 6,
+    mineQuotaDuel: 2,
+    mineQuotaGrand: 5,
+  },
+};
+
+/** Resolve the authoritative biome map specification for a theme identifier. */
+export function getBiomeMapSpec(theme: ThemeId): BiomeMapSpec {
+  return BIOME_MAP_CATALOG[theme] ?? BIOME_MAP_CATALOG.emerald_spire;
 }
 
 /** Ordered Elite Guild enemy archetype identifiers. */
