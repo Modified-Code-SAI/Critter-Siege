@@ -219,6 +219,56 @@ export interface WatchtowerAnchor {
   collapsedAtTurn?: number;
 }
 
+/** Deterministic cliff-rim waterfall cascade anchor plunging into ocean shallows. */
+export interface WaterfallAnchor {
+  id: string;
+  top: Vec3;
+  bottom: Vec3;
+  normal: Vec3;
+  width: number;
+}
+
+/** Deterministic vertical updraft thermal wind-vortex column (Twin Pillars signature mechanic). */
+export interface UpdraftZone {
+  id: string;
+  position: Vec3;
+  baseY: number;
+  topY: number;
+  radius: number;
+  liftAccel: number;
+  jumpBoostMult: number;
+}
+
+/** Deterministic chiseled stone staircase link spanning carved terrace elevation changes. */
+export interface StaircaseRun {
+  id: string;
+  start: Vec3;
+  end: Vec3;
+  width: number;
+  stepCount: number;
+}
+
+/** Authoritative biome-specific identity, tactical playstyle, wind, and hazard metadata. */
+export interface BiomeMapSpec {
+  id: ThemeId;
+  displayName: string;
+  shortLabel: string;
+  playstyleTag: string;
+  mechanicName: string;
+  mechanicSummary: string;
+  windMin: number;
+  windMax: number;
+  windShiftMax: number;
+  gorgeWindBoost: number;
+  tunnelWindShelter: boolean;
+  hasUpdraftZones: boolean;
+  geyserBoostMult: number;
+  barrelQuotaDuel: number;
+  barrelQuotaGrand: number;
+  mineQuotaDuel: number;
+  mineQuotaGrand: number;
+}
+
 /** Enemy spawn blueprint inside a single Archipelago Gauntlet stage specification. */
 export interface GauntletStageEnemySpec {
   name: string;

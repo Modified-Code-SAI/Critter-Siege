@@ -178,9 +178,16 @@ describe("Audit Fixes #2 — MatchEngine, Hazards & Protocol (Section A)", () =>
         { id: "p2", name: "Rival", species: "badger" },
       ],
     });
-    const geyser = (engine.getSnapshot().hazards ?? []).find(
-      (h) => h.type === "steam_geyser",
-    );
+    const p1Start = engine.getCritter("p1");
+    expect(p1Start).not.toBeNull();
+    if (!p1Start) return;
+    const geyser = (engine.getSnapshot().hazards ?? [])
+      .filter((h) => h.type === "steam_geyser")
+      .sort(
+        (a, b) =>
+          Math.hypot(a.position.x - p1Start.position.x, a.position.z - p1Start.position.z) -
+          Math.hypot(b.position.x - p1Start.position.x, b.position.z - p1Start.position.z),
+      )[0];
     expect(geyser).toBeDefined();
     if (!geyser) return;
 

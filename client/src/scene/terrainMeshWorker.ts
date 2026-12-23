@@ -104,6 +104,12 @@ function meshAndPostKeys(
       mesh.colors.buffer,
       mesh.indices.buffer,
     );
+    if (mesh.scorch) {
+      transfer.push(mesh.scorch.buffer);
+    }
+    if (mesh.pathMask) {
+      transfer.push(mesh.pathMask.buffer);
+    }
   }
 
   workerSelf.postMessage(

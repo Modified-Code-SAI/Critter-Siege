@@ -1664,7 +1664,6 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     expect(hazards.length).toBeLessThanOrEqual(10);
     expect(hazards.every((h) => h.active)).toBe(true);
 
-    const barrel = hazards.find((h) => h.type === "blast_barrel");
     const geyser = hazards.find((h) => h.type === "steam_geyser");
     const thorn = hazards
       .filter((h) => h.type === "thorn_patch")
@@ -1673,6 +1672,15 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
           Math.hypot(a.position.x - engine.world.centerX, a.position.z - engine.world.centerZ) -
           Math.hypot(b.position.x - engine.world.centerX, b.position.z - engine.world.centerZ),
       )[0];
+    const barrel = thorn
+      ? hazards
+          .filter((h) => h.type === "blast_barrel")
+          .sort(
+            (a, b) =>
+              Math.hypot(a.position.x - thorn.position.x, a.position.z - thorn.position.z) -
+              Math.hypot(b.position.x - thorn.position.x, b.position.z - thorn.position.z),
+          )[0]
+      : hazards.find((h) => h.type === "blast_barrel");
     expect(barrel).toBeDefined();
     expect(geyser).toBeDefined();
     expect(thorn).toBeDefined();
@@ -1746,11 +1754,49 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
         ) <= 4.6,
     );
 
-    const shooterPos = {
+    const cardinalOffsets: ReadonlyArray<readonly [number, number]> = [
+      [0, 3.2],
+      [0, -3.2],
+      [3.2, 0],
+      [-3.2, 0],
+    ];
+    let shooterPos = {
       x: barrel.position.x,
       y: barrel.position.y + 0.2,
-      z: barrel.position.z + 2.4,
+      z: barrel.position.z + 3.2,
     };
+    let foundFlat = false;
+    for (const [ox, oz] of cardinalOffsets) {
+      const sy = engine.world.getSurfaceY(
+        barrel.position.x + ox,
+        barrel.position.z + oz,
+      );
+      if (sy !== null && Math.abs(sy - barrel.position.y) <= 0.6) {
+        shooterPos = {
+          x: barrel.position.x + ox,
+          y: sy + 0.2,
+          z: barrel.position.z + oz,
+        };
+        foundFlat = true;
+        break;
+      }
+    }
+    if (!foundFlat) {
+      for (const [ox, oz] of cardinalOffsets) {
+        const sy = engine.world.getSurfaceY(
+          barrel.position.x + ox,
+          barrel.position.z + oz,
+        );
+        if (sy !== null && Math.abs(sy - barrel.position.y) <= 1.2) {
+          shooterPos = {
+            x: barrel.position.x + ox,
+            y: sy + 0.2,
+            z: barrel.position.z + oz,
+          };
+          break;
+        }
+      }
+    }
     advanceAndWalkTo(engine, "p1", shooterPos);
     const hpBeforeBarrel =
       engine.getSnapshot().critters.find((c) => c.id === "p1")?.hp ?? 240;
@@ -1993,14 +2039,15 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       equipped: { legs: "spring_paws" },
     });
 
+    const inwardX = sp.x < world.centerX ? 1 : -1;
     const simNormal = simulateShot(
       world,
       [normalDropper],
       {
         shooterId: "other",
         gadgetId: "gale_mortar",
-        origin: { x: sp.x + 2.5, y: sp.y + 12.1, z: sp.z },
-        direction: { x: -1, y: 0, z: 0 },
+        origin: { x: sp.x - inwardX * 2.5, y: sp.y + 12.1, z: sp.z },
+        direction: { x: inwardX, y: 0, z: 0 },
         power: 0.5,
         species: "mole",
         equipped: {},
@@ -2015,8 +2062,8 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
       {
         shooterId: "other",
         gadgetId: "gale_mortar",
-        origin: { x: sp.x + 2.5, y: sp.y + 12.1, z: sp.z },
-        direction: { x: -1, y: 0, z: 0 },
+        origin: { x: sp.x - inwardX * 2.5, y: sp.y + 12.1, z: sp.z },
+        direction: { x: inwardX, y: 0, z: 0 },
         power: 0.5,
         species: "mole",
         equipped: {},
@@ -2062,8 +2109,37 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     const toCenterX = duelEngine.world.centerX - p1Start.position.x;
     const toCenterZ = duelEngine.world.centerZ - p1Start.position.z;
     const norm = Math.hypot(toCenterX, toCenterZ) || 1;
-    const dirX = toCenterX / norm;
-    const dirZ = toCenterZ / norm;
+    const baseAngle = Math.atan2(toCenterZ, toCenterX);
+    let dirX = toCenterX / norm;
+    let dirZ = toCenterZ / norm;
+    const activeHazards = duelInit.hazards ?? [];
+    for (const offset of [0, 0.45, -0.45, 0.9, -0.9] as const) {
+      const ang = baseAngle + offset;
+      const cx = Math.cos(ang);
+      const cz = Math.sin(ang);
+      const endX = p1Start.position.x + cx * 14.0;
+      const endZ = p1Start.position.z + cz * 14.0;
+      if (
+        endX < 4 ||
+        endX > duelEngine.world.worldWidth - 4 ||
+        endZ < 4 ||
+        endZ > duelEngine.world.worldDepth - 4
+      ) {
+        continue;
+      }
+      const pathClear = [4, 7, 10, 14].every((dist) => {
+        const px = p1Start.position.x + cx * dist;
+        const pz = p1Start.position.z + cz * dist;
+        return activeHazards.every(
+          (h) => Math.hypot(px - h.position.x, pz - h.position.z) > 3.0,
+        );
+      });
+      if (pathClear) {
+        dirX = cx;
+        dirZ = cz;
+        break;
+      }
+    }
     // Step clear above local arch footing so the move tests horizontal stamina budget without wall-tunneling
     const clearWalkY = duelEngine.world.worldHeight - 2.0;
     duelEngine.applyMove(
@@ -2156,12 +2232,25 @@ describe("Authoritative MatchEngine turn state machine & review edge cases", () 
     expect(p1RetreatStart?.moveStamina).toBe(40);
     if (!p1RetreatStart) return;
 
+    const retreatSign =
+      duelEngine.world.isSolid(
+        p1RetreatStart.position.x - dirX * 5.0,
+        p1RetreatStart.position.y,
+        p1RetreatStart.position.z - dirZ * 5.0,
+      ) ||
+      duelEngine.world.isSolid(
+        p1RetreatStart.position.x - dirX * 2.5,
+        p1RetreatStart.position.y + 0.5,
+        p1RetreatStart.position.z - dirZ * 2.5,
+      )
+        ? 1
+        : -1;
     duelEngine.applyMove(
       "p1",
       {
-        x: p1RetreatStart.position.x - dirX * 20.0,
+        x: p1RetreatStart.position.x + dirX * retreatSign * 20.0,
         y: p1RetreatStart.position.y,
-        z: p1RetreatStart.position.z - dirZ * 20.0,
+        z: p1RetreatStart.position.z + dirZ * retreatSign * 20.0,
       },
       0,
       0,
@@ -4624,17 +4713,20 @@ describe("Escalating Final-Minute Overdrive Super-Weapons & Configurable Round C
     );
     expect(nearSingularityPlan.gadgetId).not.toBe("singularity_rift");
 
-    // At 4m distance, bot CAN still unleash napalm_bomb
-    const nearNapalmPlan = planBotTurn(
+    // At 7.5m distance (> 5.7m napalm safe radius, still inside nuke/singularity danger zones), bot unleashes napalm_bomb
+    const midEnemyX = botX + 7.5;
+    const midEnemyZ = botZ;
+    const midEnemyY = world.getSurfaceY(midEnemyX, midEnemyZ) ?? botY;
+    const midNapalmPlan = planBotTurn(
       makeBotState("napalm_bomb", {
-        x: nearEnemyX,
-        y: nearEnemyY,
-        z: nearEnemyZ,
+        x: midEnemyX,
+        y: midEnemyY,
+        z: midEnemyZ,
       }),
       world,
       "bot-1",
     );
-    expect(nearNapalmPlan.gadgetId).toBe("napalm_bomb");
+    expect(midNapalmPlan.gadgetId).toBe("napalm_bomb");
   });
 
   it("maintains exact SIM_DT step parity between sampleAimArc and simulateShot over carved crater rims and interpolates exact waterLevel entry", () => {

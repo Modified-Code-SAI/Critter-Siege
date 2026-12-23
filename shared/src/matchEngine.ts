@@ -26,6 +26,7 @@ import {
   computeMaxMoveDistance as computeSharedMaxMoveDistance,
   computeRetreatMoveDistance as computeSharedRetreatMoveDistance,
   createRoundLoadoutCharges,
+  getBiomeMapSpec,
   getGauntletStageSpec,
   getOverdriveGadgetForRound,
   validateAndBuildStartingLoadout,
@@ -3351,18 +3352,25 @@ export class MatchEngine {
   }
 
   private enforceMinimumBreeze(wind: Vec3): Vec3 {
-    const clamped = clampWind(wind);
-    const speed = Math.hypot(clamped.x, clamped.z);
-    if (speed >= MIN_WIND_SPEED) {
-      return clamped;
+    const spec = getBiomeMapSpec(this.currentTheme);
+    const maxW = Math.max(spec.windMax, MAX_WIND_SPEED);
+    const minW = Math.max(MIN_WIND_SPEED, spec.windMin);
+    const horizLen = Math.hypot(wind.x, wind.z);
+    if (horizLen <= maxW && horizLen >= minW) {
+      return {
+        x: Number(wind.x.toFixed(4)),
+        y: 0,
+        z: Number(wind.z.toFixed(4)),
+      };
     }
+    const target = horizLen > maxW ? maxW : minW;
     const angle =
-      speed > 1e-4 ? Math.atan2(clamped.z, clamped.x) : this.rng() * Math.PI * 2;
-    return clampWind({
-      x: Math.cos(angle) * MIN_WIND_SPEED,
+      horizLen > 1e-4 ? Math.atan2(wind.z, wind.x) : this.rng() * Math.PI * 2;
+    return {
+      x: Number((Math.cos(angle) * target).toFixed(4)),
       y: 0,
-      z: Math.sin(angle) * MIN_WIND_SPEED,
-    });
+      z: Number((Math.sin(angle) * target).toFixed(4)),
+    };
   }
 
   private rollWind(): void {
@@ -3370,13 +3378,15 @@ export class MatchEngine {
       this.wind = { ...this.config.fixedWind };
       return;
     }
+    const spec = getBiomeMapSpec(this.currentTheme);
     const angle = this.rng() * Math.PI * 2;
-    const speed = MIN_WIND_SPEED + this.rng() * (3.0 - MIN_WIND_SPEED);
-    this.wind = clampWind({
-      x: Math.cos(angle) * speed,
+    const speed =
+      spec.windMin + this.rng() * Math.max(0.2, spec.windMax - spec.windMin);
+    this.wind = {
+      x: Number((Math.cos(angle) * speed).toFixed(4)),
       y: 0,
-      z: Math.sin(angle) * speed,
-    });
+      z: Number((Math.sin(angle) * speed).toFixed(4)),
+    };
   }
 
   private shiftWindSlightly(): void {
@@ -3384,8 +3394,9 @@ export class MatchEngine {
       this.wind = { ...this.config.fixedWind };
       return;
     }
-    const dx = (this.rng() * 2 - 1) * 0.45;
-    const dz = (this.rng() * 2 - 1) * 0.45;
+    const spec = getBiomeMapSpec(this.currentTheme);
+    const dx = (this.rng() * 2 - 1) * spec.windShiftMax;
+    const dz = (this.rng() * 2 - 1) * spec.windShiftMax;
     this.wind = this.enforceMinimumBreeze({
       x: this.wind.x + dx,
       y: 0,

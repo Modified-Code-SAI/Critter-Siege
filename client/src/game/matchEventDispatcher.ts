@@ -1050,7 +1050,8 @@ export class MatchEventDispatcher {
         "shield",
       );
       if (localId && ev.affectedCritterIds.includes(localId)) {
-        this.ctx.movement.launchGeyser(this.ctx.getWorld().mapScale === "grand");
+        const w = this.ctx.getWorld();
+        this.ctx.movement.launchGeyser(w.mapScale === "grand", w.theme);
         this.ctx.cameraRig.addShake?.(0.24, { x: 0, y: 1, z: 0 });
       }
       this.ctx.hud.showToast("WHOOSH! Thermal Geyser launch!", "info");

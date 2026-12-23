@@ -1250,14 +1250,201 @@ function paintCliffAndReliefCanvases(
     });
   }
 
+  // 6. Irregular angular sedimentary rock outcrops (zero brick-wall mortar grids!)
+  const outcropCount = 24;
+  for (let i = 0; i < outcropCount; i++) {
+    const cx0 = rng() * size;
+    const cy0 = rng() * size;
+    const w = size * (0.18 + rng() * 0.24);
+    const h = size * (0.07 + rng() * 0.11);
+    const vertCount = 5 + (i % 3);
+    const pts: Array<{ dx: number; dy: number }> = [];
+    for (let v = 0; v < vertCount; v++) {
+      const ang = (v / vertCount) * Math.PI * 2 + (rng() - 0.5) * 0.28;
+      const radJit = 0.78 + rng() * 0.36;
+      pts.push({
+        dx: Math.cos(ang) * w * 0.5 * radJit,
+        dy: Math.sin(ang) * h * 0.5 * radJit,
+      });
+    }
+    const tone =
+      brushTones[Math.floor(rng() * brushTones.length)] ?? palette.cliffBase;
+    const alpha = 0.18 + rng() * 0.12;
+    const margin = Math.max(w, h) * 0.65 + 8;
+
+    const traceOutcrop = (
+      ctx: CanvasRenderingContext2D,
+      ox: number,
+      oy: number,
+    ): void => {
+      ctx.beginPath();
+      for (let v = 0; v < pts.length; v++) {
+        const pt = pts[v];
+        if (!pt) continue;
+        if (v === 0) ctx.moveTo(ox + pt.dx, oy + pt.dy);
+        else ctx.lineTo(ox + pt.dx, oy + pt.dy);
+      }
+      ctx.closePath();
+    };
+
+    drawTiled(size, cx0, cy0, margin, (ox, oy) => {
+      cliffCtx.save();
+      cliffCtx.globalAlpha = alpha;
+      cliffCtx.fillStyle = tone;
+      traceOutcrop(cliffCtx, ox, oy);
+      cliffCtx.fill();
+
+      // Soft sunlit upper-shelf bevel (no dark brick borders)
+      cliffCtx.globalAlpha = 0.34;
+      cliffCtx.strokeStyle = palette.seamHighlight;
+      cliffCtx.lineWidth = Math.max(1.2, 2.2 * pxScale);
+      cliffCtx.beginPath();
+      cliffCtx.moveTo(ox - w * 0.34, oy - h * 0.36);
+      cliffCtx.lineTo(ox + w * 0.32, oy - h * 0.3);
+      cliffCtx.stroke();
+
+      // Soft shadowed underside undercut
+      cliffCtx.globalAlpha = 0.24;
+      cliffCtx.strokeStyle = palette.seamShadow;
+      cliffCtx.lineWidth = Math.max(1.4, 2.8 * pxScale);
+      cliffCtx.beginPath();
+      cliffCtx.moveTo(ox - w * 0.3, oy + h * 0.34);
+      cliffCtx.lineTo(ox + w * 0.32, oy + h * 0.3);
+      cliffCtx.stroke();
+      cliffCtx.restore();
+
+      // Gentle stepped rock relief in bump heightfield (zero dark mortar outline)
+      bumpCtx.save();
+      bumpCtx.globalAlpha = 0.16;
+      bumpCtx.fillStyle = i % 2 === 0 ? "#dcdcdc" : "#b8b8b8";
+      traceOutcrop(bumpCtx, ox, oy);
+      bumpCtx.fill();
+      bumpCtx.restore();
+    });
+  }
+
   cliffCtx.globalAlpha = 1.0;
   bumpCtx.globalAlpha = 1.0;
   roughCtx.globalAlpha = 1.0;
 }
 
+/**
+ * Paint a seamless hand-laid mossy cobblestone & dusty dirt trail texture
+ * matching Critter Siege diorama reference walkways (Ref 01, 02, 03).
+ */
+function paintPathCanvas(
+  pathCanvas: HTMLCanvasElement,
+  palette: TerrainBiomePalette,
+): void {
+  const ctx = pathCanvas.getContext("2d");
+  if (!ctx) return;
+  const size = pathCanvas.width;
+  const rng = createSeededRng(palette.grassSeed ^ 0x7a1c3f);
+
+  // Seamless periodic Voronoi irregular cracked flagstone slabs (~91% stone fill, tight 8-10% earthy mortar seams)
+  const cells = 7;
+  const seedsX = new Float32Array(cells * cells);
+  const seedsY = new Float32Array(cells * cells);
+  const cellTint = new Float32Array(cells * cells);
+  const cellScale = new Float32Array(cells * cells);
+  for (let gy = 0; gy < cells; gy++) {
+    for (let gx = 0; gx < cells; gx++) {
+      const idx = gy * cells + gx;
+      seedsX[idx] = (gx + 0.14 + rng() * 0.72) / cells;
+      seedsY[idx] = (gy + 0.14 + rng() * 0.72) / cells;
+      cellTint[idx] = rng();
+      cellScale[idx] = 0.88 + rng() * 0.24;
+    }
+  }
+
+  const hexToRgb = (hex: string): [number, number, number] => {
+    const clean = hex.replace("#", "");
+    const n = Number.parseInt(clean, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+  const stoneRgb: ReadonlyArray<[number, number, number]> = [
+    hexToRgb(palette.seamHighlight),
+    [186, 170, 142],
+    [164, 150, 126],
+    [148, 138, 118],
+    [176, 162, 136],
+    [136, 127, 111],
+  ];
+  const mortarRgb: [number, number, number] = [74, 62, 44];
+  const mossRgb: [number, number, number] = hexToRgb(palette.cloverLeafA);
+
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  const mortarWidth = 0.0155; // Tight ~8-10% mortar joint between interlocked slabs
+  const bevelWidth = 0.032;
+
+  for (let py = 0; py < size; py++) {
+    const v = py / size;
+    const baseGy = Math.floor(v * cells);
+    for (let px = 0; px < size; px++) {
+      const u = px / size;
+      const baseGx = Math.floor(u * cells);
+
+      let d1 = 999;
+      let d2 = 999;
+      let bestIdx = 0;
+
+      for (let oy = -1; oy <= 1; oy++) {
+        const gy = (baseGy + oy + cells) % cells;
+        const wrapY = baseGy + oy < 0 ? -1 : baseGy + oy >= cells ? 1 : 0;
+        for (let ox = -1; ox <= 1; ox++) {
+          const gx = (baseGx + ox + cells) % cells;
+          const wrapX = baseGx + ox < 0 ? -1 : baseGx + ox >= cells ? 1 : 0;
+          const idx = gy * cells + gx;
+          const sx = (seedsX[idx] ?? 0) + wrapX;
+          const sy = (seedsY[idx] ?? 0) + wrapY;
+          const dx = u - sx;
+          const dy = v - sy;
+          const wScale = cellScale[idx] ?? 1;
+          const d = Math.hypot(dx, dy) * wScale;
+          if (d < d1) {
+            d2 = d1;
+            d1 = d;
+            bestIdx = idx;
+          } else if (d < d2) {
+            d2 = d;
+          }
+        }
+      }
+
+      const grain = samplePeriodicDetail(u, v, palette.detailSeedOffset + 13.7);
+      const edgeWarp = grain * 0.0045;
+      const edgeDist = Math.max(0, d2 - d1 + edgeWarp);
+      const outIdx = (py * size + px) * 4;
+
+      if (edgeDist < mortarWidth) {
+        const mossMask = Math.max(0, Math.min(1, samplePeriodicDetail(u, v, palette.detailSeedOffset + 29.1) * 1.4 - 0.15));
+        const dirtVar = 0.85 + grain * 0.25;
+        data[outIdx] = Math.round((mortarRgb[0] * (1 - mossMask * 0.45) + mossRgb[0] * mossMask * 0.45) * dirtVar);
+        data[outIdx + 1] = Math.round((mortarRgb[1] * (1 - mossMask * 0.45) + mossRgb[1] * mossMask * 0.45) * dirtVar);
+        data[outIdx + 2] = Math.round((mortarRgb[2] * (1 - mossMask * 0.45) + mossRgb[2] * mossMask * 0.45) * dirtVar);
+        data[outIdx + 3] = 255;
+      } else {
+        const tIdx = Math.floor((cellTint[bestIdx] ?? 0) * stoneRgb.length) % stoneRgb.length;
+        const base = stoneRgb[tIdx] ?? [168, 154, 128];
+        const edgeShade = edgeDist < bevelWidth ? 0.84 + ((edgeDist - mortarWidth) / (bevelWidth - mortarWidth)) * 0.16 : 1.0;
+        const chipNoise = 0.88 + grain * 0.24;
+        const mult = edgeShade * chipNoise;
+        data[outIdx] = Math.min(255, Math.max(0, Math.round(base[0] * mult)));
+        data[outIdx + 1] = Math.min(255, Math.max(0, Math.round(base[1] * mult)));
+        data[outIdx + 2] = Math.min(255, Math.max(0, Math.round(base[2] * mult)));
+        data[outIdx + 3] = 255;
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  ctx.globalAlpha = 1.0;
+}
+
 interface ProceduralTerrainTextures {
   grassPaintTexture: THREE.Texture;
   cliffPaintTexture: THREE.Texture;
+  pathPaintTexture: THREE.Texture;
   reliefTexture: THREE.Texture;
   normalTexture: THREE.DataTexture;
   grassMeanLinear: THREE.Vector3;
@@ -1268,6 +1455,7 @@ interface CachedCanvasTerrainSource {
   readonly kind: "canvas";
   readonly grassCanvas: HTMLCanvasElement;
   readonly cliffCanvas: HTMLCanvasElement;
+  readonly pathCanvas: HTMLCanvasElement;
   readonly reliefData: Uint8Array;
   readonly normalData: Uint8Array;
   readonly grassMeanLinear: readonly [number, number, number];
@@ -1279,6 +1467,7 @@ interface CachedHeadlessTerrainSource {
   readonly kind: "headless";
   readonly grassData: Uint8Array;
   readonly cliffData: Uint8Array;
+  readonly pathData: Uint8Array;
   readonly reliefData: Uint8Array;
   readonly normalData: Uint8Array;
   readonly grassMeanLinear: readonly [number, number, number];
@@ -1573,10 +1762,16 @@ function getOrBuildTerrainSource(
             Math.max(0.04, srgbScalarToLinear(palette.headlessGrassRgb[1])),
             Math.max(0.04, srgbScalarToLinear(palette.headlessGrassRgb[2])),
           ] as const);
+      const pathCanvas = document.createElement("canvas");
+      pathCanvas.width = reliefSize;
+      pathCanvas.height = reliefSize;
+      paintPathCanvas(pathCanvas, palette);
+
       const source: CachedCanvasTerrainSource = {
         kind: "canvas",
         grassCanvas,
         cliffCanvas,
+        pathCanvas,
         reliefData,
         normalData,
         grassMeanLinear,
@@ -1594,6 +1789,15 @@ function getOrBuildTerrainSource(
     size,
     palette,
   );
+  const pathData = new Uint8Array(size * size * 4);
+  for (let i = 0; i < size * size; i++) {
+    const o = i * 4;
+    const cob = (i % 7 === 0 || Math.floor(i / size) % 7 === 0) ? 0.62 : 1.0;
+    pathData[o] = Math.round(182 * cob);
+    pathData[o + 1] = Math.round(166 * cob);
+    pathData[o + 2] = Math.round(138 * cob);
+    pathData[o + 3] = 255;
+  }
   const normalData = buildSobelNormalMapData(
     reliefData,
     size,
@@ -1608,6 +1812,7 @@ function getOrBuildTerrainSource(
     kind: "headless",
     grassData,
     cliffData,
+    pathData,
     reliefData,
     normalData,
     grassMeanLinear,
@@ -1672,6 +1877,10 @@ function createProceduralDetailTextures(
         new THREE.CanvasTexture(source.cliffCanvas),
         true,
       ),
+      pathPaintTexture: configure(
+        new THREE.CanvasTexture(source.pathCanvas),
+        true,
+      ),
       reliefTexture: makeDataTex(
         source.reliefData,
         source.reliefSize,
@@ -1698,6 +1907,12 @@ function createProceduralDetailTextures(
     ),
     cliffPaintTexture: makeDataTex(
       source.cliffData,
+      source.resolution,
+      true,
+      false,
+    ),
+    pathPaintTexture: makeDataTex(
+      source.pathData,
       source.resolution,
       true,
       false,
@@ -1775,10 +1990,12 @@ export class TerrainRenderer {
   private readonly options: TerrainRendererOptions | undefined;
   private grassPaintTexture: THREE.Texture;
   private cliffPaintTexture: THREE.Texture;
+  private pathPaintTexture: THREE.Texture;
   private reliefTexture: THREE.Texture;
   private normalTexture: THREE.DataTexture;
   private readonly grassPaintUniform: { value: THREE.Texture };
   private readonly cliffPaintUniform: { value: THREE.Texture };
+  private readonly pathPaintUniform: { value: THREE.Texture };
   private readonly grassMeanLinearUniform: { value: THREE.Vector3 };
   private readonly waterLevelUniform: { value: number } = {
     value: DEFAULT_WATER_LEVEL,
@@ -1827,10 +2044,12 @@ export class TerrainRenderer {
     this.textureResolution = textures.resolution;
     this.grassPaintTexture = textures.grassPaintTexture;
     this.cliffPaintTexture = textures.cliffPaintTexture;
+    this.pathPaintTexture = textures.pathPaintTexture;
     this.reliefTexture = textures.reliefTexture;
     this.normalTexture = textures.normalTexture;
     this.grassPaintUniform = { value: this.grassPaintTexture };
     this.cliffPaintUniform = { value: this.cliffPaintTexture };
+    this.pathPaintUniform = { value: this.pathPaintTexture };
     this.grassMeanLinearUniform = { value: textures.grassMeanLinear };
 
     this.material = new THREE.MeshStandardMaterial({
@@ -1850,6 +2069,7 @@ export class TerrainRenderer {
     this.material.onBeforeCompile = (shader): void => {
       shader.uniforms.uGrassPaintMap = this.grassPaintUniform;
       shader.uniforms.uCliffPaintMap = this.cliffPaintUniform;
+      shader.uniforms.uPathPaintMap = this.pathPaintUniform;
       shader.uniforms.uGrassMeanLinear = this.grassMeanLinearUniform;
       shader.uniforms.uWaterLevel = this.waterLevelUniform;
       shader.uniforms.uSunDir = this.sunDirUniform;
@@ -1868,9 +2088,11 @@ export class TerrainRenderer {
           "#include <common>",
           `#include <common>
 attribute float aScorch;
+attribute float aPathMask;
 varying vec3 vTerrainWorldPos;
 varying vec3 vTerrainWorldNormal;
-varying float vTerrainScorch;`,
+varying float vTerrainScorch;
+varying float vTerrainPathMask;`,
         )
         .replace(
           "#include <worldpos_vertex>",
@@ -1878,7 +2100,8 @@ varying float vTerrainScorch;`,
 vec4 terrainWorldPos4 = modelMatrix * vec4( transformed, 1.0 );
 vTerrainWorldPos = terrainWorldPos4.xyz;
 vTerrainWorldNormal = normalize( mat3( modelMatrix ) * objectNormal );
-vTerrainScorch = aScorch;`,
+vTerrainScorch = aScorch;
+vTerrainPathMask = aPathMask;`,
         );
 
       shader.fragmentShader = shader.fragmentShader
@@ -1887,6 +2110,7 @@ vTerrainScorch = aScorch;`,
           `#include <common>
 uniform sampler2D uGrassPaintMap;
 uniform sampler2D uCliffPaintMap;
+uniform sampler2D uPathPaintMap;
 uniform vec3 uGrassMeanLinear;
 uniform float uWaterLevel;
 uniform vec3 uSunDir;
@@ -1902,6 +2126,7 @@ uniform float uCraterHeat[${MAX_ACTIVE_CRATERS}];
 varying vec3 vTerrainWorldPos;
 varying vec3 vTerrainWorldNormal;
 varying float vTerrainScorch;
+varying float vTerrainPathMask;
 
 float bayer4x4( vec2 fragCoord ) {
   int bx = int( mod( floor( fragCoord.x ), 4.0 ) );
@@ -2075,6 +2300,18 @@ vec3 dappleTint = mix( vec3( 0.84, 0.90, 0.94 ), vec3( 1.22, 1.06, 0.78 ), sunDa
 vec3 grassPaintFactor = clamp( grassPaint / max( uGrassMeanLinear, vec3( 0.04 ) ), 0.48, 1.62 );
 vec3 paintedGrassCol = diffuseColor.rgb * mix( vec3( 1.0 ), grassPaintFactor, 0.60 ) * dappleTint;
 paintedGrassCol = mix( paintedGrassCol, grassPaint * 1.12 * dappleTint, 0.62 * ( 1.0 - snowMask ) );
+
+// Height-lerped worn flagstone & dusty dirt walkway blending (grass & moss tuck into mortar seams first)
+vec3 pathCobbleCol = texture2D( uPathPaintMap, triUvY * 2.1 ).rgb;
+float cobbleLum = dot( pathCobbleCol, vec3( 0.299, 0.587, 0.114 ) );
+float pathMask = clamp( vTerrainPathMask * smoothstep( 0.56, 0.78, triN.y ) * aboveShore * unscorchedMask * ( 1.0 - snowMask * 0.7 ), 0.0, 1.0 );
+float hA = triGroundHeight + ( 1.0 - pathMask );
+float hB = cobbleLum * 1.2 + pathMask;
+float maxH = max( hA, hB ) - 0.14;
+float wA = max( 0.0, hA - maxH );
+float wB = max( 0.0, hB - maxH );
+float pathBlend = clamp( wB / max( 0.0001, wA + wB ), 0.0, 1.0 ) * smoothstep( 0.04, 0.28, pathMask );
+paintedGrassCol = mix( paintedGrassCol, pathCobbleCol * dappleTint, pathBlend * 0.78 );
 
 // Organic horizontal ground shading for meadow, sandy beaches, snow caps & flat scorched craters (zero cliff strata)
 float groundGrain = 0.84 + triGroundHeight * 0.30;
@@ -2382,6 +2619,7 @@ if ( freshCraterEmber > 0.01 ) {
   ): void {
     const prevGrass = this.grassPaintTexture;
     const prevCliff = this.cliffPaintTexture;
+    const prevPath = this.pathPaintTexture;
     const prevRelief = this.reliefTexture;
     const prevNormal = this.normalTexture;
 
@@ -2392,11 +2630,13 @@ if ( freshCraterEmber > 0.01 ) {
     this.textureResolution = next.resolution;
     this.grassPaintTexture = next.grassPaintTexture;
     this.cliffPaintTexture = next.cliffPaintTexture;
+    this.pathPaintTexture = next.pathPaintTexture;
     this.reliefTexture = next.reliefTexture;
     this.normalTexture = next.normalTexture;
 
     this.grassPaintUniform.value = this.grassPaintTexture;
     this.cliffPaintUniform.value = this.cliffPaintTexture;
+    this.pathPaintUniform.value = this.pathPaintTexture;
     this.grassMeanLinearUniform.value.copy(next.grassMeanLinear);
     this.material.roughnessMap = this.reliefTexture;
     this.material.bumpMap = this.reliefTexture;
@@ -2404,6 +2644,7 @@ if ( freshCraterEmber > 0.01 ) {
 
     prevGrass.dispose();
     prevCliff.dispose();
+    prevPath.dispose();
     prevRelief.dispose();
     prevNormal.dispose();
   }
@@ -2535,6 +2776,7 @@ if ( freshCraterEmber > 0.01 ) {
     this.clearAllChunks();
     this.grassPaintTexture.dispose();
     this.cliffPaintTexture.dispose();
+    this.pathPaintTexture.dispose();
     this.reliefTexture.dispose();
     this.normalTexture.dispose();
     this.material.dispose();
@@ -2585,6 +2827,10 @@ if ( freshCraterEmber > 0.01 ) {
       meshData.scorch && meshData.scorch.length === vertCount
         ? meshData.scorch
         : new Float32Array(vertCount);
+    const pathMask =
+      meshData.pathMask && meshData.pathMask.length === vertCount
+        ? meshData.pathMask
+        : new Float32Array(vertCount);
 
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute(
@@ -2600,6 +2846,7 @@ if ( freshCraterEmber > 0.01 ) {
       new THREE.BufferAttribute(meshData.colors, 3),
     );
     geometry.setAttribute("aScorch", new THREE.BufferAttribute(scorch, 1));
+    geometry.setAttribute("aPathMask", new THREE.BufferAttribute(pathMask, 1));
     geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
     geometry.setIndex(new THREE.BufferAttribute(meshData.indices, 1));
     geometry.computeBoundingBox();

@@ -35,6 +35,7 @@ import {
   getGravityScale,
   isPositionOnBridge,
   isPositionOnWatchtower,
+  powerFromLaunchSpeed,
   safeNormalizeVec3,
   sampleBridgeDeckY,
   sampleBridgeSupport,
@@ -718,11 +719,110 @@ function solveBotBallisticShot(
     speedMultiplier,
     allowFallbackArcMode: true,
   });
-  const dir =
+  const baseDir =
     safeNormalizeVec3(directionFromYawPitch(res.yaw, res.pitch)) ?? FALLBACK_DIR;
+  const clampedPower = clamp(res.power, MIN_BOT_POWER, MAX_BOT_POWER);
+
+  if (res.solved && res.power >= MIN_BOT_POWER) {
+    return {
+      direction: baseDir,
+      power: Number(clampedPower.toFixed(4)),
+    };
+  }
+
+  let bestDir = baseDir;
+  let bestPower = clampedPower;
+
+  if (gadgetId !== "quake_club" && gadgetId !== "seeker_firefly") {
+    const baseLanding = simulateAimLandingPoint(
+      world,
+      {
+        gadgetId,
+        origin,
+        direction: baseDir,
+        power: clampedPower,
+        waterLevel: state.waterLevel,
+        speedMultiplier,
+      },
+      perceivedWind,
+      state.waterLevel,
+      speedMultiplier,
+    );
+    let bestErr = Math.hypot(
+      baseLanding.x - target.x,
+      baseLanding.y - target.y,
+      baseLanding.z - target.z,
+    );
+
+    if (bestErr > 2.0) {
+      const gadget = GADGET_CATALOG[gadgetId];
+      const gravity = GRAVITY * getGravityScale(gadgetId);
+      const wx = gadget.windAffected && Number.isFinite(perceivedWind.x) ? perceivedWind.x : 0;
+      const wy = gadget.windAffected && Number.isFinite(perceivedWind.y) ? perceivedWind.y : 0;
+      const wz = gadget.windAffected && Number.isFinite(perceivedWind.z) ? perceivedWind.z : 0;
+      const maxFlight = world.mapScale === "grand" ? 6.0 : 4.2;
+      const sampleCount = 28;
+
+      for (let i = 0; i < sampleCount; i++) {
+        const t = 0.25 + (i / (sampleCount - 1)) * (maxFlight - 0.25);
+        const halfT2 = 0.5 * t * (t + 0.025);
+        const vx = (target.x - origin.x - wx * halfT2) / t;
+        const vy = (target.y - origin.y - (wy - gravity) * halfT2) / t;
+        const vz = (target.z - origin.z - wz * halfT2) / t;
+        const speed = Math.hypot(vx, vy, vz);
+        if (!Number.isFinite(speed) || speed < 1e-4) continue;
+        const rawPower = powerFromLaunchSpeed(
+          gadgetId,
+          speed,
+          world.mapScale,
+          speedMultiplier,
+        );
+        const rawPitch = Math.atan2(vy, Math.max(1e-5, Math.hypot(vx, vz)));
+        if (
+          rawPower < MIN_BOT_POWER - 0.03 ||
+          rawPower > MAX_BOT_POWER + 0.03 ||
+          rawPitch < -1.5 ||
+          rawPitch > 1.52
+        ) {
+          continue;
+        }
+        const candPitch = clamp(rawPitch, -1.48, 1.5);
+        const candPower = clamp(rawPower, MIN_BOT_POWER, MAX_BOT_POWER);
+        const candDir = safeNormalizeVec3(
+          directionFromYawPitch(Math.atan2(vx, vz), candPitch),
+        );
+        if (!candDir) continue;
+        const lp = simulateAimLandingPoint(
+          world,
+          {
+            gadgetId,
+            origin,
+            direction: candDir,
+            power: candPower,
+            waterLevel: state.waterLevel,
+            speedMultiplier,
+          },
+          perceivedWind,
+          state.waterLevel,
+          speedMultiplier,
+        );
+        const err = Math.hypot(
+          lp.x - target.x,
+          lp.y - target.y,
+          lp.z - target.z,
+        );
+        if (err < bestErr) {
+          bestErr = err;
+          bestDir = candDir;
+          bestPower = candPower;
+        }
+      }
+    }
+  }
+
   return {
-    direction: dir,
-    power: Number(clamp(res.power, MIN_BOT_POWER, MAX_BOT_POWER).toFixed(4)),
+    direction: bestDir,
+    power: Number(bestPower.toFixed(4)),
   };
 }
 
@@ -2631,17 +2731,41 @@ export function planBotTurn(
   const vertDelta = targetAimPos.y - effectiveOrigin.y;
   let cliffBreakerActive = false;
   if (horizDist < 6.5 && Math.abs(vertDelta) >= 6.0) {
-    const cliffDir = safeNormalizeVec3({
-      x: targetAimPos.x - effectiveOrigin.x,
-      y: vertDelta >= 6.0 ? 3.5 : -Math.max(3.5, horizDist * 1.2),
-      z: targetAimPos.z - effectiveOrigin.z,
-    });
-    if (cliffDir) {
-      solved = {
-        direction: cliffDir,
-        power: vertDelta >= 6.0 ? 0.36 : 0.28,
-      };
-      cliffBreakerActive = true;
+    const solvedLanding = simulateAimLandingPoint(
+      world,
+      {
+        gadgetId,
+        origin: effectiveOrigin,
+        direction: solved.direction,
+        power: solved.power,
+        waterLevel: state.waterLevel,
+        speedMultiplier: botSpeedMult,
+      },
+      perceivedWind,
+      state.waterLevel,
+      botSpeedMult,
+    );
+    const solvedErr = Math.hypot(
+      solvedLanding.x - targetAimPos.x,
+      solvedLanding.y - targetAimPos.y,
+      solvedLanding.z - targetAimPos.z,
+    );
+    if (solvedErr > 3.5) {
+      const cliffDir = safeNormalizeVec3({
+        x: targetAimPos.x - effectiveOrigin.x,
+        y:
+          vertDelta >= 6.0
+            ? Math.max(3.5, vertDelta * 0.85)
+            : Math.min(-3.5, vertDelta),
+        z: targetAimPos.z - effectiveOrigin.z,
+      });
+      if (cliffDir) {
+        solved = {
+          direction: cliffDir,
+          power: vertDelta >= 6.0 ? 0.36 : 0.28,
+        };
+        cliffBreakerActive = true;
+      }
     }
   }
 

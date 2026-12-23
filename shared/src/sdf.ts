@@ -1,5 +1,5 @@
 import { compactCarveLog } from "./carveCompactor.js";
-import { getGuildForTheme } from "./catalog.js";
+import { getBiomeMapSpec, getGuildForTheme } from "./catalog.js";
 import { distToSegment3DScalars, isFiniteVec3 } from "./math.js";
 import type {
   CarveOp,
@@ -7,9 +7,12 @@ import type {
   HazardType,
   MapScale,
   SdfDimensions,
+  StaircaseRun,
   ThemeId,
+  UpdraftZone,
   Vec3,
   WatchtowerAnchor,
+  WaterfallAnchor,
 } from "./types.js";
 import { createSeededRng } from "./rng.js";
 
@@ -126,7 +129,8 @@ function sdTaperedPlateau(
   if (t < 0.26) {
     const u = t / 0.26;
     const smoothU = u * u * (3 - 2 * u);
-    rAtY = bottomRadius * 0.72 + (midRadius - bottomRadius * 0.72) * smoothU;
+    const baseFlareR = Math.max(bottomRadius * 1.08, midRadius * 0.78);
+    rAtY = baseFlareR + (midRadius - baseFlareR) * smoothU;
   } else {
     const u = (t - 0.26) / 0.74;
     const smoothU = u * u * (3 - 2 * u);
@@ -165,6 +169,7 @@ function sdBastionWall(
   topHalfThick: number,
   bevel: number,
   seamPinchDepth = 0.22,
+  organicWarp = 0,
 ): number {
   const dx = bx - ax;
   const dz = bz - az;
@@ -173,22 +178,58 @@ function sdBastionWall(
     lenSq > 1e-8
       ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / lenSq))
       : 0;
-  const cx = ax + dx * t;
-  const cz = az + dz * t;
-  const rdx = px - cx;
-  const rdz = pz - cz;
-  const distXZ = Math.sqrt(rdx * rdx + rdz * rdz);
+  let cx = ax + dx * t;
+  let cz = az + dz * t;
 
   const h = Math.max(0.4, topY - bottomY);
   const v = Math.max(0, Math.min(1, (py - bottomY) / h));
   const smoothV = v * v * (3 - 2 * v);
+
+  let flankExtra = 0;
+  let ridgeWave = 0;
+  let crestDrop = 0;
+  let tipTaper = 1.0;
+  if (organicWarp > 0) {
+    const innerFade = Math.min(1, Math.max(0, (t - 0.28) / 0.24));
+    const invLen = lenSq > 1e-8 ? 1 / Math.sqrt(lenSq) : 0;
+    const perpX = -dz * invLen;
+    const perpZ = dx * invLen;
+    const flankWave =
+      organicWarp *
+      innerFade *
+      (Math.sin(t * Math.PI * 2.4 + (ax + az) * 0.13) * 0.65 +
+        Math.cos(t * Math.PI * 4.8 - (ax - az) * 0.09) * 0.3);
+    cx += perpX * flankWave;
+    cz += perpZ * flankWave;
+    ridgeWave = organicWarp * innerFade * Math.sin(t * Math.PI * 3.0 + ax * 0.11) * 0.35;
+    if (t > 0.7) {
+      const tipT = (t - 0.7) / 0.3;
+      crestDrop = tipT * tipT * (topY - bottomY) * 0.44;
+      tipTaper = 1.0 - tipT * tipT * 0.36;
+    }
+    const strataStep =
+      innerFade *
+      Math.sin(v * Math.PI * 5.0 + Math.sin(t * 7.0) * 0.85) *
+      0.26 *
+      organicWarp;
+    const flareFrac = py < 2.6 ? (2.6 - py) / 2.6 : 0;
+    const coastFlare = innerFade * flareFrac * flareFrac * organicWarp * 1.45;
+    flankExtra = strataStep + coastFlare;
+  }
+
+  const rdx = px - cx;
+  const rdz = pz - cz;
+  const distXZ = Math.sqrt(rdx * rdx + rdz * rdz);
+
   const seamFactor = 1.0 - seamPinchDepth * Math.sin(t * Math.PI);
   const halfThick =
-    (baseHalfThick + (topHalfThick - baseHalfThick) * smoothV) * seamFactor;
+    ((baseHalfThick + (topHalfThick - baseHalfThick) * smoothV) * seamFactor +
+      flankExtra) *
+    tipTaper;
 
   // Gentle organic ridge crest profile peaking slightly near the inner buttress & tips
-  const crestWave = Math.sin(t * Math.PI * 2.0) * 0.35;
-  const effTopY = topY + crestWave;
+  const crestWave = Math.sin(t * Math.PI * 2.0) * 0.35 + ridgeWave;
+  const effTopY = topY + crestWave - crestDrop;
   const effH = Math.max(0.4, effTopY - bottomY);
   const midY = (bottomY + effTopY) * 0.5;
 
@@ -240,6 +281,25 @@ function sdStoneArch(
   const ny = distY / Math.max(0.2, thickness);
   const normDist = Math.sqrt(nx * nx + ny * ny);
   return (normDist - 1.0) * Math.min(width, thickness);
+}
+
+/**
+ * Compute a gentle horizontal sedimentary strata terrace perturbation
+ * that keeps the SDF smooth and outward-facing (>99.5% normals) while adding
+ * chiseled cliff shelf variation.
+ */
+function strataCliffRipple(
+  x: number,
+  y: number,
+  z: number,
+  invHScale: number,
+  amplitude: number,
+  bandFreq = 0.28,
+): number {
+  const sy = y * invHScale;
+  const shelf = Math.sin(sy * bandFreq * Math.PI * 2.0);
+  const angular = Math.cos(x * 0.22 + z * 0.16) * Math.sin(z * 0.21 - x * 0.14);
+  return (shelf * 0.65 + angular * 0.35) * amplitude;
 }
 
 /**
@@ -566,7 +626,8 @@ function createThemeEvaluator(
     const apronMaxR = Math.max(apronBotR, apronTopR * 1.12) + 0.25;
     const apronBevel = bevel * 0.65;
 
-    const wallMaxT = Math.max(wallBaseThick, wallTopThick) + 0.5;
+    const wallOrganicWarp = isGrand ? 1.55 : 1.05;
+    const wallMaxT = Math.max(wallBaseThick, wallTopThick) + 0.5 + (isGrand ? 3.5 : 2.4);
     const nWallZ0 = wz(-0.08);
     const nWallZ1 = wz(-1.07);
     const nWallTopY = wallTopY + j.westHeight * 0.25;
@@ -713,25 +774,25 @@ function createThemeEvaluator(
       {
         const m = d + kWall > 0 ? d + kWall : 0;
         if (Math.abs(x - cx) <= wallMaxT + m && z >= nWallZ1 - wallMaxT - m && z <= nWallZ0 + wallMaxT + m && y >= wallBottomY - 0.5 - m && y <= nWallTopY + 0.5 + m) {
-          d = smin(d, sdBastionWall(x, y, z, cx, nWallZ0, cx, nWallZ1, wallBottomY, nWallTopY, wallBaseThick, wallTopThick, wallBevel), kWall);
+          d = smin(d, sdBastionWall(x, y, z, cx, nWallZ0, cx, nWallZ1, wallBottomY, nWallTopY, wallBaseThick, wallTopThick, wallBevel, 0.22, wallOrganicWarp), kWall);
         }
       }
       {
         const m = d + kWall > 0 ? d + kWall : 0;
         if (Math.abs(x - cx) <= wallMaxT + m && z >= sWallZ0 - wallMaxT - m && z <= sWallZ1 + wallMaxT + m && y >= wallBottomY - 0.5 - m && y <= sWallTopY + 0.5 + m) {
-          d = smin(d, sdBastionWall(x, y, z, cx, sWallZ0, cx, sWallZ1, wallBottomY, sWallTopY, wallBaseThick, wallTopThick, wallBevel), kWall);
+          d = smin(d, sdBastionWall(x, y, z, cx, sWallZ0, cx, sWallZ1, wallBottomY, sWallTopY, wallBaseThick, wallTopThick, wallBevel, 0.22, wallOrganicWarp), kWall);
         }
       }
       {
         const m = d + kWall > 0 ? d + kWall : 0;
         if (Math.abs(z - cz) <= wallMaxT + m && x >= wWallX1 - wallMaxT - m && x <= wWallX0 + wallMaxT + m && y >= wallBottomY - 0.5 - m && y <= wWallTopY + 0.5 + m) {
-          d = smin(d, sdBastionWall(x, y, z, wWallX0, cz, wWallX1, cz, wallBottomY, wWallTopY, wallBaseThick, wallTopThick, wallBevel), kWall);
+          d = smin(d, sdBastionWall(x, y, z, wWallX0, cz, wWallX1, cz, wallBottomY, wWallTopY, wallBaseThick, wallTopThick, wallBevel, 0.22, wallOrganicWarp), kWall);
         }
       }
       {
         const m = d + kWall > 0 ? d + kWall : 0;
         if (Math.abs(z - cz) <= wallMaxT + m && x >= eWallX0 - wallMaxT - m && x <= eWallX1 + wallMaxT + m && y >= wallBottomY - 0.5 - m && y <= eWallTopY + 0.5 + m) {
-          d = smin(d, sdBastionWall(x, y, z, eWallX0, cz, eWallX1, cz, wallBottomY, eWallTopY, wallBaseThick, wallTopThick, wallBevel), kWall);
+          d = smin(d, sdBastionWall(x, y, z, eWallX0, cz, eWallX1, cz, wallBottomY, eWallTopY, wallBaseThick, wallTopThick, wallBevel, 0.22, wallOrganicWarp), kWall);
         }
       }
       {
@@ -1153,7 +1214,10 @@ function createThemeEvaluator(
       const skirtCut =
         wallBottomY - y + Math.max(0, radialNorm - 0.96) * halfSpan * 0.34;
       d = smax(d, skirtCut, 0.85);
-      return d + organicNoise;
+      // Angular horizontal redrock canyon strata steps (crisp mesa bands matching canyon reference craft)
+      const cliffBand = Math.max(0, Math.min(1, (mesaBaseTop - 1.1 - y) * 0.4));
+      const strata = cliffBand > 0.01 ? strataCliffRipple(x, y, z, invHScale, isGrand ? 0.28 : 0.18, 0.28) * cliffBand : 0;
+      return d + organicNoise + strata;
     };
   }
 
@@ -1184,8 +1248,8 @@ function createThemeEvaluator(
     const seTerraceTop = worldHeight * 0.37 + j.eastHeight * 0.28 * hScale;
     const swTerraceTop = worldHeight * 0.31 + j.eastHeight * 0.25 * hScale;
     const neTerraceTop = worldHeight * 0.41 + j.westHeight * 0.25 * hScale;
-    const nwRibX = wx(-0.52), nwRibZ = wz(-0.5), nwRibBot = worldHeight * 0.13;
-    const seRibX = wx(0.52), seRibZ = wz(0.5), seRibBot = worldHeight * 0.14;
+    const nwRibX = wx(-0.52), nwRibZ = wz(-0.5), nwRibBot = bottomY;
+    const seRibX = wx(0.52), seRibZ = wz(0.5), seRibBot = bottomY;
     const swRibX = wx(-0.64), swRibZ = wz(0.46);
     const neRibX = wx(0.64), neRibZ = wz(-0.46);
     const ribRx1 = 0.27 * halfSpan, ribRz1 = 0.26 * halfSpan;
@@ -1288,10 +1352,10 @@ function createThemeEvaluator(
         }
       }
 
-      d = smin(d, sdRoundedSlab(x, y, z, nwRibX, nwRibZ, nwRibBot, nwTerraceTop, ribRx1, ribRz1, peakBevel, 0.28), kRib);
-      d = smin(d, sdRoundedSlab(x, y, z, seRibX, seRibZ, seRibBot, seTerraceTop, ribRx1, ribRz1, peakBevel, 0.28), kRib);
-      d = smin(d, sdRoundedSlab(x, y, z, swRibX, swRibZ, bottomY, swTerraceTop, ribRx2, ribRz2, peakBevel, 0.22), kRib);
-      d = smin(d, sdRoundedSlab(x, y, z, neRibX, neRibZ, bottomY, neTerraceTop, ribRx2, ribRz2, peakBevel, 0.22), kRib);
+      d = smin(d, sdRoundedSlab(x, y, z, nwRibX, nwRibZ, nwRibBot, nwTerraceTop, ribRx1, ribRz1, peakBevel, 0.06), kRib);
+      d = smin(d, sdRoundedSlab(x, y, z, seRibX, seRibZ, seRibBot, seTerraceTop, ribRx1, ribRz1, peakBevel, 0.06), kRib);
+      d = smin(d, sdRoundedSlab(x, y, z, swRibX, swRibZ, bottomY, swTerraceTop, ribRx2, ribRz2, peakBevel, 0.06), kRib);
+      d = smin(d, sdRoundedSlab(x, y, z, neRibX, neRibZ, bottomY, neTerraceTop, ribRx2, ribRz2, peakBevel, 0.06), kRib);
       d = smin(d, sdRampArch(x, y, z, nwRootAx, nwRootAy, nwRootAz, nwRootBx, nwRootBy, nwRootBz, rootW, rootT, 0.0), kRoot);
       d = smin(d, sdRampArch(x, y, z, seRootAx, seRootAy, seRootAz, seRootBx, seRootBy, seRootBz, rootW, rootT, 0.0), kRoot);
 
@@ -1405,7 +1469,10 @@ function createThemeEvaluator(
       const skirtCut =
         wallBottomY - y + Math.max(0, radialNorm - 0.96) * halfSpan * 0.36;
       d = smax(d, skirtCut, 0.8);
-      return d + organicNoise;
+      // Faceted granite alpine cliff ledges along steep flanks (keeps summit plateau clean)
+      const cliffBand = Math.max(0, Math.min(1, (worldHeight * 0.46 - y) * 0.36));
+      const strata = cliffBand > 0.01 ? strataCliffRipple(x, y, z, invHScale, isGrand ? 0.24 : 0.16, 0.25) * cliffBand : 0;
+      return d + organicNoise + strata;
     };
   }
 
@@ -1624,7 +1691,10 @@ function createThemeEvaluator(
       }
     }
 
-    return d + organicNoise;
+    // Sweeping limestone coastal strata steps (keeps plaza tops & sky-decks level)
+    const lowerCliffBand = y < deck1TopY - 0.85 ? 1.0 : y > deck2BottomY + 0.7 && y < deck2TopY - 0.85 ? 0.75 : 0.0;
+    const strata = lowerCliffBand > 0.01 ? strataCliffRipple(x, y, z, invHScale, (isGrand ? 0.22 : 0.14) * lowerCliffBand, 0.26) : 0;
+    return d + organicNoise + strata;
   };
 }
 
@@ -1649,7 +1719,7 @@ const SPINE_PEAKS: readonly SpinePeakSpec[] = (
   [
     [-0.74, 0.6, 0.165, 0.08, 0],
     [-0.37, 0.68, 0.18, 0.088, 1],
-    [0.0, 0.73, 0.2, 0.095, 2],
+    [0.0, 0.73, 0.225, 0.14, 2],
     [0.37, 0.69, 0.18, 0.088, 0],
     [0.74, 0.61, 0.165, 0.08, 1],
   ] as const
@@ -2953,11 +3023,40 @@ export class SdfWorld {
       isPassMine: boolean;
       isValleyLaunch: boolean;
       isShortcut: boolean;
+      barrelPadOk: boolean;
+      minePadOk: boolean;
+      thornPadOk: boolean;
       jitter: number;
     }
 
     const candidates: HazardCandidate[] = [];
     const probeDist = isGrand ? 3.8 : 2.4;
+    const bridgeSpans = this.findBridgeSpans(spawnPoints);
+    const isClearOfBridges = (x: number, z: number): boolean => {
+      for (const b of bridgeSpans) {
+        const endpointClear = isGrand ? 4.4 : 3.8;
+        if (
+          Math.hypot(x - b.start.x, z - b.start.z) < endpointClear ||
+          Math.hypot(x - b.end.x, z - b.end.z) < endpointClear
+        ) {
+          return false;
+        }
+        const dx = b.end.x - b.start.x;
+        const dz = b.end.z - b.start.z;
+        const lenSq = dx * dx + dz * dz;
+        const t =
+          lenSq > 1e-6
+            ? Math.max(0, Math.min(1, ((x - b.start.x) * dx + (z - b.start.z) * dz) / lenSq))
+            : 0;
+        const cx = b.start.x + dx * t;
+        const cz = b.start.z + dz * t;
+        const segClear = Math.max(isGrand ? 3.6 : 3.0, b.width * 0.5 + 1.9);
+        if (Math.hypot(x - cx, z - cz) < segClear) {
+          return false;
+        }
+      }
+      return true;
+    };
 
     for (let x = margin; x <= this.worldWidth - margin; x += step) {
       for (let z = margin; z <= this.worldDepth - margin; z += step) {
@@ -3028,13 +3127,60 @@ export class SdfWorld {
           this.sample(x - 1.8, surfaceY + 0.8, z) > 0.05 &&
           this.sample(x, surfaceY + 0.8, z + 1.8) > 0.05 &&
           this.sample(x, surfaceY + 0.8, z - 1.8) > 0.05;
+        const centerNormalY = this.sampleNormal(x, surfaceY, z).y;
+        const hasFlatHazardFooting = (r: number, maxDrop: number, minNY: number): boolean => {
+          for (const [ox, oz] of [
+            [r, 0],
+            [-r, 0],
+            [0, r],
+            [0, -r],
+          ] as const) {
+            const ny = this.getSurfaceY(x + ox, z + oz);
+            if (ny === null || Math.abs(ny - surfaceY) > maxDrop) return false;
+            if (this.sampleNormal(x + ox, ny, z + oz).y < minNY) return false;
+          }
+          return true;
+        };
+
+        const hasFlatThornFooting = (r: number, maxDrop: number, minNY: number): boolean => {
+          const d = r * Math.SQRT1_2;
+          for (const [ox, oz] of [
+            [r, 0],
+            [-r, 0],
+            [0, r],
+            [0, -r],
+            [d, d],
+            [-d, d],
+            [d, -d],
+            [-d, -d],
+          ] as const) {
+            const ny = this.getSurfaceY(x + ox, z + oz);
+            if (ny === null || Math.abs(ny - surfaceY) > maxDrop) return false;
+            if (this.sampleNormal(x + ox, ny, z + oz).y < minNY) return false;
+          }
+          return true;
+        };
+
+        const barrelPadOk =
+          this.theme === "mountain_spine"
+            ? centerNormalY >= 0.78 && hasFlatThornFooting(1.0, 0.48, 0.66)
+            : centerNormalY >= 0.74 && hasFlatHazardFooting(0.85, 0.6, 0.6);
+        const minePadOk =
+          centerNormalY >= 0.74 && hasFlatHazardFooting(1.25, 0.65, 0.62);
+        const thornPadOk =
+          centerNormalY >= 0.78 &&
+          (this.theme !== "mountain_spine" || surfaceY <= this.worldHeight * 0.54) &&
+          hasFlatThornFooting(0.95, 0.4, 0.7) &&
+          hasFlatThornFooting(1.55, 0.48, 0.68);
 
         const isWallSeam =
           hasOpenFlank &&
           surfaceY >= 3.8 &&
+          barrelPadOk &&
           (nearAxisWall || hasNearbyHighCliff || hasNearbyDrop);
         const isPassMine =
           surfaceY >= 3.0 &&
+          minePadOk &&
           (nearAxisWall || (radial >= halfSpan * 0.2 && radial <= halfSpan * 0.85));
         const isValleyLaunch =
           clearSky &&
@@ -3043,6 +3189,7 @@ export class SdfWorld {
           (hasNearbyHighCliff || surfaceY <= (isGrand ? 15.0 : 8.8));
         const isShortcut =
           surfaceY >= 3.0 &&
+          thornPadOk &&
           radial >= halfSpan * 0.22 &&
           radial <= halfSpan * 0.9;
 
@@ -3053,12 +3200,16 @@ export class SdfWorld {
           isPassMine,
           isValleyLaunch,
           isShortcut,
+          barrelPadOk,
+          minePadOk,
+          thornPadOk,
           jitter: rng(),
         });
       }
     }
 
-    if (candidates.length === 0) {
+    const safeCandidates = candidates.filter((c) => isClearOfBridges(c.pos.x, c.pos.z));
+    if (safeCandidates.length === 0) {
       return [];
     }
 
@@ -3097,9 +3248,11 @@ export class SdfWorld {
         added += 1;
       }
       if (added < count) {
-        const fallback = [...candidates].sort((a, b) => b.jitter - a.jitter);
+        const fallback = [...safeCandidates].sort((a, b) => b.jitter - a.jitter);
         for (const cand of fallback) {
           if (added >= count) break;
+          if (type === "blast_barrel" && this.theme === "mountain_spine" && !cand.barrelPadOk) continue;
+          if (type === "thorn_patch" && !cand.thornPadOk) continue;
           if (!farEnough(cand.pos, Math.max(3.6, minSpacing * 0.6))) continue;
           placed.push({ type, position: { ...cand.pos }, radius });
           added += 1;
@@ -3108,6 +3261,46 @@ export class SdfWorld {
     };
 
     const spacingMult = isGrand ? 1.55 : 1.0;
+    const biomeSpec = getBiomeMapSpec(this.theme);
+    const targetBarrels = isGrand
+      ? biomeSpec.barrelQuotaGrand
+      : biomeSpec.barrelQuotaDuel;
+    const targetMines = isGrand
+      ? biomeSpec.mineQuotaGrand
+      : biomeSpec.mineQuotaDuel;
+    const maxTotalHazards = isGrand ? 18 : 10;
+    const targetGeysers = isGrand ? 4 : 2;
+    const targetThorns = Math.max(
+      1,
+      Math.min(isGrand ? 3 : 2, maxTotalHazards - targetBarrels - targetMines - targetGeysers),
+    );
+
+    const isFlatBarrelPad = (cand: HazardCandidate): boolean => {
+      const n = this.sampleNormal(cand.pos.x, cand.pos.y, cand.pos.z);
+      if (n.y < 0.78) return false;
+      if (this.theme === "mountain_spine" && !cand.barrelPadOk) {
+        return false;
+      }
+      const pOff = isGrand ? 1.1 : 0.85;
+      for (const [ox, oz] of [
+        [pOff, 0],
+        [-pOff, 0],
+        [0, pOff],
+        [0, -pOff],
+      ] as const) {
+        const sy = this.getSurfaceY(cand.pos.x + ox, cand.pos.z + oz);
+        if (sy === null || Math.abs(sy - cand.pos.y) > 0.55) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const flatBarrelCandidates = safeCandidates.filter(isFlatBarrelPad);
+    const barrelSource =
+      flatBarrelCandidates.length >= targetBarrels
+        ? flatBarrelCandidates
+        : safeCandidates;
 
     // 1. Blast Barrels (radius 1.4): guarantee 1 volatile barrel near each theme's 4 signature chokepoints
     //    (emerald_spire keeps exact 4 destructible gate seams unchanged)
@@ -3143,13 +3336,24 @@ export class SdfWorld {
     for (const [gx, gz] of gateSeamAnchors) {
       let bestGateCand: HazardCandidate | null = null;
       let bestGateScore = Infinity;
-      for (const cand of candidates) {
+      for (const cand of barrelSource) {
         if (!farEnough(cand.pos, isGrand ? 5.0 : 3.6)) continue;
         const dSeam = Math.hypot(cand.pos.x - gx, cand.pos.z - gz);
         const score = dSeam - (cand.isWallSeam ? 1.2 : 0);
         if (score < bestGateScore) {
           bestGateScore = score;
           bestGateCand = cand;
+        }
+      }
+      if (!bestGateCand && barrelSource !== safeCandidates) {
+        for (const cand of safeCandidates) {
+          if (!farEnough(cand.pos, isGrand ? 5.0 : 3.6)) continue;
+          const dSeam = Math.hypot(cand.pos.x - gx, cand.pos.z - gz);
+          const score = dSeam - (cand.isWallSeam ? 1.2 : 0);
+          if (score < bestGateScore) {
+            bestGateScore = score;
+            bestGateCand = cand;
+          }
         }
       }
       if (bestGateCand) {
@@ -3161,17 +3365,17 @@ export class SdfWorld {
       }
     }
 
-    // Add chain-detonation partner barrels on Grand (2 extra -> 6 total barrels)
-    const barrelPool = candidates.filter((c) => c.isWallSeam);
-    const jitterSortedCandidates = [...candidates].sort(
+    // Add biome-specific chain-detonation partner barrels (e.g., Canyon Arch extra barrel chains)
+    const barrelPool = barrelSource.filter((c) => c.isWallSeam);
+    const jitterSortedCandidates = [...barrelSource].sort(
       (a, b) => b.jitter - a.jitter,
     );
-    const partnerCount = isGrand ? 2 : 0;
+    const partnerCount = Math.max(0, targetBarrels - placed.length);
     const primaryBarrels = placed.filter((h) => h.type === "blast_barrel");
     for (let pIdx = 0; pIdx < partnerCount; pIdx++) {
-      const anchorBarrel = primaryBarrels[pIdx];
+      const anchorBarrel = primaryBarrels[pIdx % Math.max(1, primaryBarrels.length)];
       if (!anchorBarrel) {
-        pickFromPool(barrelPool, "blast_barrel", 1.4, 1, 5.5 * spacingMult);
+        pickFromPool(barrelPool, "blast_barrel", 1.4, 1, 4.5 * spacingMult);
         continue;
       }
       const partner = jitterSortedCandidates.find((c) => {
@@ -3180,7 +3384,7 @@ export class SdfWorld {
           c.pos.y - anchorBarrel.position.y,
           c.pos.z - anchorBarrel.position.z,
         );
-        if (dAnchor < 3.1 || dAnchor > 4.2) return false;
+        if (dAnchor < 3.0 || dAnchor > 4.4) return false;
         return placed.every((other) => {
           if (other === anchorBarrel) return true;
           return (
@@ -3188,7 +3392,7 @@ export class SdfWorld {
               c.pos.x - other.position.x,
               c.pos.y - other.position.y,
               c.pos.z - other.position.z,
-            ) >= 4.5
+            ) >= 4.2
           );
         });
       });
@@ -3199,44 +3403,44 @@ export class SdfWorld {
           radius: 1.4,
         });
       } else {
-        pickFromPool(barrelPool, "blast_barrel", 1.4, 1, 5.5 * spacingMult);
+        pickFromPool(barrelPool, "blast_barrel", 1.4, 1, 4.5 * spacingMult);
       }
     }
 
     // 2. Spark Mines (radius 2.4) guarding narrow passes & dividing-wall approaches
-    const minePool = candidates.filter((c) => c.isPassMine);
+    const minePool = safeCandidates.filter((c) => c.isPassMine);
     pickFromPool(
       minePool,
       "spark_mine",
       2.4,
-      isGrand ? 4 : 2,
+      targetMines,
       6.4 * spacingMult,
     );
 
     // 3. Thermal Steam Geysers (radius 1.7) in valleys & beside tall walls for vertical flanking
-    const geyserPool = candidates
+    const geyserPool = safeCandidates
       .filter((c) => c.isValleyLaunch)
       .sort((a, b) => a.pos.y - b.pos.y + (b.jitter - a.jitter) * 3.0);
     pickFromPool(
       geyserPool,
       "steam_geyser",
       1.7,
-      isGrand ? 4 : 2,
+      targetGeysers,
       6.2 * spacingMult,
       true,
     );
 
     // 4. Bramble Thorn Patches (radius 1.9) in canyon shortcuts & flanking routes
-    const thornPool = candidates.filter((c) => c.isShortcut);
+    const thornPool = safeCandidates.filter((c) => c.isShortcut);
     pickFromPool(
       thornPool,
       "thorn_patch",
       1.9,
-      isGrand ? 3 : 2,
+      targetThorns,
       5.8 * spacingMult,
     );
 
-    return placed.slice(0, isGrand ? 18 : 10);
+    return placed.slice(0, maxTotalHazards);
   }
 
   /**
@@ -3270,6 +3474,39 @@ export class SdfWorld {
       return true;
     };
 
+    const hasBridgeAnchorFooting = (ax: number, sy: number, az: number): boolean => {
+      if (sy < 3.5 || !this.isSolid(ax, sy - 0.85, az)) return false;
+      if (
+        this.theme === "mountain_spine" &&
+        sy > this.worldHeight * 0.62 &&
+        Math.hypot(ax - this.centerX, az - this.centerZ) < (isGrand ? 11.0 : 5.5)
+      ) {
+        return false;
+      }
+      if (this.sampleNormal(ax, sy, az).y < 0.64) return false;
+      const fR = 0.95;
+      let solidCount = 0;
+      for (const [fx, fz] of [
+        [fR, 0],
+        [-fR, 0],
+        [0, fR],
+        [0, -fR],
+      ] as const) {
+        const px = ax + fx;
+        const pz = az + fz;
+        const fsy = this.getSurfaceY(px, pz);
+        if (
+          fsy !== null &&
+          Math.abs(fsy - sy) <= 0.78 &&
+          this.isSolid(px, sy - 0.85, pz) &&
+          this.sampleNormal(px, fsy, pz).y >= 0.6
+        ) {
+          solidCount += 1;
+        }
+      }
+      return solidCount >= 3;
+    };
+
     const refineAnchor = (targetX: number, targetZ: number): Vec3 | null => {
       const searchStep = isGrand ? 2.0 : 1.25;
       let best: Vec3 | null = null;
@@ -3287,16 +3524,15 @@ export class SdfWorld {
             continue;
           }
           const sy = this.getSurfaceY(x, z);
-          if (sy === null || sy < 3.0) continue;
+          if (sy === null || sy < 3.5) continue;
           if (
-            !this.isSolid(x, sy - 0.85, z) ||
             this.sample(x, sy + 1.1, z) <= 0.05 ||
             this.sample(x, sy + 2.0, z) <= 0.05
           ) {
             continue;
           }
+          if (!hasBridgeAnchorFooting(x, sy, z)) continue;
           const n = this.sampleNormal(x, sy, z);
-          if (n.y < 0.5) continue;
           const pt: Vec3 = { x, y: sy, z };
           if (!clearOfSpawns(pt)) continue;
           const distPenalty = Math.hypot(ox, oz) * 0.65;
@@ -3566,9 +3802,7 @@ export class SdfWorld {
         for (let z = margin; z <= this.worldDepth - margin; z += scanStep) {
           const sy = this.getSurfaceY(x, z);
           if (sy === null || sy < 3.5) continue;
-          if (!this.isSolid(x, sy - 0.85, z)) continue;
-          const n = this.sampleNormal(x, sy, z);
-          if (n.y < 0.58) continue;
+          if (!hasBridgeAnchorFooting(x, sy, z)) continue;
           const pt: Vec3 = { x, y: sy, z };
           if (!clearOfSpawns(pt)) continue;
           rimPoints.push({ pos: pt, jitter: rng() });
@@ -3606,7 +3840,7 @@ export class SdfWorld {
     const guild = getGuildForTheme(this.theme);
     const spawnClearance = isGrand ? 5.5 : 4.0;
     const minTowerSep = isGrand ? 22.0 : 12.0;
-    const footOff = isGrand ? 2.1 : 1.25;
+    const footOff = isGrand ? 2.4 : 1.55;
     const margin = isGrand ? 8.0 : 4.5;
     const step = isGrand ? 3.5 : 2.0;
     const minElevation = this.worldHeight * 0.28;
@@ -3639,6 +3873,7 @@ export class SdfWorld {
     interface TowerCandidate {
       pos: Vec3;
       score: number;
+      flatPad: boolean;
     }
     const candidates: TowerCandidate[] = [];
 
@@ -3647,7 +3882,7 @@ export class SdfWorld {
         const sy = this.getSurfaceY(x, z);
         if (sy === null || sy < minElevation) continue;
         const n = this.sampleNormal(x, sy, z);
-        if (n.y < 0.7) continue;
+        if (n.y < 0.72) continue;
 
         // Solid foundation pad (never hangs in midair)
         if (
@@ -3658,6 +3893,33 @@ export class SdfWorld {
           !this.isSolid(x, sy - 1.2, z - footOff)
         ) {
           continue;
+        }
+
+        // Verify wide 8-point flat terrace surface so watchtower plinth sits flush away from cliff rims
+        let flatPad = n.y >= 0.78;
+        if (flatPad) {
+          const footDiag = footOff * Math.SQRT1_2;
+          for (const [ox, oz] of [
+            [footOff, 0],
+            [-footOff, 0],
+            [0, footOff],
+            [0, -footOff],
+            [footDiag, footDiag],
+            [-footDiag, footDiag],
+            [footDiag, -footDiag],
+            [-footDiag, -footDiag],
+          ] as const) {
+            const fy = this.getSurfaceY(x + ox, z + oz);
+            if (
+              fy === null ||
+              Math.abs(fy - sy) > 0.58 ||
+              !this.isSolid(x + ox, sy - 1.2, z + oz) ||
+              this.sampleNormal(x + ox, fy, z + oz).y < 0.72
+            ) {
+              flatPad = false;
+              break;
+            }
+          }
         }
 
         // Open headroom for ~5.5m watchtower structure
@@ -3680,10 +3942,19 @@ export class SdfWorld {
 
         let tooCloseToBridge = false;
         for (const b of bridges) {
-          if (
-            Math.hypot(x - b.start.x, z - b.start.z) < 4.5 ||
-            Math.hypot(x - b.end.x, z - b.end.z) < 4.5
-          ) {
+          const bdx = b.end.x - b.start.x;
+          const bdz = b.end.z - b.start.z;
+          const bLenSq = bdx * bdx + bdz * bdz;
+          const bt =
+            bLenSq > 1e-6
+              ? Math.max(
+                  0,
+                  Math.min(1, ((x - b.start.x) * bdx + (z - b.start.z) * bdz) / bLenSq),
+                )
+              : 0;
+          const bx = b.start.x + bdx * bt;
+          const bz = b.start.z + bdz * bt;
+          if (Math.hypot(x - bx, z - bz) < 5.2) {
             tooCloseToBridge = true;
             break;
           }
@@ -3698,15 +3969,18 @@ export class SdfWorld {
           zoneBonus = Math.max(zoneBonus, Math.max(0, 1.0 - dZone * 2.4) * 14.0);
         }
 
-        const score = sy * 1.15 + n.y * 5.0 + zoneBonus + rng() * 0.4;
-        candidates.push({ pos: { x, y: sy, z }, score });
+        const score = sy * 1.15 + n.y * 5.0 + zoneBonus + (flatPad ? 12.0 : 0.0) + rng() * 0.4;
+        candidates.push({ pos: { x, y: sy, z }, score, flatPad });
       }
     }
 
     candidates.sort((a, b) => b.score - a.score);
+    const preferredCandidates = candidates.filter((c) => c.flatPad);
+    const candidatePool =
+      preferredCandidates.length > 0 ? preferredCandidates : candidates;
 
     const anchors: WatchtowerAnchor[] = [];
-    for (const cand of candidates) {
+    for (const cand of candidatePool) {
       if (anchors.length >= 2) break;
       const farFromPlaced = anchors.every(
         (existing) =>
@@ -3749,54 +4023,127 @@ export class SdfWorld {
     const footOff = isGrand ? 2.4 : 1.6;
     const minHeroSep = isGrand ? 26.0 : 15.0;
 
-    let best: Vec3 | null = null;
-    let bestScore = -Infinity;
-
-    for (let x = margin; x <= this.worldWidth - margin; x += step) {
-      for (let z = margin; z <= this.worldDepth - margin; z += step) {
-        const sy = this.getSurfaceY(x, z);
-        if (sy === null || sy < this.worldHeight * 0.25) continue;
-        const n = this.sampleNormal(x, sy, z);
-        if (n.y < 0.62) continue;
-        if (
-          !this.isSolid(x, sy - 1.2, z) ||
-          !this.isSolid(x + footOff, sy - 1.4, z) ||
-          !this.isSolid(x - footOff, sy - 1.4, z) ||
-          !this.isSolid(x, sy - 1.4, z + footOff) ||
-          !this.isSolid(x, sy - 1.4, z - footOff)
-        ) {
-          continue;
+    const hasBroadBossPlateau = (
+      x: number,
+      sy: number,
+      z: number,
+      r: number,
+      maxDrop: number,
+      minRingNY: number,
+    ): boolean => {
+      const diag = r * Math.SQRT1_2;
+      const ring: ReadonlyArray<readonly [number, number]> = [
+        [r, 0],
+        [-r, 0],
+        [0, r],
+        [0, -r],
+        [diag, diag],
+        [-diag, diag],
+        [diag, -diag],
+        [-diag, -diag],
+      ];
+      for (const [ox, oz] of ring) {
+        const ny = this.getSurfaceY(x + ox, z + oz);
+        if (ny === null || Math.abs(ny - sy) > maxDrop) {
+          return false;
         }
-        if (this.isSolid(x, sy + 2.0, z) || this.isSolid(x, sy + 4.0, z)) {
-          continue;
+        if (this.sampleNormal(x + ox, ny, z + oz).y < minRingNY) {
+          return false;
         }
-        let minDist = Infinity;
-        for (const h of heroSpawns) {
-          const d = Math.hypot(x - h.x, sy - h.y, z - h.z);
-          if (d < minDist) minDist = d;
+        if (!this.isSolid(x + ox * 0.55, sy - 0.9, z + oz * 0.55)) {
+          return false;
         }
-        if (heroSpawns.length > 0 && minDist < minHeroSep) continue;
-
-        const centerDist = Math.hypot(x - this.centerX, z - this.centerZ);
-        const centerBonus = Math.max(0, 1.0 - centerDist / (this.worldWidth * 0.35)) * 18.0;
-        const score =
-          sy * 0.9 +
-          centerBonus +
-          n.y * 6.0 +
-          Math.min(minDist, isGrand ? 55.0 : 28.0) * 0.25;
-        if (score > bestScore) {
-          bestScore = score;
-          best = { x, y: sy, z };
+        if (this.isSolid(x + ox * 0.5, sy + 2.2, z + oz * 0.5)) {
+          return false;
         }
       }
-    }
+      return true;
+    };
 
-    if (best) {
-      return {
-        x: Number(best.x.toFixed(3)),
-        y: Number(best.y.toFixed(3)),
-        z: Number(best.z.toFixed(3)),
-      };
+    const tiers: ReadonlyArray<{
+      minCenterNY: number;
+      useBroad: boolean;
+      r: number;
+      maxDrop: number;
+      minRingNY: number;
+    }> = [
+      {
+        minCenterNY: 0.78,
+        useBroad: true,
+        r: isGrand ? 3.2 : 2.35,
+        maxDrop: 0.68,
+        minRingNY: 0.66,
+      },
+      {
+        minCenterNY: 0.72,
+        useBroad: true,
+        r: isGrand ? 2.8 : 1.95,
+        maxDrop: 0.92,
+        minRingNY: 0.58,
+      },
+      {
+        minCenterNY: 0.62,
+        useBroad: false,
+        r: footOff,
+        maxDrop: 0,
+        minRingNY: 0,
+      },
+    ];
+
+    for (const tier of tiers) {
+      let best: Vec3 | null = null;
+      let bestScore = -Infinity;
+
+      for (let x = margin; x <= this.worldWidth - margin; x += step) {
+        for (let z = margin; z <= this.worldDepth - margin; z += step) {
+          const sy = this.getSurfaceY(x, z);
+          if (sy === null || sy < this.worldHeight * 0.25) continue;
+          const n = this.sampleNormal(x, sy, z);
+          if (n.y < tier.minCenterNY) continue;
+          if (!this.isSolid(x, sy - 1.2, z)) continue;
+          if (tier.useBroad) {
+            if (!hasBroadBossPlateau(x, sy, z, tier.r, tier.maxDrop, tier.minRingNY)) {
+              continue;
+            }
+          } else if (
+            !this.isSolid(x + footOff, sy - 1.4, z) ||
+            !this.isSolid(x - footOff, sy - 1.4, z) ||
+            !this.isSolid(x, sy - 1.4, z + footOff) ||
+            !this.isSolid(x, sy - 1.4, z - footOff)
+          ) {
+            continue;
+          }
+          if (this.isSolid(x, sy + 2.0, z) || this.isSolid(x, sy + 4.0, z)) {
+            continue;
+          }
+          let minDist = Infinity;
+          for (const h of heroSpawns) {
+            const d = Math.hypot(x - h.x, sy - h.y, z - h.z);
+            if (d < minDist) minDist = d;
+          }
+          if (heroSpawns.length > 0 && minDist < minHeroSep) continue;
+
+          const centerDist = Math.hypot(x - this.centerX, z - this.centerZ);
+          const centerBonus = Math.max(0, 1.0 - centerDist / (this.worldWidth * 0.35)) * 18.0;
+          const score =
+            sy * 0.75 +
+            centerBonus +
+            n.y * 10.0 +
+            Math.min(minDist, isGrand ? 55.0 : 28.0) * 0.25;
+          if (score > bestScore) {
+            bestScore = score;
+            best = { x, y: sy, z };
+          }
+        }
+      }
+
+      if (best) {
+        return {
+          x: Number(best.x.toFixed(3)),
+          y: Number(best.y.toFixed(3)),
+          z: Number(best.z.toFixed(3)),
+        };
+      }
     }
 
     const fallbackY = this.getSurfaceY(this.centerX, this.centerZ) ?? this.worldHeight * 0.45;
@@ -3805,6 +4152,438 @@ export class SdfWorld {
       y: Number(fallbackY.toFixed(3)),
       z: this.centerZ,
     };
+  }
+
+  /**
+   * True when `(x, y, z)` stands in open air directly beneath an intact solid rock roof
+   * (drives `mountain_spine` wind-sheltered granite tunnels).
+   */
+  public isUnderSolidRoof(x: number, y: number, z: number): boolean {
+    if (this.isSolid(x, y + 0.6, z)) {
+      return false;
+    }
+    const maxY = this.worldHeight - 1.5;
+    for (let h = 1.8; h <= 9.0; h += 1.2) {
+      const probeY = y + h;
+      if (probeY >= maxY) break;
+      if (this.isSolid(x, probeY, z)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Deterministic central canyon crosswind corridor predicate for `canyon_arch`.
+   */
+  public isInCanyonGorge(x: number, z: number): boolean {
+    if (this.theme !== "canyon_arch") {
+      return false;
+    }
+    const halfSpan = this.worldWidth * 0.44;
+    const u = (x - this.centerX) / halfSpan;
+    const v = (z - this.centerZ) / halfSpan;
+    if (Math.abs(v) > 1.02) return false;
+    const canyonU = 0.22 * Math.sin(v * Math.PI * 0.95);
+    return Math.abs(u - canyonU) < 0.34;
+  }
+
+  /**
+   * Deterministic vertical updraft thermal wind-vortex columns for `twin_pillars`
+   * beside the N/S Moon-Wells and lower colonnade shafts.
+   */
+  public findUpdraftZones(): UpdraftZone[] {
+    if (this.theme !== "twin_pillars") {
+      return [];
+    }
+    const isGrand = this.mapScale === "grand";
+    const halfSpan = this.worldWidth * 0.44;
+    const radius = isGrand ? 5.2 : 3.4;
+    const baseY = 1.6;
+    const topY = this.worldHeight * 0.78;
+    const liftAccel = 9.5;
+    const jumpBoostMult = 1.45;
+    const coords: ReadonlyArray<readonly [number, number]> = isGrand
+      ? [
+          [0.0, -0.58],
+          [0.0, 0.58],
+          [-0.24, -0.44],
+          [0.24, 0.44],
+        ]
+      : [
+          [0.0, -0.58],
+          [0.0, 0.58],
+        ];
+    return coords.map(([u, v], idx) => ({
+      id: `updraft-twin_pillars-${idx + 1}`,
+      position: {
+        x: Number((this.centerX + u * halfSpan).toFixed(3)),
+        y: baseY,
+        z: Number((this.centerZ + v * halfSpan).toFixed(3)),
+      },
+      baseY,
+      topY: Number(topY.toFixed(3)),
+      radius,
+      liftAccel,
+      jumpBoostMult,
+    }));
+  }
+
+  /**
+   * Deterministically find 2-3 (Duel) or 3-4 (Grand) cliff-rim waterfall cascade anchors
+   * plunging vertically from high rock ledges straight into open coastal water.
+   */
+  public findWaterfallAnchors(
+    spawns: readonly Vec3[] = [],
+    bridges: readonly DestructibleBridgeState[] = [],
+  ): WaterfallAnchor[] {
+    const isGrand = this.mapScale === "grand";
+    const targetCount = isGrand ? 4 : 3;
+    const waterY = 2.0;
+    const minDrop = isGrand ? 4.8 : 3.2;
+    const minSep = isGrand ? 18.0 : 10.5;
+    const width = isGrand ? 4.2 : 2.75;
+    const step = isGrand ? 3.5 : 2.25;
+    const margin = isGrand ? 5.0 : 3.0;
+    const rng = createSeededRng(this.seed ^ 0x5f2d8b);
+
+    interface WfCand {
+      top: Vec3;
+      bottom: Vec3;
+      normal: Vec3;
+      score: number;
+    }
+    const candidates: WfCand[] = [];
+
+    for (let x = margin; x <= this.worldWidth - margin; x += step) {
+      for (let z = margin; z <= this.worldDepth - margin; z += step) {
+        const sy = this.getSurfaceY(x, z);
+        if (sy === null || sy < waterY + minDrop) continue;
+        const topN = this.sampleNormal(x, sy, z);
+        if (topN.y < 0.62) continue;
+
+        const probeDists: readonly number[] = isGrand ? [3.8, 4.9] : [2.55, 3.65];
+        for (const [dx, dz] of [
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+          [0.707, 0.707],
+          [-0.707, 0.707],
+          [0.707, -0.707],
+          [-0.707, -0.707],
+        ] as const) {
+          let found = false;
+          for (const probeDist of probeDists) {
+            const outX = x + dx * probeDist;
+            const outZ = z + dz * probeDist;
+            if (
+              outX < 1.5 ||
+              outX > this.worldWidth - 1.5 ||
+              outZ < 1.5 ||
+              outZ > this.worldDepth - 1.5
+            ) {
+              continue;
+            }
+            const outSy = this.getSurfaceY(outX, outZ);
+            if (outSy !== null && outSy > waterY - 0.15) continue;
+            // Ensure lateral flanks also drop cleanly into open water (prevents dry rock landings)
+            const flankL = this.getSurfaceY(outX - dz * 0.9, outZ + dx * 0.9);
+            const flankR = this.getSurfaceY(outX + dz * 0.9, outZ - dx * 0.9);
+            if (
+              (flankL !== null && flankL > waterY + 0.15) ||
+              (flankR !== null && flankR > waterY + 0.15)
+            ) {
+              continue;
+            }
+            // Ensure clean air column along the cascade path
+            const midX = x + dx * (probeDist * 0.78);
+            const midZ = z + dz * (probeDist * 0.78);
+            if (
+              this.isSolid(midX, sy - 1.2, midZ) ||
+              this.isSolid(midX, (sy + waterY) * 0.5, midZ)
+            ) {
+              continue;
+            }
+
+            const lipOffset = Math.min(probeDist * 0.55, isGrand ? 2.1 : 1.45);
+            const lipX = x + dx * lipOffset;
+            const lipZ = z + dz * lipOffset;
+            const clearSpawns = spawns.every(
+              (sp) => Math.hypot(lipX - sp.x, lipZ - sp.z) >= (isGrand ? 6.0 : 4.2),
+            );
+            if (!clearSpawns) continue;
+            const clearBridges = bridges.every(
+              (b) =>
+                Math.hypot(lipX - b.start.x, lipZ - b.start.z) >= 4.0 &&
+                Math.hypot(lipX - b.end.x, lipZ - b.end.z) >= 4.0,
+            );
+            if (!clearBridges) continue;
+
+            // Slight preference for outer coastal faces so cascades showcase clearly in hero views
+            const outwardBias =
+              ((lipX - this.centerX) * dx + (lipZ - this.centerZ) * dz) /
+              Math.max(1.0, this.worldWidth * 0.5);
+            const score = (sy - waterY) * 0.55 + outwardBias * 3.0 + rng() * 0.8;
+            candidates.push({
+              top: {
+                x: Number(lipX.toFixed(3)),
+                y: Number((sy - 0.12).toFixed(3)),
+                z: Number(lipZ.toFixed(3)),
+              },
+              bottom: {
+                x: Number((x + dx * (probeDist * 0.96)).toFixed(3)),
+                y: waterY,
+                z: Number((z + dz * (probeDist * 0.96)).toFixed(3)),
+              },
+              normal: { x: Number(dx.toFixed(4)), y: 0, z: Number(dz.toFixed(4)) },
+              score,
+            });
+            found = true;
+            break;
+          }
+          if (found) break;
+        }
+      }
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    const result: WaterfallAnchor[] = [];
+    for (const c of candidates) {
+      if (result.length >= targetCount) break;
+      const farEnough = result.every(
+        (existing) =>
+          Math.hypot(c.top.x - existing.top.x, c.top.z - existing.top.z) >= minSep,
+      );
+      if (!farEnough) continue;
+      result.push({
+        id: `waterfall-${this.theme}-${result.length + 1}`,
+        top: c.top,
+        bottom: c.bottom,
+        normal: c.normal,
+        width,
+      });
+    }
+    return result;
+  }
+
+  /**
+   * Deterministically find 2-4 walkable chiseled stone staircase links hugging real
+   * sloping terrace transitions across the island (zero floating steps).
+   */
+  public findStaircaseRuns(spawns: readonly Vec3[] = []): StaircaseRun[] {
+    const isGrand = this.mapScale === "grand";
+    const targetCount = isGrand ? 4 : 3;
+    const minRun = isGrand ? 5.2 : 3.4;
+    const maxRun = isGrand ? 11.5 : 7.8;
+    const minRise = isGrand ? 1.8 : 1.25;
+    const maxRise = isGrand ? 5.5 : 3.8;
+    const minSep = isGrand ? 16.0 : 9.5;
+    const width = isGrand ? 2.55 : 1.85;
+    const step = isGrand ? 3.5 : 2.2;
+    const margin = isGrand ? 8.0 : 4.5;
+    const waterY = 2.0;
+    const rng = createSeededRng(this.seed ^ 0x2c7e13);
+
+    interface StairCand {
+      start: Vec3;
+      end: Vec3;
+      stepCount: number;
+      score: number;
+    }
+    const candidates: StairCand[] = [];
+    const dirs: ReadonlyArray<readonly [number, number]> = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+      [0.707, 0.707],
+      [-0.707, 0.707],
+      [0.707, -0.707],
+      [-0.707, -0.707],
+    ];
+
+    const collectCandidates = (
+      maxFlankDelta: number,
+      maxStepJump: number,
+      minNormalY: number,
+      minSpawnClear: number,
+    ): void => {
+      for (let x = margin; x <= this.worldWidth - margin; x += step) {
+        for (let z = margin; z <= this.worldDepth - margin; z += step) {
+          const y0 = this.getSurfaceY(x, z);
+          if (y0 === null || y0 < waterY + 1.0) continue;
+          for (const [dx, dz] of dirs) {
+            const runLen = (minRun + maxRun) * 0.5;
+            const ex = x + dx * runLen;
+            const ez = z + dz * runLen;
+            if (
+              ex < margin ||
+              ex > this.worldWidth - margin ||
+              ez < margin ||
+              ez > this.worldDepth - margin
+            ) {
+              continue;
+            }
+            const y1 = this.getSurfaceY(ex, ez);
+            if (y1 === null || y1 <= y0 + minRise || y1 > y0 + maxRise) continue;
+
+            // Verify monotonic surface climb, clear headroom, gentle slopes, AND solid left/right flank footing
+            let monotonic = true;
+            let prevY = y0;
+            const rx = -dz;
+            const rz = dx;
+            const halfFlank = width * 0.52;
+            const samples = 10;
+            for (let s = 0; s <= samples; s++) {
+              const f = s / samples;
+              const px = x + dx * runLen * f;
+              const pz = z + dz * runLen * f;
+              const py = s === 0 ? y0 : s === samples ? y1 : this.getSurfaceY(px, pz);
+              if (py === null) {
+                monotonic = false;
+                break;
+              }
+              if (s > 0 && s < samples) {
+                if (py < prevY - 0.35 || py > prevY + maxStepJump) {
+                  monotonic = false;
+                  break;
+                }
+                if (this.isSolid(px, py + 1.6, pz)) {
+                  monotonic = false;
+                  break;
+                }
+              }
+              if (this.sampleNormal(px, py, pz).y < minNormalY) {
+                monotonic = false;
+                break;
+              }
+              const lx = px + rx * halfFlank;
+              const lz = pz + rz * halfFlank;
+              const rpx = px - rx * halfFlank;
+              const rpz = pz - rz * halfFlank;
+              const lSy = this.getSurfaceY(lx, lz);
+              const rSy = this.getSurfaceY(rpx, rpz);
+              if (
+                lSy === null ||
+                rSy === null ||
+                Math.abs(lSy - py) > maxFlankDelta ||
+                Math.abs(rSy - py) > maxFlankDelta ||
+                this.sampleNormal(lx, lSy, lz).y < minNormalY - 0.04 ||
+                this.sampleNormal(rpx, rSy, rpz).y < minNormalY - 0.04 ||
+                !this.isSolid(lx, lSy - 0.65, lz) ||
+                !this.isSolid(rpx, rSy - 0.65, rpz)
+              ) {
+                monotonic = false;
+                break;
+              }
+              prevY = py;
+            }
+            if (!monotonic) continue;
+            const midX = (x + ex) * 0.5;
+            const midZ = (z + ez) * 0.5;
+            const clearSpawns = spawns.every(
+              (sp) =>
+                Math.hypot(x - sp.x, z - sp.z) >= minSpawnClear &&
+                Math.hypot(midX - sp.x, midZ - sp.z) >= minSpawnClear &&
+                Math.hypot(ex - sp.x, ez - sp.z) >= minSpawnClear,
+            );
+            if (!clearSpawns) continue;
+
+            const rise = y1 - y0;
+            const stepCount = Math.max(5, Math.min(12, Math.round(rise / 0.36)));
+            candidates.push({
+              start: {
+                x: Number(x.toFixed(3)),
+                y: Number(y0.toFixed(3)),
+                z: Number(z.toFixed(3)),
+              },
+              end: {
+                x: Number(ex.toFixed(3)),
+                y: Number(y1.toFixed(3)),
+                z: Number(ez.toFixed(3)),
+              },
+              stepCount,
+              score: rise * 1.4 - Math.abs(runLen / rise - 2.3) + rng() * 0.5,
+            });
+            break;
+          }
+        }
+      }
+    };
+
+    collectCandidates(0.44, 0.85, 0.68, 3.4);
+    if (candidates.length === 0) {
+      collectCandidates(0.62, 1.05, 0.62, 3.0);
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    const result: StaircaseRun[] = [];
+    for (const c of candidates) {
+      if (result.length >= targetCount) break;
+      const mx = (c.start.x + c.end.x) * 0.5;
+      const mz = (c.start.z + c.end.z) * 0.5;
+      const farEnough = result.every(
+        (existing) =>
+          Math.hypot(
+            mx - (existing.start.x + existing.end.x) * 0.5,
+            mz - (existing.start.z + existing.end.z) * 0.5,
+          ) >= minSep,
+      );
+      if (!farEnough) continue;
+      result.push({
+        id: `stairs-${this.theme}-${result.length + 1}`,
+        start: c.start,
+        end: c.end,
+        width,
+        stepCount: c.stepCount,
+      });
+    }
+    return result;
+  }
+
+  /**
+   * Fast zero-allocation procedural [0..1] cobblestone/dirt trail mask for the mesher,
+   * carving organic walkways across bastions, ridge crowns, and colonnade decks.
+   */
+  public samplePathMask(x: number, y: number, z: number): number {
+    if (y <= 3.1) return 0;
+    const halfSpan = this.worldWidth * 0.44;
+    const u = (x - this.centerX) / halfSpan;
+    const v = (z - this.centerZ) / halfSpan;
+    const wobble = Math.sin(x * 0.42 + z * 0.31) * 0.045;
+    let dist = 9.0;
+
+    if (this.theme === "emerald_spire") {
+      // Winding fortress ring walkway + cardinal gate causeways
+      const r = Math.hypot(u, v);
+      const ringD = Math.abs(r - 0.62 + wobble);
+      const crossD = Math.min(Math.abs(u + wobble * 0.6), Math.abs(v - wobble * 0.6));
+      dist = Math.min(ringD, crossD);
+    } else if (this.theme === "canyon_arch") {
+      // Twin mesa rim trails flanking the central S-curve canyon + arch approaches
+      const canyonU = 0.22 * Math.sin(v * Math.PI * 0.95);
+      const rimTrailW = Math.abs(u - (canyonU - 0.42) + wobble);
+      const rimTrailE = Math.abs(u - (canyonU + 0.42) - wobble);
+      const archCross = Math.min(Math.abs(v + 0.38 + wobble), Math.abs(v - 0.38 - wobble));
+      dist = Math.min(rimTrailW, rimTrailE, archCross);
+    } else if (this.theme === "twin_pillars") {
+      // Sanctuary colonnade plaza cross + circular moon-well aprons
+      const crossD = Math.min(Math.abs(v + wobble * 0.5), Math.abs(Math.abs(u) - 0.44 + wobble));
+      const northRim = Math.abs(Math.hypot(u, v + 0.58) - 0.31);
+      const southRim = Math.abs(Math.hypot(u, v - 0.58) - 0.31);
+      dist = Math.min(crossD, northRim, southRim);
+    } else {
+      // mountain_spine: sweeping S-curve alpine ridge footpath + rib flank switchbacks
+      const along = (u - v) * Math.SQRT1_2;
+      const cross = (u + v) * Math.SQRT1_2 - 0.14 * Math.sin(along * Math.PI * 1.05);
+      dist = Math.abs(cross + wobble * 0.8);
+    }
+
+    const halfWidth = this.mapScale === "grand" ? 0.095 : 0.115;
+    if (dist >= halfWidth) return 0;
+    const t = 1.0 - dist / halfWidth;
+    return t * t * (3.0 - 2.0 * t);
   }
 
   /** Return a shallow copy of all applied carve operations. */

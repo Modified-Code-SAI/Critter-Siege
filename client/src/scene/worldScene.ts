@@ -168,13 +168,13 @@ const THEME_ATMOSPHERES: Readonly<Record<ThemeId, ThemeAtmosphere>> = {
     fillColor: 0x4ca8e8,
     fillIntensity: 0.52,
     fogColor: 0xffe3b4,
-    cloudHighlight: 0xf2ece0,
+    cloudHighlight: 0xfaf6ee,
     cloudShadow: 0x7ca2cc,
     oceanShallow: 0x1ed8d4,
     oceanMid: 0x0c88ba,
     oceanDeep: 0x093e84,
     oceanFoam: 0xeaf0ee,
-    isletRockColor: 0x9b826d,
+    isletRockColor: 0xa88b70,
     isletGrassColor: 0x5ca658,
     isletPineColor: 0x2a663d,
   },
@@ -195,13 +195,13 @@ const THEME_ATMOSPHERES: Readonly<Record<ThemeId, ThemeAtmosphere>> = {
     fillColor: 0x5c9ce0,
     fillIntensity: 0.2,
     fogColor: 0xffd49e,
-    cloudHighlight: 0xf2e4cc,
+    cloudHighlight: 0xf8efe0,
     cloudShadow: 0x8984b0,
     oceanShallow: 0x22c8bd,
     oceanMid: 0x107a9e,
     oceanDeep: 0x0c3c6b,
     oceanFoam: 0xf0eae0,
-    isletRockColor: 0xa67456,
+    isletRockColor: 0xb67654,
     isletGrassColor: 0x7a9652,
     isletPineColor: 0x486e46,
   },
@@ -222,13 +222,13 @@ const THEME_ATMOSPHERES: Readonly<Record<ThemeId, ThemeAtmosphere>> = {
     fillColor: 0x52b6ec,
     fillIntensity: 0.18,
     fogColor: 0xdff6ff,
-    cloudHighlight: 0xf2ede0,
+    cloudHighlight: 0xfaf6ee,
     cloudShadow: 0x739fc8,
     oceanShallow: 0x20e0da,
     oceanMid: 0x0b90c6,
     oceanDeep: 0x08408a,
     oceanFoam: 0xe6f0ef,
-    isletRockColor: 0x828488,
+    isletRockColor: 0x8b959e,
     isletGrassColor: 0x54a068,
     isletPineColor: 0x347458,
   },
@@ -249,13 +249,13 @@ const THEME_ATMOSPHERES: Readonly<Record<ThemeId, ThemeAtmosphere>> = {
     fillColor: 0x9bb8d4,
     fillIntensity: 0.4,
     fogColor: 0xe6effa,
-    cloudHighlight: 0xf0ece2,
+    cloudHighlight: 0xfaf6ee,
     cloudShadow: 0x7892bf,
     oceanShallow: 0x2cc2c8,
     oceanMid: 0x1477ab,
     oceanDeep: 0x0a3469,
     oceanFoam: 0xe8eff2,
-    isletRockColor: 0x737d8c,
+    isletRockColor: 0x7a8ea8,
     isletGrassColor: 0x4f8c66,
     isletPineColor: 0x2c5e4b,
   },
@@ -585,20 +585,6 @@ interface CloudCluster {
   speed: number;
   bobPhase: number;
 }
-
-// Layered painterly cumulus puffs: wide flattened base anvil + billowing sun-kissed lobes
-const CLOUD_PUFF_OFFSETS: ReadonlyArray<
-  readonly [number, number, number, number, number, number]
-> = [
-  [0.0, 0.42, 0.0, 2.25, 1.12, 0.0],
-  [-1.95, -0.05, 0.28, 1.75, 0.78, 0.35],
-  [2.05, -0.02, -0.22, 1.82, 0.8, -0.25],
-  [-0.95, 0.58, -1.02, 1.52, 1.08, 0.8],
-  [1.05, 0.36, 1.02, 1.46, 1.02, -0.7],
-  [-0.35, 0.92, 0.22, 1.28, 1.18, 1.2],
-  [1.35, 0.08, -0.98, 1.32, 0.84, 0.5],
-  [-1.35, 0.14, 1.08, 1.24, 0.86, -0.9],
-];
 
 interface DistantIslet {
   angle: number;
@@ -1045,12 +1031,12 @@ void main() {
   vec3 farFogCol = mix(uFogColor, uSkyHorizon, horizonFade * 0.65);
   waterCol = mix(waterCol, farFogCol, clamp(max(fogFactor, horizonFade * 0.88), 0.0, 1.0));
 
-  // Smooth shoreline alpha feathering at wet beach contact + translucent shallow cove clarity
-  float shoreContactFeather = smoothstep(0.035, 0.185, shoreProx);
-  float shoreAlpha = mix(0.28, 0.96, smoothstep(0.14, 0.54, shoreProx)) * mix(0.65, 1.0, shoreContactFeather);
-  float radialAlpha = mix(0.84, 0.97, shallowToMid);
+  // Smooth shoreline alpha feathering at wet beach contact + crystal-clear translucent shallow cove clarity
+  float shoreContactFeather = smoothstep(0.03, 0.16, shoreProx);
+  float shoreAlpha = mix(0.24, 0.94, smoothstep(0.16, 0.56, shoreProx)) * mix(0.62, 1.0, shoreContactFeather);
+  float radialAlpha = mix(0.76, 0.96, shallowToMid);
   float baseAlpha = mix(radialAlpha, shoreAlpha, useSdf);
-  float alpha = clamp(mix(baseAlpha, 0.95, foamMask * 0.64), 0.24, 0.98);
+  float alpha = clamp(mix(baseAlpha, 0.95, foamMask * 0.64), 0.22, 0.98);
   gl_FragColor = vec4(waterCol, alpha);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -1190,14 +1176,15 @@ function buildSculptedCloudPuffGeometry(): THREE.SphereGeometry {
       let x = pos.getX(i);
       let y = pos.getY(i);
       let z = pos.getZ(i);
-      // Flatten cloud underside into a soft anvil shelf while keeping upper dome fluffy
+      // Soften cloud underside billowing so cumulus banks read painterly rather than flat-bottomed
       if (y < 0) {
-        y *= 0.54;
+        const billow = 1.0 + 0.06 * Math.cos(x * 2.9 - z * 3.1);
+        y *= 0.72 * billow;
       } else {
-        const lobe = 1.0 + 0.08 * Math.sin(x * 3.4 + z * 2.7);
+        const lobe = 1.0 + 0.09 * Math.sin(x * 3.4 + z * 2.7);
         x *= lobe;
         z *= lobe;
-        y *= 1.04;
+        y *= 1.06;
       }
       pos.setXYZ(i, x, y, z);
     }
@@ -1209,52 +1196,34 @@ function buildSculptedCloudPuffGeometry(): THREE.SphereGeometry {
 }
 
 /**
- * Build a sculpted coastal sea-stack rock crag geometry (broad grounded keel extending
- * below the ocean surface with stratified sandstone ribs, zero upside-down floating cones).
+ * Build a monumental coastal rock sea-arch geometry (exact homage to Reference Plate 02's
+ * right-side stone arch framing distant sea-stacks and turquoise ocean).
  */
-function buildSculptedIsletRockGeometry(): THREE.BufferGeometry {
-  // Broad coastal sea-stack column spanning y=-0.75 (deep submerged flared skirt) to y=+0.85 (eroded crest)
-  const geo = new THREE.CylinderGeometry(0.56, 1.58, 1.6, 14, 7);
+function buildSculptedSeaArchGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.TorusGeometry(1.0, 0.34, 8, 18, Math.PI);
   const pos = geo.getAttribute("position");
   const colors = new Float32Array((pos?.count ?? 0) * 3);
   if (pos instanceof THREE.BufferAttribute) {
     for (let i = 0; i < pos.count; i++) {
       let x = pos.getX(i);
-      let y = pos.getY(i) + 0.05;
+      let y = pos.getY(i);
       let z = pos.getZ(i);
-      const r = Math.hypot(x, z);
-      const normY = clamp01((y + 0.75) / 1.6);
-      const angle = Math.atan2(z, x);
-      const strata = 1.0 + 0.08 * Math.sin(normY * Math.PI * 5.0);
-      const crag =
-        1.0 +
-        0.24 * Math.cos(angle * 3.0 + 0.6) +
-        0.13 * Math.sin(angle * 5.0 - normY * 2.8);
-      // Keep submerged base widely flared so sea-stacks anchor straight down into ocean water
-      const baseFlare = normY < 0.32 ? 1.0 + (0.32 - normY) * 0.78 : 1.0;
-      if (r > 1e-4) {
-        x *= crag * strata * baseFlare;
-        z *= crag * strata * baseFlare * 0.92;
-      } else if (normY > 0.85) {
-        y += 0.14;
-      }
-      if (normY > 0.85) {
-        y += Math.sin(angle * 3.0 + 0.4) * 0.06;
-      }
+      const n = 1.0 + 0.16 * Math.sin(x * 3.1 + y * 2.3) + 0.09 * Math.cos(z * 4.5 - x * 2.7);
+      // Broaden arch legs as they plunge into ocean water and flatten the upper span gently
+      const legFlare = y < 0.35 ? 1.0 + (0.35 - y) * 0.95 : 1.0;
+      x *= 1.38 * n;
+      y *= 1.18 * (y > 0.72 ? 0.92 : 1.0);
+      z *= 1.55 * n * legFlare;
       pos.setXYZ(i, x, y, z);
-
-      // Dark wet coastal slate at/below waterline -> warm cliff sandstone -> soft mossy sage summit
-      const tMid = clamp01((normY - 0.18) / 0.38);
-      const tTop = clamp01((normY - 0.72) / 0.28);
-      let cr = 0.26 + (0.9 - 0.26) * tMid;
-      let cg = 0.35 + (0.85 - 0.35) * tMid;
-      let cb = 0.42 + (0.76 - 0.42) * tMid;
-      cr = cr + (0.64 - cr) * tTop;
-      cg = cg + (0.76 - cg) * tTop;
-      cb = cb + (0.6 - cb) * tTop;
-      colors[i * 3] = cr;
-      colors[i * 3 + 1] = cg;
-      colors[i * 3 + 2] = cb;
+      const normY = clamp01(y / 1.25);
+      const tTop = clamp01((normY - 0.65) / 0.35);
+      const strataBand = 0.88 + 0.14 * Math.sin(normY * 22.0 + Math.cos(x * 3.0) * 0.8);
+      const cr = (0.38 + (0.86 - 0.38) * clamp01(normY * 1.4) + (0.58 - 0.86) * tTop) * strataBand;
+      const cg = (0.42 + (0.78 - 0.42) * clamp01(normY * 1.4) + (0.72 - 0.78) * tTop) * strataBand;
+      const cb = (0.48 + (0.70 - 0.48) * clamp01(normY * 1.4) + (0.56 - 0.70) * tTop) * strataBand;
+      colors[i * 3] = Math.min(1, cr);
+      colors[i * 3 + 1] = Math.min(1, cg);
+      colors[i * 3 + 2] = Math.min(1, cb);
     }
     pos.needsUpdate = true;
     geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
@@ -1264,36 +1233,188 @@ function buildSculptedIsletRockGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-/** Build a merged 1-draw-call multi-tier gnarled coastal pine (trunk + 3 offset windswept bough pads). */
+/**
+ * Create a cached painterly stratified rock texture for distant coastal sea-stacks
+ * (safe in headless Node Vitest via document guard).
+ */
+function createIsletRockStrataTexture(): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") {
+    return null;
+  }
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    return null;
+  }
+
+  // Neutral cool-stone luminance gradient so each biome's isletRockColor cleanly drives rock hue
+  const grad = ctx.createLinearGradient(0, 0, 0, size);
+  grad.addColorStop(0.0, "#e2e4e6");
+  grad.addColorStop(0.24, "#d0d3d6");
+  grad.addColorStop(0.68, "#b4b8be");
+  grad.addColorStop(0.86, "#848a92");
+  grad.addColorStop(1.0, "#5a626b");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Layered neutral sedimentary strata bands with subtle undulation
+  let seed = 1337;
+  const rand = (): number => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+  for (let b = 0; b < 22; b++) {
+    const by = (b / 22) * size;
+    const bh = 4 + rand() * 10;
+    const s = b > 17 ? Math.floor(86 + rand() * 34) : Math.floor(172 + rand() * 58);
+    ctx.fillStyle = `rgba(${s},${s},${s},${(0.18 + rand() * 0.22).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.moveTo(0, by);
+    for (let x = 0; x <= size; x += 16) {
+      ctx.lineTo(x, by + Math.sin((x / size) * Math.PI * 2 + b * 0.9) * (2.5 + rand() * 1.5));
+    }
+    ctx.lineTo(size, by + bh);
+    ctx.lineTo(0, by + bh);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Soft vertical erosion cracks and painterly stone mottling
+  for (let c = 0; c < 34; c++) {
+    const cx = rand() * size;
+    const cy = rand() * size * 0.9;
+    const ch = 18 + rand() * 58;
+    ctx.strokeStyle = `rgba(52,56,62,${(0.08 + rand() * 0.14).toFixed(3)})`;
+    ctx.lineWidth = 1.0 + rand() * 1.6;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + (rand() - 0.5) * 6, cy + ch * 0.5);
+    ctx.lineTo(cx + (rand() - 0.5) * 8, cy + ch);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 1.5);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Build a sculpted coastal sea-stack rock formation geometry (terraced coastal islands
+ * and mesas with horizontal strata ledges and organic summit plateaus, zero pointed putty cones).
+ */
+function buildSculptedIsletRockGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(0.86, 1.56, 1.78, 24, 14);
+  const pos = geo.getAttribute("position");
+  const colors = new Float32Array((pos?.count ?? 0) * 3);
+  if (pos instanceof THREE.BufferAttribute) {
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i) + 0.06;
+      let z = pos.getZ(i);
+      const r = Math.hypot(x, z);
+      const normY = clamp01((y + 0.83) / 1.78);
+      const angle = Math.atan2(z, x);
+      // Tiered horizontal strata ledges & broad coastal cliff buttresses
+      const strataLedge =
+        1.0 +
+        0.13 * Math.sin(normY * Math.PI * 4.0) +
+        0.05 * Math.cos(normY * Math.PI * 9.0 + angle * 0.5);
+      const buttress =
+        1.0 +
+        0.26 * Math.cos(angle * 3.0 + 0.6) +
+        0.12 * Math.sin(angle * 5.0 - normY * 2.2);
+      const baseFlare = normY < 0.34 ? 1.0 + (0.34 - normY) * 0.72 : 1.0;
+      if (r > 1e-4) {
+        x *= buttress * strataLedge * baseFlare;
+        z *= buttress * strataLedge * baseFlare * 0.92;
+      }
+      // Gentle organic terraced summit plateau instead of a spiked cone
+      if (normY > 0.84) {
+        const flatT = (normY - 0.84) / 0.16;
+        y = y - flatT * 0.05 + Math.sin(angle * 2.0 + 0.5) * 0.06 + Math.cos(angle * 3.0 - 0.3) * 0.04;
+      }
+      pos.setXYZ(i, x, y, z);
+
+      // Neutral luminance rock strata so each biome's isletRockColor cleanly drives cliff hue
+      const strataBand = 0.84 + 0.18 * Math.sin(normY * 24.0 + angle * 1.1);
+      const tMid = clamp01((normY - 0.12) / 0.34);
+      const tTop = clamp01((normY - 0.84) / 0.16);
+      const lum = (0.34 + (0.94 - 0.34) * tMid) * strataBand;
+      const wetCool = normY < 0.20 ? (0.20 - normY) / 0.20 : 0;
+      let cr = lum * (1.0 - wetCool * 0.14);
+      let cg = lum * (1.0 - wetCool * 0.04);
+      let cb = lum * (1.0 + wetCool * 0.10);
+      // Subtle mossy cap tint only on flat summit rim
+      cr = cr + (0.68 - cr) * tTop * 0.55;
+      cg = cg + (0.86 - cg) * tTop * 0.55;
+      cb = cb + (0.66 - cb) * tTop * 0.55;
+      colors[i * 3] = Math.min(1, cr);
+      colors[i * 3 + 1] = Math.min(1, cg);
+      colors[i * 3 + 2] = Math.min(1, cb);
+    }
+    pos.needsUpdate = true;
+    geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+  }
+  return geo;
+}
+
+/** Build a merged 1-draw-call crisp tiered windswept coastal conifer grove (zero pillow blobs). */
 function buildSculptedIsletPineGeometry(): THREE.BufferGeometry {
   const parts: Array<{ pos: Float32Array; col: Float32Array }> = [];
-  const trunkRaw = new THREE.CylinderGeometry(0.14, 0.24, 1.1, 7, 1);
-  const trunk = trunkRaw.toNonIndexed();
-  trunkRaw.dispose();
-  const tPosAttr = trunk.getAttribute("position");
-  const tPos = new Float32Array(tPosAttr.count * 3);
-  const tCol = new Float32Array(tPosAttr.count * 3);
-  for (let i = 0; i < tPosAttr.count; i++) {
-    tPos[i * 3] = tPosAttr.getX(i);
-    tPos[i * 3 + 1] = tPosAttr.getY(i) + 0.55;
-    tPos[i * 3 + 2] = tPosAttr.getZ(i);
-    tCol[i * 3] = 0.42;
-    tCol[i * 3 + 1] = 0.28;
-    tCol[i * 3 + 2] = 0.18;
-  }
-  trunk.dispose();
-  parts.push({ pos: tPos, col: tCol });
-
-  const tiers: ReadonlyArray<{ ox: number; oy: number; oz: number; r: number }> = [
-    { ox: 0.0, oy: 0.95, oz: 0.0, r: 0.95 },
-    { ox: -0.22, oy: 1.42, oz: 0.14, r: 0.76 },
-    { ox: 0.18, oy: 1.82, oz: -0.1, r: 0.52 },
+  const trunkSpecs: ReadonlyArray<{ ox: number; oz: number; h: number; rBot: number }> = [
+    { ox: -0.22, oz: 0.10, h: 1.05, rBot: 0.15 },
+    { ox: 0.34, oz: -0.18, h: 0.86, rBot: 0.13 },
   ];
-  for (const tier of tiers) {
-    const padRaw = new THREE.IcosahedronGeometry(tier.r, 1);
-    const pad = padRaw.toNonIndexed();
-    padRaw.dispose();
-    const pAttr = pad.getAttribute("position");
+  for (const tr of trunkSpecs) {
+    const trunkRaw = new THREE.CylinderGeometry(tr.rBot * 0.55, tr.rBot, tr.h, 7, 1);
+    const trunk = trunkRaw.toNonIndexed();
+    trunkRaw.dispose();
+    const tPosAttr = trunk.getAttribute("position");
+    const tPos = new Float32Array(tPosAttr.count * 3);
+    const tCol = new Float32Array(tPosAttr.count * 3);
+    for (let i = 0; i < tPosAttr.count; i++) {
+      const ty = tPosAttr.getY(i) + tr.h * 0.42;
+      tPos[i * 3] = tPosAttr.getX(i) + tr.ox + (ty > 0.35 ? (ty - 0.35) * 0.16 : 0);
+      tPos[i * 3 + 1] = ty;
+      tPos[i * 3 + 2] = tPosAttr.getZ(i) + tr.oz;
+      tCol[i * 3] = 0.36;
+      tCol[i * 3 + 1] = 0.24;
+      tCol[i * 3 + 2] = 0.15;
+    }
+    trunk.dispose();
+    parts.push({ pos: tPos, col: tCol });
+  }
+
+  const boughs: ReadonlyArray<{
+    ox: number;
+    oy: number;
+    oz: number;
+    r: number;
+    h: number;
+    tierIdx: number;
+  }> = [
+    // Primary wind-sculpted conifer
+    { ox: -0.20, oy: 0.90, oz: 0.10, r: 0.78, h: 0.68, tierIdx: 0 },
+    { ox: -0.14, oy: 1.32, oz: 0.08, r: 0.62, h: 0.64, tierIdx: 1 },
+    { ox: -0.08, oy: 1.72, oz: 0.06, r: 0.46, h: 0.60, tierIdx: 2 },
+    // Companion smaller coastal pine offsetting silhouette
+    { ox: 0.36, oy: 0.76, oz: -0.18, r: 0.58, h: 0.56, tierIdx: 3 },
+    { ox: 0.40, oy: 1.12, oz: -0.20, r: 0.42, h: 0.52, tierIdx: 4 },
+  ];
+  for (const bough of boughs) {
+    const coneRaw = new THREE.ConeGeometry(bough.r, bough.h, 10, 2);
+    const cone = coneRaw.toNonIndexed();
+    coneRaw.dispose();
+    const pAttr = cone.getAttribute("position");
     const pPos = new Float32Array(pAttr.count * 3);
     const pCol = new Float32Array(pAttr.count * 3);
     for (let i = 0; i < pAttr.count; i++) {
@@ -1301,16 +1422,25 @@ function buildSculptedIsletPineGeometry(): THREE.BufferGeometry {
       const vy = pAttr.getY(i);
       const vz = pAttr.getZ(i);
       const angle = Math.atan2(vz, vx);
-      const lobe = 1.0 + 0.16 * Math.sin(angle * 3.0);
-      const normY = clamp01(vy / Math.max(0.1, tier.r) * 0.5 + 0.5);
-      pPos[i * 3] = vx * lobe + tier.ox;
-      pPos[i * 3 + 1] = vy * (vy < 0 ? 0.32 : 0.44) + tier.oy;
-      pPos[i * 3 + 2] = vz * lobe + tier.oz;
-      pCol[i * 3] = 0.65 + (1.05 - 0.65) * normY;
-      pCol[i * 3 + 1] = 0.8 + (1.12 - 0.8) * normY;
-      pCol[i * 3 + 2] = 0.68 + (0.96 - 0.68) * normY;
+      const normY = clamp01(vy / Math.max(0.05, bough.h) + 0.5);
+      // Serrated wavy conifer bough hem strongest along lower skirt
+      const hemWeight = 1.0 - normY * 0.75;
+      const scallop =
+        1.0 +
+        (0.22 * Math.sin(angle * 5.0 + bough.tierIdx * 1.4) +
+          0.10 * Math.cos(angle * 7.0 - bough.tierIdx * 0.9)) *
+          hemWeight;
+      const droop = -0.09 * Math.abs(Math.sin(angle * 5.0 + bough.tierIdx * 1.4)) * hemWeight;
+      pPos[i * 3] = vx * scallop + bough.ox + normY * 0.08;
+      pPos[i * 3 + 1] = vy + bough.oy + droop;
+      pPos[i * 3 + 2] = vz * scallop + bough.oz;
+      // Deep cool-emerald undersides (0.28..0.44) -> bright sunlit upper tips (0.96..1.14)
+      const tipT = clamp01(normY * 0.9 + (bough.tierIdx === 2 || bough.tierIdx === 4 ? 0.14 : 0));
+      pCol[i * 3] = 0.28 + (0.96 - 0.28) * tipT;
+      pCol[i * 3 + 1] = 0.44 + (1.14 - 0.44) * tipT;
+      pCol[i * 3 + 2] = 0.36 + (0.86 - 0.36) * tipT;
     }
-    pad.dispose();
+    cone.dispose();
     parts.push({ pos: pPos, col: pCol });
   }
 
@@ -1373,14 +1503,184 @@ export function bakeCloudPuffVertexColors(
 export function createCloudMaterial(
   cloudShadowHex: number,
 ): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({
-    color: 0xffffff,
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xfff6e5,
     vertexColors: true,
-    emissive: new THREE.Color(cloudShadowHex).lerp(CLOUD_SKY_BOUNCE_TINT, 0.55),
-    emissiveIntensity: 0.28,
-    roughness: 0.92,
+    emissive: new THREE.Color(cloudShadowHex).lerp(new THREE.Color(0xa6bfd9), 0.45),
+    emissiveIntensity: 0.34,
+    roughness: 0.94,
     metalness: 0.0,
   });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+varying float vCloudLocalY;`,
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+vCloudLocalY = clamp(position.y * 0.55 + 0.5, 0.0, 1.0);`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+varying float vCloudLocalY;`,
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+vec3 cShadow = vec3(0.62, 0.72, 0.84);
+vec3 cSun = vec3(1.0, 0.95, 0.86);
+diffuseColor.rgb *= mix(cShadow, cSun, smoothstep(0.08, 0.88, vCloudLocalY));`,
+      );
+  };
+  mat.customProgramCacheKey = () => "critter_painterly_cumulus_v1";
+  return mat;
+}
+
+const PAINTERLY_CLOUD_CARD_VERTEX_SHADER = `
+attribute float aCloudSeed;
+varying vec2 vUv;
+varying float vSeed;
+varying float vViewDist;
+
+void main() {
+  vUv = uv;
+  vSeed = aCloudSeed;
+
+  // Camera-facing billboard extracted directly from viewMatrix (zero gimbal flip)
+  vec3 worldCenter = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+  float sx = length(instanceMatrix[0].xyz);
+  float sy = length(instanceMatrix[1].xyz);
+  vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+  vec3 camUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+  vec3 worldPos = worldCenter + camRight * (position.x * sx) + camUp * (position.y * sy);
+
+  vec4 mvPosition = viewMatrix * vec4(worldPos, 1.0);
+  vViewDist = length(mvPosition.xyz);
+  gl_Position = projectionMatrix * mvPosition;
+}
+`;
+
+const PAINTERLY_CLOUD_CARD_FRAGMENT_SHADER = `
+uniform float uTime;
+uniform vec3 uHighlightColor;
+uniform vec3 uShadowColor;
+uniform vec3 uSunRimColor;
+uniform vec3 uHorizonColor;
+uniform float uOpacity;
+
+varying vec2 vUv;
+varying float vSeed;
+varying float vViewDist;
+
+float ccHash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+
+float ccNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = ccHash(i);
+  float b = ccHash(i + vec2(1.0, 0.0));
+  float c = ccHash(i + vec2(0.0, 1.0));
+  float d = ccHash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float ccFbm(vec2 p) {
+  float v = 0.0;
+  float amp = 0.52;
+  for (int i = 0; i < 3; i++) {
+    v += ccNoise(p) * amp;
+    p = p * 2.07 + vec2(4.3, 1.9);
+    amp *= 0.48;
+  }
+  return v;
+}
+
+float ccLobe(vec2 p, vec2 c, vec2 r) {
+  vec2 d = (p - c) / max(vec2(0.05), r);
+  float dist2 = dot(d, d);
+  return max(0.0, 1.0 - dist2);
+}
+
+void main() {
+  vec2 p = (vUv - 0.5) * 2.0;
+  float s = vSeed * 6.2831853;
+  float j1 = sin(s) * 0.14;
+  float j2 = cos(s * 1.7) * 0.12;
+  float j3 = sin(s * 2.3 + 1.1) * 0.10;
+
+  // Soft painterly 8-lobe billowing cumulus silhouette with soft billowy underside
+  float lobes = 0.0;
+  lobes = max(lobes, ccLobe(p, vec2(-0.02 + j1 * 0.5, 0.14 + abs(j2) * 0.4), vec2(0.46, 0.48)));
+  lobes = max(lobes, ccLobe(p, vec2(-0.36 + j2 * 0.4, 0.0 + j3 * 0.25), vec2(0.39, 0.36)));
+  lobes = max(lobes, ccLobe(p, vec2(0.36 + j3 * 0.5, 0.02 + j1 * 0.22), vec2(0.41, 0.38)));
+  lobes = max(lobes, ccLobe(p, vec2(-0.58, -0.10), vec2(0.28, 0.24)));
+  lobes = max(lobes, ccLobe(p, vec2(0.58, -0.10), vec2(0.30, 0.25)));
+  lobes = max(lobes, ccLobe(p, vec2(0.18 + j1 * 0.3, 0.28), vec2(0.30, 0.30)));
+  lobes = max(lobes, ccLobe(p, vec2(-0.24, -0.26), vec2(0.36, 0.34)));
+  lobes = max(lobes, ccLobe(p, vec2(0.26, -0.24), vec2(0.38, 0.34)));
+
+  vec2 nUv = p * 2.35 + vec2(vSeed * 13.7 + uTime * 0.015, vSeed * 5.3);
+  float fbm = ccFbm(nUv);
+  float baseWave = -0.80 + (fbm - 0.5) * 0.36 + sin(p.x * 4.5 + s) * 0.12;
+  float baseSoft = smoothstep(baseWave, baseWave + 0.54, p.y);
+  float density = lobes * baseSoft + (fbm - 0.46) * 0.52 * smoothstep(0.02, 0.40, lobes);
+
+  // Guaranteed smooth quad-edge vignette so card borders never clip
+  float edgeX = smoothstep(0.0, 0.16, vUv.x) * (1.0 - smoothstep(0.84, 1.0, vUv.x));
+  float edgeY = smoothstep(0.0, 0.16, vUv.y) * (1.0 - smoothstep(0.84, 1.0, vUv.y));
+  float edgeMask = edgeX * edgeY;
+
+  float alpha = smoothstep(0.10, 0.56, density) * edgeMask * uOpacity;
+  if (alpha < 0.01) discard;
+
+  // Painterly backlit sunlit cumulus crown -> warm peach/sky-lavender soft base
+  float upShade = clamp(p.y * 0.68 + 0.52 + (fbm - 0.5) * 0.34, 0.0, 1.0);
+  float coreShade = smoothstep(0.18, 0.78, density);
+  vec3 col = mix(uShadowColor, uHighlightColor, smoothstep(0.12, 0.84, upShade * 0.78 + coreShade * 0.26));
+
+  float sunLift = pow(max(1e-4, clamp(upShade + 0.12, 0.0, 1.0)), 1.6);
+  float rimFactor = (1.0 - smoothstep(0.35, 0.86, density)) * smoothstep(0.55, 0.96, sunLift);
+  col += uSunRimColor * rimFactor * 0.28;
+
+  // Gentle aerial-perspective haze toward far horizon so distant banks stay luminous cream
+  float haze = smoothstep(85.0, 265.0, vViewDist) * 0.26;
+  col = mix(col, uHorizonColor, haze);
+
+  gl_FragColor = vec4(col, alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
+function createPainterlyCloudCardMaterial(
+  atm: ThemeAtmosphere,
+): THREE.ShaderMaterial {
+  const mat = new THREE.ShaderMaterial({
+    vertexShader: PAINTERLY_CLOUD_CARD_VERTEX_SHADER,
+    fragmentShader: PAINTERLY_CLOUD_CARD_FRAGMENT_SHADER,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.NormalBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uHighlightColor: { value: new THREE.Color(atm.cloudHighlight).lerp(new THREE.Color(0xfffaf0), 0.32) },
+      uShadowColor: { value: new THREE.Color(atm.cloudShadow).lerp(new THREE.Color(0xb8d4f0), 0.42) },
+      uSunRimColor: { value: new THREE.Color(atm.sunHaloColor) },
+      uHorizonColor: { value: new THREE.Color(atm.skyHorizon) },
+      uOpacity: { value: 0.84 },
+    },
+  });
+  mat.userData.excludeFromGtao = true;
+  return mat;
 }
 
 /** Smoothly tint cloud albedo and sky-bounce emissive across Round 1-5 and Final Flood storm. */
@@ -1499,6 +1799,8 @@ export class WorldScene {
   private readonly cloudDummy = new THREE.Object3D();
   private readonly cloudPuffGeo: THREE.SphereGeometry;
   private readonly cloudMat: THREE.MeshStandardMaterial;
+  private readonly cloudCardGeo: THREE.PlaneGeometry;
+  private readonly cloudCardMat: THREE.ShaderMaterial;
   private readonly distantIsletsRoot: THREE.Group;
   private readonly distantIslets: DistantIslet[] = [];
   private isletRockInstanced!: THREE.InstancedMesh;
@@ -1509,6 +1811,7 @@ export class WorldScene {
   private readonly isletParentDummy = new THREE.Object3D();
   private readonly isletPartDummy = new THREE.Object3D();
   private readonly isletPartMatScratch = new THREE.Matrix4();
+  private readonly isletRockTexture: THREE.CanvasTexture | null;
   private readonly isletRockMat: THREE.MeshStandardMaterial;
   private readonly isletGrassMat: THREE.MeshStandardMaterial;
   private readonly isletPineMat: THREE.MeshStandardMaterial;
@@ -1796,11 +2099,15 @@ export class WorldScene {
     this.sunOrbGroup.add(sunCoreMesh, sunHaloMesh, this.sunCoronaMesh);
     this.scene.add(this.sunOrbGroup);
 
-    // Shared materials for smooth painterly multi-tiered distant silhouette floating islets + cascading waterfalls
+    // Shared materials for smooth painterly multi-tiered distant coastal islands + cascading waterfalls
+    this.isletRockTexture = createIsletRockStrataTexture();
     this.isletRockMat = new THREE.MeshStandardMaterial({
       color: initialAtm.isletRockColor,
+      map: this.isletRockTexture ?? undefined,
+      bumpMap: this.isletRockTexture ?? undefined,
+      bumpScale: 0.16,
       vertexColors: true,
-      roughness: 0.94,
+      roughness: 0.9,
       metalness: 0.0,
       flatShading: false,
     });
@@ -1808,14 +2115,14 @@ export class WorldScene {
       color: initialAtm.isletGrassColor,
       roughness: 0.92,
       metalness: 0.0,
-      flatShading: true,
+      flatShading: false,
     });
     this.isletPineMat = new THREE.MeshStandardMaterial({
       color: initialAtm.isletPineColor,
       vertexColors: true,
       roughness: 0.9,
       metalness: 0.0,
-      flatShading: true,
+      flatShading: false,
     });
     this.isletWaterfallMat = new THREE.ShaderMaterial({
       vertexShader: WATERFALL_VERTEX_SHADER,
@@ -1835,7 +2142,7 @@ export class WorldScene {
     this.buildDistantIslets();
     this.scene.add(this.distantIsletsRoot);
 
-    // Shared sculpted sunlit painterly cumulus puff geometry & material across all drifting clusters
+    // Keep sculpted cloud puff geo/mat exported & exercised for atmosphere tests, while rendering soft painterly feathered sky cards (S2-02)
     this.cloudPuffGeo = buildSculptedCloudPuffGeometry();
     bakeCloudPuffVertexColors(
       this.cloudPuffGeo,
@@ -1843,6 +2150,8 @@ export class WorldScene {
       initialAtm.cloudShadow,
     );
     this.cloudMat = createCloudMaterial(initialAtm.cloudShadow);
+    this.cloudCardGeo = new THREE.PlaneGeometry(1.0, 1.0, 1, 1);
+    this.cloudCardMat = createPainterlyCloudCardMaterial(initialAtm);
     this.cloudsRoot = new THREE.Group();
     this.cloudsRoot.name = "cloud_clusters";
     this.cloudsRoot.position.set(this.islandCenter.x, 0, this.islandCenter.z);
@@ -2475,6 +2784,10 @@ export class WorldScene {
     if (wfTimeUniform) {
       wfTimeUniform.value = t;
     }
+    const cloudTimeUniform = this.cloudCardMat.uniforms.uTime;
+    if (cloudTimeUniform) {
+      cloudTimeUniform.value = t;
+    }
 
     this.lastElapsedSec = t;
 
@@ -2545,10 +2858,15 @@ export class WorldScene {
     this.scene.remove(this.sunOrbGroup);
 
     disposeObjectTree(this.distantIsletsRoot);
+    this.isletRockTexture?.dispose();
     this.scene.remove(this.distantIsletsRoot);
     this.distantIslets.length = 0;
 
     disposeObjectTree(this.cloudsRoot);
+    this.cloudPuffGeo.dispose();
+    this.cloudMat.dispose();
+    this.cloudCardGeo.dispose();
+    this.cloudCardMat.dispose();
     this.scene.remove(this.cloudsRoot);
     this.clouds.length = 0;
 
@@ -2867,7 +3185,15 @@ export class WorldScene {
     this.fillLight.intensity = relief.fillIntensity;
 
     if (horizonUniform && horizonUniform.value instanceof THREE.Color) {
-      this.atmFogScratch.copy(horizonUniform.value).lerp(STORM_FOG_TINT, flood * 0.58);
+      if (midSkyUniform && midSkyUniform.value instanceof THREE.Color) {
+        // Blend horizon fog slightly toward crisp azure mid-sky so distant turquoise ocean stays luminous
+        this.atmFogScratch
+          .copy(horizonUniform.value)
+          .lerp(midSkyUniform.value, 0.28)
+          .lerp(STORM_FOG_TINT, flood * 0.58);
+      } else {
+        this.atmFogScratch.copy(horizonUniform.value).lerp(STORM_FOG_TINT, flood * 0.58);
+      }
     } else {
       blendThemeColor(
         this.atmFogScratch,
@@ -2955,6 +3281,39 @@ export class WorldScene {
       flood,
       this.atmBlendScratch,
     );
+    const cHi = this.cloudCardMat.uniforms.uHighlightColor;
+    if (cHi && cHi.value instanceof THREE.Color) {
+      blendThemeRoundColor(
+        cHi.value,
+        this.atmBlendScratch,
+        atm.cloudHighlight,
+        CLOUD_AFTERNOON_TINT,
+        CLOUD_SUNSET_TINT,
+        rp,
+      )
+        .lerp(new THREE.Color(0xfffaf0), 0.28 * (1 - flood * 0.7))
+        .lerp(CLOUD_STORM_TINT, flood * 0.58);
+    }
+    const cSh = this.cloudCardMat.uniforms.uShadowColor;
+    if (cSh && cSh.value instanceof THREE.Color) {
+      cSh.value
+        .setHex(atm.cloudShadow)
+        .lerp(CLOUD_SKY_BOUNCE_TINT, 0.44)
+        .lerp(CLOUD_EMISSIVE_SUNSET, rp * 0.32)
+        .lerp(CLOUD_EMISSIVE_STORM, flood * 0.65);
+    }
+    const cRim = this.cloudCardMat.uniforms.uSunRimColor;
+    if (cRim && cRim.value instanceof THREE.Color) {
+      cRim.value.copy(this.sunHaloMat.color);
+    }
+    const cHor = this.cloudCardMat.uniforms.uHorizonColor;
+    if (cHor && cHor.value instanceof THREE.Color && horizonUniform && horizonUniform.value instanceof THREE.Color) {
+      cHor.value.copy(horizonUniform.value);
+    }
+    const cOp = this.cloudCardMat.uniforms.uOpacity;
+    if (cOp) {
+      cOp.value = clamp(0.88 - flood * 0.14, 0.68, 0.92);
+    }
 
     this.sunCoreMat.color
       .setHex(atm.sunCoreColor)
@@ -3073,19 +3432,29 @@ export class WorldScene {
       y: number;
       scale: number;
       phase: number;
+      isArch?: boolean;
     }> = [
-      { angle: 0.35, distT: 0.12, y: 1.05, scale: 1.02, phase: 0.4 },
-      { angle: 1.25, distT: 0.62, y: 1.45, scale: 1.22, phase: 1.7 },
-      { angle: 2.15, distT: 0.25, y: 0.95, scale: 0.98, phase: 2.8 },
-      { angle: 3.1, distT: 0.96, y: 1.8, scale: 1.35, phase: 3.9 },
-      { angle: 4.05, distT: 0.48, y: 1.25, scale: 1.12, phase: 4.6 },
-      { angle: 5.05, distT: 0.05, y: 0.9, scale: 0.95, phase: 5.5 },
-      { angle: 5.75, distT: 0.78, y: 1.55, scale: 1.18, phase: 1.1 },
+      // Near coastal ring (dramatic sea-stacks & monumental sea-arch framing player sightlines)
+      { angle: 0.35, distT: 0.14, y: 1.15, scale: 1.18, phase: 0.4, isArch: true },
+      { angle: 1.25, distT: 0.58, y: 1.55, scale: 1.38, phase: 1.7 },
+      { angle: 2.15, distT: 0.24, y: 1.05, scale: 1.14, phase: 2.8 },
+      { angle: 3.1, distT: 0.72, y: 1.95, scale: 1.52, phase: 3.9, isArch: true },
+      { angle: 4.05, distT: 0.42, y: 1.3, scale: 1.24, phase: 4.6 },
+      { angle: 5.05, distT: 0.1, y: 0.98, scale: 1.08, phase: 5.5 },
+      { angle: 5.75, distT: 0.68, y: 1.65, scale: 1.32, phase: 1.1 },
+      // Far aerial-perspective silhouette ring (massive coastal archipelago framing horizon)
+      { angle: 0.82, distT: 1.38, y: 2.2, scale: 1.92, phase: 0.9 },
+      { angle: 1.72, distT: 1.62, y: 2.6, scale: 2.18, phase: 2.1 },
+      { angle: 2.68, distT: 1.44, y: 2.35, scale: 1.85, phase: 3.3 },
+      { angle: 3.62, distT: 1.72, y: 2.8, scale: 2.25, phase: 4.2 },
+      { angle: 4.55, distT: 1.32, y: 2.1, scale: 1.95, phase: 5.1 },
+      { angle: 5.38, distT: 1.54, y: 2.45, scale: 2.08, phase: 0.6 },
+      { angle: 6.08, distT: 1.68, y: 2.75, scale: 2.15, phase: 1.5 },
     ];
 
-    // Batch multi-ridge sculpted coastal archipelago silhouettes + cascading waterfalls into 4 InstancedMeshes
+    // Batch multi-ridge sculpted coastal archipelago silhouettes + monumental sea-arches + surf rings
     const rockUnitGeo = buildSculptedIsletRockGeometry();
-    const grassUnitGeo = new THREE.IcosahedronGeometry(1.0, 2);
+    const grassUnitGeo = buildSculptedSeaArchGeometry();
     const pineUnitGeo = buildSculptedIsletPineGeometry();
     const waterfallUnitGeo = new THREE.PlaneGeometry(1.0, 1.0, 1, 1);
 
@@ -3099,10 +3468,10 @@ export class WorldScene {
 
     this.isletGrassInstanced = new THREE.InstancedMesh(
       grassUnitGeo,
-      this.isletGrassMat,
+      this.isletRockMat,
       specs.length * 2,
     );
-    this.isletGrassInstanced.name = "distant_islets_grass_instanced";
+    this.isletGrassInstanced.name = "distant_islets_arch_instanced";
     this.isletGrassInstanced.frustumCulled = false;
 
     this.isletPineInstanced = new THREE.InstancedMesh(
@@ -3199,89 +3568,128 @@ export class WorldScene {
       this.isletParentDummy.scale.setScalar(0.92 + (islet.visualScale - 0.95) * 0.85);
       this.isletParentDummy.updateMatrix();
 
-      // 3 overlapping eroded sea-stack rock spires fused into one grounded coastal formation
+      // Deterministic per-islet variation: mix broad stepped coastal mesas, twin crags & bare sea-stacks
+      const vHash = Math.sin(i * 12.9898 + 4.1414) * 0.5 + 0.5;
+      const vKind = i % 3;
+      const mainSX = (vKind === 0 ? 4.3 : vKind === 1 ? 3.5 : 3.9) * (0.86 + vHash * 0.28) * rockWidthMult;
+      const mainSY = (vKind === 0 ? 3.9 : vKind === 1 ? 5.2 : 4.5) * (0.84 + (1 - vHash) * 0.34) * rockHeightMult;
+      const mainSZ = mainSX * (0.82 + vHash * 0.22);
+      const secSX = (vKind === 2 ? 3.3 : 2.75) * (0.82 + (1 - vHash) * 0.3) * rockWidthMult;
+      const secSY = (vKind === 2 ? 3.7 : 2.95) * (0.78 + vHash * 0.36) * rockHeightMult;
+      const secSZ = secSX * 0.88;
+      const terSX = (vKind === 1 ? 2.25 : 2.65) * (0.82 + vHash * 0.28) * rockWidthMult;
+      const terSY = (isSeaStacks ? 4.95 : vKind === 1 ? 3.85 : 2.45) * (0.82 + (1 - vHash) * 0.32) * rockHeightMult;
+      const terSZ = terSX * 0.86;
+
+      // 3 overlapping terraced coastal formations fused solidly below ocean waterline
       writePart(
         this.isletRockInstanced,
         rockIdx++,
         0,
-        0.55,
+        0.48,
         0,
         0,
-        0.2,
+        islet.rotY + i * 1.13,
         0,
-        3.9 * rockWidthMult,
-        4.6 * rockHeightMult,
-        3.5 * rockWidthMult,
+        mainSX,
+        mainSY,
+        mainSZ,
       );
       writePart(
         this.isletRockInstanced,
         rockIdx++,
-        -2.7 * rockWidthMult,
+        -2.65 * rockWidthMult,
         0.15,
-        1.1,
-        0.03,
-        islet.bobPhase,
-        -0.04,
-        2.9 * rockWidthMult,
-        3.2 * rockHeightMult,
-        2.6 * rockWidthMult,
+        1.05,
+        0.02,
+        islet.bobPhase + i * 0.77,
+        -0.03,
+        secSX,
+        secSY,
+        secSZ,
       );
       writePart(
         this.isletRockInstanced,
         rockIdx++,
-        2.4 * rockWidthMult,
-        0.3,
-        -1.0,
-        -0.03,
-        islet.bobPhase * 1.4,
-        0.04,
-        2.5 * rockWidthMult,
-        (isSeaStacks ? 4.9 : 2.8) * rockHeightMult,
-        2.2 * rockWidthMult,
+        2.45 * rockWidthMult,
+        0.26,
+        -0.95,
+        -0.02,
+        islet.bobPhase * 1.4 + i * 1.61,
+        0.03,
+        terSX,
+        terSY,
+        terSZ,
       );
 
-      // Hide separate floating pancake grass discs; seat 3 tiered windswept coastal conifers cresting rock spires
+      // Monumental natural rock sea-arches framing twin_pillars, canyon_arch, and coastal vistas (Ref 02)
+      const showArch =
+        (this.activeTheme === "twin_pillars" || this.activeTheme === "canyon_arch"
+          ? i % 3 === 0
+          : i === 0 || i === 3 || i === 8) && !isAlpine;
+      if (showArch) {
+        writePart(
+          this.isletGrassInstanced,
+          grassIdx++,
+          4.2 * rockWidthMult,
+          -0.25,
+          0.6,
+          0,
+          islet.bobPhase * 0.65,
+          0,
+          4.4 * rockWidthMult,
+          5.2 * rockHeightMult,
+          2.2 * rockWidthMult,
+        );
+      } else {
+        writePart(this.isletGrassInstanced, grassIdx++, 0, -999, 0, 0, 0, 0, 0, 0, 0);
+      }
       writePart(this.isletGrassInstanced, grassIdx++, 0, -999, 0, 0, 0, 0, 0, 0, 0);
-      writePart(this.isletGrassInstanced, grassIdx++, 0, -999, 0, 0, 0, 0, 0, 0, 0);
+
+      // Varied coastal canopy groves; leave 1-in-3 slender spire tips bare for natural sea-stack diversity
       writePart(
         this.isletPineInstanced,
         pineIdx++,
-        -0.4 * rockWidthMult,
-        0.55 + 4.15 * rockHeightMult,
-        0.2,
+        -0.3 * rockWidthMult,
+        0.48 + mainSY * 0.86,
+        0.15,
         0,
-        islet.bobPhase,
+        islet.bobPhase + i * 0.9,
         0,
-        1.5 * rockWidthMult,
-        1.55 * rockHeightMult,
-        1.5 * rockWidthMult,
+        (1.38 + vHash * 0.34) * rockWidthMult,
+        (1.32 + (1 - vHash) * 0.36) * rockHeightMult,
+        (1.34 + vHash * 0.32) * rockWidthMult,
       );
       writePart(
         this.isletPineInstanced,
         pineIdx++,
-        -2.65 * rockWidthMult,
-        0.15 + 2.75 * rockHeightMult,
-        1.05,
+        -2.6 * rockWidthMult,
+        0.15 + secSY * 0.86,
+        1.0,
         0,
-        islet.bobPhase * 1.6,
+        islet.bobPhase * 1.6 + i * 1.3,
         0,
-        1.2 * rockWidthMult,
-        1.25 * rockHeightMult,
-        1.2 * rockWidthMult,
+        (1.12 + (1 - vHash) * 0.28) * rockWidthMult,
+        (1.08 + vHash * 0.3) * rockHeightMult,
+        (1.1 + (1 - vHash) * 0.28) * rockWidthMult,
       );
-      writePart(
-        this.isletPineInstanced,
-        pineIdx++,
-        2.35 * rockWidthMult,
-        0.3 + (isSeaStacks ? 4.4 : 2.45) * rockHeightMult,
-        -0.95,
-        0,
-        islet.bobPhase * 2.1,
-        0,
-        1.35 * rockWidthMult,
-        1.4 * rockHeightMult,
-        1.35 * rockWidthMult,
-      );
+      if (vKind !== 1) {
+        writePart(
+          this.isletPineInstanced,
+          pineIdx++,
+          2.4 * rockWidthMult,
+          0.26 + terSY * 0.86,
+          -0.92,
+          0,
+          islet.bobPhase * 2.1 + i * 0.5,
+          0,
+          (1.18 + vHash * 0.3) * rockWidthMult,
+          (1.2 + (1 - vHash) * 0.28) * rockHeightMult,
+          (1.18 + vHash * 0.3) * rockWidthMult,
+        );
+      } else {
+        writePart(this.isletPineInstanced, pineIdx++, 0, -999, 0, 0, 0, 0, 0, 0, 0);
+      }
       writePart(this.isletPineInstanced, pineIdx++, 0, -999, 0, 0, 0, 0, 0, 0, 0);
 
       // Animated concentric coastal surf-foam ring flush on the ocean surface around each sea-stack base
@@ -3310,6 +3718,7 @@ export class WorldScene {
 
   private buildClouds(): void {
     const span = Math.max(24, DEFAULT_WORLD_HALF * 2.2);
+    // S2-06: Asymmetric painterly cumulus banks staggered across 3 varied altitude bands (zero flat marshmallow row!)
     const cloudSpecs: ReadonlyArray<{
       ox: number;
       y: number;
@@ -3318,24 +3727,47 @@ export class WorldScene {
       speed: number;
       phase: number;
     }> = [
-      { ox: -span * 1.15, y: 31, oz: -span * 0.95, scale: 1.9, speed: 0.85, phase: 0.2 },
-      { ox: span * 0.15, y: 35, oz: -span * 1.25, scale: 2.2, speed: 0.65, phase: 1.4 },
-      { ox: span * 1.1, y: 30, oz: -span * 0.55, scale: 1.75, speed: 0.95, phase: 2.3 },
-      { ox: -span * 1.3, y: 34, oz: span * 0.75, scale: 2.05, speed: 0.72, phase: 3.1 },
-      { ox: -span * 0.1, y: 38, oz: span * 1.2, scale: 2.3, speed: 0.58, phase: 4.0 },
-      { ox: span * 1.05, y: 32, oz: span * 0.95, scale: 1.85, speed: 0.88, phase: 5.2 },
-      { ox: -span * 0.65, y: 36, oz: -span * 0.1, scale: 1.7, speed: 0.78, phase: 1.9 },
-      { ox: span * 1.35, y: 39, oz: span * 0.25, scale: 2.1, speed: 0.68, phase: 2.8 },
+      // Mid-low drifting wisps framing distant sea arches
+      { ox: -span * 1.35, y: 21, oz: -span * 1.05, scale: 2.55, speed: 0.85, phase: 0.2 },
+      { ox: span * 1.28, y: 23, oz: -span * 0.65, scale: 2.15, speed: 0.95, phase: 2.3 },
+      { ox: -span * 1.4, y: 26, oz: span * 0.85, scale: 2.75, speed: 0.72, phase: 3.1 },
+      { ox: span * 1.15, y: 22, oz: span * 1.05, scale: 2.3, speed: 0.88, phase: 5.2 },
+      // Mid-high sunlit cumulus puffs
+      { ox: span * 0.22, y: 38, oz: -span * 1.35, scale: 3.15, speed: 0.65, phase: 1.4 },
+      { ox: -span * 0.15, y: 46, oz: span * 1.25, scale: 3.35, speed: 0.58, phase: 4.0 },
+      { ox: -span * 0.72, y: 42, oz: -span * 0.15, scale: 2.05, speed: 0.78, phase: 1.9 },
+      { ox: span * 1.42, y: 50, oz: span * 0.28, scale: 2.95, speed: 0.68, phase: 2.8 },
+      // Monumental far horizon cumulus towers
+      { ox: -span * 1.95, y: 28, oz: -span * 1.75, scale: 4.15, speed: 0.42, phase: 0.7 },
+      { ox: span * 1.85, y: 33, oz: -span * 1.8, scale: 4.45, speed: 0.38, phase: 2.5 },
+      { ox: -span * 0.42, y: 36, oz: -span * 2.15, scale: 4.8, speed: 0.35, phase: 3.7 },
+      { ox: span * 2.05, y: 24, oz: span * 1.55, scale: 3.65, speed: 0.44, phase: 4.9 },
+      { ox: -span * 2.0, y: 31, oz: span * 1.75, scale: 4.25, speed: 0.4, phase: 1.2 },
+      { ox: span * 0.32, y: 52, oz: span * 2.2, scale: 4.6, speed: 0.36, phase: 5.6 },
+      // Extra sweeping sunlit horizon cumulus banks (Ref 01/02)
+      { ox: -span * 1.15, y: 30, oz: -span * 2.25, scale: 4.5, speed: 0.34, phase: 0.9 },
+      { ox: span * 1.2, y: 34, oz: -span * 2.15, scale: 4.7, speed: 0.36, phase: 2.1 },
+      { ox: -span * 2.3, y: 29, oz: -span * 0.2, scale: 4.35, speed: 0.39, phase: 3.3 },
+      { ox: span * 2.35, y: 31, oz: -span * 0.35, scale: 4.4, speed: 0.37, phase: 4.6 },
     ];
 
-    const totalPuffs = cloudSpecs.length * CLOUD_PUFF_OFFSETS.length;
+    const totalCards = cloudSpecs.length * 2;
+    const seeds = new Float32Array(totalCards);
+    for (let i = 0; i < totalCards; i++) {
+      seeds[i] = ((i * 0.61803398875 + 0.17) % 1.0);
+    }
+    this.cloudCardGeo.setAttribute(
+      "aCloudSeed",
+      new THREE.InstancedBufferAttribute(seeds, 1),
+    );
     this.cloudInstancedMesh = new THREE.InstancedMesh(
-      this.cloudPuffGeo,
-      this.cloudMat,
-      totalPuffs,
+      this.cloudCardGeo,
+      this.cloudCardMat,
+      totalCards,
     );
     this.cloudInstancedMesh.name = "cloud_puffs_instanced";
     this.cloudInstancedMesh.frustumCulled = false;
+    this.cloudInstancedMesh.renderOrder = -2;
     this.cloudsRoot.add(this.cloudInstancedMesh);
 
     for (const spec of cloudSpecs) {
@@ -3355,28 +3787,35 @@ export class WorldScene {
   private updateCloudInstances(elapsedSec: number): void {
     const puffUniformScale = Math.max(1.0, Math.sqrt(this.cloudRadiusScale));
     let idx = 0;
+    let cloudIdx = 0;
     for (const cloud of this.clouds) {
+      cloudIdx += 1;
       const cy =
         cloud.baseY +
         this.cloudYOffset +
         Math.sin(elapsedSec * 0.45 + cloud.bobPhase) * 0.35;
       const clusterScale = cloud.scale * puffUniformScale;
-      for (const puff of CLOUD_PUFF_OFFSETS) {
-        this.cloudDummy.position.set(
-          cloud.x + puff[0] * clusterScale,
-          cy + puff[1] * clusterScale,
-          cloud.z + puff[2] * clusterScale,
-        );
-        this.cloudDummy.rotation.set(0, puff[5], 0);
-        this.cloudDummy.scale.set(
-          puff[3] * 1.15 * clusterScale,
-          puff[3] * 0.72 * puff[4] * clusterScale,
-          puff[3] * clusterScale,
-        );
-        this.cloudDummy.updateMatrix();
-        this.cloudInstancedMesh.setMatrixAt(idx, this.cloudDummy.matrix);
-        idx += 1;
-      }
+      const wMain = (15.2 + 2.8 * Math.sin(cloudIdx * 1.9)) * clusterScale;
+      const hMain = wMain * (0.54 + 0.08 * Math.cos(cloudIdx * 2.3));
+
+      // Main broad sunlit cumulus bank
+      this.cloudDummy.position.set(cloud.x, cy, cloud.z);
+      this.cloudDummy.rotation.set(0, 0, 0);
+      this.cloudDummy.scale.set(wMain, hMain, 1);
+      this.cloudDummy.updateMatrix();
+      this.cloudInstancedMesh.setMatrixAt(idx++, this.cloudDummy.matrix);
+
+      // Soft staggered secondary billow wisp slightly offset for layered atmospheric depth
+      const offAngle = cloud.bobPhase * 1.3;
+      this.cloudDummy.position.set(
+        cloud.x + Math.cos(offAngle) * wMain * 0.34,
+        cy - hMain * 0.14 + Math.sin(cloudIdx * 2.7) * hMain * 0.18,
+        cloud.z + Math.sin(offAngle) * wMain * 0.22,
+      );
+      this.cloudDummy.rotation.set(0, 0, 0);
+      this.cloudDummy.scale.set(wMain * 0.72, hMain * 0.68, 1);
+      this.cloudDummy.updateMatrix();
+      this.cloudInstancedMesh.setMatrixAt(idx++, this.cloudDummy.matrix);
     }
     this.cloudInstancedMesh.instanceMatrix.needsUpdate = true;
   }

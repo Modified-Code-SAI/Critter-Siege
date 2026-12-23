@@ -31,7 +31,11 @@ export type PropLandmarkKind =
   | "ruin_arch"
   | "gnarled_pine"
   | "fortress_watchtower"
-  | "rope_bridge_post";
+  | "rope_bridge_post"
+  | "siege_windmill"
+  | "canyon_bastion_gate"
+  | "sanctuary_obelisk"
+  | "citadel_brazier_bastion";
 
 const PROP_GLB_PATHS: Readonly<Record<PropLandmarkKind, string>> = {
   watchtower: "models/props/watchtower.glb",
@@ -39,6 +43,10 @@ const PROP_GLB_PATHS: Readonly<Record<PropLandmarkKind, string>> = {
   gnarled_pine: "models/props/gnarled_pine.glb",
   fortress_watchtower: "models/props/fortress_watchtower.glb",
   rope_bridge_post: "models/props/rope_bridge_post.glb",
+  siege_windmill: "models/props/siege_windmill.glb",
+  canyon_bastion_gate: "models/props/canyon_bastion_gate.glb",
+  sanctuary_obelisk: "models/props/sanctuary_obelisk.glb",
+  citadel_brazier_bastion: "models/props/citadel_brazier_bastion.glb",
 };
 
 const BOSS_GLB_PATH = "models/ironback_boss.glb";
@@ -523,6 +531,8 @@ export function preloadAllPropModels(): void {
     "gnarled_pine",
     "fortress_watchtower",
     "rope_bridge_post",
+    "siege_windmill",
+    "sanctuary_obelisk",
   ];
   for (const kind of propList) {
     void loadPropModel(kind);
