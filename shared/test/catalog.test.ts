@@ -299,7 +299,7 @@ describe("Critter Siege catalogs & stats", () => {
     expect(withBonus.shock_magnet).toBe(0);
   });
 
-  it("defines all 9 standard Siege Coin abilities + 5 escalating Overdrive super-weapons and round-count presets", () => {
+  it("defines all 10 standard Siege Coin abilities + 5 escalating Overdrive super-weapons and round-count presets", () => {
     expect(ROUND_COUNT_CHOICES).toEqual([3, 5, 7, 10]);
     expect(DEFAULT_MAX_ROUNDS).toBe(5);
     expect(UNIFORM_CRITTER_MAX_HP).toBe(150);
@@ -309,7 +309,7 @@ describe("Critter Siege catalogs & stats", () => {
     expect(DEFAULT_STARTING_COINS).toBe(100);
     expect(MAX_LOADOUT_SLOTS).toBe(6);
 
-    expect(STANDARD_GADGET_IDS).toHaveLength(9);
+    expect(STANDARD_GADGET_IDS).toHaveLength(10);
     expect(OVERDRIVE_GADGET_IDS).toEqual([
       "napalm_bomb",
       "thunder_barrage",
@@ -317,7 +317,7 @@ describe("Critter Siege catalogs & stats", () => {
       "singularity_rift",
       "acorn_nuke",
     ]);
-    expect(Object.keys(GADGET_CATALOG)).toHaveLength(14);
+    expect(Object.keys(GADGET_CATALOG)).toHaveLength(15);
 
     expect(getOverdriveGadgetForRound(0)).toBe("napalm_bomb");
     expect(getOverdriveGadgetForRound(1)).toBe("napalm_bomb");
@@ -339,7 +339,7 @@ describe("Critter Siege catalogs & stats", () => {
     );
     const overdrive = OVERDRIVE_GADGET_IDS.map((id) => GADGET_CATALOG[id]);
 
-    expect(standardNonBonus).toHaveLength(7);
+    expect(standardNonBonus).toHaveLength(8);
     expect(bonus).toHaveLength(2);
     expect(overdrive).toHaveLength(5);
 

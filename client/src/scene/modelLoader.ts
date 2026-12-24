@@ -272,6 +272,7 @@ export function cloneSpeciesTemplate(template: THREE.Group): THREE.Group {
     if (obj instanceof THREE.Mesh) {
       obj.castShadow = true;
       obj.receiveShadow = true;
+      obj.frustumCulled = !(obj instanceof THREE.SkinnedMesh);
     }
   });
   return clone;

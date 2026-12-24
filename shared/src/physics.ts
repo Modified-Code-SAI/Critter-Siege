@@ -989,6 +989,13 @@ export function computePreviewBlastRadius(
       damageRadius: 11.5,
     };
   }
+  if (gadgetId === "tactical_nuke") {
+    const tacRadius = Number(Math.min(5.2, 3.9 * carveMult).toFixed(4));
+    return {
+      visualRadius: tacRadius,
+      damageRadius: Number(Math.max(5.8, tacRadius * 1.65).toFixed(4)),
+    };
+  }
   if (gadgetId === "acorn_nuke") {
     return {
       visualRadius: Number(Math.min(9.5, 7.5 * carveMult).toFixed(4)),
@@ -1240,6 +1247,8 @@ export function getGravityScale(gadgetId: GadgetId): number {
       return 0.85;
     case "meteor_swarm":
       return 0.88;
+    case "tactical_nuke":
+      return 1.04;
     case "acorn_nuke":
       return 1.08;
     default:
@@ -2965,6 +2974,23 @@ export function simulateShot(
       impactKind: "singularity",
     });
     durationSec = novaTime;
+  } else if (params.gadgetId === "tactical_nuke") {
+    const tacRadius = Number(Math.min(5.2, gadget.carveRadius * carveMult).toFixed(4));
+    const tacCarve: CarveOp = {
+      shape: "sphere",
+      center: { ...impactPos },
+      radius: tacRadius,
+    };
+    carveOps.push(tacCarve);
+    impacts.push({
+      time: durationSec,
+      position: { ...impactPos },
+      carveOp: tacCarve,
+      damageRadius: Number(Math.max(5.8, tacRadius * 1.65).toFixed(4)),
+      baseDamage: gadget.baseDamage,
+      knockback: gadget.knockback,
+      impactKind: "tactical_nuke",
+    });
   } else if (params.gadgetId === "acorn_nuke") {
     const nukeRadius = Number(Math.min(9.5, 7.5 * carveMult).toFixed(4));
     const nukeCarve: CarveOp = {

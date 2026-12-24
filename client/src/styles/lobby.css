@@ -935,7 +935,56 @@
   color: #fecdd3;
 }
 
-/* Species Portrait Strip */
+/* Species Portrait Strip & 3-Step Visual Flow Cue */
+.cs-stage-flow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(14, 18, 27, 0.72);
+  border: 1px solid rgba(212, 161, 78, 0.28);
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-flow-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.cs-flow-step em {
+  font-style: normal;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(212, 161, 78, 0.18);
+  border: 1px solid rgba(212, 161, 78, 0.45);
+  color: var(--brass-bright);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.cs-flow-step.cs-flow-active {
+  color: var(--cs-parchment);
+}
+
+.cs-flow-step.cs-flow-active em {
+  background: var(--brass-bright);
+  color: #0e121b;
+}
+
+.cs-flow-arrow {
+  color: rgba(212, 161, 78, 0.56);
+}
+
 .cs-species-strip-wrap {
   width: 100%;
 }

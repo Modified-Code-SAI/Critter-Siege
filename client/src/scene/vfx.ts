@@ -44,10 +44,13 @@ import {
   createBombVisual,
   createDrillVisual,
   createDroneLockReticle,
+  createGravityMineVisual,
   createMissileVisual,
   createOrbProjectileVisual,
   createScatterBombletsVisual,
   createScatterCanisterVisual,
+  createShockMagnetVisual,
+  createTacticalNukeVisual,
   emitDrillTrail,
   emitFuseTrail,
   emitMissileTrail,
@@ -159,6 +162,60 @@ void main() {
 }
 `;
 
+/** Vertex shader for the sculpted 3D stylized mushroom cloud (animated turbulent billowing displacement). */
+export const MUSHROOM_CLOUD_VERTEX_SHADER = `
+uniform float uProgress;
+uniform float uTime;
+varying vec3 vNormal;
+varying vec3 vLocalPos;
+varying float vHeat;
+
+void main() {
+  vLocalPos = position;
+  float waveA = sin(position.y * 5.2 - uTime * 4.4 + position.x * 3.1);
+  float waveB = cos(position.z * 4.7 + uTime * 3.6 - position.y * 3.8);
+  float billow = (waveA * 0.5 + waveB * 0.5) * (0.06 + uProgress * 0.14);
+  vec3 displaced = position + normal * billow;
+  vNormal = normalize(normalMatrix * normal);
+  vHeat = clamp(1.0 - uProgress * 0.92 + (waveA * 0.12), 0.0, 1.0);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
+}
+`;
+
+/** Fragment shader rendering an incandescent-to-sunlit-ash stylized 3D mushroom cloud with Fresnel rim glow. */
+export const MUSHROOM_CLOUD_FRAGMENT_SHADER = `
+uniform float uProgress;
+uniform float uTime;
+uniform vec3 uCoreColor;
+uniform vec3 uSmokeColor;
+uniform float uOpacity;
+varying vec3 vNormal;
+varying vec3 vLocalPos;
+varying float vHeat;
+
+void main() {
+  vec3 n = normalize(vNormal);
+  float upLight = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+  float fresnel = pow(max(1e-4, 1.0 - abs(n.z)), 1.9);
+  float strata = 0.5 + 0.5 * sin(vLocalPos.y * 7.5 - uTime * 4.8 + vLocalPos.x * 3.4);
+  float coolFactor = smoothstep(0.08, 0.82, uProgress);
+  float emberMask = (1.0 - coolFactor) * (0.45 + 0.55 * strata);
+
+  vec3 litSmoke = mix(uSmokeColor * 0.42, uSmokeColor * 1.08, smoothstep(0.12, 0.88, upLight));
+  vec3 fieryCore = mix(uCoreColor, vec3(1.0, 0.96, 0.78), smoothstep(0.45, 0.95, vHeat * strata));
+  vec3 col = mix(litSmoke, fieryCore, clamp(emberMask + fresnel * (1.0 - coolFactor) * 0.55, 0.0, 1.0));
+  col += uCoreColor * fresnel * (1.0 - coolFactor * 0.75) * 0.38;
+
+  float fadeIn = smoothstep(0.0, 0.09, uProgress);
+  float fadeOut = 1.0 - smoothstep(0.68, 1.0, uProgress);
+  float alpha = clamp(fadeIn * fadeOut * uOpacity, 0.0, 0.96);
+  if (alpha <= 0.008) discard;
+  gl_FragColor = vec4(col, alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
 const WORLD_SPAN_X = SDF_DIMS.nx * SDF_DIMS.voxelSize;
 const WORLD_SPAN_Y = SDF_DIMS.ny * SDF_DIMS.voxelSize;
 const WORLD_SPAN_Z = SDF_DIMS.nz * SDF_DIMS.voxelSize;
@@ -232,12 +289,29 @@ interface BossMortarShellSlot {
   colorHex: number;
 }
 
+interface MushroomCloudSlot {
+  active: boolean;
+  group: THREE.Group;
+  stemMesh: THREE.Mesh;
+  capMesh: THREE.Mesh;
+  torusSkirt: THREE.Mesh;
+  wilsonRing: THREE.Mesh;
+  baseDustRing: THREE.Mesh;
+  cloudMat: THREE.ShaderMaterial;
+  wilsonMat: THREE.MeshBasicMaterial;
+  dustMat: THREE.MeshBasicMaterial;
+  age: number;
+  maxAge: number;
+  baseScale: number;
+}
+
 const SCORCH_DECAL_POOL_CAPACITY_HW = 14;
 const SCORCH_DECAL_POOL_CAPACITY_SW = 6;
 const REFRACTION_POOL_CAPACITY_HW = 10;
 const REFRACTION_POOL_CAPACITY_SW = 5;
 const WATER_CROWN_POOL_CAPACITY = 6;
 const BOSS_MORTAR_POOL_CAPACITY = 8;
+const MUSHROOM_CLOUD_POOL_CAPACITY = 3;
 
 /**
  * Stylized 3D VFX system for Critter Siege: pooled InstancedMesh jagged rock shards,
@@ -256,6 +330,7 @@ export class VfxSystem {
   private readonly refractionRingGroup: THREE.Group;
   private readonly waterCrownGroup: THREE.Group;
   private readonly bossMortarGroup: THREE.Group;
+  private readonly mushroomCloudGroup: THREE.Group;
   private readonly evoPodGroup: THREE.Group;
   private readonly windGroup: THREE.Group;
   private readonly pollenPoints: THREE.Points;
@@ -283,6 +358,12 @@ export class VfxSystem {
   private waterCrownCursor = 0;
   private readonly bossMortarSlots: BossMortarShellSlot[] = [];
   private bossMortarCursor = 0;
+  private readonly mushroomStemGeo: THREE.LatheGeometry;
+  private readonly mushroomCapGeo: THREE.LatheGeometry;
+  private readonly mushroomSkirtGeo: THREE.TorusGeometry;
+  private readonly mushroomRingGeo: THREE.TorusGeometry;
+  private readonly mushroomCloudSlots: MushroomCloudSlot[] = [];
+  private mushroomCloudCursor = 0;
   private readonly sharedGeos: VfxSharedGeometries;
 
   private readonly dynamicPool: DynamicMeshFreePool;
@@ -342,6 +423,16 @@ export class VfxSystem {
   private readonly scatterBomblets: THREE.Group[];
   private readonly scatterBombletLastPos: THREE.Vector3[];
   private readonly scatterBombletHasLastPos: boolean[];
+  private readonly tacticalNukeGroup: THREE.Group;
+  private readonly tacticalNukeCoreRing: THREE.Mesh;
+  private readonly tacticalNukeThruster: THREE.Sprite;
+  private readonly gravityMineGroup: THREE.Group;
+  private readonly gravityMineRingA: THREE.Mesh;
+  private readonly gravityMineRingB: THREE.Mesh;
+  private readonly gravityMineHalo: THREE.Sprite;
+  private readonly shockMagnetGroup: THREE.Group;
+  private readonly shockMagnetArcRing: THREE.Mesh;
+  private readonly shockMagnetHalo: THREE.Sprite;
   private readonly lastProjectilePosVec = new THREE.Vector3();
   private hasLastProjectilePos = false;
   private readonly lastProjectileDir = new THREE.Vector3(0, 1, 0);
@@ -416,6 +507,10 @@ export class VfxSystem {
     this.bossMortarGroup = new THREE.Group();
     this.bossMortarGroup.name = "vfx_boss_mortars";
     this.group.add(this.bossMortarGroup);
+
+    this.mushroomCloudGroup = new THREE.Group();
+    this.mushroomCloudGroup.name = "vfx_mushroom_clouds";
+    this.group.add(this.mushroomCloudGroup);
 
     this.evoPodGroup = new THREE.Group();
     this.evoPodGroup.name = "vfx_evo_pods";
@@ -539,6 +634,108 @@ export class VfxSystem {
         age: 0,
         maxAge: 0.48,
         intensity: 1,
+      });
+    }
+
+    // Zero-GC pooled sculpted 3D Mushroom Cloud assemblies for Tactical Nuke & Acorn Nuke
+    this.mushroomStemGeo = new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.01, 0.0),
+        new THREE.Vector2(1.05, 0.05),
+        new THREE.Vector2(0.62, 0.55),
+        new THREE.Vector2(0.42, 1.55),
+        new THREE.Vector2(0.48, 2.55),
+        new THREE.Vector2(0.76, 3.25),
+        new THREE.Vector2(0.01, 3.35),
+      ],
+      18,
+    );
+    this.mushroomCapGeo = new THREE.LatheGeometry(
+      [
+        new THREE.Vector2(0.01, 0.0),
+        new THREE.Vector2(1.25, 0.02),
+        new THREE.Vector2(1.88, 0.34),
+        new THREE.Vector2(2.05, 0.78),
+        new THREE.Vector2(1.78, 1.24),
+        new THREE.Vector2(1.18, 1.58),
+        new THREE.Vector2(0.45, 1.72),
+        new THREE.Vector2(0.01, 1.75),
+      ],
+      20,
+    );
+    this.mushroomSkirtGeo = new THREE.TorusGeometry(1.48, 0.44, 10, 22);
+    this.mushroomSkirtGeo.rotateX(Math.PI * 0.5);
+    this.mushroomRingGeo = new THREE.TorusGeometry(1.15, 0.09, 8, 28);
+    this.mushroomRingGeo.rotateX(Math.PI * 0.5);
+
+    for (let i = 0; i < MUSHROOM_CLOUD_POOL_CAPACITY; i++) {
+      const mGroup = new THREE.Group();
+      mGroup.name = `vfx_mushroom_cloud_${i}`;
+      mGroup.visible = false;
+
+      const cloudMat = new THREE.ShaderMaterial({
+        vertexShader: MUSHROOM_CLOUD_VERTEX_SHADER,
+        fragmentShader: MUSHROOM_CLOUD_FRAGMENT_SHADER,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        uniforms: {
+          uProgress: { value: 0 },
+          uTime: { value: 0 },
+          uCoreColor: { value: new THREE.Color(0xff7b1a) },
+          uSmokeColor: { value: new THREE.Color(0xd6cfc7) },
+          uOpacity: { value: 0.92 },
+        },
+      });
+      cloudMat.userData.excludeFromGtao = true;
+
+      const stemMesh = new THREE.Mesh(this.mushroomStemGeo, cloudMat);
+      stemMesh.name = `mushroom_stem_${i}`;
+      const capMesh = new THREE.Mesh(this.mushroomCapGeo, cloudMat);
+      capMesh.name = `mushroom_cap_${i}`;
+      capMesh.position.y = 2.95;
+      const torusSkirt = new THREE.Mesh(this.mushroomSkirtGeo, cloudMat);
+      torusSkirt.name = `mushroom_skirt_${i}`;
+      torusSkirt.position.y = 2.95;
+
+      const wilsonMat = new THREE.MeshBasicMaterial({
+        color: 0xfef9e7,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      wilsonMat.userData.excludeFromGtao = true;
+      const wilsonRing = new THREE.Mesh(this.mushroomRingGeo, wilsonMat);
+      wilsonRing.name = `mushroom_wilson_ring_${i}`;
+      wilsonRing.position.y = 2.25;
+
+      const dustMat = new THREE.MeshBasicMaterial({
+        color: 0xe7d8c5,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      dustMat.userData.excludeFromGtao = true;
+      const baseDustRing = new THREE.Mesh(this.mushroomRingGeo, dustMat);
+      baseDustRing.name = `mushroom_base_dust_${i}`;
+      baseDustRing.position.y = 0.2;
+
+      mGroup.add(stemMesh, capMesh, torusSkirt, wilsonRing, baseDustRing);
+      this.mushroomCloudGroup.add(mGroup);
+      this.mushroomCloudSlots.push({
+        active: false,
+        group: mGroup,
+        stemMesh,
+        capMesh,
+        torusSkirt,
+        wilsonRing,
+        baseDustRing,
+        cloudMat,
+        wilsonMat,
+        dustMat,
+        age: 0,
+        maxAge: 2.85,
+        baseScale: 1.0,
       });
     }
 
@@ -840,6 +1037,28 @@ export class VfxSystem {
     this.scatterBombletLastPos = bombletsBuilt.bomblets.map(() => new THREE.Vector3());
     this.scatterBombletHasLastPos = bombletsBuilt.bomblets.map(() => false);
     this.group.add(this.scatterBombletGroup);
+
+    const tacNukeBuilt = createTacticalNukeVisual(this.glowTexture);
+    this.tacticalNukeGroup = tacNukeBuilt.group;
+    this.tacticalNukeCoreRing = tacNukeBuilt.coreRing;
+    this.tacticalNukeThruster = tacNukeBuilt.thrusterSprite;
+    this.tacticalNukeGroup.visible = false;
+    this.group.add(this.tacticalNukeGroup);
+
+    const gravBuilt = createGravityMineVisual(this.glowTexture);
+    this.gravityMineGroup = gravBuilt.group;
+    this.gravityMineRingA = gravBuilt.ringA;
+    this.gravityMineRingB = gravBuilt.ringB;
+    this.gravityMineHalo = gravBuilt.halo;
+    this.gravityMineGroup.visible = false;
+    this.group.add(this.gravityMineGroup);
+
+    const magnetBuilt = createShockMagnetVisual(this.glowTexture);
+    this.shockMagnetGroup = magnetBuilt.group;
+    this.shockMagnetArcRing = magnetBuilt.arcRing;
+    this.shockMagnetHalo = magnetBuilt.halo;
+    this.shockMagnetGroup.visible = false;
+    this.group.add(this.shockMagnetGroup);
 
     // Drone ping + GPS target-lock crosshair reticle
     this.dronePingGroup = new THREE.Group();
@@ -2434,6 +2653,12 @@ export class VfxSystem {
       slot.mesh.visible = false;
     }
     this.bossMortarCursor = 0;
+    for (const slot of this.mushroomCloudSlots) {
+      slot.active = false;
+      slot.age = 0;
+      slot.group.visible = false;
+    }
+    this.mushroomCloudCursor = 0;
     this.hitStopRemainingSec = 0;
 
     clearInstancedPool(this.dodecaShardPool);
@@ -3304,12 +3529,741 @@ export class VfxSystem {
     });
   }
 
+  /** Trigger a pooled 3D animated stylized Mushroom Cloud at `pos`. */
+  private triggerMushroomCloud(
+    pos: Vec3,
+    scale: number,
+    maxAgeSec: number,
+    coreColorHex = 0xff7b1a,
+    smokeColorHex = 0xd6cfc7,
+  ): void {
+    if (this.mushroomCloudSlots.length === 0) return;
+    const slot =
+      this.mushroomCloudSlots[
+        this.mushroomCloudCursor % this.mushroomCloudSlots.length
+      ];
+    this.mushroomCloudCursor =
+      (this.mushroomCloudCursor + 1) % this.mushroomCloudSlots.length;
+    if (!slot) return;
+
+    slot.active = true;
+    slot.age = 0;
+    slot.maxAge = Math.max(1.2, maxAgeSec);
+    slot.baseScale = Math.max(0.55, scale);
+    slot.group.position.set(pos.x, pos.y - 0.1, pos.z);
+    slot.group.rotation.y = this.nextRand() * Math.PI * 2;
+    slot.group.scale.setScalar(slot.baseScale);
+    slot.group.visible = true;
+
+    const coreU = slot.cloudMat.uniforms.uCoreColor;
+    if (coreU && coreU.value instanceof THREE.Color) {
+      coreU.value.setHex(coreColorHex);
+    }
+    const smokeU = slot.cloudMat.uniforms.uSmokeColor;
+    if (smokeU && smokeU.value instanceof THREE.Color) {
+      smokeU.value.setHex(smokeColorHex);
+    }
+    const progU = slot.cloudMat.uniforms.uProgress;
+    if (progU) progU.value = 0;
+    slot.wilsonMat.opacity = 0;
+    slot.dustMat.opacity = 0;
+  }
+
+  /** Return count of currently active 3D Mushroom Cloud animations (used by tests). */
+  public getActiveMushroomCloudCount(): number {
+    let count = 0;
+    for (const slot of this.mushroomCloudSlots) {
+      if (slot.active) count += 1;
+    }
+    return count;
+  }
+
+  /**
+   * Standard Arsenal VFX — Tactical Nuke: crisp flash + ground Mach shockwave +
+   * sculpted 3D animated Mushroom Cloud with Wilson condensation collar, rising embers, and shards.
+   */
+  public spawnTacticalNukeExplosion(pos: Vec3, radius = 3.9): void {
+    if (!isFiniteVec3(pos)) {
+      return;
+    }
+    const safeRadius = Number.isFinite(radius) ? Math.max(1.8, radius) : 3.9;
+    const cloudScale = clamp(safeRadius * 0.34, 0.95, 1.55);
+
+    this.triggerMushroomCloud(pos, cloudScale, 3.1, 0xff8c1a, 0xd8d1c7);
+
+    this.blastLight.trigger(
+      pos.x,
+      pos.y + 1.6,
+      pos.z,
+      0xfef08a,
+      13.0,
+      Math.max(22, safeRadius * 6.8),
+      0.72,
+    );
+    this.spawnScorchDecal(pos, safeRadius * 1.15, true);
+    this.spawnCraterSmolder(pos, safeRadius * 1.15, 5.8, true);
+    this.spawnRefractionShockwave(pos, safeRadius * 1.25, 0xbef264);
+
+    spawnFlashDome(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.35,
+      z: pos.z,
+      color: 0xfffbeb,
+      opacity: 0.95,
+      maxAge: 0.38,
+      startScale: safeRadius * 0.68,
+      endScale: safeRadius * 2.1,
+      vy: 0.9,
+      scaleY: 0.95,
+      easeOut: true,
+    });
+    spawnFlashDome(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.45,
+      z: pos.z,
+      color: 0xff7b1a,
+      opacity: 0.72,
+      maxAge: 0.72,
+      startScale: safeRadius * 0.55,
+      endScale: safeRadius * 1.9,
+      vy: 2.1,
+      scaleY: 1.05,
+      easeOut: true,
+    });
+
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.16,
+      z: pos.z,
+      color: 0xfef08a,
+      opacity: 0.95,
+      vy: 0.18,
+      maxAge: 0.76,
+      startScale: 0.5,
+      endScale: safeRadius * 3.15,
+      easeOut: true,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.95,
+      z: pos.z,
+      color: 0xbef264,
+      opacity: 0.86,
+      vy: 2.0,
+      maxAge: 0.88,
+      startScale: 0.55,
+      endScale: safeRadius * 2.35,
+      easeOut: true,
+    });
+
+    // Billowing toroidal crown smoke & rising stem glow sprites layered onto the 3D mushroom
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + this.nextRand() * 0.25;
+      const r = (1.1 + this.nextRand() * 1.1) * cloudScale;
+      emitSpriteFromPool(
+        this.smokeSpritePool,
+        {
+          x: pos.x + Math.cos(a) * r,
+          y: pos.y + 3.2 * cloudScale + this.nextRand() * 0.8,
+          z: pos.z + Math.sin(a) * r,
+          vx: Math.cos(a) * 1.55,
+          vy: 2.8 + this.nextRand() * 1.2,
+          vz: Math.sin(a) * 1.55,
+          gravity: -0.35,
+          drag: 1.25,
+          maxAge: 1.75 + this.nextRand() * 0.55,
+          startScale: 1.65 * cloudScale,
+          endScale: 4.2 * cloudScale,
+          colorHex: i % 3 === 0 ? 0xffa94d : 0x52525b,
+          endColorHex: 0x3f3f46,
+          baseOpacity: 0.68,
+          rotationSpeed: (this.nextRand() - 0.5) * 0.9,
+          easeOut: true,
+        },
+        this.primCtx.nextRand,
+      );
+      if (i % 2 === 0) {
+        emitSpriteFromPool(
+          this.glowSpritePool,
+          {
+            x: pos.x + Math.cos(a) * r * 0.72,
+            y: pos.y + 2.9 * cloudScale,
+            z: pos.z + Math.sin(a) * r * 0.72,
+            vx: Math.cos(a) * 1.1,
+            vy: 3.1,
+            vz: Math.sin(a) * 1.1,
+            gravity: -0.35,
+            maxAge: 1.2 + this.nextRand() * 0.4,
+            startScale: 1.65 * cloudScale,
+            endScale: 3.8 * cloudScale,
+            colorHex: i % 4 === 0 ? 0xfde047 : 0xff6b1a,
+            endColorHex: 0x9a3412,
+            baseOpacity: 0.72,
+            rotationSpeed: (this.nextRand() - 0.5) * 0.6,
+            easeOut: true,
+          },
+          this.primCtx.nextRand,
+        );
+      }
+    }
+
+    spawnRadialShardBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.25,
+      z: pos.z,
+      count: 20,
+      offsetR: 0.4,
+      yJitter: 0.35,
+      uniformTheta: true,
+      angleJitter: 0.3,
+      elevMin: 0.4,
+      elevRange: 0.85,
+      speedMin: 5.8,
+      speedRange: 7.5,
+      vyBoost: 4.2,
+      spinRange: 16,
+      gravity: 18.0,
+      maxAgeMin: 0.9,
+      maxAgeRange: 0.5,
+      startScale: 1.1,
+      endScale: 0.16,
+      sxMin: 0.65,
+      sxRange: 0.85,
+      syMin: 0.6,
+      syRange: 0.75,
+      szMin: 0.6,
+      szRange: 0.75,
+      poolAt: (i) => (i % 2 === 0 ? this.dodecaShardPool : this.tetraShardPool),
+      colorAt: (i) => ROCK_SHARD_PALETTE[i % ROCK_SHARD_PALETTE.length] ?? 0x9a5938,
+    });
+
+    spawnRadialSparkBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.35,
+      z: pos.z,
+      count: 20,
+      angleJitter: 0.32,
+      speedMin: 5.0,
+      speedRange: 7.8,
+      vyMin: 5.4,
+      vyRange: 6.5,
+      spin: [10, 12, 8],
+      gravity: 10.5,
+      maxAgeMin: 0.7,
+      maxAgeRange: 0.45,
+      startScale: 1.5,
+      endScale: 0.12,
+      scaleVec: [0.85, 1.45, 0.85],
+      alignToVelocity: true,
+      colorAt: (i) => (i % 3 === 0 ? 0xfef08a : i % 2 === 0 ? 0xbef264 : 0xff6b1a),
+      endColorAt: () => 0xb91c1c,
+    });
+  }
+
+  /** Standard Arsenal VFX — Gale Mortar: swirling emerald-gold cyclone-mortar crater detonation. */
+  public spawnGaleMortarBurst(pos: Vec3, radius = 2.6): void {
+    if (!isFiniteVec3(pos)) return;
+    const safeRadius = Number.isFinite(radius) ? Math.max(1.0, radius) : 2.6;
+    this.spawnExplosion(pos, safeRadius, false);
+    this.spawnRefractionShockwave(pos, safeRadius * 1.05, 0x34d399);
+
+    // Counter-tilted emerald-gold cyclone vortex shock rings spiraling upward from crater
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.25,
+      z: pos.z,
+      color: 0x34d399,
+      opacity: 0.92,
+      vy: 2.1,
+      rotX: Math.PI * 0.42,
+      rotZ: 0.24,
+      spinY: 7.5,
+      maxAge: 0.56,
+      startScale: 0.35,
+      endScale: safeRadius * 2.45,
+      easeOut: true,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.5,
+      z: pos.z,
+      color: 0xfde047,
+      opacity: 0.88,
+      vy: 3.1,
+      rotX: Math.PI * 0.58,
+      rotZ: -0.22,
+      spinY: -8.2,
+      maxAge: 0.48,
+      startScale: 0.3,
+      endScale: safeRadius * 1.95,
+      easeOut: true,
+    });
+
+    // Swirling wind-vortex emerald & gold ember tornado ribbons
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const tangentX = -Math.sin(a);
+      const tangentZ = Math.cos(a);
+      const radial = 0.45 + (i % 3) * 0.28;
+      emitInstanceFromPool(
+        this.sparkPool,
+        {
+          x: pos.x + Math.cos(a) * radial,
+          y: pos.y + 0.25 + (i % 4) * 0.18,
+          z: pos.z + Math.sin(a) * radial,
+          vx: (Math.cos(a) * 2.8 + tangentX * 5.2),
+          vy: 4.4 + this.nextRand() * 3.4,
+          vz: (Math.sin(a) * 2.8 + tangentZ * 5.2),
+          spinX: 8,
+          spinY: 14,
+          spinZ: 8,
+          gravity: 5.8,
+          drag: 1.4,
+          maxAge: 0.48 + this.nextRand() * 0.28,
+          startScale: 1.2,
+          endScale: 0.1,
+          sx: 0.72,
+          sy: 1.55,
+          sz: 0.72,
+          colorHex: i % 2 === 0 ? 0x6ee7b7 : 0xfef08a,
+          endColorHex: 0x059669,
+          alignToVelocity: true,
+        },
+        this.primCtx.nextRand,
+        this.dummyObj,
+        this.scratchColor,
+      );
+    }
+  }
+
+  /** Standard Arsenal VFX — Scatter Bomb bomblet firework fragmentation cascade pop. */
+  public spawnScatterBombletBurst(pos: Vec3, radius = 1.65, bombletIdx = 0): void {
+    if (!isFiniteVec3(pos)) return;
+    const safeRadius = Number.isFinite(radius) ? Math.max(0.85, radius) : 1.65;
+    this.spawnExplosion(pos, safeRadius, false);
+
+    const popColors: readonly number[] = [0xfbbf24, 0xf97316, 0xfb7185, 0xfde047, 0x38bdf8];
+    const accent = popColors[bombletIdx % popColors.length] ?? 0xfbbf24;
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.22,
+      z: pos.z,
+      color: accent,
+      opacity: 0.94,
+      vy: 1.4,
+      rotX: Math.PI * (0.36 + (bombletIdx % 3) * 0.14),
+      rotZ: (bombletIdx % 2 === 0 ? 1 : -1) * 0.35,
+      maxAge: 0.36,
+      startScale: 0.22,
+      endScale: safeRadius * 2.2,
+      easeOut: true,
+    });
+    spawnRadialSparkBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.25,
+      z: pos.z,
+      count: 10,
+      speedMin: 4.5,
+      speedRange: 5.5,
+      vyMin: 3.4,
+      vyRange: 4.2,
+      gravity: 11.5,
+      drag: 1.5,
+      maxAgeMin: 0.32,
+      maxAgeRange: 0.22,
+      startScale: 1.15,
+      endScale: 0.1,
+      scaleVec: [0.7, 1.4, 0.7],
+      alignToVelocity: true,
+      colorAt: (i) => (i % 2 === 0 ? accent : 0xfffbeb),
+      endColorAt: () => 0xea580c,
+    });
+  }
+
+  /** Standard Arsenal VFX — Burrow Bore eruptive rock-geyser & molten drill breach detonation. */
+  public spawnBurrowBoreBreach(pos: Vec3, radius = 2.2): void {
+    if (!isFiniteVec3(pos)) return;
+    const safeRadius = Number.isFinite(radius) ? Math.max(1.0, radius) : 2.2;
+    this.spawnExplosion(pos, safeRadius, false);
+    this.spawnCraterSmolder(pos, safeRadius * 1.1, 4.6, true);
+
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.18,
+      z: pos.z,
+      color: 0xff6b1a,
+      opacity: 0.94,
+      vy: 3.2,
+      maxAge: 0.52,
+      startScale: 0.4,
+      endScale: safeRadius * 2.5,
+      easeOut: true,
+    });
+    // Vertical geyser fountain of glowing magma sparks & shattered stone
+    spawnRadialSparkBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.22,
+      z: pos.z,
+      count: 16,
+      speedMin: 2.4,
+      speedRange: 3.8,
+      vyMin: 7.5,
+      vyRange: 6.2,
+      elevMin: 0.55,
+      elevRange: 0.45,
+      gravity: 15.5,
+      drag: 1.1,
+      maxAgeMin: 0.52,
+      maxAgeRange: 0.34,
+      startScale: 1.3,
+      endScale: 0.12,
+      scaleVec: [0.72, 1.55, 0.72],
+      alignToVelocity: true,
+      colorAt: (i) => (i % 3 === 0 ? 0xfef08a : 0xff6b1a),
+      endColorAt: () => 0x991b1b,
+    });
+  }
+
+  /** Standard Arsenal VFX — Seeker Firefly precision GPS plasma crosshair starburst. */
+  public spawnSeekerFireflyBurst(pos: Vec3, radius = 2.0): void {
+    if (!isFiniteVec3(pos)) return;
+    const safeRadius = Number.isFinite(radius) ? Math.max(1.0, radius) : 2.0;
+    this.spawnExplosion(pos, safeRadius * 0.88, false);
+    this.spawnRefractionShockwave(pos, safeRadius * 1.15, 0x38f5ff);
+
+    this.blastLight.trigger(pos.x, pos.y + 0.9, pos.z, 0x38f5ff, 9.5, 16, 0.38);
+
+    // Crisscrossing 3D laser crosshair lock rings
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.35,
+      z: pos.z,
+      color: 0x38f5ff,
+      opacity: 0.96,
+      vy: 0.25,
+      rotX: Math.PI * 0.5,
+      maxAge: 0.46,
+      startScale: 0.25,
+      endScale: safeRadius * 2.55,
+      easeOut: true,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.35,
+      z: pos.z,
+      color: 0xff3b5c,
+      opacity: 0.92,
+      vy: 0.25,
+      rotX: 0,
+      rotZ: Math.PI * 0.25,
+      spinY: 6.5,
+      maxAge: 0.42,
+      startScale: 0.25,
+      endScale: safeRadius * 2.15,
+      easeOut: true,
+    });
+    spawnFlashDome(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.35,
+      z: pos.z,
+      color: 0x7ef9ff,
+      opacity: 0.88,
+      maxAge: 0.26,
+      startScale: 0.45,
+      endScale: safeRadius * 1.65,
+      vy: 0.2,
+      easeOut: true,
+    });
+    spawnRadialSparkBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.35,
+      z: pos.z,
+      count: 16,
+      speedMin: 5.5,
+      speedRange: 7.2,
+      vyMin: 2.2,
+      vyRange: 4.5,
+      gravity: 7.5,
+      drag: 1.6,
+      maxAgeMin: 0.34,
+      maxAgeRange: 0.24,
+      startScale: 1.25,
+      endScale: 0.1,
+      scaleVec: [0.65, 1.65, 0.65],
+      alignToVelocity: true,
+      colorAt: (i) => (i % 3 === 0 ? 0xffffff : i % 2 === 0 ? 0x38f5ff : 0xf43f5e),
+      endColorAt: () => 0x0284c7,
+    });
+  }
+
+  /** Standard Arsenal VFX — Gravity Mine violet warp-implosion & snap vortex ring. */
+  public spawnGravityMineBurst(pos: Vec3, radius = 2.2): void {
+    if (!isFiniteVec3(pos)) return;
+    const safeRadius = Number.isFinite(radius) ? Math.max(1.2, radius) : 2.2;
+    this.spawnExplosion(pos, safeRadius, true);
+    this.spawnRefractionShockwave(pos, safeRadius * 1.3, 0xc084fc);
+
+    this.blastLight.trigger(pos.x, pos.y + 0.9, pos.z, 0xc084fc, 9.8, 18, 0.48);
+
+    // Collapsing inward purple vortex ring + tilted cyan-magenta event horizon ring
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.45,
+      z: pos.z,
+      color: 0xc084fc,
+      opacity: 0.96,
+      vy: 0,
+      rotX: Math.PI * 0.5,
+      spinY: 6.2,
+      maxAge: 0.44,
+      startScale: safeRadius * 2.75,
+      endScale: 0.2,
+      easeOut: false,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.45,
+      z: pos.z,
+      color: 0x38f5ff,
+      opacity: 0.9,
+      vy: 0.1,
+      rotX: Math.PI * 0.34,
+      rotZ: 0.45,
+      spinY: -7.5,
+      maxAge: 0.48,
+      startScale: safeRadius * 2.25,
+      endScale: 0.18,
+      easeOut: false,
+    });
+    // Inward-vacuuming violet gravity streaks
+    for (let i = 0; i < 16; i++) {
+      const theta = (i / 16) * Math.PI * 2 + this.nextRand() * 0.25;
+      const elev = (this.nextRand() - 0.3) * 0.7;
+      const spawnR = safeRadius * (1.1 + this.nextRand() * 0.55);
+      const sx = Math.cos(theta) * Math.cos(elev) * spawnR;
+      const sy = Math.sin(elev) * spawnR + 0.45;
+      const sz = Math.sin(theta) * Math.cos(elev) * spawnR;
+      const dur = 0.32 + this.nextRand() * 0.14;
+      emitInstanceFromPool(
+        this.sparkPool,
+        {
+          x: pos.x + sx,
+          y: pos.y + sy,
+          z: pos.z + sz,
+          vx: -sx / dur,
+          vy: (0.45 - sy) / dur,
+          vz: -sz / dur,
+          spinX: 10,
+          spinY: 12,
+          spinZ: 9,
+          gravity: 0,
+          drag: 0,
+          maxAge: dur,
+          startScale: 1.25,
+          endScale: 0.12,
+          sx: 0.65,
+          sy: 1.75,
+          sz: 0.65,
+          colorHex: i % 2 === 0 ? 0xe879f9 : 0x38f5ff,
+          alignToVelocity: true,
+        },
+        this.primCtx.nextRand,
+        this.dummyObj,
+        this.scratchColor,
+      );
+    }
+  }
+
+  /** Standard Arsenal VFX — Shock Magnet Tesla-cage electromagnetic discharge with jagged 3D arcs. */
+  public spawnShockMagnetBurst(pos: Vec3, radius = 1.8): void {
+    if (!isFiniteVec3(pos)) return;
+    const safeRadius = Number.isFinite(radius) ? Math.max(1.0, radius) : 1.8;
+    this.spawnExplosion(pos, safeRadius * 0.9, false);
+    this.spawnRefractionShockwave(pos, safeRadius * 1.25, 0x60a5fa);
+
+    this.blastLight.trigger(pos.x, pos.y + 0.9, pos.z, 0x38bdf8, 10.5, 18, 0.42);
+
+    // 5 jagged radial 3D lightning forks leaping outward from the magnetized beacon
+    const forkCount = 5;
+    for (let f = 0; f < forkCount; f++) {
+      const a = (f / forkCount) * Math.PI * 2 + this.nextRand() * 0.4;
+      const reach = safeRadius * (1.45 + this.nextRand() * 0.55);
+      const midX = pos.x + Math.cos(a) * reach * 0.5 + (this.nextRand() - 0.5) * 0.6;
+      const midY = pos.y + 0.65 + this.nextRand() * 0.95;
+      const midZ = pos.z + Math.sin(a) * reach * 0.5 + (this.nextRand() - 0.5) * 0.6;
+      const endX = pos.x + Math.cos(a) * reach;
+      const endY = pos.y + 0.25 + this.nextRand() * 0.65;
+      const endZ = pos.z + Math.sin(a) * reach;
+
+      spawnEnergyBeam(this.primCtx, {
+        from: this.tempOrigin.set(pos.x, pos.y + 0.4, pos.z),
+        to: this.tempTarget.set(midX, midY, midZ),
+        outerColor: 0x38bdf8,
+        coreColor: 0xfffbeb,
+        outerOpacity: 0.92,
+        coreOpacity: 0.98,
+        outerStartScale: 1.05,
+        outerEndScale: 0.14,
+        coreStartScale: 0.4,
+        coreEndScale: 0.06,
+        outerMaxAge: 0.34,
+        coreMaxAge: 0.28,
+        geometry: this.sharedGeos.energyBeam,
+      });
+      spawnEnergyBeam(this.primCtx, {
+        from: this.tempOrigin.set(midX, midY, midZ),
+        to: this.tempTarget.set(endX, endY, endZ),
+        outerColor: 0x60a5fa,
+        coreColor: 0xe0f2fe,
+        outerOpacity: 0.88,
+        coreOpacity: 0.96,
+        outerStartScale: 0.85,
+        outerEndScale: 0.12,
+        coreStartScale: 0.32,
+        coreEndScale: 0.05,
+        outerMaxAge: 0.32,
+        coreMaxAge: 0.26,
+        geometry: this.sharedGeos.energyBeam,
+      });
+    }
+
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.32,
+      z: pos.z,
+      color: 0x38bdf8,
+      opacity: 0.96,
+      vy: 0.45,
+      maxAge: 0.48,
+      startScale: 0.3,
+      endScale: safeRadius * 2.8,
+      easeOut: true,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.65,
+      z: pos.z,
+      color: 0xfde047,
+      opacity: 0.88,
+      vy: 1.25,
+      rotX: Math.PI * 0.38,
+      maxAge: 0.42,
+      startScale: 0.25,
+      endScale: safeRadius * 2.2,
+      easeOut: true,
+    });
+    spawnRadialSparkBurst(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.4,
+      z: pos.z,
+      count: 18,
+      speedMin: 5.2,
+      speedRange: 7.4,
+      vyMin: 2.5,
+      vyRange: 5.0,
+      gravity: 9.0,
+      drag: 1.5,
+      maxAgeMin: 0.32,
+      maxAgeRange: 0.22,
+      startScale: 1.2,
+      endScale: 0.1,
+      scaleVec: [0.65, 1.55, 0.65],
+      alignToVelocity: true,
+      colorAt: (i) => (i % 3 === 0 ? 0xfef08a : i % 2 === 0 ? 0x38bdf8 : 0xe0f2fe),
+      endColorAt: () => 0x1d4ed8,
+    });
+  }
+
+  /** Standard Arsenal VFX — Mend Brew herbal healing fountain with rising botanical aura rings & droplets. */
+  public spawnMendBrewBurst(pos: Vec3): void {
+    if (!isFiniteVec3(pos)) return;
+
+    this.blastLight.trigger(pos.x, pos.y + 1.0, pos.z, 0x4ade80, 6.8, 12, 0.48);
+
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.18,
+      z: pos.z,
+      color: 0x4ade80,
+      opacity: 0.94,
+      vy: 2.4,
+      maxAge: 0.58,
+      startScale: 0.45,
+      endScale: 2.15,
+      easeOut: true,
+    });
+    spawnShockwaveRing(this.primCtx, {
+      x: pos.x,
+      y: pos.y + 0.55,
+      z: pos.z,
+      color: 0xfef08a,
+      opacity: 0.86,
+      vy: 3.1,
+      maxAge: 0.48,
+      startScale: 0.38,
+      endScale: 1.7,
+      easeOut: true,
+    });
+
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2 + this.nextRand() * 0.3;
+      const r = 0.35 + this.nextRand() * 0.45;
+      emitInstanceFromPool(
+        this.dropletPool,
+        {
+          x: pos.x + Math.cos(a) * r,
+          y: pos.y + 0.25 + this.nextRand() * 0.3,
+          z: pos.z + Math.sin(a) * r,
+          vx: Math.cos(a) * (0.9 + this.nextRand() * 1.1),
+          vy: 3.6 + this.nextRand() * 2.8,
+          vz: Math.sin(a) * (0.9 + this.nextRand() * 1.1),
+          spinX: 0,
+          spinY: 0,
+          spinZ: 0,
+          gravity: 5.5,
+          maxAge: 0.58 + this.nextRand() * 0.28,
+          startScale: 1.05,
+          endScale: 0.15,
+          sx: 0.95,
+          sy: 1.35,
+          sz: 0.95,
+          colorHex: i % 3 === 0 ? 0xfef08a : i % 2 === 0 ? 0x4ade80 : 0x6ee7b7,
+        },
+        this.primCtx.nextRand,
+        this.dummyObj,
+        this.scratchColor,
+      );
+    }
+    emitSpriteFromPool(
+      this.glowSpritePool,
+      {
+        x: pos.x,
+        y: pos.y + 0.85,
+        z: pos.z,
+        vx: 0,
+        vy: 1.2,
+        vz: 0,
+        gravity: 0,
+        maxAge: 0.45,
+        startScale: 1.15,
+        endScale: 2.65,
+        colorHex: 0x86efac,
+        endColorHex: 0x10b981,
+        baseOpacity: 0.78,
+        rotationSpeed: 0,
+        easeOut: true,
+      },
+      this.primCtx.nextRand,
+    );
+  }
+
   /** Round 5 Overdrive VFX — Acorn Nuke blinding flash, mushroom cloud & shockwaves. */
   public spawnAcornNuke(pos: Vec3, radius: number): void {
     if (!isFiniteVec3(pos)) {
       return;
     }
     const safeRadius = Number.isFinite(radius) ? Math.max(1.6, radius) : 5.5;
+    this.triggerMushroomCloud(pos, clamp(safeRadius * 0.35, 1.55, 2.35), 3.6, 0xff5a1f, 0xcbd5e1);
 
     this.blastLight.trigger(
       pos.x,
@@ -4488,6 +5442,9 @@ export class VfxSystem {
       this.missileGroup.visible = false;
       this.drillGroup.visible = false;
       this.scatterCanisterGroup.visible = false;
+      this.tacticalNukeGroup.visible = false;
+      this.gravityMineGroup.visible = false;
+      this.shockMagnetGroup.visible = false;
       this.gpsLockBeam.visible = false;
       this.projectileRibbon.release();
       this.hasLastProjectilePos = false;
@@ -4533,7 +5490,135 @@ export class VfxSystem {
     this.missileGroup.visible = false;
     this.drillGroup.visible = false;
     this.scatterCanisterGroup.visible = false;
+    this.tacticalNukeGroup.visible = false;
+    this.gravityMineGroup.visible = false;
+    this.shockMagnetGroup.visible = false;
     this.gpsLockBeam.visible = false;
+
+    if (gadgetId === "tactical_nuke") {
+      const dir = this.resolveUnitDirection(
+        options?.direction,
+        this.tempDir,
+        fallbackDir ?? this.lastProjectileDir,
+      );
+      this.lastProjectileDir.copy(dir);
+      this.tacticalNukeGroup.visible = true;
+      this.tacticalNukeGroup.position.set(px, py, pz);
+      this.tacticalNukeGroup.quaternion.setFromUnitVectors(UP_Y, dir);
+      if (safeDt > 0) {
+        this.tacticalNukeCoreRing.rotation.z += safeDt * 9.5;
+        this.flamePhase += safeDt * 22.0;
+      }
+      const thrustScale = 0.92 + Math.sin(this.flamePhase) * 0.2;
+      this.tacticalNukeThruster.scale.set(thrustScale, thrustScale, 1);
+
+      this.projectileRibbon.pushSample(
+        px - dir.x * 0.42,
+        py - dir.y * 0.42,
+        pz - dir.z * 0.42,
+        0xfef08a,
+        0x84cc16,
+        0.28,
+      );
+
+      if (movedEnough) {
+        this.trailEmitCounter += 1;
+        emitSpriteFromPool(
+          this.glowSpritePool,
+          {
+            x: px - dir.x * 0.44,
+            y: py - dir.y * 0.44,
+            z: pz - dir.z * 0.44,
+            vx: -dir.x * 0.8,
+            vy: 0.35,
+            vz: -dir.z * 0.8,
+            gravity: 0,
+            maxAge: 0.28,
+            startScale: 0.95,
+            endScale: 0.2,
+            colorHex: this.trailEmitCounter % 2 === 0 ? 0xbef264 : 0xfacc15,
+            baseOpacity: 0.82,
+            rotationSpeed: 0,
+          },
+          this.primCtx.nextRand,
+        );
+        if (this.trailEmitCounter % 2 === 0) {
+          emitSpriteFromPool(
+            this.smokeSpritePool,
+            {
+              x: px - dir.x * 0.5,
+              y: py - dir.y * 0.5,
+              z: pz - dir.z * 0.5,
+              vx: (this.nextRand() - 0.5) * 0.5,
+              vy: 0.45,
+              vz: (this.nextRand() - 0.5) * 0.5,
+              gravity: -0.18,
+              maxAge: 0.58,
+              startScale: 0.42,
+              endScale: 1.45,
+              colorHex: 0x71717a,
+              baseOpacity: 0.45,
+              rotationSpeed: (this.nextRand() - 0.5) * 1.4,
+            },
+            this.primCtx.nextRand,
+          );
+        }
+        this.lastProjectilePosVec.set(px, py, pz);
+        this.hasLastProjectilePos = true;
+      }
+      return;
+    }
+
+    if (gadgetId === "gravity_mine") {
+      this.gravityMineGroup.visible = true;
+      this.gravityMineGroup.position.set(px, py, pz);
+      if (safeDt > 0) {
+        this.gravityMineRingA.rotation.x += safeDt * 8.5;
+        this.gravityMineRingA.rotation.y += safeDt * 6.0;
+        this.gravityMineRingB.rotation.y -= safeDt * 9.5;
+        this.gravityMineRingB.rotation.z += safeDt * 5.2;
+      }
+      this.projectileRibbon.pushSample(px, py, pz, 0xe879f9, 0x6b21a8, 0.24);
+      if (movedEnough) {
+        this.trailEmitCounter += 1;
+        emitProjectileSparkTrail(
+          this.trailCtx,
+          px,
+          py,
+          pz,
+          this.trailEmitCounter % 2 === 0 ? 0xd8b4fe : 0x38f5ff,
+          true,
+        );
+        this.lastProjectilePosVec.set(px, py, pz);
+        this.hasLastProjectilePos = true;
+      }
+      return;
+    }
+
+    if (gadgetId === "shock_magnet") {
+      this.shockMagnetGroup.visible = true;
+      this.shockMagnetGroup.position.set(px, py, pz);
+      if (safeDt > 0) {
+        this.shockMagnetGroup.rotation.x += safeDt * 7.8;
+        this.shockMagnetGroup.rotation.z += safeDt * 5.4;
+        this.shockMagnetArcRing.rotation.y += safeDt * 14.0;
+      }
+      this.projectileRibbon.pushSample(px, py, pz, 0xe0f2fe, 0x2563eb, 0.24);
+      if (movedEnough) {
+        this.trailEmitCounter += 1;
+        emitProjectileSparkTrail(
+          this.trailCtx,
+          px,
+          py,
+          pz,
+          this.trailEmitCounter % 2 === 0 ? 0x38bdf8 : 0xfde047,
+          true,
+        );
+        this.lastProjectilePosVec.set(px, py, pz);
+        this.hasLastProjectilePos = true;
+      }
+      return;
+    }
 
     if (
       gadgetId === "gale_mortar" ||
@@ -4592,6 +5677,38 @@ export class VfxSystem {
           0xff7b1a,
           0x646b78,
         );
+        if (gadgetId === "gale_mortar" && this.trailEmitCounter % 2 === 0) {
+          // Swirling emerald-gold gale slipstream sparks trailing behind the mortar shell
+          const ang = this.trailEmitCounter * 1.15;
+          emitInstanceFromPool(
+            this.sparkPool,
+            {
+              x: px + Math.cos(ang) * 0.24,
+              y: py + Math.sin(ang) * 0.24,
+              z: pz + Math.sin(ang * 0.7) * 0.24,
+              vx: Math.cos(ang) * 1.2,
+              vy: 0.4 + Math.sin(ang) * 0.9,
+              vz: Math.sin(ang) * 1.2,
+              spinX: 6,
+              spinY: 8,
+              spinZ: 6,
+              gravity: 1.5,
+              drag: 2.2,
+              maxAge: 0.28,
+              startScale: 0.82,
+              endScale: 0.08,
+              sx: 0.65,
+              sy: 1.35,
+              sz: 0.65,
+              colorHex: this.trailEmitCounter % 4 === 0 ? 0x6ee7b7 : 0xfef08a,
+              endColorHex: 0x10b981,
+              alignToVelocity: true,
+            },
+            this.primCtx.nextRand,
+            this.dummyObj,
+            this.scratchColor,
+          );
+        }
         if (gadgetId === "napalm_bomb" || gadgetId === "acorn_nuke") {
           const isNuke = gadgetId === "acorn_nuke";
           emitSpriteFromPool(
@@ -5150,6 +6267,63 @@ export class VfxSystem {
         slot.material.opacity = Math.max(0, 0.78 * (1 - frac) * (1 - frac * 0.3));
       }
 
+      // Advance pooled 3D stylized Mushroom Clouds (rising stem -> blooming cap -> Wilson ring -> graceful fade)
+      for (const slot of this.mushroomCloudSlots) {
+        if (!slot.active) {
+          continue;
+        }
+        slot.age += safeDt;
+        if (slot.age >= slot.maxAge) {
+          slot.active = false;
+          slot.group.visible = false;
+          continue;
+        }
+        const frac = clamp(slot.age / slot.maxAge, 0, 1);
+        const riseEase = 1 - Math.pow(1 - Math.min(1, frac / 0.34), 3);
+        const bloomEase = 1 - Math.pow(1 - Math.min(1, Math.max(0, (frac - 0.06) / 0.58)), 2.4);
+        const fadeOut = 1 - Math.max(0, (frac - 0.68) / 0.32);
+
+        const stemH = 0.2 + riseEase * 0.96 + frac * 0.14;
+        const stemW = 0.65 + bloomEase * 0.48;
+        slot.stemMesh.scale.set(stemW, stemH, stemW);
+
+        const capY = 0.85 + riseEase * 2.35 + frac * 0.72;
+        const capW = 0.32 + bloomEase * 1.18;
+        const capH = 0.28 + bloomEase * 0.92;
+        slot.capMesh.position.y = capY;
+        slot.capMesh.scale.set(capW, capH, capW);
+        slot.capMesh.rotation.y = frac * 0.65;
+
+        slot.torusSkirt.position.y = capY + 0.05;
+        const skirtW = 0.25 + bloomEase * 1.12;
+        slot.torusSkirt.scale.set(skirtW, 0.3 + bloomEase * 0.72, skirtW);
+        slot.torusSkirt.rotation.y = -frac * 0.95;
+
+        // Crisp Wilson condensation ring snaps around the stem neck at frac 0.08..0.55
+        const wilsonPhase = clamp((frac - 0.07) / 0.48, 0, 1);
+        slot.wilsonRing.position.y = 0.75 + riseEase * 1.55 + wilsonPhase * 0.45;
+        const wScale = 0.55 + wilsonPhase * 2.15;
+        slot.wilsonRing.scale.set(wScale, 0.55 + (1 - wilsonPhase) * 0.55, wScale);
+        slot.wilsonMat.opacity =
+          wilsonPhase > 0 && wilsonPhase < 1
+            ? Math.sin(wilsonPhase * Math.PI) * 0.62
+            : 0;
+
+        // Expanding base Mach dust skirt ring
+        const dustPhase = clamp(frac / 0.52, 0, 1);
+        const dScale = 0.65 + dustPhase * 2.7;
+        slot.baseDustRing.scale.set(dScale, 0.4 + (1 - dustPhase) * 0.5, dScale);
+        slot.dustMat.opacity =
+          dustPhase < 1 ? (1 - dustPhase) * (1 - dustPhase) * 0.52 : 0;
+
+        const progU = slot.cloudMat.uniforms.uProgress;
+        if (progU) progU.value = frac;
+        const timeU = slot.cloudMat.uniforms.uTime;
+        if (timeU) timeU.value = t;
+        const opU = slot.cloudMat.uniforms.uOpacity;
+        if (opU) opU.value = 0.92 * fadeOut;
+      }
+
       // Advance arcing molten boss mortar shells and detonate cleanly on target arrival
       for (const slot of this.bossMortarSlots) {
         if (!slot.active) {
@@ -5366,6 +6540,25 @@ export class VfxSystem {
       this.drillThrusterSprite.scale.set(drillPulse, drillPulse, 1);
     }
 
+    if (this.tacticalNukeGroup.visible) {
+      this.tacticalNukeCoreRing.rotation.z += safeDt * 9.5;
+      const nukePulse = 0.92 + Math.sin(t * 24.0) * 0.2;
+      this.tacticalNukeThruster.scale.set(nukePulse, nukePulse, 1);
+    }
+
+    if (this.gravityMineGroup.visible) {
+      this.gravityMineRingA.rotation.x += safeDt * 7.5;
+      this.gravityMineRingB.rotation.y -= safeDt * 8.5;
+      const gPulse = 1.38 + Math.sin(t * 16.0) * 0.18;
+      this.gravityMineHalo.scale.set(gPulse, gPulse, 1);
+    }
+
+    if (this.shockMagnetGroup.visible) {
+      this.shockMagnetArcRing.rotation.y += safeDt * 12.0;
+      const mPulse = 1.24 + Math.sin(t * 22.0) * 0.18;
+      this.shockMagnetHalo.scale.set(mPulse, mPulse, 1);
+    }
+
     if (this.dronePingGroup.visible) {
       if (this.droneLockMode && this.droneLockReticleGroup.visible) {
         this.droneLockReticleGroup.rotation.y += safeDt * 2.6;
@@ -5419,6 +6612,19 @@ export class VfxSystem {
     }
     this.bossMortarSlots.length = 0;
     this.bossMortarGroup.clear();
+
+    for (const slot of this.mushroomCloudSlots) {
+      slot.cloudMat.dispose();
+      slot.wilsonMat.dispose();
+      slot.dustMat.dispose();
+    }
+    this.mushroomCloudSlots.length = 0;
+    this.mushroomCloudGroup.clear();
+    this.mushroomStemGeo.dispose();
+    this.mushroomCapGeo.dispose();
+    this.mushroomSkirtGeo.dispose();
+    this.mushroomRingGeo.dispose();
+
     this.hitStopRemainingSec = 0;
 
     this.projectileRibbon.dispose();
@@ -5461,6 +6667,9 @@ export class VfxSystem {
     disposeObjectTree(this.drillGroup);
     disposeObjectTree(this.scatterCanisterGroup);
     disposeObjectTree(this.scatterBombletGroup);
+    disposeObjectTree(this.tacticalNukeGroup);
+    disposeObjectTree(this.gravityMineGroup);
+    disposeObjectTree(this.shockMagnetGroup);
     disposeObjectTree(this.gpsLockBeam);
     disposeObjectTree(this.dronePingGroup);
 

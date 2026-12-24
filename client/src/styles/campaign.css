@@ -197,13 +197,54 @@
   font-family: var(--font-ui);
   font-size: 13px;
   font-weight: 700;
-  padding: 9px 14px;
+  padding: 7px 12px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   white-space: nowrap;
   transition: color 140ms ease, background-color 140ms ease;
+}
+
+.cs-wr-tab-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: rgba(212, 161, 78, 0.16);
+  border: 1px solid rgba(212, 161, 78, 0.42);
+  color: var(--cs-brass-bright);
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.cs-wr-tab.cs-active .cs-wr-tab-step {
+  background: var(--cs-brass-bright);
+  color: #0e121b;
+}
+
+.cs-wr-tab-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.15;
+}
+
+.cs-wr-tab-copy strong {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.cs-wr-tab-copy em {
+  font-style: normal;
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.72;
 }
 
 .cs-wr-tab:hover {

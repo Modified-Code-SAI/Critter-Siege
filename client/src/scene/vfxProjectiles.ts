@@ -151,15 +151,33 @@ export function createBombVisual(
   group.add(ironBody);
 
   const castSeam = new THREE.Mesh(
-    new THREE.TorusGeometry(0.282, 0.015, 6, 22),
+    new THREE.TorusGeometry(0.282, 0.016, 6, 22),
     new THREE.MeshStandardMaterial({
-      color: 0xb8c0cc,
-      roughness: 0.32,
-      metalness: 0.9,
+      color: 0xd9a84e,
+      emissive: 0x3b2404,
+      emissiveIntensity: 0.25,
+      roughness: 0.28,
+      metalness: 0.92,
     }),
   );
   castSeam.rotation.x = Math.PI * 0.5;
   group.add(castSeam);
+
+  // Luminous emerald-gold pressure band for Gale Mortar readability in flight
+  const galeBand = new THREE.Mesh(
+    new THREE.TorusGeometry(0.278, 0.02, 6, 22),
+    new THREE.MeshStandardMaterial({
+      color: 0x34d399,
+      emissive: 0x10b981,
+      emissiveIntensity: 1.1,
+      roughness: 0.24,
+      metalness: 0.1,
+    }),
+  );
+  galeBand.name = "bomb_gale_band";
+  galeBand.rotation.x = Math.PI * 0.5;
+  galeBand.position.y = -0.07;
+  group.add(galeBand);
 
   const fuseCollar = new THREE.Mesh(
     new THREE.CylinderGeometry(0.088, 0.108, 0.085, 12),
@@ -1275,4 +1293,265 @@ export class ProjectileRibbonTrail {
     }
     this.geometry.setDrawRange(0, (this.count - 1) * 12);
   }
+}
+
+/** Sculpted 3D compact Tactical Nuke finned warhead with glowing fissile ring & tail thruster (zero BoxGeometry). */
+export function createTacticalNukeVisual(glowTexture: THREE.Texture): {
+  group: THREE.Group;
+  coreRing: THREE.Mesh;
+  thrusterSprite: THREE.Sprite;
+} {
+  const group = new THREE.Group();
+  group.name = "vfx_projectile_tactical_nuke";
+
+  const hullPts = [
+    new THREE.Vector2(0.004, -0.42),
+    new THREE.Vector2(0.11, -0.38),
+    new THREE.Vector2(0.165, -0.22),
+    new THREE.Vector2(0.195, 0.04),
+    new THREE.Vector2(0.18, 0.24),
+    new THREE.Vector2(0.12, 0.38),
+    new THREE.Vector2(0.055, 0.45),
+    new THREE.Vector2(0.004, 0.48),
+  ];
+  const hull = new THREE.Mesh(
+    new THREE.LatheGeometry(hullPts, 16),
+    new THREE.MeshStandardMaterial({
+      color: 0x36413b,
+      emissive: 0x141e18,
+      emissiveIntensity: 0.28,
+      roughness: 0.42,
+      metalness: 0.55,
+    }),
+  );
+  hull.name = "tactical_nuke_hull";
+  hull.castShadow = true;
+
+  const hazardBand = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.194, 0.197, 0.12, 16),
+    new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.72,
+      roughness: 0.32,
+      metalness: 0.15,
+    }),
+  );
+  hazardBand.name = "tactical_nuke_hazard_band";
+  hazardBand.position.y = 0.14;
+
+  const noseTip = new THREE.Mesh(
+    new THREE.SphereGeometry(0.072, 12, 10),
+    new THREE.MeshStandardMaterial({
+      color: 0xd9a84e,
+      emissive: 0xbef264,
+      emissiveIntensity: 0.55,
+      roughness: 0.24,
+      metalness: 0.85,
+    }),
+  );
+  noseTip.name = "tactical_nuke_nose";
+  noseTip.position.y = 0.43;
+
+  const coreRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.225, 0.026, 8, 22),
+    new THREE.MeshStandardMaterial({
+      color: 0xbef264,
+      emissive: 0x84cc16,
+      emissiveIntensity: 1.9,
+      roughness: 0.18,
+      metalness: 0.0,
+    }),
+  );
+  coreRing.name = "tactical_nuke_fissile_ring";
+  coreRing.rotation.x = Math.PI * 0.5;
+  coreRing.position.y = 0.02;
+
+  const finShape = new THREE.Shape();
+  finShape.moveTo(0.11, 0.12);
+  finShape.lineTo(0.32, -0.06);
+  finShape.lineTo(0.32, -0.2);
+  finShape.lineTo(0.11, -0.17);
+  finShape.closePath();
+  const finGeo = new THREE.ExtrudeGeometry(finShape, {
+    depth: 0.026,
+    bevelEnabled: false,
+  });
+  finGeo.translate(0, 0, -0.013);
+  const finMat = new THREE.MeshStandardMaterial({
+    color: 0x272e3a,
+    roughness: 0.44,
+    metalness: 0.72,
+  });
+  for (let i = 0; i < 4; i++) {
+    const fin = new THREE.Mesh(finGeo, finMat);
+    fin.name = `tactical_nuke_fin_${i}`;
+    fin.position.y = -0.22;
+    fin.rotation.y = (i * Math.PI) / 2;
+    group.add(fin);
+  }
+
+  const tailRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.25, 0.02, 6, 18),
+    new THREE.MeshStandardMaterial({
+      color: 0xd9a84e,
+      roughness: 0.34,
+      metalness: 0.85,
+    }),
+  );
+  tailRing.name = "tactical_nuke_tail_shroud";
+  tailRing.rotation.x = Math.PI * 0.5;
+  tailRing.position.y = -0.35;
+
+  const thrusterSprite = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: glowTexture,
+      color: 0xbef264,
+      transparent: true,
+      opacity: 0.94,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  thrusterSprite.name = "tactical_nuke_thruster";
+  thrusterSprite.position.y = -0.48;
+  thrusterSprite.scale.set(0.95, 0.95, 1);
+
+  group.add(hull, hazardBand, noseTip, coreRing, tailRing, thrusterSprite);
+  return { group, coreRing, thrusterSprite };
+}
+
+/** Sculpted 3D gyroscopic Gravity Mine vortex orb with orthogonal plasma rings (zero BoxGeometry). */
+export function createGravityMineVisual(glowTexture: THREE.Texture): {
+  group: THREE.Group;
+  ringA: THREE.Mesh;
+  ringB: THREE.Mesh;
+  halo: THREE.Sprite;
+} {
+  const group = new THREE.Group();
+  group.name = "vfx_projectile_gravity_mine";
+
+  const core = new THREE.Mesh(
+    new THREE.SphereGeometry(0.2, 16, 12),
+    new THREE.MeshStandardMaterial({
+      color: 0x1e1033,
+      emissive: 0x9333ea,
+      emissiveIntensity: 1.45,
+      roughness: 0.16,
+      metalness: 0.1,
+    }),
+  );
+  core.name = "gravity_mine_core";
+
+  const ringA = new THREE.Mesh(
+    new THREE.TorusGeometry(0.32, 0.028, 8, 22),
+    new THREE.MeshBasicMaterial({
+      color: 0xd8b4fe,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    }),
+  );
+  ringA.name = "gravity_mine_ring_a";
+
+  const ringB = new THREE.Mesh(
+    new THREE.TorusGeometry(0.38, 0.022, 8, 22),
+    new THREE.MeshBasicMaterial({
+      color: 0x38f5ff,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    }),
+  );
+  ringB.name = "gravity_mine_ring_b";
+  ringB.rotation.x = Math.PI * 0.5;
+
+  const halo = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: glowTexture,
+      color: 0xc084fc,
+      transparent: true,
+      opacity: 0.88,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  halo.name = "gravity_mine_halo";
+  halo.scale.set(1.45, 1.45, 1);
+
+  group.add(core, ringA, ringB, halo);
+  return { group, ringA, ringB, halo };
+}
+
+/** Sculpted 3D electromagnetic Shock Magnet Tesla beacon with twin coils & arc core (zero BoxGeometry). */
+export function createShockMagnetVisual(glowTexture: THREE.Texture): {
+  group: THREE.Group;
+  arcRing: THREE.Mesh;
+  halo: THREE.Sprite;
+} {
+  const group = new THREE.Group();
+  group.name = "vfx_projectile_shock_magnet";
+
+  const copperMat = new THREE.MeshStandardMaterial({
+    color: 0xd97706,
+    emissive: 0x78350f,
+    emissiveIntensity: 0.3,
+    roughness: 0.3,
+    metalness: 0.88,
+  });
+  const cobaltMat = new THREE.MeshStandardMaterial({
+    color: 0x1e3a8a,
+    emissive: 0x2563eb,
+    emissiveIntensity: 0.65,
+    roughness: 0.34,
+    metalness: 0.4,
+  });
+
+  const spool = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.11, 0.11, 0.44, 14),
+    cobaltMat,
+  );
+  spool.name = "shock_magnet_spool";
+  spool.castShadow = true;
+
+  const capGeo = new THREE.CylinderGeometry(0.18, 0.16, 0.08, 14);
+  const topCap = new THREE.Mesh(capGeo, copperMat);
+  topCap.position.y = 0.22;
+  const botCap = new THREE.Mesh(capGeo, copperMat);
+  botCap.position.y = -0.22;
+
+  const coilGeo = new THREE.TorusGeometry(0.145, 0.022, 6, 18);
+  const coilA = new THREE.Mesh(coilGeo, copperMat);
+  coilA.rotation.x = Math.PI * 0.5;
+  coilA.position.y = 0.09;
+  const coilB = new THREE.Mesh(coilGeo, copperMat);
+  coilB.rotation.x = Math.PI * 0.5;
+  coilB.position.y = -0.09;
+
+  const arcRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.28, 0.024, 6, 20),
+    new THREE.MeshBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    }),
+  );
+  arcRing.name = "shock_magnet_arc_ring";
+
+  const halo = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: glowTexture,
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.86,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  halo.name = "shock_magnet_halo";
+  halo.scale.set(1.3, 1.3, 1);
+
+  group.add(spool, topCap, botCap, coilA, coilB, arcRing, halo);
+  return { group, arcRing, halo };
 }

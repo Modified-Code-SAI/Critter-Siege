@@ -107,8 +107,8 @@ interface KeybindSectionDef {
 
 const KEYBIND_SECTIONS: readonly KeybindSectionDef[] = [
   {
-    title: "Movement Bindings",
-    hint: "Click a binding, then press any key, mouse button, or wheel (Esc cancels)",
+    title: "Movement",
+    hint: "Click to rebind (Esc cancels)",
     actions: [
       "moveForward",
       "moveBack",
@@ -119,7 +119,7 @@ const KEYBIND_SECTIONS: readonly KeybindSectionDef[] = [
     ],
   },
   {
-    title: "Aiming, Targeting &amp; Firing",
+    title: "Aim &amp; Fire",
     actions: [
       "aimLeft",
       "aimRight",
@@ -134,7 +134,7 @@ const KEYBIND_SECTIONS: readonly KeybindSectionDef[] = [
     ],
   },
   {
-    title: "Skills, Gadgets &amp; Slots (1–7)",
+    title: "Skills &amp; Slots (1–7)",
     actions: [
       "speciesSkill",
       "useUtility",
@@ -151,7 +151,7 @@ const KEYBIND_SECTIONS: readonly KeybindSectionDef[] = [
     ],
   },
   {
-    title: "Camera &amp; Menu Bindings",
+    title: "Camera &amp; Menu",
     actions: [
       "orbitCamera",
       "orbitLeft",
@@ -168,22 +168,22 @@ const KEYBIND_SECTIONS: readonly KeybindSectionDef[] = [
 ];
 
 const AIM_MODE_LABELS: Readonly<Record<AimControlMode, string>> = {
-  cursor: "Mouse Cursor",
+  cursor: "Cursor",
   drag: "Click &amp; Drag",
   keyboard: "Keyboard",
 };
 
 const DYNAMIC_RANGE_LABELS: Readonly<Record<AudioDynamicRangePreset, string>> = {
-  home_theater: "Home Theater (Wide Range)",
-  tv: "Living Room TV (Balanced)",
-  headphones: "Headphones (Detail Focus)",
-  night: "Night Mode (Compressed)",
+  home_theater: "Wide",
+  tv: "Balanced",
+  headphones: "Headphones",
+  night: "Night",
 };
 
 const SUBTITLE_SIZE_LABELS: Readonly<Record<SubtitleSize, string>> = {
-  sm: "Compact (12px)",
-  md: "Standard (14px)",
-  lg: "Large TV (18px)",
+  sm: "Small (12px)",
+  md: "Medium (14px)",
+  lg: "Large (18px)",
 };
 
 const SUBTITLE_SIZE_PX: Readonly<Record<SubtitleSize, string>> = {
@@ -193,17 +193,17 @@ const SUBTITLE_SIZE_PX: Readonly<Record<SubtitleSize, string>> = {
 };
 
 const COLORBLIND_LABELS: Readonly<Record<ColorblindMode, string>> = {
-  none: "Standard (Default)",
-  deuteranopia: "Deuteranopia (Red-Green)",
-  protanopia: "Protanopia (Red-Weak)",
-  tritanopia: "Tritanopia (Blue-Yellow)",
+  none: "Standard",
+  deuteranopia: "Deuteranopia",
+  protanopia: "Protanopia",
+  tritanopia: "Tritanopia",
 };
 
 const QUALITY_LABELS: Readonly<Record<GraphicsQuality, string>> = {
   low: "Low (Max FPS)",
   medium: "Medium",
-  high: "High (Recommended)",
-  ultra: "Ultra (Cinematic)",
+  high: "High",
+  ultra: "Ultra",
 };
 
 /**
@@ -487,33 +487,33 @@ export class SettingsModal {
           <div class="cs-settings-panel" role="tabpanel" id="cs-panel-graphics" aria-labelledby="cs-tab-graphics" data-panel="graphics">
             <div class="cs-setting-group">
               <div class="cs-setting-row">
-                <label class="cs-setting-label" for="cs-set-quality">Graphics Quality</label>
+                <label class="cs-setting-label" for="cs-set-quality">Quality</label>
                 <select id="cs-set-quality" class="cs-settings-select" data-ref="set-quality">${qualityOptionsHtml}</select>
               </div>
               <div class="cs-setting-slider-row">
                 <div class="cs-setting-slider-head">
-                  <label class="cs-setting-label" for="cs-set-fov">Field of View (FOV)</label>
+                  <label class="cs-setting-label" for="cs-set-fov">Field of View</label>
                   <span class="cs-setting-val" data-ref="val-fov">62°</span>
                 </div>
                 <input type="range" id="cs-set-fov" class="cs-settings-range" min="50" max="85" step="1" value="62" data-ref="set-fov" />
               </div>
               <div class="cs-setting-slider-row">
                 <div class="cs-setting-slider-head">
-                  <label class="cs-setting-label" for="cs-set-shake">Screen Shake Intensity</label>
+                  <label class="cs-setting-label" for="cs-set-shake">Screen Shake</label>
                   <span class="cs-setting-val" data-ref="val-shake">100%</span>
                 </div>
                 <input type="range" id="cs-set-shake" class="cs-settings-range" min="0" max="100" step="5" value="100" data-ref="set-shake" />
               </div>
-              <div class="cs-setting-row cs-setting-toggle-row">
-                <label class="cs-setting-label" for="cs-set-reduced-fx">Reduced Particle &amp; Flash Effects</label>
+              <div class="cs-setting-row cs-setting-toggle-row" title="Lower particle count and flash brightness">
+                <label class="cs-setting-label" for="cs-set-reduced-fx">Reduced Effects</label>
                 <input type="checkbox" id="cs-set-reduced-fx" class="cs-settings-check" data-ref="set-reduced-fx" />
               </div>
-              <div class="cs-setting-row cs-setting-toggle-row">
-                <label class="cs-setting-label" for="cs-set-diorama-blur">Diorama Tilt-Shift &amp; Motion Blur</label>
+              <div class="cs-setting-row cs-setting-toggle-row" title="Subtle miniature depth-of-field blur">
+                <label class="cs-setting-label" for="cs-set-diorama-blur">Diorama Blur</label>
                 <input type="checkbox" id="cs-set-diorama-blur" class="cs-settings-check" data-ref="set-diorama-blur" />
               </div>
-              <div class="cs-setting-row cs-setting-toggle-row">
-                <label class="cs-setting-label" for="cs-set-fog-relief">Fog &amp; Shadow Relief (Clearer Valley Mist)</label>
+              <div class="cs-setting-row cs-setting-toggle-row" title="Reduce valley mist for higher terrain clarity">
+                <label class="cs-setting-label" for="cs-set-fog-relief">Clearer Mist</label>
                 <input type="checkbox" id="cs-set-fog-relief" class="cs-settings-check" data-ref="set-fog-relief" />
               </div>
             </div>
@@ -570,20 +570,20 @@ export class SettingsModal {
                 <select id="cs-set-dynamic-range" class="cs-settings-select" data-ref="set-dynamic-range">${dynamicRangeOptionsHtml}</select>
               </div>
               <div class="cs-setting-row cs-setting-toggle-row">
-                <label class="cs-setting-label" for="cs-set-spatial">3D Spatial Audio Positioning</label>
+                <label class="cs-setting-label" for="cs-set-spatial">3D Spatial Audio</label>
                 <input type="checkbox" id="cs-set-spatial" class="cs-settings-check" data-ref="set-spatial" />
               </div>
               ${
                 this.onTestAudioCue
                   ? `
                 <div class="cs-audio-soundcheck" aria-label="Live Audio Mix Calibration">
-                  <span class="cs-setting-label">Audio Mix Soundcheck</span>
+                  <span class="cs-setting-label">Test Audio</span>
                   <div class="cs-soundcheck-row">
-                    <button type="button" class="cs-soundcheck-btn" data-test-audio="cannon">Cannon SFX</button>
+                    <button type="button" class="cs-soundcheck-btn" data-test-audio="cannon">Cannon</button>
                     <button type="button" class="cs-soundcheck-btn" data-test-audio="sweetspot">Sweet-Spot</button>
                     <button type="button" class="cs-soundcheck-btn" data-test-audio="fanfare">Fanfare</button>
-                    <button type="button" class="cs-soundcheck-btn" data-test-audio="radio">Ally Radio</button>
-                    <button type="button" class="cs-soundcheck-btn" data-test-audio="boss">Boss Alert</button>
+                    <button type="button" class="cs-soundcheck-btn" data-test-audio="radio">Radio</button>
+                    <button type="button" class="cs-soundcheck-btn" data-test-audio="boss">Boss</button>
                   </div>
                 </div>
               `
@@ -595,34 +595,34 @@ export class SettingsModal {
           <div class="cs-settings-panel" role="tabpanel" id="cs-panel-controls" aria-labelledby="cs-tab-controls" data-panel="controls" hidden>
             <div class="cs-setting-group">
               <div class="cs-keybinds-heading">
-                <span>Aiming &amp; Camera Preferences</span>
+                <span>Aim &amp; Camera</span>
               </div>
               <div class="cs-setting-row">
-                <label class="cs-setting-label" for="cs-set-aim-mode">Aim Control Mode</label>
+                <label class="cs-setting-label" for="cs-set-aim-mode">Aim Mode</label>
                 <select id="cs-set-aim-mode" class="cs-settings-select" data-ref="set-aim-mode">${aimModeOptionsHtml}</select>
               </div>
               <div class="cs-setting-row cs-setting-toggle-row">
-                <label class="cs-setting-label" for="cs-set-snap-assist">Target Snap-Assist</label>
+                <label class="cs-setting-label" for="cs-set-snap-assist">Snap-Assist</label>
                 <input type="checkbox" id="cs-set-snap-assist" class="cs-settings-check" data-ref="set-snap-assist" />
               </div>
               <div class="cs-audio-mixer-grid">
                 <div class="cs-setting-slider-row">
                   <div class="cs-setting-slider-head">
-                    <label class="cs-setting-label" for="cs-set-sens">Mouse &amp; Aim Sensitivity</label>
+                    <label class="cs-setting-label" for="cs-set-sens">Aim Sensitivity</label>
                     <span class="cs-setting-val" data-ref="val-sens">1.00×</span>
                   </div>
                   <input type="range" id="cs-set-sens" class="cs-settings-range" min="0.3" max="2.5" step="0.05" value="1" data-ref="set-sens" />
                 </div>
                 <div class="cs-setting-slider-row">
                   <div class="cs-setting-slider-head">
-                    <label class="cs-setting-label" for="cs-set-deadzone">Gamepad Stick Deadzone</label>
+                    <label class="cs-setting-label" for="cs-set-deadzone">Stick Deadzone</label>
                     <span class="cs-setting-val" data-ref="val-deadzone">16%</span>
                   </div>
                   <input type="range" id="cs-set-deadzone" class="cs-settings-range" min="5" max="35" step="1" value="16" data-ref="set-deadzone" />
                 </div>
               </div>
               <div class="cs-setting-row cs-setting-toggle-row">
-                <label class="cs-setting-label" for="cs-set-invert-y">Invert Vertical Orbit (Y-Axis)</label>
+                <label class="cs-setting-label" for="cs-set-invert-y">Invert Y-Axis</label>
                 <input type="checkbox" id="cs-set-invert-y" class="cs-settings-check" data-ref="set-invert-y" />
               </div>
               ${keybindSectionsHtml}
@@ -633,7 +633,7 @@ export class SettingsModal {
             <div class="cs-setting-group">
               <div class="cs-settings-select-grid">
                 <div class="cs-settings-select-field">
-                  <label class="cs-setting-label" for="cs-set-colorblind">Colorblind HUD Palette</label>
+                  <label class="cs-setting-label" for="cs-set-colorblind">Colorblind Mode</label>
                   <select id="cs-set-colorblind" class="cs-settings-select" data-ref="set-colorblind">${colorblindOptionsHtml}</select>
                 </div>
                 <div class="cs-settings-select-field">
@@ -644,7 +644,7 @@ export class SettingsModal {
               <div class="cs-audio-mixer-grid">
                 <div class="cs-setting-slider-row">
                   <div class="cs-setting-slider-head">
-                    <label class="cs-setting-label" for="cs-set-ui-scale">HUD UI Scale</label>
+                    <label class="cs-setting-label" for="cs-set-ui-scale">HUD Scale</label>
                     <span class="cs-setting-val" data-ref="val-ui-scale">100%</span>
                   </div>
                   <input type="range" id="cs-set-ui-scale" class="cs-settings-range" min="80" max="150" step="5" value="100" data-ref="set-ui-scale" />
@@ -657,20 +657,20 @@ export class SettingsModal {
                   <input type="range" id="cs-set-subtitle-opacity" class="cs-settings-range" min="40" max="100" step="5" value="85" data-ref="set-subtitle-opacity" />
                 </div>
               </div>
-              <div class="cs-setting-row cs-setting-toggle-row">
-                <label class="cs-setting-label" for="cs-set-high-contrast">High-Contrast HUD Borders &amp; Panels</label>
+              <div class="cs-setting-row cs-setting-toggle-row" title="Stronger HUD panel borders and opaque backing">
+                <label class="cs-setting-label" for="cs-set-high-contrast">High Contrast</label>
                 <input type="checkbox" id="cs-set-high-contrast" class="cs-settings-check" data-ref="set-high-contrast" />
               </div>
               <div class="cs-setting-row cs-setting-toggle-row">
                 <label class="cs-setting-label" for="cs-set-reduced-motion">${t("settings.a11y.reduced_motion")}</label>
                 <input type="checkbox" id="cs-set-reduced-motion" class="cs-settings-check" data-ref="set-reduced-motion" />
               </div>
-              <div class="cs-setting-row cs-setting-toggle-row">
-                <label class="cs-setting-label" for="cs-set-visual-cues">Visual Sound Cues (Directional Audio Captions)</label>
+              <div class="cs-setting-row cs-setting-toggle-row" title="Show directional text cues for key sound events">
+                <label class="cs-setting-label" for="cs-set-visual-cues">Visual Sound Cues</label>
                 <input type="checkbox" id="cs-set-visual-cues" class="cs-settings-check" data-ref="set-visual-cues" />
               </div>
-              <div class="cs-setting-row cs-setting-toggle-row">
-                <label class="cs-setting-label" for="cs-set-shape-markers">Shape-Coded Team, Enemy &amp; Boss Markers</label>
+              <div class="cs-setting-row cs-setting-toggle-row" title="Distinct geometric shapes for allies, rivals &amp; bosses">
+                <label class="cs-setting-label" for="cs-set-shape-markers">Shape Markers</label>
                 <input type="checkbox" id="cs-set-shape-markers" class="cs-settings-check" data-ref="set-shape-markers" />
               </div>
             </div>

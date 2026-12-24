@@ -115,7 +115,7 @@ export class CodexDialog {
       .map((c) => {
         const isVanguard = c.faction === "vanguard";
         return `
-          <article class="cs-codex-cast-card" style="--cast-accent:${c.accentColor}">
+          <article class="cs-codex-cast-card" style="--cast-accent:${c.accentColor}" title="${escapeHtml(c.bio)}">
             <img class="cs-codex-cast-portrait" src="${resolvePortrait(c.species)}" alt="${escapeHtml(c.name)}" loading="lazy" />
             <div class="cs-codex-cast-copy">
               <div class="cs-codex-cast-head">
@@ -123,7 +123,6 @@ export class CodexDialog {
                 <em class="cs-codex-cast-faction ${isVanguard ? "cs-fac-vanguard" : "cs-fac-ironback"}">${isVanguard ? "VANGUARD" : "IRONBACK"}</em>
               </div>
               <span>${escapeHtml(c.title)} · ${escapeHtml(SPECIES_CATALOG[c.species].name)}</span>
-              <small>${escapeHtml(c.bio)}</small>
             </div>
           </article>
         `;
@@ -134,7 +133,7 @@ export class CodexDialog {
       const entry = GUILD_LORE_CATALOG[guildId];
       const biomeLabel = BIOME_LABELS[entry.homeBiome];
       return `
-        <article class="cs-codex-card" data-guild-id="${guildId}" style="--codex-accent:${entry.emblemColor}">
+        <article class="cs-codex-card" data-guild-id="${guildId}" style="--codex-accent:${entry.emblemColor}" title="${escapeHtml(entry.codexBlurb)}">
           <div class="cs-codex-card-head">
             <span class="cs-codex-crest">${getGuildSvgIcon(guildId, 26, `${entry.name} Guild Crest`)}</span>
             <div class="cs-codex-card-titles">
@@ -143,7 +142,6 @@ export class CodexDialog {
             </div>
           </div>
           <p class="cs-codex-stage-line">${escapeHtml(entry.stageHeader)}</p>
-          <p class="cs-codex-blurb">${escapeHtml(entry.codexBlurb)}</p>
         </article>
       `;
     }).join("");
@@ -165,7 +163,7 @@ export class CodexDialog {
             ? "square"
             : "triangle";
       return `
-        <article class="cs-codex-card" data-archetype-id="${archId}" style="--codex-accent:${arch.accentColor}">
+        <article class="cs-codex-card" data-archetype-id="${archId}" style="--codex-accent:${arch.accentColor}" title="${escapeHtml(arch.description)}">
           <div class="cs-codex-card-head">
             <span class="cs-codex-crest">${getArchetypeSvgIcon(archId, 24, `${arch.name} Badge`)}</span>
             <div class="cs-codex-card-titles">
@@ -174,11 +172,10 @@ export class CodexDialog {
             </div>
             <span class="cs-codex-shape-pip">${getShapeMarkerSvg(shape, { size: 14, color: arch.accentColor, title: `${arch.name} Marker` })}</span>
           </div>
-          <p class="cs-codex-blurb">${escapeHtml(arch.description)}</p>
           <div class="cs-codex-meta-row">
-            <span class="cs-codex-tag">Unit: ${escapeHtml(speciesName)}</span>
-            <span class="cs-codex-tag">Arsenal: ${escapeHtml(gearList)}</span>
-            <span class="cs-codex-tag">Evo: ${escapeHtml(mutList)}</span>
+            <span class="cs-codex-tag">${escapeHtml(speciesName)}</span>
+            <span class="cs-codex-tag">${escapeHtml(gearList)}</span>
+            <span class="cs-codex-tag">${escapeHtml(mutList)}</span>
           </div>
         </article>
       `;
@@ -211,16 +208,15 @@ export class CodexDialog {
         .map((pk) => `Lv.${pk.unlockLevel} ${pk.name}`)
         .join(" · ");
       return `
-        <article class="cs-codex-cast-card" data-species-codex="${spId}" style="--cast-accent:${accent}">
+        <article class="cs-codex-cast-card" data-species-codex="${spId}" style="--cast-accent:${accent}" title="${escapeHtml(skill.description)}">
           <img class="cs-codex-cast-portrait" src="${resolvePortrait(spId)}" alt="${escapeHtml(sp.name)}" loading="lazy" />
           <div class="cs-codex-cast-copy">
             <div class="cs-codex-cast-head">
               <strong>${escapeHtml(sp.name)}</strong>
               <em class="cs-codex-cast-faction cs-fac-vanguard" data-codex-sp-status="${spId}">${escapeHtml(unlockLabel)}</em>
             </div>
-            <span>Skill [V]: ${escapeHtml(skill.name)} · SPD ${sp.moveSpeed.toFixed(1)} · JMP ${sp.jumpImpulse.toFixed(1)}</span>
-            <small>${escapeHtml(skill.description)}</small>
-            ${perkSummary ? `<small>Mastery: ${escapeHtml(perkSummary)}</small>` : ""}
+            <span>[V] ${escapeHtml(skill.name)} · SPD ${sp.moveSpeed.toFixed(1)} · JMP ${sp.jumpImpulse.toFixed(1)}</span>
+            ${perkSummary ? `<small>${escapeHtml(perkSummary)}</small>` : ""}
           </div>
         </article>
       `;
@@ -257,9 +253,9 @@ export class CodexDialog {
           </div>
         </div>
         <ol class="cs-codex-phase-list">
-          <li><strong>Phase 1 (100–66% HP):</strong> Dual Mortar Barrage rings telegraphed 1 turn ahead. Break either turret for ${BOSS_TURRET_BREAK_STAGGER_DAMAGE} stagger damage.</li>
-          <li><strong>Phase 2 (65–33% HP):</strong> Seismic Shell Slam plus Elite Citadel reinforcements join the ridge.</li>
-          <li><strong>Phase 3 (≤32% HP):</strong> Citadel Overdrive Salvo — 3 overlapping hazard rings; use Retreat Brace or tunnels to hold footing.</li>
+          <li><strong>P1 (100–66%):</strong> Dual mortar rings · Break turrets for ${BOSS_TURRET_BREAK_STAGGER_DAMAGE} stagger DMG.</li>
+          <li><strong>P2 (65–33%):</strong> Shell Slam + Elite reinforcements.</li>
+          <li><strong>P3 (≤32%):</strong> Triple salvo rings — Brace or tunnel.</li>
         </ol>
       </article>
       <section class="cs-codex-cast-section">
@@ -270,15 +266,14 @@ export class CodexDialog {
             if (!b) return "";
             const act = CAMPAIGN_ACTS[m.act - 1];
             return `
-              <article class="cs-codex-cast-card" data-codex-boss-mission="${m.id}" style="--cast-accent:${b.accentColor}">
+              <article class="cs-codex-cast-card" data-codex-boss-mission="${m.id}" style="--cast-accent:${b.accentColor}" title="${escapeHtml(m.synopsis)}">
                 <span class="cs-codex-crest">${getBossSvgIcon(24, b.name)}</span>
                 <div class="cs-codex-cast-copy">
                   <div class="cs-codex-cast-head">
                     <strong>Act ${m.act} · ${escapeHtml(b.name)}</strong>
                     <em class="cs-codex-cast-faction cs-fac-ironback" data-codex-boss-status="${m.id}">UNCONQUERED</em>
                   </div>
-                  <span>${escapeHtml(m.locationName)} (${escapeHtml(act?.subtitle ?? "")}) · ${b.maxHp} HP / ${b.turretHp}×2 Turrets</span>
-                  <small>${escapeHtml(m.synopsis)}</small>
+                  <span>${escapeHtml(m.locationName)} (${escapeHtml(act?.subtitle ?? "")}) · ${b.maxHp} HP</span>
                 </div>
               </article>
             `;
@@ -293,7 +288,7 @@ export class CodexDialog {
           <div class="cs-codex-head-left">
             <span class="cs-codex-head-icon">${getModeSvgIcon("codex", 22)}</span>
             <div>
-              <div class="cs-kicker">SHATTERED ARCHIPELAGO · FIELD ARCHIVE</div>
+              <div class="cs-kicker">FIELD GUIDE</div>
               <h2 id="cs-codex-title" class="cs-codex-title">Guild Codex</h2>
             </div>
           </div>
@@ -330,8 +325,8 @@ export class CodexDialog {
         </div>
 
         <footer class="cs-codex-footer">
-          <span class="cs-codex-note">Optional Archipelago intel — zero match interruptions.</span>
-          <button type="button" class="cs-btn cs-btn-primary" data-ref="codex-done">Close Codex</button>
+          <span class="cs-codex-note">Hover any card for full lore.</span>
+          <button type="button" class="cs-btn cs-btn-primary" data-ref="codex-done">Close</button>
         </footer>
       </div>
     `;

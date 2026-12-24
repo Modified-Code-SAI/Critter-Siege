@@ -1458,6 +1458,7 @@ function resolveWeaponSilhouette(gadgetId: GadgetId): WeaponSilhouetteKind {
       return "club";
     case "meteor_swarm":
     case "singularity_rift":
+    case "tactical_nuke":
     case "acorn_nuke":
       return "overdrive";
     case "gale_mortar":
@@ -1890,6 +1891,12 @@ export class CritterRig {
     hitFlashColor: THREE.Color;
   } | null = null;
   private activeWeaponKind: WeaponSilhouetteKind = "mortar";
+  private readonly packMortar: THREE.Group;
+  private readonly packMortarFit: {
+    pos: readonly [number, number, number];
+    rot: readonly [number, number, number];
+    scale: number;
+  };
   private readonly packMortarBandMat: THREE.MeshStandardMaterial;
   private readonly packMortarForgeRing: THREE.Mesh;
   private readonly aimForgeRing: THREE.Mesh;
@@ -2058,6 +2065,8 @@ export class CritterRig {
       hedgehog: { pos: [0.2, 0.7, -0.25], rot: [-0.26, 0.08, -0.46], scale: 0.94 },
     };
     const fit = SPECIES_MORTAR_FIT[species] ?? SPECIES_MORTAR_FIT.armadillo;
+    this.packMortar = packMortar;
+    this.packMortarFit = fit;
     packMortar.position.set(fit.pos[0], fit.pos[1], fit.pos[2]);
     packMortar.rotation.set(fit.rot[0], fit.rot[1], fit.rot[2]);
     packMortar.scale.setScalar(fit.scale);
@@ -2316,6 +2325,13 @@ export class CritterRig {
       [0, layout.aimY, layout.aimZ],
     );
     this.aimBaseQuat.copy(this.aimIndicator.quaternion);
+    this.attachObjectToBone(
+      this.packMortar,
+      bones?.spine ?? bones?.pelvis ?? null,
+      this.packMortarFit.pos,
+      this.packMortarFit.rot,
+      this.packMortarFit.scale,
+    );
 
     this.baseApexY = layout.apexOffsetY;
     this.apexGroup.position.y = layout.apexOffsetY;
@@ -3300,6 +3316,21 @@ export class CritterRig {
       obj.quaternion.set(0, 0, 0, 1);
       obj.scale.set(1, 1, 1);
     }
+    if (this.packMortar.parent !== this.bodyGroup) {
+      this.packMortar.removeFromParent();
+      this.bodyGroup.add(this.packMortar);
+    }
+    this.packMortar.position.set(
+      this.packMortarFit.pos[0],
+      this.packMortarFit.pos[1],
+      this.packMortarFit.pos[2],
+    );
+    this.packMortar.rotation.set(
+      this.packMortarFit.rot[0],
+      this.packMortarFit.rot[1],
+      this.packMortarFit.rot[2],
+    );
+    this.packMortar.scale.setScalar(this.packMortarFit.scale);
     this.aimBaseQuat.set(0, 0, 0, 1);
   }
 
@@ -3307,6 +3338,8 @@ export class CritterRig {
     obj: THREE.Object3D,
     targetBone: THREE.Object3D | null,
     bodyLocalPos: readonly [number, number, number],
+    bodyLocalRot?: readonly [number, number, number],
+    bodyLocalScale = 1,
   ): void {
     if (!targetBone) {
       if (obj.parent !== this.bodyGroup) {
@@ -3314,8 +3347,12 @@ export class CritterRig {
         this.bodyGroup.add(obj);
       }
       obj.position.set(bodyLocalPos[0], bodyLocalPos[1], bodyLocalPos[2]);
-      obj.quaternion.set(0, 0, 0, 1);
-      obj.scale.set(1, 1, 1);
+      if (bodyLocalRot) {
+        obj.rotation.set(bodyLocalRot[0], bodyLocalRot[1], bodyLocalRot[2]);
+      } else {
+        obj.quaternion.set(0, 0, 0, 1);
+      }
+      obj.scale.setScalar(bodyLocalScale);
       return;
     }
 
@@ -3329,6 +3366,12 @@ export class CritterRig {
 
     const bodyWorldQuat = new THREE.Quaternion();
     this.bodyGroup.getWorldQuaternion(bodyWorldQuat);
+    if (bodyLocalRot) {
+      const localQuat = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(bodyLocalRot[0], bodyLocalRot[1], bodyLocalRot[2]),
+      );
+      bodyWorldQuat.multiply(localQuat);
+    }
 
     const boneWorldQuat = new THREE.Quaternion();
     targetBone.getWorldQuaternion(boneWorldQuat);
@@ -3344,9 +3387,9 @@ export class CritterRig {
     obj.position.copy(worldPos);
     obj.quaternion.copy(boneWorldQuat).invert().multiply(bodyWorldQuat);
     obj.scale.set(
-      Math.abs(boneWorldScale.x) > 1e-4 ? 1 / boneWorldScale.x : 1,
-      Math.abs(boneWorldScale.y) > 1e-4 ? 1 / boneWorldScale.y : 1,
-      Math.abs(boneWorldScale.z) > 1e-4 ? 1 / boneWorldScale.z : 1,
+      Math.abs(boneWorldScale.x) > 1e-4 ? bodyLocalScale / boneWorldScale.x : bodyLocalScale,
+      Math.abs(boneWorldScale.y) > 1e-4 ? bodyLocalScale / boneWorldScale.y : bodyLocalScale,
+      Math.abs(boneWorldScale.z) > 1e-4 ? bodyLocalScale / boneWorldScale.z : bodyLocalScale,
     );
   }
 

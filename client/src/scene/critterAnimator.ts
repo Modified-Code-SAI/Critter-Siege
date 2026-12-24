@@ -160,6 +160,8 @@ export class CritterAnimator {
   private readonly durations = new Map<CritterAnimState, number>();
   private readonly bones: RigBones;
   private readonly headBone: THREE.Object3D | null;
+  private readonly overlayBones: THREE.Object3D[] = [];
+  private readonly basePoseQuats = new Map<THREE.Object3D, THREE.Quaternion>();
   private readonly tempQuatA = new THREE.Quaternion();
   private readonly tempQuatB = new THREE.Quaternion();
 
@@ -186,6 +188,22 @@ export class CritterAnimator {
     this.mixer = new THREE.AnimationMixer(root);
     this.bones = findRigBones(root);
     this.headBone = this.bones.head;
+    const candidateBones: Array<THREE.Object3D | null> = [
+      this.bones.pelvis,
+      this.bones.spine,
+      this.bones.head,
+      this.bones.leftLimb,
+      this.bones.rightLimb,
+      this.bones.leftLowerArm,
+      this.bones.rightLowerArm,
+      this.bones.tail,
+    ];
+    for (const bone of candidateBones) {
+      if (bone && !this.basePoseQuats.has(bone)) {
+        this.overlayBones.push(bone);
+        this.basePoseQuats.set(bone, bone.quaternion.clone());
+      }
+    }
 
     for (const clip of clips) {
       const state = normalizeClipStateName(clip.name);
@@ -331,7 +349,9 @@ export class CritterAnimator {
         this.triggerKo();
       }
       this.koElapsedSec += safeDt;
+      this.restoreBasePose();
       this.mixer.update(safeDt);
+      this.captureBasePose();
       if (this.activeAction && !this.actions.has("ko_tumble")) {
         const koEase = cubicSmoothstep(this.koElapsedSec / 0.45);
         if (this.bones.pelvis) {
@@ -396,7 +416,14 @@ export class CritterAnimator {
       }
     }
 
+    // Restore clean pre-overlay bone quaternions BEFORE mixer.update(safeDt).
+    // Three.js PropertyMixer skips writing tracks whose evaluated keyframe value did not
+    // change since the previous frame (common on flat Idle plateaus at 60-240 Hz and when
+    // dt === 0). Without restoring the pure base pose first, per-frame additive multiplies
+    // accumulate across skipped frames and snap back violently whenever a keyframe moves.
+    this.restoreBasePose();
     this.mixer.update(safeDt);
+    this.captureBasePose();
 
     // Guarded by activeAction so a zero-clip model never accumulates per-frame rotations
     if (!this.activeAction) {
@@ -532,7 +559,7 @@ export class CritterAnimator {
     this.smoothedChargeRatio +=
       (targetCharge - this.smoothedChargeRatio) * chargeAlpha;
 
-    // 0b. Natural relaxed heroic Idle stance (drops wide A-pose arms comfortably when not aiming/charging/blocking/cheering)
+    // 0b. Subtle living Idle breath & head scan (cleanly centered, zero sideways torso twist or arm pinch)
     const chargePending =
       input.isActive &&
       input.alive &&
@@ -546,27 +573,26 @@ export class CritterAnimator {
       this.shieldBlockTimerSec <= 0 &&
       this.celebrationTimerSec <= 0
     ) {
-      const breath = Math.sin(this.elapsedSec * 2.1);
-      const scanYaw = Math.sin(this.elapsedSec * 0.95) * 0.08;
+      const breath = Math.sin(this.elapsedSec * 2.0);
+      const scanYaw = Math.sin(this.elapsedSec * 0.85) * 0.055;
       if (this.bones.spine) {
-        this.tempQuatA.setFromAxisAngle(X_AXIS, 0.04 + breath * 0.025);
-        this.tempQuatB.setFromAxisAngle(Y_AXIS, 0.14 + Math.sin(this.elapsedSec * 0.9) * 0.03);
+        this.tempQuatA.setFromAxisAngle(X_AXIS, 0.016 + breath * 0.018);
+        this.tempQuatB.setFromAxisAngle(Y_AXIS, Math.sin(this.elapsedSec * 0.65) * 0.025);
         this.bones.spine.quaternion.multiply(this.tempQuatA).multiply(this.tempQuatB);
       }
       if (this.headBone) {
         this.tempQuatA.setFromAxisAngle(Y_AXIS, scanYaw);
-        this.tempQuatB.setFromAxisAngle(X_AXIS, -0.04 + breath * 0.015);
+        this.tempQuatB.setFromAxisAngle(X_AXIS, -0.02 + breath * 0.012);
         this.headBone.quaternion.multiply(this.tempQuatA).multiply(this.tempQuatB);
       }
       if (this.bones.leftLimb) {
-        // Natural asymmetric combat-ready idle stance (zero torso clipping)
-        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.36 - breath * 0.025);
-        this.tempQuatB.setFromAxisAngle(Z_AXIS, -0.26);
+        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.14 - breath * 0.018);
+        this.tempQuatB.setFromAxisAngle(Z_AXIS, -0.08);
         this.bones.leftLimb.quaternion.multiply(this.tempQuatA).multiply(this.tempQuatB);
       }
       if (this.bones.rightLimb) {
-        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.24 - breath * 0.025);
-        this.tempQuatB.setFromAxisAngle(Z_AXIS, 0.24);
+        this.tempQuatA.setFromAxisAngle(X_AXIS, -0.12 - breath * 0.018);
+        this.tempQuatB.setFromAxisAngle(Z_AXIS, 0.08);
         this.bones.rightLimb.quaternion.multiply(this.tempQuatA).multiply(this.tempQuatB);
       }
       if (this.bones.tail) {
@@ -681,11 +707,36 @@ export class CritterAnimator {
       return;
     }
     this.disposed = true;
+    this.restoreBasePose();
     this.mixer.stopAllAction();
     this.mixer.uncacheRoot(this.root);
     this.actions.clear();
     this.durations.clear();
+    this.basePoseQuats.clear();
+    this.overlayBones.length = 0;
     this.activeAction = null;
+  }
+
+  private restoreBasePose(): void {
+    for (let i = 0; i < this.overlayBones.length; i++) {
+      const bone = this.overlayBones[i];
+      if (!bone) continue;
+      const saved = this.basePoseQuats.get(bone);
+      if (saved) {
+        bone.quaternion.copy(saved);
+      }
+    }
+  }
+
+  private captureBasePose(): void {
+    for (let i = 0; i < this.overlayBones.length; i++) {
+      const bone = this.overlayBones[i];
+      if (!bone) continue;
+      const saved = this.basePoseQuats.get(bone);
+      if (saved) {
+        saved.copy(bone.quaternion);
+      }
+    }
   }
 
   private startOneShot(state: CritterAnimState, fadeSec: number): void {

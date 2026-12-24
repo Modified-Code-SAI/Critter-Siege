@@ -20,6 +20,10 @@ import {
   getLightingMoodProfile,
 } from "./atmosphereMoods.js";
 import { WeatherAndWildlifeSystem } from "./weatherAndWildlife.js";
+import {
+  BackgroundGagsSystem,
+  type BackgroundGagKind,
+} from "./backgroundGags.js";
 import { PostProcessingPipeline } from "./postProcessing.js";
 
 const DEFAULT_WORLD_SPAN_X = SDF_DIMS.nx * SDF_DIMS.voxelSize;
@@ -2027,7 +2031,10 @@ void main() {
   float edgeY = smoothstep(0.0, 0.16, vUv.y) * (1.0 - smoothstep(0.84, 1.0, vUv.y));
   float edgeMask = edgeX * edgeY;
 
-  float alpha = smoothstep(0.10, 0.56, density) * edgeMask * uOpacity;
+  // Smooth near-camera mist dissolve so aiming or shot-cam cameras never white out inside a cloud bank
+  float nearFade = smoothstep(18.0, 44.0, vViewDist);
+
+  float alpha = smoothstep(0.10, 0.56, density) * edgeMask * nearFade * uOpacity;
   if (alpha < 0.01) discard;
 
   // Painterly backlit sunlit cumulus crown -> warm peach/sky-lavender soft base
@@ -2243,6 +2250,7 @@ export class WorldScene {
 
   private readonly postProcessing: PostProcessingPipeline;
   private readonly weatherAndWildlife: WeatherAndWildlifeSystem;
+  private readonly backgroundGags: BackgroundGagsSystem;
   private readonly sunBeamsGroup: THREE.Group;
   private readonly sunBeamMat: THREE.ShaderMaterial;
   private lightingMood: LightingMoodId | null = null;
@@ -2335,7 +2343,7 @@ export class WorldScene {
     this.renderer.toneMapping = THREE.AgXToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = initialShadows;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.setPixelRatio(initialPixelRatio);
 
     const width = Math.max(1, container.clientWidth || 1280);
@@ -2572,6 +2580,12 @@ export class WorldScene {
     this.coastalBuoysRoot.visible = initialPreset.ambientWildlifeEnabled;
     this.scene.add(this.coastalBuoysRoot);
 
+    // Periodic interactive comedic background vignettes (sea monster chomp, whale buoy launch, blimp drop, etc.)
+    this.backgroundGags = new BackgroundGagsSystem();
+    this.backgroundGags.group.position.set(this.islandCenter.x, 0, this.islandCenter.z);
+    this.backgroundGags.setEnabled(initialPreset.ambientWildlifeEnabled);
+    this.scene.add(this.backgroundGags.group);
+
     // Keep sculpted cloud puff geo/mat exported & exercised for atmosphere tests, while rendering soft painterly feathered sky cards (S2-02)
     this.cloudPuffGeo = buildSculptedCloudPuffGeometry();
     bakeCloudPuffVertexColors(
@@ -2720,6 +2734,7 @@ export class WorldScene {
     this.horizonFleetRoot.visible = preset.ambientWildlifeEnabled;
     this.horizonAirshipsRoot.visible = preset.ambientWildlifeEnabled;
     this.coastalBuoysRoot.visible = preset.ambientWildlifeEnabled;
+    this.backgroundGags.setEnabled(preset.ambientWildlifeEnabled);
     this.sunHaloMat.opacity = this.sunCoronaMesh.visible
       ? Math.max(0.1, 0.24 * (1 - this.floodIntensity * 0.55))
       : Math.max(0.16, 0.34 * (1 - this.floodIntensity * 0.5));
@@ -3002,6 +3017,7 @@ export class WorldScene {
 
     this.coastalBuoysRoot.position.set(this.islandCenter.x, 0, this.islandCenter.z);
     this.updateCoastalBuoys(this.lastElapsedSec);
+    this.backgroundGags.group.position.set(this.islandCenter.x, 0, this.islandCenter.z);
   }
 
   /** Recompute and upload the SDF-hugging shoreline lookup texture in-place (zero per-call GPU/CPU churn). */
@@ -3219,6 +3235,7 @@ export class WorldScene {
 
     this.coastalBuoysRoot.position.set(this.islandCenter.x, 0, this.islandCenter.z);
     this.updateCoastalBuoys(this.lastElapsedSec);
+    this.backgroundGags.group.position.set(this.islandCenter.x, 0, this.islandCenter.z);
 
     const nextCloudScale = metrics.cloudRadius / BASE_CLOUD_RADIUS;
     const prevCloudScale = this.cloudRadiusScale > 0 ? this.cloudRadiusScale : 1.0;
@@ -3390,6 +3407,13 @@ export class WorldScene {
     this.updateHorizonFleet(t);
     this.updateHorizonAirships(t);
     this.updateCoastalBuoys(t);
+    this.backgroundGags.update(safeDt, t, {
+      waterLevel: this.waterLevel,
+      worldHalf: this.worldHalf,
+      vessels: this.horizonVessels,
+      airships: this.horizonAirships,
+      buoys: this.coastalBuoys,
+    });
 
     // Wind-coupled drifting clouds spanning the archipelago sky (1 batched InstancedMesh)
     const wrapHalf = DEFAULT_WORLD_HALF * 3.4 * this.cloudRadiusScale;
@@ -3410,6 +3434,38 @@ export class WorldScene {
       else if (cloud.z < wrapMin) cloud.z = wrapMax;
     }
     this.updateCloudInstances(t);
+  }
+
+  /** Trigger a specific background comedy vignette immediately (for QA/showcase or tests). */
+  public triggerBackgroundGag(kind: BackgroundGagKind): void {
+    this.backgroundGags.setEnabled(true);
+    this.backgroundGags.triggerGag(kind, {
+      waterLevel: this.waterLevel,
+      worldHalf: this.worldHalf,
+      vessels: this.horizonVessels,
+      airships: this.horizonAirships,
+      buoys: this.coastalBuoys,
+    });
+  }
+
+  /** Return the currently playing background comedy vignette kind, if any. */
+  public getActiveBackgroundGag(): BackgroundGagKind | null {
+    return this.backgroundGags.getActiveGagKind();
+  }
+
+  /** Pre-compile active scene shaders cleanly ahead of combat so first ability fire never hitches. */
+  public prewarmShaders(camera: THREE.Camera): void {
+    if (this.contextLost) {
+      return;
+    }
+    // Render one clean post-processed frame so active EffectComposer render-target shaders
+    // warm up in the exact HDR pipeline format without triggering ANGLE D3D11 glGetProgramiv
+    // warnings from Three.js renderer.compile() traversing hidden/unmounted pooled meshes.
+    try {
+      this.render(camera);
+    } catch {
+      // Ignore in headless/mocked WebGL unit tests
+    }
   }
 
   /** Render the scene with the active Three.js camera (sky dome & sun corona centered on camera). */
@@ -3473,6 +3529,9 @@ export class WorldScene {
     disposeObjectTree(this.coastalBuoysRoot);
     this.scene.remove(this.coastalBuoysRoot);
     this.coastalBuoys.length = 0;
+
+    this.backgroundGags.dispose();
+    this.scene.remove(this.backgroundGags.group);
 
     disposeObjectTree(this.cloudsRoot);
     this.cloudPuffGeo.dispose();
@@ -5170,13 +5229,19 @@ export class WorldScene {
 
   private updateCloudInstances(elapsedSec: number): void {
     const puffUniformScale = Math.max(1.0, Math.sqrt(this.cloudRadiusScale));
+    // Smoothly loft clouds that drift across the central combat dome so aiming vistas never get obscured
+    const domeClearRadius = Math.max(36, this.worldHalf * 1.25);
     let idx = 0;
     let cloudIdx = 0;
     for (const cloud of this.clouds) {
       cloudIdx += 1;
+      const radialDist = Math.hypot(cloud.x, cloud.z);
+      const domeFrac = clamp01(1.0 - radialDist / domeClearRadius);
+      const domeLift = domeFrac * domeFrac * 18.0;
       const cy =
         cloud.baseY +
         this.cloudYOffset +
+        domeLift +
         Math.sin(elapsedSec * 0.45 + cloud.bobPhase) * 0.35;
       const clusterScale = cloud.scale * puffUniformScale;
       const wMain = (15.2 + 2.8 * Math.sin(cloudIdx * 1.9)) * clusterScale;
