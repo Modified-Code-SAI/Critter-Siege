@@ -1095,7 +1095,7 @@ export class SynthAudio {
       const isNapalm = gadgetId === "napalm_bomb";
       const isMeteor = gadgetId === "meteor_swarm";
       const isSingularity = gadgetId === "singularity_rift";
-      const isNuke = gadgetId === "acorn_nuke";
+      const isNuke = gadgetId === "acorn_nuke" || gadgetId === "tactical_nuke";
       const isDrill = gadgetId === "burrow_bore";
       const isScatter = gadgetId === "spore_burst";
 
@@ -1305,7 +1305,7 @@ export class SynthAudio {
       const speedNorm = clamp(speed / 28, 0.15, 1.6);
       const diveFactor = clamp(-vel.y / 22, -0.45, 0.65);
       const basePitchMult =
-        voice.gadgetId === "acorn_nuke"
+        voice.gadgetId === "acorn_nuke" || voice.gadgetId === "tactical_nuke"
           ? clamp(1.12 - diveFactor * 0.48, 0.52, 1.35)
           : clamp(0.88 + speedNorm * 0.22 - diveFactor * 0.24, 0.58, 1.45);
       const nextHz = clamp(voice.baseHz * basePitchMult * dopplerRatio, 65, 2800);
@@ -1315,7 +1315,7 @@ export class SynthAudio {
         5200,
       );
       const targetGain = clamp(
-        (voice.gadgetId === "acorn_nuke" ? 0.16 : 0.085) *
+        (voice.gadgetId === "acorn_nuke" ? 0.16 : voice.gadgetId === "tactical_nuke" ? 0.13 : 0.085) *
           (0.65 + speedNorm * 0.55 + proximityBoost * 0.55),
         0.04,
         0.3,
@@ -1695,6 +1695,15 @@ export class SynthAudio {
       return;
     }
 
+    if (gadgetId === "tactical_nuke") {
+      // Crisp micro-silo arming chirp + punchy rocket ignition + falling whistle hint
+      this.playTone(ctx, master, "triangle", 620, 960, 0.12, 0.18, now);
+      this.playTone(ctx, master, "sine", 132, 42, 0.36, 0.4, now + 0.03);
+      this.playTone(ctx, master, "sawtooth", 175, 68, 0.28, 0.16, now + 0.04);
+      this.playFilteredNoise(ctx, master, "lowpass", 1400, 320, 0.38, 0.34, 0.9, now + 0.03);
+      return;
+    }
+
     if (gadgetId === "acorn_nuke") {
       // Tactical silo warning chirp + colossal booster ignition roar
       this.playTone(ctx, master, "sawtooth", 540, 820, 0.16, 0.2, now);
@@ -1827,6 +1836,20 @@ export class SynthAudio {
       this.playTone(ctx, master, "triangle", 1180 * pitchVar, 1760, 0.18, 0.16, now + 0.16);
       this.playTone(ctx, master, "sine", 1640 * pitchVar, 2420, 0.22, 0.14, now + 0.2);
       this.playFilteredNoise(ctx, master, "highpass", 2800 * eqVarB, 1200, 0.32, 0.22, 1.4, now + 0.18);
+      return;
+    }
+
+    if (kind === "tactical_nuke") {
+      // Punchy compact atomic crack + deep mushroom-cloud rumble + crisp shockwave wash
+      this.mixGraph?.triggerDuck(-5.2, 0.48, 0.62, "explosion");
+      this.playFilteredNoise(ctx, master, "highpass", 3200 * eqVarA, 950, 0.038, 0.36, 0.95, now);
+      this.playTone(ctx, master, "sine", 118 * pitchVar, 28, 0.72 * scale, 0.52, now);
+      this.playTone(ctx, master, "sawtooth", 156 * pitchVar, 38, 0.52 * scale, 0.22, now);
+      this.playTone(ctx, master, "triangle", 240 * pitchVar, 52, 0.44 * scale, 0.2, now + 0.025);
+      this.playFilteredNoise(ctx, master, "lowpass", 1320 * eqVarA, 200, 0.68 * scale, 0.4, 0.85, now);
+      this.playFilteredNoise(ctx, master, "bandpass", 2100 * eqVarB, 460, 0.48 * scale, 0.24, 1.1, now + 0.04);
+      this.playTone(ctx, master, "sine", 72 * pitchVar, 28, 0.68 * scale, 0.28, now + 0.28);
+      this.playFilteredNoise(ctx, master, "lowpass", 460 * eqVarB, 105, 0.74 * scale, 0.26, 0.8, now + 0.26);
       return;
     }
 
@@ -2308,6 +2331,14 @@ export class SynthAudio {
       this.playFilteredNoise(ctx, ui, "bandpass", 3400 * p, 1400 * p, 0.036, 0.14 * g, 2.4, now);
       this.playTone(ctx, ui, "sawtooth", 140 * p, 260 * p, 0.12, 0.1 * g, now + 0.012);
       this.playTone(ctx, ui, "sine", 680 * p, 960 * p, 0.09, 0.12 * g, now + 0.03);
+      return;
+    }
+
+    if (gadgetId === "tactical_nuke") {
+      // Crisp fissile safety click + amber-lime core hum
+      this.playFilteredNoise(ctx, ui, "bandpass", 3100 * p, 1450 * p, 0.032, 0.13 * g, 2.2, now);
+      this.playTone(ctx, ui, "triangle", 190 * p, 340 * p, 0.1, 0.11 * g, now + 0.015);
+      this.playTone(ctx, ui, "sine", 780 * p, 1080 * p, 0.08, 0.1 * g, now + 0.03);
       return;
     }
 

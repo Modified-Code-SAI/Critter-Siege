@@ -247,6 +247,15 @@ const WEAPON_ONE_LINERS: Readonly<Record<GadgetId, StaticCompactWeaponCue>> = {
       { command: "fire_now", label: "QUICK SHOT", primary: true },
     ],
   },
+  tactical_nuke: {
+    shortName: "TAC-NUKE",
+    bestLine:
+      "Lob onto enemy clusters for a mushroom-cloud blast and big knockback — watch the wind!",
+    quickButtons: [
+      { command: "toggle_arc", label: "Lob / Flat", primary: false },
+      { command: "fire_now", label: "LAUNCH", primary: true },
+    ],
+  },
   mend_brew: {
     shortName: "MEND BREW (FREE)",
     bestLine: "Click HEAL +45 HP — keeps your turn so you can still shoot!",

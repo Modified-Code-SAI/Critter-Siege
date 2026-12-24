@@ -1582,6 +1582,12 @@ export class ShotPlaybackController {
           shakeAmp = imp.isPull ? 0.72 : 1.3;
           shakeDur = imp.isPull ? 0.38 : 0.56;
           break;
+        case "tactical_nuke":
+          this.svc.vfx.spawnTacticalNukeExplosion(imp.position, blastRadius);
+          superLabel = "TACTICAL NUKE!";
+          shakeAmp = 1.12;
+          shakeDur = 0.62;
+          break;
         case "nuke":
           this.svc.vfx.spawnAcornNuke(imp.position, blastRadius);
           superLabel = "ACORN-AGEDDON!";
@@ -1601,27 +1607,53 @@ export class ShotPlaybackController {
         z: pb.aimDir.z,
       });
       this.svc.cameraRig.triggerFovKick(
-        imp.impactKind === "nuke" ? 10.5 : 6.4,
-        imp.impactKind === "nuke" ? 0.5 : 0.32,
+        imp.impactKind === "nuke"
+          ? 10.5
+          : imp.impactKind === "tactical_nuke"
+            ? 7.8
+            : 6.4,
+        imp.impactKind === "nuke"
+          ? 0.5
+          : imp.impactKind === "tactical_nuke"
+            ? 0.38
+            : 0.32,
       );
       this.svc.triggerPostImpactPulse?.(
         imp.impactKind === "nuke"
           ? 1.25
-          : imp.impactKind === "singularity"
-            ? 0.95
-            : 0.78,
+          : imp.impactKind === "tactical_nuke"
+            ? 0.92
+            : imp.impactKind === "singularity"
+              ? 0.95
+              : 0.78,
       );
       this.svc.onImpactRumble?.(
-        imp.impactKind === "nuke" ? 1.0 : 0.75,
-        imp.impactKind === "nuke" ? 0.85 : 0.55,
-        imp.impactKind === "nuke" ? 360 : 210,
+        imp.impactKind === "nuke"
+          ? 1.0
+          : imp.impactKind === "tactical_nuke"
+            ? 0.82
+            : 0.75,
+        imp.impactKind === "nuke"
+          ? 0.85
+          : imp.impactKind === "tactical_nuke"
+            ? 0.65
+            : 0.55,
+        imp.impactKind === "nuke"
+          ? 360
+          : imp.impactKind === "tactical_nuke"
+            ? 260
+            : 210,
       );
       if (
         !pb.isFinalKo &&
         (imp.impactKind === "nuke" ||
+          imp.impactKind === "tactical_nuke" ||
           (imp.impactKind === "singularity" && !imp.isPull))
       ) {
-        this.svc.chipcam.triggerMicroSlowMo?.(0.55, 0.42);
+        this.svc.chipcam.triggerMicroSlowMo?.(
+          imp.impactKind === "tactical_nuke" ? 0.36 : 0.55,
+          imp.impactKind === "tactical_nuke" ? 0.52 : 0.42,
+        );
       }
       if (!pb.superPopupShown && superLabel) {
         pb.superPopupShown = true;
@@ -1636,9 +1668,11 @@ export class ShotPlaybackController {
         pb.hitStopSec ?? 0,
         imp.impactKind === "nuke"
           ? 0.105
-          : imp.impactKind === "singularity"
-            ? 0.08
-            : 0.065,
+          : imp.impactKind === "tactical_nuke"
+            ? 0.085
+            : imp.impactKind === "singularity"
+              ? 0.08
+              : 0.065,
       );
       if (isFinalScheduledImpact) {
         this.emitHitPopups(pb, state);
@@ -1646,7 +1680,46 @@ export class ShotPlaybackController {
       return;
     }
 
-    this.svc.vfx.spawnExplosion(imp.position, blastRadius, Boolean(imp.isPull));
+    // Bespoke signature detonation VFX for every standard arsenal ability
+    const vfxAny = this.svc.vfx as unknown as Partial<{
+      spawnGaleMortarBurst: (p: Vec3, r: number) => void;
+      spawnScatterBombletBurst: (p: Vec3, r: number, idx: number) => void;
+      spawnBurrowBoreBreach: (p: Vec3, r: number) => void;
+      spawnSeekerFireflyBurst: (p: Vec3, r: number) => void;
+      spawnGravityMineBurst: (p: Vec3, r: number) => void;
+      spawnShockMagnetBurst: (p: Vec3, r: number) => void;
+    }>;
+    if (pb.gadgetId === "gale_mortar" && typeof vfxAny.spawnGaleMortarBurst === "function") {
+      vfxAny.spawnGaleMortarBurst(imp.position, blastRadius);
+    } else if (
+      pb.gadgetId === "spore_burst" &&
+      typeof vfxAny.spawnScatterBombletBurst === "function"
+    ) {
+      const impIdx = Math.max(0, pb.impacts.indexOf(imp));
+      vfxAny.spawnScatterBombletBurst(imp.position, blastRadius, impIdx);
+    } else if (
+      pb.gadgetId === "burrow_bore" &&
+      typeof vfxAny.spawnBurrowBoreBreach === "function"
+    ) {
+      vfxAny.spawnBurrowBoreBreach(imp.position, blastRadius);
+    } else if (
+      pb.gadgetId === "seeker_firefly" &&
+      typeof vfxAny.spawnSeekerFireflyBurst === "function"
+    ) {
+      vfxAny.spawnSeekerFireflyBurst(imp.position, blastRadius);
+    } else if (
+      pb.gadgetId === "gravity_mine" &&
+      typeof vfxAny.spawnGravityMineBurst === "function"
+    ) {
+      vfxAny.spawnGravityMineBurst(imp.position, blastRadius);
+    } else if (
+      pb.gadgetId === "shock_magnet" &&
+      typeof vfxAny.spawnShockMagnetBurst === "function"
+    ) {
+      vfxAny.spawnShockMagnetBurst(imp.position, blastRadius);
+    } else {
+      this.svc.vfx.spawnExplosion(imp.position, blastRadius, Boolean(imp.isPull));
+    }
     this.svc.audio.playExplosion(blastRadius, imp.position);
     this.svc.onVisualSoundCue?.("Explosion", imp.position);
     const shakeAmp = Math.min(1.15, 0.25 + blastRadius * 0.22);

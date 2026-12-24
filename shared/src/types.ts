@@ -79,6 +79,7 @@ export type StandardGadgetId =
   | "seeker_firefly"
   | "gravity_mine"
   | "shock_magnet"
+  | "tactical_nuke"
   | "mend_brew";
 
 /** Escalating Cycle-4 Overdrive super-weapons (Rounds 1-10, Acorn Nuke on final round). */
@@ -92,12 +93,13 @@ export type OverdriveGadgetId =
 /** Artillery weapons, utility gadgets, and escalating Cycle-4 Overdrive super-weapons. */
 export type GadgetId = StandardGadgetId | OverdriveGadgetId;
 
-/** Visual/audio impact archetype tag for escalating Overdrive super-weapons. */
+/** Visual/audio impact archetype tag for escalating Overdrive & tactical super-weapons. */
 export type ImpactKind =
   | "napalm"
   | "lightning"
   | "meteor"
   | "singularity"
+  | "tactical_nuke"
   | "nuke";
 
 /** Sculpted SDF island biome themes. */

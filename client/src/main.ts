@@ -275,6 +275,7 @@ const GADGET_COLORS: Record<StandardGadgetId | OverdriveGadgetId, number> = {
   seeker_firefly: 0x38f5ff,
   gravity_mine: 0xa855f7,
   shock_magnet: 0x60a5fa,
+  tactical_nuke: 0xbef264,
   mend_brew: 0x22c55e,
   napalm_bomb: 0xff5a1f,
   thunder_barrage: 0x38bdf8,
@@ -3508,6 +3509,8 @@ class CritterSiegeApp {
       this.bossRenderer.sync(state.boss ?? null, 0, this.elapsedSec);
       this.clearRoundTransientVisuals();
       this.cameraRig.resetForNewMatch();
+      // Pre-compile scene & VFX shaders ahead of first shot so ability activation never stutters
+      this.worldScene.prewarmShaders(this.cameraRig.camera);
     } else {
       if (state.round !== this.lastMatchRound) {
         this.lastMatchRound = state.round;
@@ -3797,12 +3800,18 @@ class CritterSiegeApp {
       this.playCollapsedPropFoley(collapsed);
     }
     if (dirtyList.some((key) => key.includes(",0,"))) {
-      const bakeNowMs = performance.now();
-      if (bakeNowMs - this.lastShorelineBakeMs >= SHORELINE_BORE_THROTTLE_MS) {
-        this.worldScene.updateShorelineFromWorld(this.activeWorld, waterLevel);
-        this.markShorelineBaked(waterLevel);
-      } else {
+      // Defer 256x256 SDF shoreline texture rebake while a shot is actively flying/detonating
+      // so impact frames never hitch; flushDirtyShoreline runs cleanly once shot playback finishes.
+      if (this.shotController.playback !== null) {
         this.shorelineDirty = true;
+      } else {
+        const bakeNowMs = performance.now();
+        if (bakeNowMs - this.lastShorelineBakeMs >= SHORELINE_BORE_THROTTLE_MS) {
+          this.worldScene.updateShorelineFromWorld(this.activeWorld, waterLevel);
+          this.markShorelineBaked(waterLevel);
+        } else {
+          this.shorelineDirty = true;
+        }
       }
     }
   }
@@ -3854,8 +3863,12 @@ class CritterSiegeApp {
         this.playCollapsedPropFoley(collapsed);
       }
       if (dirtyList.some((key) => key.includes(",0,"))) {
-        this.worldScene.updateShorelineFromWorld(this.activeWorld, state.waterLevel);
-        this.markShorelineBaked(state.waterLevel);
+        if (this.shotController.playback !== null) {
+          this.shorelineDirty = true;
+        } else {
+          this.worldScene.updateShorelineFromWorld(this.activeWorld, state.waterLevel);
+          this.markShorelineBaked(state.waterLevel);
+        }
       }
     }
   }

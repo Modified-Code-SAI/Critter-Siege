@@ -475,7 +475,7 @@ export function renderLobbyBladeHtml(params: {
         <span class="cs-loadout-card-name">Pip's Siege Forge</span>
       </div>
       <div class="cs-loadout-stat-line cs-stat-forged">${totalForgeMk}/${maxForgeMk} Mk · ${profile.alloy ?? 0} Alloy</div>
-      <div class="cs-loadout-card-desc">${isOnlineLoadoutPreview ? "Fair PvP · Forged 3D rune skins still display!" : "Temper weapons Mk.II–V for PvE power & 3D runes."}</div>
+      <div class="cs-loadout-card-desc">${isOnlineLoadoutPreview ? "Fair PvP · 3D runes show" : "Upgrade Mk.II–V & 3D runes"}</div>
       <div class="cs-loadout-card-foot">
         <span class="cs-loadout-charges">WAR ROOM</span>
         <span class="cs-loadout-price">Open Forge →</span>
@@ -494,7 +494,7 @@ export function renderLobbyBladeHtml(params: {
             <button type="button" class="cs-close-btn" data-action="close-loadout" aria-label="Close Loadout Customizer">×</button>
           </div>
         </div>
-        <div class="cs-shop-sub">${isOnlineLoadoutPreview ? "Fair Online PvP: Base weapon stats active. Unspent Siege Coins carry into Round 1!" : "Unspent Siege Coins carry straight into Round 1! Forged Mk.II–V bonuses active in PvE."}</div>
+        <div class="cs-shop-sub">${isOnlineLoadoutPreview ? "Fair PvP: base stats · Unused coins carry over" : "Unused coins carry to Round 1 · PvE Forge active"}</div>
         <div class="cs-loadout-grid">${loadoutCardsHtml}${forgePromoCardHtml}</div>
       </aside>
     `
@@ -567,7 +567,7 @@ export function renderLobbyBladeHtml(params: {
           .join("")
       : flags.publicRoomsError
         ? `<div class="cs-rb-empty cs-rb-error" data-ref="rb-error" role="alert">${escapeHtml(flags.publicRoomsError)}</div>`
-        : `<div class="cs-rb-empty">No open public lobbies yet. Use Quick Match or create a Public room!</div>`;
+        : `<div class="cs-rb-empty">No open rooms — Quick Match or Create Room.</div>`;
 
   const onlineSpectatorCount = onlineLobby?.spectatorCount ?? 0;
   const spectatorChipHtml =
@@ -593,7 +593,7 @@ export function renderLobbyBladeHtml(params: {
             <button type="button" class="cs-mini-pill-btn cs-danger-pill" data-action="leave-room">Leave</button>
           </div>
         </div>
-        ${isSpectator ? `<div class="cs-wait-note">Watching as live Spectator (read-only)</div>` : ""}
+        ${isSpectator ? `<div class="cs-wait-note">Spectator Mode</div>` : ""}
         <div class="cs-roster">
           ${onlineLobby.players
             .map(
@@ -653,7 +653,7 @@ export function renderLobbyBladeHtml(params: {
                       ? "Legacy server — redeploy for KO-only rounds &amp; flat 150 HP (waiting for host to launch...)."
                       : waitingOnLabels.length > 0
                         ? `Waiting on: ${escapeHtml(waitingOnLabels.join(", "))}`
-                        : "All ready — waiting for host to launch..."
+                        : "All ready — waiting for host"
                   }</div>`
                 : ""
           }
@@ -665,7 +665,7 @@ export function renderLobbyBladeHtml(params: {
       <div class="cs-mp-drawer">
         ${warmupPillHtml}
         ${multiplayerErrorHtml}
-        <button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-action="quick-play">${getModeSvgIcon("quick_match", 15)}<span>Quick Match (Auto-Join)</span></button>
+        <button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-action="quick-play">${getModeSvgIcon("quick_match", 15)}<span>Quick Match</span></button>
         <div class="cs-mp-create-row">
           <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-action="create-room">Create Room</button>
           <button type="button" class="cs-mini-pill-btn ${activeIsPublic ? "cs-vis-public" : ""}" data-action="toggle-visibility" title="List room in Public Open Lobbies">${activeIsPublic ? "Public" : "Private"}</button>
@@ -723,7 +723,7 @@ export function renderLobbyBladeHtml(params: {
         <span class="cs-cosmetic-swatch" style="background:${safeHex};box-shadow:0 0 12px ${safeHex}88"></span>
         <div class="cs-shop-info">
           <strong>${escapeHtml(cosmetic.name)}</strong>
-          <span>${escapeHtml(cosmetic.description)}</span>
+          <span>Aura Tint</span>
         </div>
         ${
           unlocked
@@ -741,13 +741,12 @@ export function renderLobbyBladeHtml(params: {
           <span class="cs-shop-head-title">${getUiIcon("essence", 16)}<span>Essence Shop</span><strong class="cs-shop-bal">${profile.essence} Ess</strong></span>
           <button type="button" class="cs-close-btn" data-action="close-shop" aria-label="Close Shop">×</button>
         </div>
-        <div class="cs-shop-sub">Unlockable Critters</div>
+        <div class="cs-shop-sub">Critters</div>
         <div class="cs-shop-list">${unlockableSpeciesHtml}</div>
-        <div class="cs-shop-sub">Cosmetic Aura Accents</div>
+        <div class="cs-shop-sub">Aura Colors</div>
         <div class="cs-shop-list">${cosmeticCardsHtml}</div>
         <div class="cs-shop-forge-cta">
-          <span>Want to temper Mk.II–V weapons or open War Chests?</span>
-          <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-action="open-warroom-forge">Open War Room &amp; Siege Forge →</button>
+          <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-action="open-warroom-forge">Siege Forge &amp; Chests →</button>
         </div>
       </aside>
     `
@@ -864,7 +863,7 @@ export function renderLobbyBladeHtml(params: {
         )
       : null;
   const campaignSubText = nextCampaignMission
-    ? `Next: ${nextCampaignMission.act}.${nextCampaignMission.indexInAct} ${nextCampaignMission.title} · ${campaignTotalStars}/72 Stars`
+    ? `Next ${nextCampaignMission.act}.${nextCampaignMission.indexInAct} · ${campaignTotalStars}/72★`
     : t("title.mode.campaign_sub", {
         cleared: campaignClearedCount,
         stars: campaignTotalStars,
@@ -983,7 +982,7 @@ export function renderLobbyBladeHtml(params: {
             <span class="cs-title-cmd-ptr" aria-hidden="true">▸</span>
             <span class="cs-title-cmd-copy">
               <span class="cs-title-cmd-label">${escapeHtml(t("title.utility.quick_match").toUpperCase())}</span>
-              <span class="cs-title-cmd-sub">Instant Auto-Queue</span>
+              <span class="cs-title-cmd-sub">Instant Match</span>
             </span>
           </button>
         </div>
@@ -1040,14 +1039,14 @@ export function renderLobbyBladeHtml(params: {
               </div>
               <div class="cs-gauntlet-stage-card" aria-label="4-Stage Archipelago Gauntlet Preview">
                 <div class="cs-daily-stage-head">
-                  <strong>4-Island Escalating Boss Siege</strong>
-                  <span>+1 Silver Chest on Clear</span>
+                  <strong>4-Stage Boss Run</strong>
+                  <span>+1 Silver Chest</span>
                 </div>
                 <div class="cs-gauntlet-steps">
-                  <span>1. Emerald</span><span>→</span><span>2. Canyon</span><span>→</span><span>3. Pillars</span><span>→</span><strong class="cs-gauntlet-boss-step">4. Dreadnought</strong>
+                  <span>1. Emerald</span><span>→</span><span>2. Canyon</span><span>→</span><span>3. Pillars</span><span>→</span><strong class="cs-gauntlet-boss-step">4. Boss</strong>
                 </div>
                 <div class="cs-daily-stage-foot">
-                  <span>Keep Mutations Across Stages · PvE Build Active</span>
+                  <span>Mutations carry · PvE Active</span>
                   <strong>${gauntletClears} Clears · ${bossDefeats} Boss KOs</strong>
                 </div>
               </div>
@@ -1072,13 +1071,13 @@ export function renderLobbyBladeHtml(params: {
                     <span>${escapeHtml(dailyPuzzle.dateKey)}</span>
                   </div>
                   <div class="cs-daily-stage-pars">
-                    <span class="cs-par-gold">Gold ≤ ${parGold}T (+100 Ess · +1 Chest)</span>
+                    <span class="cs-par-gold">Gold ≤ ${parGold}T (+100 Ess)</span>
                     <span class="cs-par-silver">Silver ≤ ${parSilver}T</span>
                     <span class="cs-par-bronze">Bronze ≤ ${parBronze}T</span>
                   </div>
                   <div class="cs-daily-stage-foot">
-                    <span>Hero: ${escapeHtml(dailySpeciesMeta.shortName)} · ${escapeHtml(dailyThemeMeta?.shortLabel ?? "Spire")} · Fixed Seed</span>
-                    <strong>${dailyGolds > 0 ? `${dailyGolds} Gold · ${dailyWins} Clears` : `${dailyWins} Career Clears`}</strong>
+                    <span>Hero: ${escapeHtml(dailySpeciesMeta.shortName)} · ${escapeHtml(dailyThemeMeta?.shortLabel ?? "Spire")}</span>
+                    <strong>${dailyGolds > 0 ? `${dailyGolds} Gold` : `${dailyWins} Clears`}</strong>
                   </div>
                 </div>
               `;
@@ -1117,6 +1116,14 @@ export function renderLobbyBladeHtml(params: {
 
         ${stagingPrimaryActionHtml}
         ${multiplayerDrawerHtml}
+
+        <div class="cs-stage-flow" aria-label="Setup Steps">
+          <span class="cs-flow-step cs-flow-active"><em>1</em> Hero</span>
+          <span class="cs-flow-arrow" aria-hidden="true">→</span>
+          <span class="cs-flow-step ${showRulesBody || flags.loadoutOpen ? "cs-flow-active" : ""}"><em>2</em> Rules &amp; Gear</span>
+          <span class="cs-flow-arrow" aria-hidden="true">→</span>
+          <span class="cs-flow-step"><em>3</em> Launch</span>
+        </div>
 
         <div class="cs-species-strip-wrap">
           <div class="cs-species-grid cs-species-strip">${speciesTilesHtml}</div>
@@ -1210,7 +1217,7 @@ export function renderLobbyBladeHtml(params: {
       ${shopDrawerHtml}
     </div>
 
-    <div class="cs-hero-stage-badge cs-glass" style="--sp-accent:${activeSpecMeta.accent}">
+    <div class="cs-hero-stage-badge cs-glass" style="--sp-accent:${activeSpecMeta.accent}" title="${escapeHtml(activeSpecDef.description)}">
       <div class="cs-hero-stage-top">
         <img class="cs-hero-stage-avatar" src="${getSpeciesPortraitUrl(profile.selectedSpecies)}" alt="${escapeHtml(activeSpecDef.name)}" />
         <div class="cs-hero-stage-head-copy">
@@ -1219,7 +1226,6 @@ export function renderLobbyBladeHtml(params: {
           <span class="cs-hero-stage-chip">${getSpeciesSkillSvgIcon(activeSpecDef.skillId, 13)} ${escapeHtml(activeSkillDef.name)}</span>
         </div>
       </div>
-      <div class="cs-hero-stage-desc">${escapeHtml(activeSpecDef.description)}</div>
       <div class="cs-hero-stats">
         <div class="cs-hero-stat">
           <div class="cs-hero-stat-head"><span>HP</span><strong>${activeSpecDef.baseHp}</strong></div>

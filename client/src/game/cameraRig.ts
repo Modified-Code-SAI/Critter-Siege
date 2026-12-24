@@ -124,6 +124,8 @@ export class CameraRig {
   private readonly shotTravelDir = new THREE.Vector3(0, 0, 1);
   private readonly targetShotTravelDir = new THREE.Vector3(0, 0, 1);
   private hasLastShotPos = false;
+  private shotCamEntrySec = 0;
+  private smoothedShotArmFrac = 1.0;
   private shotBankRoll = 0;
   private killCamOrbitAngle = 0;
   private baseFov = DEFAULT_FOV;
@@ -161,6 +163,8 @@ export class CameraRig {
     this.prevPhase = null;
     this.lastLocalAlive = true;
     this.hasLastShotPos = false;
+    this.shotCamEntrySec = 0;
+    this.smoothedShotArmFrac = 1.0;
     this.tabletopYaw = Math.PI * 0.25;
     this.smoothedTabletopYaw = Math.PI * 0.25;
     this.tabletopPitch = TABLETOP_DEFAULT_PITCH;
@@ -308,6 +312,8 @@ export class CameraRig {
   public setShotCamActive(active: boolean, initialDir?: Vec3): void {
     this.shotCamActive = active;
     this.hasLastShotPos = false;
+    this.shotCamEntrySec = 0;
+    this.smoothedShotArmFrac = 1.0;
     if (!active) {
       this.killCamOrbitAngle = 0;
     }
@@ -514,7 +520,17 @@ export class CameraRig {
       this.shotBankRoll *= Math.exp(-10 * safeDt);
       this.computeFloodCamPose(ctx.world, safeDt, targetY, ctx.waterLevel);
     } else if (this.mode === "shot_cam") {
-      dampRate = chipcamActive ? 8.5 : 13.5;
+      if (prevMode !== "shot_cam") {
+        this.shotCamEntrySec = 0;
+      } else {
+        this.shotCamEntrySec += safeDt;
+      }
+      // Responsive smooth entry glide during first 0.32s, then steady buttery tracking
+      dampRate = chipcamActive
+        ? 8.5
+        : this.shotCamEntrySec < 0.32
+          ? 16.0
+          : 11.5;
       if (chipcamActive && this.shakeScale > 0) {
         targetFov = clamp(
           this.baseFov - KILL_CAM_FOV_PULL_DEG * this.shakeScale,
@@ -554,10 +570,12 @@ export class CameraRig {
     } else if (
       this.mode === "shot_cam" &&
       prevMode !== "shot_cam" &&
-      this.currentPos.distanceTo(this.desiredPos) > 16.0
+      this.currentPos.distanceTo(this.desiredPos) > 22.0
     ) {
+      // Only fast-approach when transitioning from zoomed-out full-island overview (>22m away)
+      // so normal combat shots glide smoothly into Shot Cam without snapping.
       this.currentPos.lerp(this.desiredPos, 0.82);
-      this.currentLookAt.copy(this.desiredLookAt);
+      this.currentLookAt.lerp(this.desiredLookAt, 0.85);
       if (
         ctx.world.isSolid(
           this.currentPos.x,
@@ -568,9 +586,13 @@ export class CameraRig {
         this.currentPos.copy(this.desiredPos);
       }
     } else {
-      const alpha = safeDt > 0 ? 1 - Math.exp(-dampRate * safeDt) : 1;
-      this.currentPos.lerp(this.desiredPos, alpha);
-      this.currentLookAt.lerp(this.desiredLookAt, alpha);
+      const posAlpha = safeDt > 0 ? 1 - Math.exp(-dampRate * safeDt) : 1;
+      const lookAlpha =
+        this.mode === "shot_cam" && prevMode !== "shot_cam"
+          ? Math.min(1, posAlpha * 1.35)
+          : posAlpha;
+      this.currentPos.lerp(this.desiredPos, posAlpha);
+      this.currentLookAt.lerp(this.desiredLookAt, lookAlpha);
 
       if (
         (this.mode === "tabletop" || this.mode === "shot_cam") &&
@@ -580,7 +602,25 @@ export class CameraRig {
           this.currentPos.z,
         )
       ) {
-        this.currentPos.copy(this.desiredPos);
+        // Lift gently over solid terrain ridges rather than snapping instantaneously
+        const surfY = ctx.world.getSurfaceY(
+          this.currentPos.x,
+          this.currentPos.z,
+        );
+        if (surfY !== null && !ctx.world.isSolid(this.currentPos.x, surfY + 2.4, this.currentPos.z)) {
+          this.currentPos.y = Math.max(this.currentPos.y, surfY + 2.4);
+        } else {
+          this.currentPos.lerp(this.desiredPos, 0.65);
+          if (
+            ctx.world.isSolid(
+              this.currentPos.x,
+              this.currentPos.y,
+              this.currentPos.z,
+            )
+          ) {
+            this.currentPos.copy(this.desiredPos);
+          }
+        }
       }
     }
 
@@ -1033,17 +1073,35 @@ export class CameraRig {
         obstructedDist === null &&
         this.isClearVantage(world, idealX, idealY, idealZ, SHOT_CAM_SDF_CLEARANCE)
       ) {
-        this.desiredPos.set(idealX, idealY, idealZ);
+        // Smoothly extend spring arm back toward 1.0 when obstacle clears (eliminates jerky pop-out)
+        const recoverAlpha = dtSec > 0 ? 1 - Math.exp(-6.5 * dtSec) : 1;
+        this.smoothedShotArmFrac += (1.0 - this.smoothedShotArmFrac) * recoverAlpha;
+        const f = clamp(this.smoothedShotArmFrac, 0.32, 1.0);
+        const sx = this.lastShotPos.x + rayDx * f;
+        const sy = this.lastShotPos.y + rayDy * f;
+        const sz = this.lastShotPos.z + rayDz * f;
+        if (this.isClearVantage(world, sx, sy, sz, SHOT_CAM_SDF_CLEARANCE)) {
+          this.desiredPos.set(sx, sy, sz);
+        } else {
+          this.smoothedShotArmFrac = 1.0;
+          this.desiredPos.set(idealX, idealY, idealZ);
+        }
         return;
       }
 
       if (obstructedDist !== null && rayLen > 1e-4) {
         const safeDist = obstructedDist - SHOT_CAM_PULLBACK_MARGIN;
         if (safeDist >= SHOT_CAM_MIN_ARM) {
-          const frac = safeDist / rayLen;
-          const cx = this.lastShotPos.x + rayDx * frac;
-          const cy = this.lastShotPos.y + rayDy * frac;
-          const cz = this.lastShotPos.z + rayDz * frac;
+          const targetFrac = clamp(safeDist / rayLen, 0.32, 1.0);
+          // Snap-free rapid pull-in so cliffs never occlude the projectile
+          const pullAlpha = dtSec > 0 ? 1 - Math.exp(-24.0 * dtSec) : 1;
+          this.smoothedShotArmFrac = Math.min(
+            targetFrac,
+            this.smoothedShotArmFrac + (targetFrac - this.smoothedShotArmFrac) * pullAlpha,
+          );
+          const cx = this.lastShotPos.x + rayDx * this.smoothedShotArmFrac;
+          const cy = this.lastShotPos.y + rayDy * this.smoothedShotArmFrac;
+          const cz = this.lastShotPos.z + rayDz * this.smoothedShotArmFrac;
           if (this.isClearVantage(world, cx, cy, cz, SHOT_CAM_SDF_CLEARANCE)) {
             this.desiredPos.set(cx, cy, cz);
             return;

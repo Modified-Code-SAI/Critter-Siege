@@ -350,6 +350,7 @@ function makeCritter(overrides: Partial<CritterState> = {}): CritterState {
       seeker_firefly: 2,
       gravity_mine: 0,
       shock_magnet: 0,
+      tactical_nuke: 0,
       mend_brew: 0,
       napalm_bomb: 0,
       thunder_barrage: 0,

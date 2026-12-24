@@ -538,6 +538,10 @@ export class MatchEventDispatcher {
                 y: this.ctx.movement.pos.y,
                 z: this.ctx.movement.pos.z,
               };
+          const vfxHeal = this.ctx.vfx as unknown as Partial<{
+            spawnMendBrewBurst: (p: Vec3) => void;
+          }>;
+          vfxHeal.spawnMendBrewBurst?.(pos);
           this.ctx.spawnWorldPopup(
             { x: pos.x, y: pos.y + 1.65, z: pos.z },
             `+${Math.round(ev.amount)} HP!`,

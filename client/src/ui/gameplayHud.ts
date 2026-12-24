@@ -81,9 +81,10 @@ export function renderShapeMarkerBadgeHtml(
 export function renderWindCompassMarkup(): string {
   return `
     <div class="cs-wind-widget cs-wind-dial" data-ref="wind-widget" data-strength="calm" title="Wind direction (camera-aligned) &amp; speed">
-      <svg class="cs-wind-dial-ring" viewBox="0 0 32 32" width="24" height="24" fill="none" aria-hidden="true">
-        <circle cx="16" cy="16" r="14" stroke="rgba(200,156,84,0.48)" stroke-width="1.4"/>
-        <path d="M16 2.5v3M16 26.5v3M2.5 16h3M26.5 16h3" stroke="rgba(248,251,255,0.45)" stroke-width="1.3" stroke-linecap="round"/>
+      <svg class="cs-wind-dial-ring" viewBox="0 0 32 32" width="26" height="26" fill="none" aria-hidden="true">
+        <circle cx="16" cy="16" r="14.2" fill="rgba(11,15,24,0.72)" stroke="rgba(212,161,78,0.68)" stroke-width="1.5"/>
+        <circle cx="16" cy="16" r="11.2" stroke="rgba(244,239,228,0.16)" stroke-width="0.9" stroke-dasharray="2 2.4"/>
+        <path d="M16 1.8v3.2M16 27v3.2M1.8 16h3.2M27 16h3.2" stroke="rgba(245,196,105,0.78)" stroke-width="1.35" stroke-linecap="round"/>
       </svg>
       <div class="cs-wind-arrow" data-ref="wind-arrow">
         ${getUiIcon("wind", 14)}

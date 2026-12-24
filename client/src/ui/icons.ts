@@ -205,6 +205,18 @@ export function getGadgetSvgIcon(gadget: GadgetId, size = 24): string {
         s,
       );
 
+    case "tactical_nuke":
+      // Compact finned tactical fissile warhead + stylized mini mushroom plume
+      return wrapSvg(
+        `<path d="M5.6 10.6c0-3.3 2.8-5.8 6.4-5.8s6.4 2.5 6.4 5.8c0 1.2-1 2.1-2.4 2.1H8c-1.4 0-2.4-.9-2.4-2.1z" fill="#f97316" stroke="#fde68a" stroke-width="1.35"/>
+         <path d="M8.1 10.3c0-1.9 1.7-3.4 3.9-3.4s3.9 1.5 3.9 3.4H8.1z" fill="#bef264"/>
+         <path d="M10.4 12.7v3.8L8.2 19h7.6l-2.2-2.5v-3.8" fill="#fb923c" stroke="#fde68a" stroke-width="1.25" stroke-linejoin="round"/>
+         <ellipse cx="12" cy="15.2" rx="4.4" ry="1.15" stroke="#e0f2fe" stroke-width="1.25"/>
+         <path d="M5.2 20.6h13.6" stroke="#bef264" stroke-width="1.5" stroke-linecap="round"/>
+         <circle cx="12" cy="8.9" r="1.2" fill="#fef08a"/>`,
+        s,
+      );
+
     case "mend_brew":
       // Glowing emerald herbal potion flask + crisp healing cross
       return wrapSvg(

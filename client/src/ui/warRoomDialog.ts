@@ -1028,8 +1028,8 @@ export class WarRoomDialog {
       <div class="cs-wr-shell">
         <header class="cs-wr-header">
           <div class="cs-wr-brand">
-            <span class="cs-wr-kicker">SHATTERED ARCHIPELAGO · COMMAND HEADQUARTERS</span>
-            <h2 id="cs-warroom-title" class="cs-wr-title">War Room &amp; Campaign</h2>
+            <span class="cs-wr-kicker">COMMAND HQ</span>
+            <h2 id="cs-warroom-title" class="cs-wr-title">War Room</h2>
           </div>
           <div class="cs-wr-currencies" aria-label="Commander Resources">
             <span class="cs-wr-pill cs-wr-pill-power" title="Combined RPG Commander Power (Level, Stars, Talents, Forge &amp; Relics)">
@@ -1056,20 +1056,29 @@ export class WarRoomDialog {
         </header>
 
         <nav class="cs-wr-tabs" role="tablist" aria-label="War Room Sections">
-          <button type="button" role="tab" class="cs-wr-tab ${this.activeTab === "campaign" ? "cs-active" : ""}" data-wr-tab="campaign" aria-selected="${this.activeTab === "campaign"}">
-            Campaign Map <span class="cs-wr-tab-meta">${completedIds.length}/24</span>
+          <button type="button" role="tab" class="cs-wr-tab ${this.activeTab === "campaign" ? "cs-active" : ""}" data-wr-tab="campaign" aria-selected="${this.activeTab === "campaign"}" title="Play story missions to earn Stars, Essence, Alloy &amp; Chests">
+            <span class="cs-wr-tab-step">1</span>
+            <span class="cs-wr-tab-copy"><strong>Campaign</strong><em>${completedIds.length}/24 · Story</em></span>
           </button>
-          <button type="button" role="tab" class="cs-wr-tab ${this.activeTab === "talents" ? "cs-active" : ""}" data-wr-tab="talents" aria-selected="${this.activeTab === "talents"}">
-            Talents &amp; Mastery ${availTalents > 0 ? `<span class="cs-wr-badge-alert">${availTalents}</span>` : ""}
+          <button type="button" role="tab" class="cs-wr-tab ${this.activeTab === "talents" ? "cs-active" : ""}" data-wr-tab="talents" aria-selected="${this.activeTab === "talents"}" title="Spend Commander level points &amp; track Hero Mastery">
+            <span class="cs-wr-tab-step">2</span>
+            <span class="cs-wr-tab-copy"><strong>Talents</strong><em>Skill Tree</em></span>
+            ${availTalents > 0 ? `<span class="cs-wr-badge-alert">${availTalents}</span>` : ""}
           </button>
-          <button type="button" role="tab" class="cs-wr-tab ${this.activeTab === "forge" ? "cs-active" : ""}" data-wr-tab="forge" aria-selected="${this.activeTab === "forge"}">
-            Siege Forge ${readyToForgeCount > 0 ? `<span class="cs-wr-badge-alert cs-wr-badge-forge">${readyToForgeCount}</span>` : ""}
+          <button type="button" role="tab" class="cs-wr-tab ${this.activeTab === "forge" ? "cs-active" : ""}" data-wr-tab="forge" aria-selected="${this.activeTab === "forge"}" title="Upgrade weapons Mk.I to Mk.V with Essence &amp; Alloy">
+            <span class="cs-wr-tab-step">3</span>
+            <span class="cs-wr-tab-copy"><strong>Siege Forge</strong><em>Mk.I–V Gear</em></span>
+            ${readyToForgeCount > 0 ? `<span class="cs-wr-badge-alert cs-wr-badge-forge">${readyToForgeCount}</span>` : ""}
           </button>
-          <button type="button" role="tab" class="cs-wr-tab ${this.activeTab === "relics" ? "cs-active" : ""}" data-wr-tab="relics" aria-selected="${this.activeTab === "relics"}">
-            Vault &amp; Chests ${totalChests > 0 ? `<span class="cs-wr-badge-alert">${totalChests}</span>` : ""}
+          <button type="button" role="tab" class="cs-wr-tab ${this.activeTab === "relics" ? "cs-active" : ""}" data-wr-tab="relics" aria-selected="${this.activeTab === "relics"}" title="Open War Chests &amp; equip up to 3 Relics for Set Bonuses">
+            <span class="cs-wr-tab-step">4</span>
+            <span class="cs-wr-tab-copy"><strong>Vault</strong><em>Chests &amp; Relics</em></span>
+            ${totalChests > 0 ? `<span class="cs-wr-badge-alert">${totalChests}</span>` : ""}
           </button>
-          <button type="button" role="tab" class="cs-wr-tab ${this.activeTab === "bounties" ? "cs-active" : ""}" data-wr-tab="bounties" aria-selected="${this.activeTab === "bounties"}">
-            Bounties ${claimableBounties > 0 ? `<span class="cs-wr-badge-alert">${claimableBounties}</span>` : ""}
+          <button type="button" role="tab" class="cs-wr-tab ${this.activeTab === "bounties" ? "cs-active" : ""}" data-wr-tab="bounties" aria-selected="${this.activeTab === "bounties"}" title="Claim Daily Drops, Bounties &amp; Star Milestones">
+            <span class="cs-wr-tab-step">5</span>
+            <span class="cs-wr-tab-copy"><strong>Bounties</strong><em>Bonus Loot</em></span>
+            ${claimableBounties > 0 ? `<span class="cs-wr-badge-alert">${claimableBounties}</span>` : ""}
           </button>
         </nav>
 
@@ -1295,7 +1304,7 @@ export class WarRoomDialog {
             }).join("")}
           </div>
 
-          <div class="cs-chart-act-lore">
+          <div class="cs-chart-act-lore" title="${escapeHtml(CAMPAIGN_ACTS[activeMission.act - 1]?.summary ?? "")}">
             <div class="cs-chart-act-lore-copy">
               <div class="cs-act-lore-head">
                 <strong>${escapeHtml(CAMPAIGN_ACTS[activeMission.act - 1]?.title ?? "")}</strong>
@@ -1306,11 +1315,10 @@ export class WarRoomDialog {
                     actIdx === 4 ? "mythic" : actIdx >= 2 ? "gold" : "silver";
                   const bonusLabel = CHEST_META[actBonusTier].label;
                   return actClaimed
-                    ? `<span class="cs-act-bonus-pill cs-act-bonus-done">✓ Act ${actIdx} Bonus Claimed</span>`
+                    ? `<span class="cs-act-bonus-pill cs-act-bonus-done">✓ Act ${actIdx} Claimed</span>`
                     : `<span class="cs-act-bonus-pill" style="--bonus-col:${CHEST_META[actBonusTier].color}">Act ${actIdx} Clear Bonus: +1 ${escapeHtml(bonusLabel)}</span>`;
                 })()}
               </div>
-              <span>${escapeHtml(CAMPAIGN_ACTS[activeMission.act - 1]?.summary ?? "")}</span>
             </div>
             <div class="cs-act-trophies" aria-label="Act Boss Trophies (Click to Jump to Boss)">
               ${CAMPAIGN_ACTS.map((a) => {
@@ -1335,48 +1343,30 @@ export class WarRoomDialog {
         </div>
 
         <aside class="cs-mission-dossier" data-ref="mission-dossier">
-          <div class="cs-dossier-head">
+          <div class="cs-dossier-head" title="${escapeHtml(activeMission.synopsis)}">
             <span class="cs-dossier-kicker">ACT ${activeMission.act} · MISSION ${activeMission.act}.${activeMission.indexInAct} · ${escapeHtml(activeMission.locationName.toUpperCase())}</span>
             <h3 class="cs-dossier-title">${escapeHtml(activeMission.title)}</h3>
-            <div class="cs-dossier-sub">${escapeHtml(activeMission.subtitle)}</div>
             ${
               activeRecord
-                ? `<div class="cs-dossier-record cs-rec-${activeRecord.bestDifficulty}">Cleared ${activeRecord.clears}× · Best: ${activeRecord.stars}/3★ · ${activeRecord.bestDifficulty.toUpperCase()} · ${activeRecord.bestTurns} Turns</div>`
+                ? `<div class="cs-dossier-record cs-rec-${activeRecord.bestDifficulty}">${activeRecord.stars}/3★ · ${activeRecord.bestDifficulty.toUpperCase()} · ${activeRecord.bestTurns}T</div>`
                 : ""
             }
           </div>
 
-          <p class="cs-dossier-synopsis">${escapeHtml(activeMission.synopsis)}</p>
-
           ${(() => {
-            const leadLine = activeMission.briefing[0];
-            if (!leadLine) return "";
-            const char = CAMPAIGN_CHARACTERS[leadLine.speaker];
-            if (!char) return "";
             const epLine = activeRecord ? activeMission.epilogue : undefined;
             const epChar = epLine ? CAMPAIGN_CHARACTERS[epLine.speaker] : undefined;
-            const epilogueHtml =
-              epLine && epChar
-                ? `
-                  <div class="cs-dossier-cast-teaser cs-dossier-epilogue" style="--cast-accent:${epChar.accentColor}">
-                    <img src="${this.cb.getSpeciesPortraitUrl(epChar.species)}" alt="${escapeHtml(epChar.name)}" />
-                    <div>
-                      <strong>EPILOGUE · ${escapeHtml(epChar.name)}</strong>
-                      <span>"${escapeHtml(epLine.text.slice(0, 96))}${epLine.text.length > 96 ? "..." : ""}"</span>
-                    </div>
+            return epLine && epChar
+              ? `
+                <div class="cs-dossier-cast-teaser cs-dossier-epilogue" style="--cast-accent:${epChar.accentColor}" title="${escapeHtml(epLine.text)}">
+                  <img src="${this.cb.getSpeciesPortraitUrl(epChar.species)}" alt="${escapeHtml(epChar.name)}" />
+                  <div>
+                    <strong>EPILOGUE · ${escapeHtml(epChar.name)}</strong>
+                    <span>"${escapeHtml(epLine.text.slice(0, 68))}${epLine.text.length > 68 ? "..." : ""}"</span>
                   </div>
-                `
-                : "";
-            return `
-              <div class="cs-dossier-cast-teaser" style="--cast-accent:${char.accentColor}">
-                <img src="${this.cb.getSpeciesPortraitUrl(char.species)}" alt="${escapeHtml(char.name)}" />
-                <div>
-                  <strong>${escapeHtml(char.name)}</strong>
-                  <span>"${escapeHtml(leadLine.text.slice(0, 92))}${leadLine.text.length > 92 ? "..." : ""}"</span>
                 </div>
-              </div>
-              ${epilogueHtml}
-            `;
+              `
+              : "";
           })()}
 
           <div class="cs-dossier-tags">
@@ -1389,28 +1379,28 @@ export class WarRoomDialog {
           ${mutatorsHtml ? `<div class="cs-dossier-mutators">${mutatorsHtml}</div>` : ""}
 
           <div class="cs-dossier-section">
-            <div class="cs-dossier-label">Star Objectives (${activeRecord?.stars ?? 0}/3)</div>
+            <div class="cs-dossier-label">Objectives (${activeRecord?.stars ?? 0}/3)</div>
             <ul class="cs-dossier-stars">${starsListHtml}</ul>
           </div>
 
           <div class="cs-dossier-section">
-            <div class="cs-dossier-label">Difficulty Tier${
+            <div class="cs-dossier-label">Difficulty${
               selectedDiff !== "normal"
-                ? ` · Enemies ${diffCfg.enemyHpMult.toFixed(2)}× · Loot ${Math.round(diffCfg.rewardMult * 100)}%`
+                ? ` · ${diffCfg.enemyHpMult.toFixed(2)}× HP · ${Math.round(diffCfg.rewardMult * 100)}% Loot`
                 : ""
             }</div>
             <div class="cs-dossier-diffs">${diffPillsHtml}</div>
           </div>
 
           <div class="cs-dossier-section">
-            <div class="cs-dossier-label">${isFirstClear ? "First-Clear Rewards" : "Repeatable Farm Rewards"}</div>
+            <div class="cs-dossier-label">${isFirstClear ? "First Clear" : "Repeat Loot"}</div>
             <div class="cs-dossier-rewards">
-              <span class="cs-rew-chip">+${estEssence} Essence</span>
+              <span class="cs-rew-chip">+${estEssence} Ess</span>
               <span class="cs-rew-chip cs-rew-alloy">+${estAlloy} Alloy</span>
               <span class="cs-rew-chip cs-rew-xp">+${estXp} XP</span>
               ${isFirstClear ? `<span class="cs-rew-chip cs-rew-chest">+1 ${escapeHtml(CHEST_META[activeMission.rewards.firstClearChest].label)}</span>` : ""}
-              ${isFirstClear && activeMission.rewards.guaranteedRelicId ? `<span class="cs-rew-chip cs-rew-relic">Relic: ${escapeHtml(getRelicDefinition(activeMission.rewards.guaranteedRelicId)?.name ?? "Relic")}</span>` : ""}
-              ${isFirstClear && activeMission.rewards.unlockSpecies ? `<span class="cs-rew-chip cs-rew-species">Unlocks ${escapeHtml(SPECIES_CATALOG[activeMission.rewards.unlockSpecies].name)}</span>` : ""}
+              ${isFirstClear && activeMission.rewards.guaranteedRelicId ? `<span class="cs-rew-chip cs-rew-relic">${escapeHtml(getRelicDefinition(activeMission.rewards.guaranteedRelicId)?.name ?? "Relic")}</span>` : ""}
+              ${isFirstClear && activeMission.rewards.unlockSpecies ? `<span class="cs-rew-chip cs-rew-species">+${escapeHtml(SPECIES_CATALOG[activeMission.rewards.unlockSpecies].name)}</span>` : ""}
             </div>
           </div>
 
@@ -1420,11 +1410,11 @@ export class WarRoomDialog {
             data-wr-deploy="${activeMission.id}"
             ${activeUnlocked ? "" : "disabled"}
           >
-            ${activeUnlocked ? `DEPLOY: ${escapeHtml(activeMission.title.toUpperCase())}` : "CLEAR PREVIOUS MISSION TO UNLOCK"}
+            ${activeUnlocked ? `DEPLOY · ${escapeHtml(activeMission.title.toUpperCase())}` : "LOCKED · CLEAR PREVIOUS"}
           </button>
 
           <button type="button" class="cs-chronicle-toggle" data-wr-toggle-chronicle aria-expanded="${this.chronicleOpen}">
-            <span>Act ${activeMission.act} Chronicle &amp; Boss Intel</span>
+            <span>Briefing &amp; Boss Intel</span>
             <span>${this.chronicleOpen ? "Hide ▲" : "Read ▼"}</span>
           </button>
           ${
@@ -1584,40 +1574,43 @@ export class WarRoomDialog {
       (pk) => activeSpeciesMastery.level < pk.unlockLevel,
     );
     const nextSpeciesPerkText = nextSpeciesPerk
-      ? `Next Lv.${nextSpeciesPerk.unlockLevel}: ${nextSpeciesPerk.name} (${nextSpeciesPerk.description})`
-      : "All 3 Species Mastery Perks Unlocked!";
+      ? `Next Lv.${nextSpeciesPerk.unlockLevel}: ${nextSpeciesPerk.name}`
+      : "All Perks Unlocked";
+    const nextSpeciesPerkTip = nextSpeciesPerk
+      ? `${nextSpeciesPerk.name}: ${nextSpeciesPerk.description}`
+      : "All 3 Species Mastery Perks Unlocked";
 
     const nextLv = Math.min(50, cmdLevel.level + 1);
     const nextChestTier = cmdLevel.level < 50 ? getLevelUpMilestoneChest(nextLv) : null;
     const nextLvRewardText = nextChestTier
-      ? `Next Lv.${nextLv}: +1 Talent Pt & +1 ${CHEST_META[nextChestTier].label}`
-      : "Max Commander Rank Achieved!";
+      ? `Next Lv.${nextLv}: +1 Pt & +1 ${CHEST_META[nextChestTier].label}`
+      : "Max Rank";
 
     return `
       <div class="cs-talents-wrap">
         <div class="cs-talents-topbar">
           <div class="cs-tp-summary">
-            <span class="cs-tp-badge">Available Talent Points: <strong>${availTalents}</strong></span>
+            <span class="cs-tp-badge">Points: <strong>${availTalents}</strong></span>
             <span class="cs-tp-stat">Lv.${cmdLevel.level} (${cmdLevel.xp}/${cmdLevel.nextLevelXp} XP) · ${escapeHtml(nextLvRewardText)}</span>
             <span class="cs-tp-stat">DMG +${Math.round(bonuses.damageBonusPct * 100)}% · HP +${bonuses.bonusMaxHp} · Wind ${Math.round(bonuses.windResistPct * 100) > 0 ? `-${Math.round(bonuses.windResistPct * 100)}%` : "0%"} · Coins +${bonuses.bonusStartingCoins}</span>
           </div>
           <div class="cs-talents-topbar-right">
-            <div class="cs-active-hero-mastery">
+            <div class="cs-active-hero-mastery" title="${escapeHtml(nextSpeciesPerkTip)}">
               <img src="${this.cb.getSpeciesPortraitUrl(profile.selectedSpecies)}" alt="${escapeHtml(SPECIES_CATALOG[profile.selectedSpecies].name)}" />
               <div>
-                <strong>${escapeHtml(SPECIES_CATALOG[profile.selectedSpecies].name)} · Mastery Lv.${activeSpeciesMastery.level}/10 · Perks ${activeSpeciesPerksUnlocked}/${activeSpeciesPerksTotal}</strong>
+                <strong>${escapeHtml(SPECIES_CATALOG[profile.selectedSpecies].name)} · Lv.${activeSpeciesMastery.level}/10 (${activeSpeciesPerksUnlocked}/${activeSpeciesPerksTotal})</strong>
                 <div class="cs-mastery-bar"><span style="width:${activeSpeciesPct}%"></span></div>
                 <span class="cs-active-perk-next">${escapeHtml(nextSpeciesPerkText)}</span>
               </div>
             </div>
-            <button type="button" class="cs-btn cs-btn-secondary cs-wr-respec-btn" data-wr-respec>Free Respec</button>
+            <button type="button" class="cs-btn cs-btn-secondary cs-wr-respec-btn" data-wr-respec>Respec</button>
           </div>
         </div>
 
         <div class="cs-talent-grid">${branchesHtml}</div>
 
         <div class="cs-mastery-strip-section">
-          <div class="cs-dossier-label">Species Mastery Progression (Play any species to level 1–10)</div>
+          <div class="cs-dossier-label">Species Mastery (Lv.1–10 · Click Hero to Equip)</div>
           <div class="cs-mastery-grid">${speciesMasteryHtml}</div>
         </div>
       </div>
@@ -1725,10 +1718,10 @@ export class WarRoomDialog {
           <div class="cs-forge-current">
             ${
               isHealGadget
-                ? `Current PvE Bonus: <strong>+${Math.round(curBonus.damageBonusPct * 100)}% Heal</strong> (${Math.round((def.healAmount ?? 45) * (1 + curBonus.damageBonusPct))} HP)`
+                ? `Now: <strong>+${Math.round(curBonus.damageBonusPct * 100)}% Heal</strong> (${Math.round((def.healAmount ?? 45) * (1 + curBonus.damageBonusPct))} HP)`
                 : isGrappleGadget
-                  ? `Current PvE Bonus: <strong>+${Math.round(curBonus.carveBonusPct * 100)}% Reach</strong>${gainsExtraCharges && curBonus.extraCharges > 0 ? ` · <strong>+${curBonus.extraCharges} Chg</strong>` : ""}`
-                  : `Current PvE Bonus: <strong>+${Math.round(curBonus.damageBonusPct * 100)}% DMG</strong>${hasCarve ? ` · <strong>+${Math.round(curBonus.carveBonusPct * 100)}% Carve</strong>` : ""}${gainsExtraCharges && curBonus.extraCharges > 0 ? ` · <strong>+${curBonus.extraCharges} Chg</strong>` : ""}`
+                  ? `Now: <strong>+${Math.round(curBonus.carveBonusPct * 100)}% Reach</strong>${gainsExtraCharges && curBonus.extraCharges > 0 ? ` · <strong>+${curBonus.extraCharges} Chg</strong>` : ""}`
+                  : `Now: <strong>+${Math.round(curBonus.damageBonusPct * 100)}% DMG</strong>${hasCarve ? ` · <strong>+${Math.round(curBonus.carveBonusPct * 100)}% Carve</strong>` : ""}${gainsExtraCharges && curBonus.extraCharges > 0 ? ` · <strong>+${curBonus.extraCharges} Chg</strong>` : ""}`
             }
           </div>
           ${deltaHtml}
@@ -1736,9 +1729,9 @@ export class WarRoomDialog {
             ${
               nextCost
                 ? `<button type="button" class="cs-btn ${canAfford ? "cs-btn-primary" : "cs-btn-secondary"} cs-btn-full" data-wr-forge="${gid}">
-                    Forge Mk.${nextCost.targetTier} · ${nextCost.essenceCost} Ess + ${nextCost.alloyCost} Alloy
+                    Mk.${nextCost.targetTier} · ${nextCost.essenceCost} Ess + ${nextCost.alloyCost} Alloy
                   </button>`
-                : `<button type="button" class="cs-btn cs-btn-secondary cs-btn-full" disabled>Masterwork Complete</button>`
+                : `<button type="button" class="cs-btn cs-btn-secondary cs-btn-full" disabled>Maxed</button>`
             }
           </div>
         </article>
@@ -1762,10 +1755,10 @@ export class WarRoomDialog {
       <div class="cs-forge-wrap">
         <div class="cs-forge-intro cs-forge-intro-bar">
           <div>
-            <strong>Pip's Siege Forge</strong>${readyForgeCount > 0 ? ` <span class="cs-forge-ready-count">${readyForgeCount} Ready to Temper</span>` : ""} — Temper your 9 standard weapons from Mk.I to Mk.V Masterwork using Siege Essence and Forge Alloy. Forge upgrades amplify Campaign, Gauntlet &amp; Solo Skirmish while keeping Online PvP fair.
+            <strong>Pip's Siege Forge</strong>${readyForgeCount > 0 ? ` <span class="cs-forge-ready-count">${readyForgeCount} Ready</span>` : ""} · Upgrade ${STANDARD_GADGET_IDS.length} weapons Mk.I → Mk.V (PvE power &amp; 3D runes; Fair PvP).
           </div>
           <div class="cs-forge-mastery-box">
-            <span>Arsenal Mastery</span>
+            <span>Forge Mastery</span>
             <strong>${totalForgeMarks} / ${maxForgeMarks} Mk</strong>
             <div class="cs-mastery-bar"><span style="width:${forgePct}%"></span></div>
           </div>
@@ -1795,7 +1788,7 @@ export class WarRoomDialog {
             </div>
             <div class="cs-chest-sub">${escapeHtml(meta.sub)}</div>
             <button type="button" class="cs-btn ${count > 0 ? "cs-btn-primary" : "cs-btn-secondary"} cs-btn-full" data-wr-open-chest="${tier}" ${count > 0 ? "" : "disabled"}>
-              ${count > 0 ? "OPEN WAR CHEST" : "Earn in Campaign / Bounties"}
+              ${count > 0 ? "OPEN CHEST" : "Earn in Campaign"}
             </button>
           </div>
         `;
@@ -1809,9 +1802,9 @@ export class WarRoomDialog {
       return def && setMeta
         ? `<button type="button" class="cs-relic-slot cs-slot-filled cs-rar-${def.rarity}" data-wr-relic="${def.id}" title="Click to unequip ${escapeHtml(def.name)}">
             <span class="cs-slot-title-row"><strong>${escapeHtml(def.name)}</strong><span class="cs-set-tag" style="--set-color:${setMeta.color}">${escapeHtml(setMeta.label)}</span></span>
-            <span>${escapeHtml(def.rarity.toUpperCase())} · Click to unequip</span>
+            <span>${escapeHtml(def.rarity.toUpperCase())} · Unequip</span>
           </button>`
-        : `<div class="cs-relic-slot cs-slot-empty">Empty Relic Slot ${idx + 1}</div>`;
+        : `<div class="cs-relic-slot cs-slot-empty">Empty Slot ${idx + 1}</div>`;
     }).join("");
 
     const activeBonuses = computePlayerCombatBonuses({
@@ -1864,7 +1857,7 @@ export class WarRoomDialog {
                 `<span class="cs-synergy-pill" style="--syn-color:${syn.color}"><strong>${escapeHtml(syn.name)}</strong> · ${escapeHtml(syn.summary)}</span>`,
             )
             .join("")}</div>`
-        : `<div class="cs-synergy-hint">Set Resonance: Equip 2 Relics of the same Guild Set (Vanguard / Citadel / Fortune) or 1 of each for Tri-Guild Harmony!</div>`;
+        : `<div class="cs-synergy-hint">Set Bonus: 2× same Guild, or 1× each Guild.</div>`;
 
     const relicGridHtml = filteredRelics.map((rel) => {
       const owned = ownedRelics.has(rel.id);
@@ -1881,6 +1874,7 @@ export class WarRoomDialog {
           type="button"
           class="cs-relic-card cs-rar-${rel.rarity} ${owned ? "" : "cs-relic-locked"} ${equipped ? "cs-relic-equipped" : ""} ${completesSynergy ? "cs-relic-synergy-ready" : ""}"
           data-wr-relic="${rel.id}"
+          title="${escapeHtml(rel.lore)}"
           ${owned ? "" : "disabled"}
         >
           <div class="cs-relic-top">
@@ -1898,7 +1892,6 @@ export class WarRoomDialog {
           </div>
           <strong class="cs-relic-name">${escapeHtml(rel.name)}</strong>
           <div class="cs-relic-summary">${escapeHtml(rel.summary)}</div>
-          <div class="cs-relic-lore">${escapeHtml(rel.lore)}</div>
         </button>
       `;
     }).join("");
@@ -1926,7 +1919,7 @@ export class WarRoomDialog {
 
         <section class="cs-vault-section">
           <div class="cs-vault-head">
-            <h3>Active Relic Loadout (${equippedRelics.length}/${MAX_EQUIPPED_RELICS}) · Discovered ${ownedRelics.size}/${RELIC_CATALOG.length}</h3>
+            <h3>Relics (${equippedRelics.length}/${MAX_EQUIPPED_RELICS} Equipped · ${ownedRelics.size}/${RELIC_CATALOG.length})</h3>
             <div class="cs-vault-filters">
               ${
                 this.cb.onAutoEquipRelics && ownedRelics.size > 0
@@ -2062,8 +2055,8 @@ export class WarRoomDialog {
         ? `
           <div class="cs-claim-all-banner">
             <div>
-              <strong>${totalReadyRewards} Commander Rewards Ready to Collect!</strong>
-              <span>Claim Daily Supply, Completed Bounties &amp; Star Milestones in one burst.</span>
+              <strong>${totalReadyRewards} Rewards Ready</strong>
+              <span>Collect all ready drops &amp; milestones.</span>
             </div>
             <button type="button" class="cs-btn cs-btn-primary" data-wr-claim-all>CLAIM ALL (${totalReadyRewards})</button>
           </div>
@@ -2117,8 +2110,8 @@ export class WarRoomDialog {
         <section class="cs-daily-supply-box" aria-label="7-Day Quartermaster Supply Drop">
           <div class="cs-daily-head">
             <div>
-              <strong>Quartermaster 7-Day Supply Drop</strong>
-              <span>Free daily commander rations escalating to a Day-7 Mythic War Chest!</span>
+              <strong>7-Day Supply</strong>
+              <span>Daily Essence, Alloy &amp; Day-7 Mythic Chest</span>
             </div>
             <button type="button" class="cs-btn ${dailyReady ? "cs-btn-primary" : "cs-btn-secondary"}" data-wr-claim-daily ${dailyReady ? "" : "disabled"}>
               ${dailyReady ? `CLAIM DAY ${activeDay} DROP` : `DAY ${activeDay} CLAIMED`}
@@ -2127,24 +2120,24 @@ export class WarRoomDialog {
           <div class="cs-daily-grid">${dailyTrackHtml}</div>
         </section>
         <div class="cs-bounty-sec-head">
-          <h3 class="cs-wr-sec-title">Rolling Tactical Bounties</h3>
+          <h3 class="cs-wr-sec-title">Active Bounties</h3>
           ${
             this.cb.onRerollBounties &&
             bounties.some((b) => !b.claimed && b.progress <= 0)
-              ? `<button type="button" class="cs-wr-quick-trial-btn" data-wr-reroll-bounties title="Swap unclaimed 0-progress bounties for fresh contracts from the 11-bounty pool!">Refresh Open Bounties</button>`
+              ? `<button type="button" class="cs-wr-quick-trial-btn" data-wr-reroll-bounties title="Swap unclaimed 0-progress bounties for fresh contracts">Reroll Open</button>`
               : ""
           }
         </div>
         <div class="cs-bounty-list">${cardsHtml}</div>
-        <h3 class="cs-wr-sec-title">72-Star Campaign Milestone Track (${totalStars}/72 Stars)</h3>
+        <h3 class="cs-wr-sec-title">Star Milestones (${totalStars}/72★)</h3>
         <div class="cs-milestone-grid">${milestoneCardsHtml}</div>
         ${
           this.cb.onExportProfileCode
             ? `
           <section class="cs-save-vault-box" aria-label="Commander Save Backup and Restore">
             <div class="cs-save-vault-head">
-              <strong>Commander Save Vault (Cross-Device Signed Backup)</strong>
-              <span>Export or restore your full Campaign, Talents, Forge Marks &amp; Relic Vault</span>
+              <strong>Commander Save Vault</strong>
+              <span>Signed CS1.* backup &amp; transfer code</span>
             </div>
             <div class="cs-save-vault-row">
               <button type="button" class="cs-btn cs-btn-secondary" data-wr-export-save>Copy Backup Code</button>

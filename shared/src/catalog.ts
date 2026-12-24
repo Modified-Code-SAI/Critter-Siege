@@ -748,6 +748,23 @@ export const GADGET_CATALOG: Readonly<
     carveRadius: 1.8,
     knockback: 14,
   },
+  tactical_nuke: {
+    id: "tactical_nuke",
+    name: "Tactical Nuke",
+    description:
+      "Compact fissile warhead with a signature mushroom-cloud blast — heavy punch without ending the match.",
+    bonusLobbyOnly: false,
+    unlockCost: 0,
+    chargesPerRound: 1,
+    startingCharges: 1,
+    shopCost: 75,
+    refillCost: 55,
+    turnEnding: true,
+    windAffected: true,
+    baseDamage: 62,
+    carveRadius: 3.9,
+    knockback: 16,
+  },
   mend_brew: {
     id: "mend_brew",
     name: "Mend Brew",
@@ -872,7 +889,7 @@ export const MUTATION_IDS: readonly MutationId[] = Object.keys(
   MUTATION_CATALOG,
 ) as MutationId[];
 
-/** Ordered list of the 9 standard shop/Armory abilities. */
+/** Ordered list of the 10 standard shop/Armory abilities. */
 export const STANDARD_GADGET_IDS: readonly StandardGadgetId[] = [
   "gale_mortar",
   "quake_club",
@@ -882,6 +899,7 @@ export const STANDARD_GADGET_IDS: readonly StandardGadgetId[] = [
   "seeker_firefly",
   "gravity_mine",
   "shock_magnet",
+  "tactical_nuke",
   "mend_brew",
 ] as const;
 

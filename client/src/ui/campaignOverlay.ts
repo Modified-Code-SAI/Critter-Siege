@@ -248,8 +248,8 @@ export class CampaignOverlayController {
         <div class="cs-briefing-objs" aria-label="Mission Star Objectives">${objTeaserHtml}</div>
         <div class="cs-briefing-dialogue">${linesHtml}</div>
         <div class="cs-briefing-actions">
-          <button type="button" class="cs-btn cs-btn-secondary" data-co-lobby>Return to Chart</button>
-          <button type="button" class="cs-btn cs-btn-primary" data-co-deploy>DEPLOY TO ISLAND</button>
+          <button type="button" class="cs-btn cs-btn-secondary" data-co-lobby>Back</button>
+          <button type="button" class="cs-btn cs-btn-primary" data-co-deploy>DEPLOY</button>
         </div>
       </div>
     `;
