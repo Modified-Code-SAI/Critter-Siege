@@ -57,6 +57,10 @@ import {
   type ShotParams,
   type SpeciesSkillParams,
 } from "./physics.js";
+import {
+  computeForgedGadgetDamageMult,
+  getForgeBonusForTier,
+} from "./progressionSystems.js";
 import { createSeededRng } from "./rng.js";
 import { SdfWorld } from "./sdf.js";
 import type {
@@ -82,6 +86,7 @@ import type {
   KoScenarioId,
   MapScale,
   MapScaleChoice,
+  MatchCombatBonusProfile,
   MatchConfig,
   MatchEndReason,
   MatchPlayerSeed,
@@ -90,6 +95,7 @@ import type {
   PendingDraftState,
   ShotSimulationResult,
   SpeciesSkillId,
+  StandardGadgetId,
   TeamId,
   ThemeId,
   TrickshotTag,
@@ -360,7 +366,11 @@ export class MatchEngine {
           config.maxRounds ?? config.roundCount ?? DEFAULT_MAX_ROUNDS,
         );
     this.round = isGauntlet ? startStage : 1;
-    this.currentTheme = stageSpec ? stageSpec.theme : config.theme;
+    this.currentTheme = config.campaignMissionId
+      ? config.theme
+      : stageSpec
+        ? stageSpec.theme
+        : config.theme;
 
     this.startingCoins = Math.max(
       0,
@@ -805,7 +815,14 @@ export class MatchEngine {
       if (critter.hp >= critter.maxHp) {
         return [];
       }
-      const healCap = GADGET_CATALOG.mend_brew.healAmount ?? 45;
+      const mendBonus = this.getCombatBonusForPlayer(playerId);
+      const mendForge = mendBonus
+        ? getForgeBonusForTier(mendBonus.forgeLevels.mend_brew ?? 1)
+        : null;
+      const healCap = Math.round(
+        (GADGET_CATALOG.mend_brew.healAmount ?? 45) *
+          (1 + (mendForge?.damageBonusPct ?? 0)),
+      );
       const amount = Math.min(critter.maxHp - critter.hp, healCap);
       critter.gadgetCharges.mend_brew = charges - 1;
       critter.hp += amount;
@@ -918,7 +935,13 @@ export class MatchEngine {
         y: critter.position.y + 0.6,
         z: critter.position.z,
       };
-      const reach = computeGrappleReach(this.mapScale, critter.species);
+      const grapBonus = this.getCombatBonusForPlayer(playerId);
+      const grapForge = grapBonus
+        ? getForgeBonusForTier(grapBonus.forgeLevels.vine_grapple ?? 1)
+        : null;
+      const reach =
+        computeGrappleReach(this.mapScale, critter.species) *
+        (1 + (grapForge?.carveBonusPct ?? 0));
 
       // Check if an uncollected Evo Pod is near the grapple target or along the aim ray -> yank it!
       let pulledPod: EvoPodState | null = null;
@@ -1367,11 +1390,22 @@ export class MatchEngine {
         : {}),
     };
 
+    const shooterBonus = this.getCombatBonusForPlayer(playerId);
+    const windResist = shooterBonus?.windResistPct ?? 0;
+    const effectiveWind: Vec3 =
+      windResist > 0.001
+        ? {
+            x: Number((this.wind.x * (1 - windResist)).toFixed(4)),
+            y: this.wind.y,
+            z: Number((this.wind.z * (1 - windResist)).toFixed(4)),
+          }
+        : this.wind;
+
     const simulation = simulateShot(
       this._world,
       this.critters,
       params,
-      this.wind,
+      effectiveWind,
       this.waterLevel,
       this.geyserCushioned,
       this.bridges,
@@ -1677,6 +1711,19 @@ export class MatchEngine {
         position: { ...critter.position },
       },
     ];
+    const braceBonus = this.getCombatBonusForPlayer(playerId);
+    if (braceBonus && braceBonus.braceHealHp > 0 && critter.hp < critter.maxHp) {
+      const healAmt = Math.min(braceBonus.braceHealHp, critter.maxHp - critter.hp);
+      if (healAmt > 0) {
+        critter.hp = Math.min(critter.maxHp, critter.hp + healAmt);
+        events.push({
+          type: "ABILITY_HEALED",
+          playerId,
+          amount: healAmt,
+          newHp: critter.hp,
+        });
+      }
+    }
     if (this.checkRoundEnded()) {
       events.push(...this.finishRound());
       return events;
@@ -2760,6 +2807,9 @@ export class MatchEngine {
       watchtowers: this.watchtowers.map(cloneWatchtower),
       boss: this.boss ? cloneBoss(this.boss) : null,
       gauntlet: this.gauntlet ? cloneGauntlet(this.gauntlet) : null,
+      ...(this.config.campaignMissionId
+        ? { campaignMissionId: this.config.campaignMissionId }
+        : {}),
       pendingDrafts: this.pendingDrafts.map(cloneDraft),
       carveLog: this._world.getCarveLog(),
       scores,
@@ -2873,25 +2923,85 @@ export class MatchEngine {
     const yaw = firstHero
       ? Math.atan2(firstHero.x - bossPos.x, firstHero.z - bossPos.z)
       : 0;
-    const maxHp = heroCount >= 2 ? BOSS_COOP_MAX_HP : BOSS_SOLO_MAX_HP;
+    const override = this.config.campaignBossOverride;
+    const maxHp = override
+      ? Math.max(120, Math.round(override.maxHp))
+      : heroCount >= 2
+        ? BOSS_COOP_MAX_HP
+        : BOSS_SOLO_MAX_HP;
+    const turretHp = override
+      ? Math.max(30, Math.round(override.turretHp))
+      : BOSS_TURRET_MAX_HP;
     return {
       id: "boss-ironback-dreadnought",
-      name: BOSS_NAME,
+      name: override?.name ?? BOSS_NAME,
       position: bossPos,
       yaw: Number(yaw.toFixed(4)),
       radius: BOSS_BODY_RADIUS,
       hp: maxHp,
       maxHp,
       phase: 1,
-      leftTurretHp: BOSS_TURRET_MAX_HP,
-      leftTurretMaxHp: BOSS_TURRET_MAX_HP,
-      rightTurretHp: BOSS_TURRET_MAX_HP,
-      rightTurretMaxHp: BOSS_TURRET_MAX_HP,
+      leftTurretHp: turretHp,
+      leftTurretMaxHp: turretHp,
+      rightTurretHp: turretHp,
+      rightTurretMaxHp: turretHp,
       vulnerable: false,
       staggeredTurns: 0,
       alive: true,
+      ...(override?.accentColor ? { accentColor: override.accentColor } : {}),
       telegraphs: [],
     };
+  }
+
+  private getCombatBonusForPlayer(playerId: string): MatchCombatBonusProfile | null {
+    return this.config.playerCombatBonuses?.[playerId] ?? null;
+  }
+
+  private applyPlayerSeedPvEModifiers(
+    critter: CritterState,
+    seed: MatchPlayerSeed,
+  ): void {
+    if (
+      seed.hpScale !== undefined &&
+      Number.isFinite(seed.hpScale) &&
+      seed.hpScale > 0 &&
+      Math.abs(seed.hpScale - 1.0) > 0.001
+    ) {
+      const scaledHp = Math.max(35, Math.round(critter.maxHp * seed.hpScale));
+      critter.maxHp = scaledHp;
+      critter.hp = scaledHp;
+    }
+    if (seed.startingMutations && seed.startingMutations.length > 0) {
+      for (const mutId of seed.startingMutations) {
+        const mutDef = MUTATION_CATALOG[mutId];
+        if (mutDef) {
+          critter.equipped[mutDef.slot] = mutId;
+        }
+      }
+      critter.apex = computeApexSynergy(critter.equipped);
+      critter.maxMoveDistance = this.computeMaxMoveDistance(
+        critter.species,
+        critter.equipped,
+      );
+    }
+
+    const bonus = this.getCombatBonusForPlayer(critter.id);
+    if (!bonus) return;
+    if (bonus.bonusMaxHp > 0) {
+      critter.maxHp += bonus.bonusMaxHp;
+      critter.hp = critter.maxHp;
+    }
+    if (bonus.firstHitArmorPct >= 0.08) {
+      critter.roundShieldRemaining = Math.max(critter.roundShieldRemaining ?? 0, 1);
+    }
+    for (const gid of critter.loadout) {
+      const tier = bonus.forgeLevels[gid as StandardGadgetId] ?? 1;
+      const extraCharges = getForgeBonusForTier(tier).extraCharges;
+      const current = critter.gadgetCharges[gid];
+      if (extraCharges > 0 && typeof current === "number" && current > 0) {
+        critter.gadgetCharges[gid] = current + extraCharges;
+      }
+    }
   }
 
   private checkBossPhaseTransition(): EngineEvent[] {
@@ -3140,7 +3250,7 @@ export class MatchEngine {
         this.fallPeakY.set(p.id, spawn.y);
         this.lastGroundedY.set(p.id, spawn.y);
         this.gauntletHeroIds.add(p.id);
-        nextCritters.push({
+        const heroCritter: CritterState = {
           id: p.id,
           name: p.name,
           species: p.species,
@@ -3180,7 +3290,9 @@ export class MatchEngine {
           ...(p.archetype ? { archetype: p.archetype } : {}),
           colorIndex: i,
           color: p.color ?? DEFAULT_COLORS[i % DEFAULT_COLORS.length] ?? "#e67e22",
-        });
+        };
+        this.applyPlayerSeedPvEModifiers(heroCritter, p);
+        nextCritters.push(heroCritter);
       }
 
       for (let j = 0; j < explicitEnemies.length; j++) {
@@ -3202,6 +3314,7 @@ export class MatchEngine {
           this.gauntlet.stageIndex,
         );
         if (p.color) enemy.color = p.color;
+        this.applyPlayerSeedPvEModifiers(enemy, p);
         this.fallPeakY.set(enemy.id, spawn.y);
         nextCritters.push(enemy);
       }
@@ -3251,6 +3364,9 @@ export class MatchEngine {
           this.critters.filter((c) => c.team === "A" && c.alive),
         );
       }
+      if (this.config.campaignMissionId) {
+        this.spawnCampaignGoldenSupplyCache(usedSpawns);
+      }
       this.thornTriggeredThisTurn.clear();
       this.roundKills.clear();
       return;
@@ -3269,7 +3385,7 @@ export class MatchEngine {
         SPECIES_SKILL_CATALOG[speciesSkillId].chargesPerRound;
       this.fallPeakY.set(p.id, spawn.y);
       this.lastGroundedY.set(p.id, spawn.y);
-      return {
+      const critter: CritterState = {
         id: p.id,
         name: p.name,
         species: p.species,
@@ -3310,12 +3426,48 @@ export class MatchEngine {
         colorIndex: idx,
         color: p.color ?? DEFAULT_COLORS[idx % DEFAULT_COLORS.length] ?? "#e67e22",
       };
+      this.applyPlayerSeedPvEModifiers(critter, p);
+      return critter;
     });
     this.hazards = Hazards.createRoundHazards(this._world, this.round, spawns);
     this.bridges = this._world.findBridgeSpans(spawns);
     this.watchtowers = this._world.findWatchtowerAnchors(spawns, this.bridges);
+    if (this.config.campaignMissionId) {
+      this.spawnCampaignGoldenSupplyCache(spawns);
+    }
     this.thornTriggeredThisTurn.clear();
     this.roundKills.clear();
+  }
+
+  /**
+   * Spawn a gleaming Golden Forge Alloy Supply Cache on Story Campaign islands (PvE-only)
+   * so every Campaign battle offers an optional mid-island tactical cache to grab or snipe.
+   */
+  private spawnCampaignGoldenSupplyCache(avoidPoints: readonly Vec3[]): void {
+    const candidates = this._world.findDrySurfacePoints(
+      10,
+      this.waterLevel,
+      this.mapScale === "grand" ? 8.0 : 4.5,
+      this.config.seed + this.round * 733 + 91,
+    );
+    const valid = candidates.filter((pt) => {
+      if (pt.y <= this.waterLevel + 1.0) return false;
+      for (const a of avoidPoints) {
+        if (Math.hypot(pt.x - a.x, pt.z - a.z) < 3.6) return false;
+      }
+      return true;
+    });
+    const chosen = valid[0] ?? candidates.find((pt) => pt.y > this.waterLevel + 0.9);
+    if (!chosen) return;
+    this.podCounter += 1;
+    this.evoPods.push({
+      id: `campaign-cache-r${this.round}-${this.podCounter}`,
+      position: { x: chosen.x, y: chosen.y + 0.35, z: chosen.z },
+      collected: false,
+      spawnedAtTurn: 0,
+      parachuting: false,
+      kind: "coin_cache",
+    });
   }
 
   private findCritter(id: string): CritterState | undefined {
@@ -3380,8 +3532,12 @@ export class MatchEngine {
     }
     const spec = getBiomeMapSpec(this.currentTheme);
     const angle = this.rng() * Math.PI * 2;
+    const highWindsMult = this.config.campaignMutators?.includes("high_winds")
+      ? 1.35
+      : 1.0;
     const speed =
-      spec.windMin + this.rng() * Math.max(0.2, spec.windMax - spec.windMin);
+      (spec.windMin + this.rng() * Math.max(0.2, spec.windMax - spec.windMin)) *
+      highWindsMult;
     this.wind = {
       x: Number((Math.cos(angle) * speed).toFixed(4)),
       y: 0,
@@ -3696,18 +3852,28 @@ export class MatchEngine {
       const isSoloGauntlet =
         this.config.mode === "gauntlet" && this.gauntletHeroIds.size <= 1;
       let adjustedDamage = hit.damage;
-      if (this.config.mode === "gauntlet" && !isSelf && !isFriendly && !hit.drowned && hit.damage > 0) {
+      const shooterBonus = this.getCombatBonusForPlayer(shooter.id);
+      if (shooterBonus && !isSelf && !isFriendly && !hit.drowned && adjustedDamage > 0) {
+        const dmgMult =
+          source.kind === "gadget"
+            ? computeForgedGadgetDamageMult(source.gadgetId, shooterBonus)
+            : 1 + shooterBonus.damageBonusPct;
+        adjustedDamage = Math.max(1, Math.round(adjustedDamage * dmgMult));
+      }
+      if (this.config.mode === "gauntlet" && !isSelf && !isFriendly && !hit.drowned && adjustedDamage > 0) {
         const stageIdx = this.gauntlet?.stageIndex ?? 1;
         if (shooter.team === "B" && target.team === "A") {
           const baseScale = stageIdx <= 1 ? 0.48 : stageIdx === 2 ? 0.58 : 0.7;
           const minionScale = isSoloGauntlet ? baseScale * 0.78 : baseScale;
-          adjustedDamage = Math.max(1, Math.round(hit.damage * minionScale));
+          adjustedDamage = Math.max(1, Math.round(adjustedDamage * minionScale));
         } else if (shooter.team === "A" && target.team === "B") {
           adjustedDamage = Math.max(
             1,
-            Math.round(hit.damage * (isSoloGauntlet ? 1.45 : 1.28)),
+            Math.round(adjustedDamage * (isSoloGauntlet ? 1.45 : 1.28)),
           );
         }
+      }
+      if (adjustedDamage !== hit.damage) {
         resolvedHit.damage = adjustedDamage;
         resolvedHit.newHp = Math.max(0, target.hp - adjustedDamage);
         resolvedHit.knockedOut = resolvedHit.newHp <= 0;
@@ -3933,6 +4099,45 @@ export class MatchEngine {
     }
     if (anyTerrainCarve || chainEvents.length > 0) {
       Hazards.pruneSubmergedHazards(this._world, this.hazards, this.waterLevel);
+    }
+
+    // Story Campaign tactical snipe-pickup: artillery blasts near a Golden Supply Cache crack it open for the shooter
+    if (
+      this.config.campaignMissionId &&
+      !shooter.isBot &&
+      shooter.alive &&
+      damagingImpacts.length > 0 &&
+      this.evoPods.length > 0
+    ) {
+      for (const pod of this.evoPods) {
+        if (pod.collected || pod.kind !== "coin_cache") continue;
+        const struck = damagingImpacts.some(
+          (imp) =>
+            Math.hypot(
+              imp.position.x - pod.position.x,
+              imp.position.y - pod.position.y,
+              imp.position.z - pod.position.z,
+            ) <= Math.max(3.4, imp.damageRadius * 0.8),
+        );
+        if (!struck) continue;
+        pod.collected = true;
+        shooter.podsCollected += 1;
+        const beforeHp = shooter.hp;
+        shooter.hp = Math.min(shooter.maxHp, shooter.hp + 15);
+        const healedHp = Math.max(0, shooter.hp - beforeHp);
+        events.push({
+          type: "EVO_POD_COLLECTED",
+          playerId: shooter.id,
+          podId: pod.id,
+          bonusGadget: null,
+          podKind: "coin_cache",
+          healedHp,
+        });
+        events.push(this.awardCoins(shooter, COINS_CACHE_POD, "coin_cache"));
+      }
+      if (this.evoPods.some((p) => p.collected)) {
+        this.evoPods = this.evoPods.filter((p) => !p.collected);
+      }
     }
 
     // Evaluate Stage 4 Ironback Dreadnought Boss carapace & dual weak-point turret hits
@@ -4350,10 +4555,18 @@ export class MatchEngine {
 
     this.shiftWindSlightly();
 
-    // Cycle 4 automatic Overdrive super-weapon grant (escalates/cycles across rounds, Acorn Nuke on final round)
+    // Cycle 4 automatic Overdrive super-weapon grant (Cycle 3 with Overdrive Surge mutator or Relic/Talent)
     const cycleNow = this.getRoundCycle();
+    const anyEarlyOverdrive =
+      Boolean(this.config.campaignMutators?.includes("overdrive_surge")) ||
+      this.critters.some(
+        (c) => (this.getCombatBonusForPlayer(c.id)?.overdriveEarlyCycles ?? 0) > 0,
+      );
+    const effectiveOverdriveCycle = anyEarlyOverdrive
+      ? Math.max(2, OVERDRIVE_TRIGGER_CYCLE - 1)
+      : OVERDRIVE_TRIGGER_CYCLE;
     const shouldGrantOverdrive =
-      (cycleNow >= OVERDRIVE_TRIGGER_CYCLE &&
+      (cycleNow >= effectiveOverdriveCycle &&
         this.overdriveGrantedRound < this.round) ||
       (this.config.mode === "gauntlet" &&
         cycleNow >= 10 &&

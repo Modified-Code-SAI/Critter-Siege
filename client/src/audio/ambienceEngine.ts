@@ -581,17 +581,20 @@ export class AmbienceEngine {
     }
 
     // 2. Live Island Wind: scales frequency, gain, gust rate & amplitude swells cleanly with windSpeed
-    const windBaseFreq = 320 + windNorm * 650 + biomeProfile.windFreqOffset;
+    const snowWindBoost = ctx.weatherMode === "alpine_snow" ? 140 : 0;
+    const windBaseFreq =
+      320 + windNorm * 650 + biomeProfile.windFreqOffset + snowWindBoost;
     const windFreqTarget = clamp(
       windBaseFreq + (isDroneView ? 280 : 0),
       320,
-      1250,
+      1380,
     );
     const windQTarget = clamp(
       (isDroneView ? 1.15 + windNorm * 0.65 : 1.35 + windNorm * 1.1) +
-        biomeProfile.windQOffset,
+        biomeProfile.windQOffset +
+        (ctx.weatherMode === "alpine_snow" ? 0.22 : 0),
       1.0,
-      2.5,
+      2.6,
     );
     const windMoodScale = ctx.mood === "shop" ? 0.82 : 1.0;
     const windGainTarget = clamp(
@@ -675,17 +678,21 @@ export class AmbienceEngine {
         0.16,
       );
     }
+    if (ctx.weatherMode === "rain_squall" && ctx.mood !== "lobby") {
+      stormGainTarget = Math.max(stormGainTarget, 0.072 * surfaceDamp);
+    }
 
     const stormEnergy = clamp((stormGainTarget - 0.002) / 0.22, 0, 1);
+    const rainBrightLift = ctx.weatherMode === "rain_squall" ? 240 : 0;
     const stormBandFreqTarget = clamp(
-      620 + stormEnergy * 480 + biomeProfile.stormFreqOffset,
+      620 + stormEnergy * 480 + biomeProfile.stormFreqOffset + rainBrightLift,
       580,
-      1180,
+      1420,
     );
     const stormLowFreqTarget = clamp(
-      1500 + stormEnergy * 1100 + biomeProfile.stormFreqOffset,
+      1500 + stormEnergy * 1100 + biomeProfile.stormFreqOffset + rainBrightLift * 1.6,
       1300,
-      2700,
+      3100,
     );
 
     if (this.stormBandFilter) {
@@ -885,7 +892,97 @@ export class AmbienceEngine {
       filter.connect(gain);
       gain.connect(this.bus.ambienceIn);
 
-      if (theme === "canyon_arch") {
+      if (context.weatherMode === "aurora_mist") {
+        // Ethereal crystalline aurora wind-chime triad shimmer
+        const auroraHz = [1046.5, 1318.5, 1568.0];
+        auroraHz.forEach((hz, idx) => {
+          const t0 = now + idx * 0.14;
+          const osc = ctx.createOscillator();
+          osc.type = "sine";
+          setParamImmediate(osc.frequency, hz * (0.99 + this.wildlifeRng() * 0.02), t0);
+          setParamImmediate(filter.frequency, 1480, t0);
+          gain.gain.setValueAtTime(0.0008, t0);
+          gain.gain.linearRampToValueAtTime(0.016, t0 + 0.05);
+          gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.55);
+          osc.connect(filter);
+          if (idx === auroraHz.length - 1) {
+            osc.onended = () => {
+              try {
+                osc.disconnect();
+                filter.disconnect();
+                gain.disconnect();
+              } catch {
+                // Safe cleanup
+              }
+            };
+          }
+          osc.start(t0);
+          osc.stop(t0 + 0.58);
+        });
+      } else if (
+        context.lightingMood === "twilight_dusk" &&
+        context.weatherMode !== "rain_squall" &&
+        this.wildlifeRng() < 0.55
+      ) {
+        // Serene 3-pulse evening twilight meadow cricket trill matching fireflies & sky-lanterns
+        const baseHz = 4080 + this.wildlifeRng() * 220;
+        for (let i = 0; i < 3; i++) {
+          const t0 = now + i * 0.075;
+          const osc = ctx.createOscillator();
+          osc.type = "sine";
+          setParamImmediate(osc.frequency, baseHz, t0);
+          setParamImmediate(filter.frequency, 4150, t0);
+          gain.gain.setValueAtTime(0.0005, t0);
+          gain.gain.linearRampToValueAtTime(0.011, t0 + 0.012);
+          gain.gain.exponentialRampToValueAtTime(0.0005, t0 + 0.055);
+          osc.connect(filter);
+          if (i === 2) {
+            osc.onended = () => {
+              try {
+                osc.disconnect();
+                filter.disconnect();
+                gain.disconnect();
+              } catch {
+                // Safe cleanup
+              }
+            };
+          }
+          osc.start(t0);
+          osc.stop(t0 + 0.06);
+        }
+      } else if (
+        (theme === "emerald_spire" || theme === "twin_pillars") &&
+        this.wildlifeRng() < 0.35
+      ) {
+        // Distant maritime bronze harbor buoy bell tolling softly over island waves
+        const bellPartials = [261.63, 523.25, 659.25];
+        filter.type = "lowpass";
+        setParamImmediate(filter.frequency, 920, now);
+        setParamImmediate(filter.Q, 1.2, now);
+        bellPartials.forEach((hz, idx) => {
+          const osc = ctx.createOscillator();
+          osc.type = idx === 0 ? "sine" : "triangle";
+          setParamImmediate(osc.frequency, hz * (0.992 + this.wildlifeRng() * 0.016), now);
+          const peak = idx === 0 ? 0.017 : idx === 1 ? 0.009 : 0.005;
+          gain.gain.setValueAtTime(0.0006, now);
+          gain.gain.linearRampToValueAtTime(peak, now + 0.025);
+          gain.gain.exponentialRampToValueAtTime(0.0006, now + 0.92);
+          osc.connect(filter);
+          if (idx === bellPartials.length - 1) {
+            osc.onended = () => {
+              try {
+                osc.disconnect();
+                filter.disconnect();
+                gain.disconnect();
+              } catch {
+                // Safe cleanup
+              }
+            };
+          }
+          osc.start(now);
+          osc.stop(now + 0.96);
+        });
+      } else if (theme === "canyon_arch") {
         // Distant desert canyon hawk cry (descending whistle)
         const osc = ctx.createOscillator();
         osc.type = "triangle";

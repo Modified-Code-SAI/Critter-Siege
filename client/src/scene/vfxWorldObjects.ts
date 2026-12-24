@@ -8,6 +8,7 @@ export interface EvoPodVisual {
   parachuteGroup: THREE.Group;
   beaconMesh: THREE.Mesh;
   groundPoolMesh?: THREE.Mesh;
+  orbitShardsGroup?: THREE.Group;
 }
 
 export interface GrappleTetherVisual {
@@ -141,6 +142,14 @@ export function createEvoPodVisual(
       coin.add(rim);
       coinsGroup.add(coin);
     }
+    const crownRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.46, 0.026, 6, 20),
+      coinRimMat,
+    );
+    crownRing.name = "coin_cache_crown_ring";
+    crownRing.position.y = 0.24;
+    crownRing.rotation.set(Math.PI * 0.38, 0.2, 0);
+    coinsGroup.add(crownRing);
     podCore.add(coinsGroup);
   }
 
@@ -174,19 +183,70 @@ export function createEvoPodVisual(
   }
   group.add(parachuteGroup);
 
+  const beaconHeight = kind === "coin_cache" ? 4.4 : 2.8;
   const beaconMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.24, 0.42, 2.8, 6, 1, true),
+    new THREE.CylinderGeometry(
+      kind === "coin_cache" ? 0.28 : 0.24,
+      kind === "coin_cache" ? 0.52 : 0.42,
+      beaconHeight,
+      8,
+      1,
+      true,
+    ),
     new THREE.MeshBasicMaterial({
       color: palette.beacon,
       transparent: true,
-      opacity: 0.26,
+      opacity: kind === "coin_cache" ? 0.34 : 0.26,
       depthWrite: false,
       side: THREE.DoubleSide,
     }),
   );
   beaconMesh.name = "evo_pod_beacon";
-  beaconMesh.position.y = 1.35;
+  beaconMesh.position.y = beaconHeight * 0.5;
   group.add(beaconMesh);
+
+  let orbitShardsGroup: THREE.Group | undefined;
+  if (kind === "coin_cache") {
+    const cacheHalo = new THREE.Mesh(
+      new THREE.TorusGeometry(0.62, 0.032, 8, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+      }),
+    );
+    cacheHalo.name = "golden_cache_halo_ring";
+    cacheHalo.rotation.x = Math.PI * 0.5;
+    cacheHalo.position.y = 0.22;
+    group.add(cacheHalo);
+
+    // Three gleaming orbital Forge Alloy diamond shards circling the Golden Supply Cache
+    orbitShardsGroup = new THREE.Group();
+    orbitShardsGroup.name = "coin_cache_orbit_shards";
+    orbitShardsGroup.position.y = 0.55;
+    orbitShardsGroup.rotation.x = 0.24;
+    const shardGeo = new THREE.OctahedronGeometry(0.088, 0);
+    const shardMat = new THREE.MeshStandardMaterial({
+      color: 0xfef08a,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 1.15,
+      roughness: 0.18,
+      metalness: 0.92,
+    });
+    for (let si = 0; si < 3; si++) {
+      const ang = (si / 3) * Math.PI * 2;
+      const shard = new THREE.Mesh(shardGeo, shardMat);
+      shard.position.set(
+        Math.cos(ang) * 0.68,
+        Math.sin(ang * 2) * 0.12,
+        Math.sin(ang) * 0.68,
+      );
+      shard.scale.set(0.78, 1.42, 0.78);
+      orbitShardsGroup.add(shard);
+    }
+    group.add(orbitShardsGroup);
+  }
 
   const groundPoolMesh = new THREE.Mesh(
     new THREE.CircleGeometry(1.55, 24),
@@ -208,7 +268,14 @@ export function createEvoPodVisual(
   groundPoolMesh.receiveShadow = false;
   group.add(groundPoolMesh);
 
-  return { group, podCore, parachuteGroup, beaconMesh, groundPoolMesh };
+  return {
+    group,
+    podCore,
+    parachuteGroup,
+    beaconMesh,
+    groundPoolMesh,
+    ...(orbitShardsGroup ? { orbitShardsGroup } : {}),
+  };
 }
 
 export function createGrappleTetherVisual(

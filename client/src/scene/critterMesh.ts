@@ -1772,37 +1772,58 @@ function buildActiveTurnBeacon(teamColor: string): {
   return { group, chevronMat, ringMat };
 }
 
-let sharedDropShadowTexture: THREE.CanvasTexture | null = null;
+let sharedDropShadowTexture: THREE.Texture | null = null;
 
-function getSharedDropShadowTexture(): THREE.CanvasTexture | null {
+function getSharedDropShadowTexture(): THREE.Texture {
   if (sharedDropShadowTexture) {
     return sharedDropShadowTexture;
   }
-  if (typeof document === "undefined") {
-    return null;
-  }
   const size = 128;
   const half = size * 0.5;
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) {
-    return null;
-  }
-  // Tight grounded charcoal paw contact AO oval + soft outer penumbra
-  const grad = ctx.createRadialGradient(half, half, 2, half, half, half - 2);
-  grad.addColorStop(0.0, "rgba(4, 8, 12, 0.98)");
-  grad.addColorStop(0.4, "rgba(4, 8, 12, 0.78)");
-  grad.addColorStop(0.72, "rgba(4, 8, 12, 0.24)");
-  grad.addColorStop(1.0, "rgba(4, 8, 12, 0.0)");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
+  if (typeof document !== "undefined") {
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      // Smooth zero-edge Gaussian paw contact AO oval in deep cool-slate tint
+      const grad = ctx.createRadialGradient(half, half, 0, half, half, half - 1);
+      grad.addColorStop(0.0, "rgba(10, 14, 24, 0.94)");
+      grad.addColorStop(0.28, "rgba(10, 14, 24, 0.72)");
+      grad.addColorStop(0.54, "rgba(10, 14, 24, 0.34)");
+      grad.addColorStop(0.78, "rgba(10, 14, 24, 0.08)");
+      grad.addColorStop(1.0, "rgba(10, 14, 24, 0.0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
 
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  sharedDropShadowTexture = texture;
-  return texture;
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      sharedDropShadowTexture = texture;
+      return texture;
+    }
+  }
+  // Pure-Node / headless DataTexture fallback with identical smooth Gaussian falloff
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const nx = (x + 0.5) / half - 1;
+      const ny = (y + 0.5) / half - 1;
+      const r2 = nx * nx + ny * ny;
+      const r = Math.sqrt(r2);
+      const t = Math.max(0, Math.min(1, (1 - r) / 0.28));
+      const edge = t * t * (3 - 2 * t);
+      const alpha = r >= 1 ? 0 : Math.exp(-3.8 * r2) * edge * 0.94;
+      const idx = (y * size + x) * 4;
+      data[idx] = 10;
+      data[idx + 1] = 14;
+      data[idx + 2] = 24;
+      data[idx + 3] = Math.round(alpha * 255);
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.needsUpdate = true;
+  sharedDropShadowTexture = tex;
+  return tex;
 }
 
 /** Dispose module-level shared critter contact shadow texture during app teardown. */
@@ -1845,7 +1866,7 @@ export class CritterRig {
   private readonly activeTurnChevronMat: THREE.MeshBasicMaterial;
   private readonly activeTurnRingMat: THREE.MeshBasicMaterial;
   private readonly dropShadow: THREE.Mesh;
-  private readonly dropShadowTexture: THREE.CanvasTexture | null;
+  private readonly dropShadowTexture: THREE.Texture | null;
   private readonly hitFlashMesh: THREE.Mesh;
   private readonly hitFlashMat: THREE.MeshBasicMaterial;
   private readonly teamColor: string;
@@ -1869,6 +1890,11 @@ export class CritterRig {
     hitFlashColor: THREE.Color;
   } | null = null;
   private activeWeaponKind: WeaponSilhouetteKind = "mortar";
+  private readonly packMortarBandMat: THREE.MeshStandardMaterial;
+  private readonly packMortarForgeRing: THREE.Mesh;
+  private readonly aimForgeRing: THREE.Mesh;
+  private readonly forgeRingMat: THREE.MeshBasicMaterial;
+  private forgeTier = 1;
   private readonly currentEquipped: Map<HardpointSlot, MutationId> = new Map();
   private currentApex: ApexId | null = null;
 
@@ -1936,6 +1962,11 @@ export class CritterRig {
       roughness: 0.46,
       metalness: 0.68,
     });
+    this.packMortarBandMat = new THREE.MeshStandardMaterial({
+      color: 0xa68246,
+      roughness: 0.42,
+      metalness: 0.74,
+    });
     const oakMat = new THREE.MeshStandardMaterial({
       color: 0x5c3e26,
       roughness: 0.9,
@@ -1956,12 +1987,32 @@ export class CritterRig {
     barrel.castShadow = true;
     const cradle = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.34, 7), oakMat);
     cradle.position.set(0, 0.14, 0.08);
-    const bandA = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.016, 6, 12), brassMat);
+    const bandA = new THREE.Mesh(
+      new THREE.TorusGeometry(0.105, 0.016, 6, 12),
+      this.packMortarBandMat,
+    );
     bandA.rotation.x = Math.PI * 0.5;
     bandA.position.y = 0.14;
-    const bandB = new THREE.Mesh(new THREE.TorusGeometry(0.098, 0.015, 6, 12), brassMat);
+    const bandB = new THREE.Mesh(
+      new THREE.TorusGeometry(0.098, 0.015, 6, 12),
+      this.packMortarBandMat,
+    );
     bandB.rotation.x = Math.PI * 0.5;
     bandB.position.y = 0.36;
+    this.forgeRingMat = new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+    });
+    this.packMortarForgeRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.122, 0.014, 8, 18),
+      this.forgeRingMat,
+    );
+    this.packMortarForgeRing.name = "pack_mortar_forge_ring";
+    this.packMortarForgeRing.rotation.x = Math.PI * 0.5;
+    this.packMortarForgeRing.position.y = 0.45;
+    this.packMortarForgeRing.visible = false;
     const leatherPadMat = new THREE.MeshStandardMaterial({
       color: 0x4e321d,
       roughness: 0.92,
@@ -1974,11 +2025,20 @@ export class CritterRig {
     saddlePad.scale.set(1.1, 1.0, 0.35);
     saddlePad.position.set(0, 0.15, 0.1);
     const rivetGeo = new THREE.SphereGeometry(0.018, 6, 6);
-    const rivetA = new THREE.Mesh(rivetGeo, brassMat);
+    const rivetA = new THREE.Mesh(rivetGeo, this.packMortarBandMat);
     rivetA.position.set(0, 0.08, 0.12);
-    const rivetB = new THREE.Mesh(rivetGeo, brassMat);
+    const rivetB = new THREE.Mesh(rivetGeo, this.packMortarBandMat);
     rivetB.position.set(0, 0.22, 0.12);
-    packMortar.add(barrel, cradle, bandA, bandB, saddlePad, rivetA, rivetB);
+    packMortar.add(
+      barrel,
+      cradle,
+      bandA,
+      bandB,
+      this.packMortarForgeRing,
+      saddlePad,
+      rivetA,
+      rivetB,
+    );
 
     const SPECIES_MORTAR_FIT: Readonly<
       Record<
@@ -2050,6 +2110,15 @@ export class CritterRig {
     this.aimMuzzleOrb.renderOrder = 3;
     this.aimMuzzleOrb.visible = false;
     this.aimBarrelPivot.add(this.aimMuzzleOrb);
+
+    this.aimForgeRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.088, 0.013, 8, 18),
+      this.forgeRingMat,
+    );
+    this.aimForgeRing.name = "aim_forge_ring";
+    this.aimForgeRing.position.set(0, 0, 0.4);
+    this.aimForgeRing.visible = false;
+    this.aimBarrelPivot.add(this.aimForgeRing);
     this.bodyGroup.add(this.aimIndicator);
 
     const beaconBuilt = buildActiveTurnBeacon(teamColor);
@@ -2060,20 +2129,20 @@ export class CritterRig {
     this.root.add(this.activeTurnBeacon);
 
     this.dropShadowTexture = getSharedDropShadowTexture();
-    const shadowGeo = new THREE.CircleGeometry(0.72, 24);
+    const shadowGeo = new THREE.PlaneGeometry(1.56, 1.56);
     const shadowMat = new THREE.MeshBasicMaterial({
-      color: this.dropShadowTexture ? 0xffffff : 0x04080c,
-      ...(this.dropShadowTexture ? { map: this.dropShadowTexture } : {}),
+      map: this.dropShadowTexture,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.64,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -2,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     this.dropShadow = new THREE.Mesh(shadowGeo, shadowMat);
     this.dropShadow.name = "drop_shadow";
     this.dropShadow.rotation.x = -Math.PI * 0.5;
-    this.dropShadow.position.y = 0.04;
+    this.dropShadow.position.y = 0.035;
     this.dropShadow.renderOrder = 1;
     this.root.add(this.dropShadow);
 
@@ -2318,6 +2387,49 @@ export class CritterRig {
     >) {
       grp.visible = kind === nextKind;
     }
+  }
+
+  /**
+   * Apply a PvE Siege Forge weapon tier visual sheen & glowing muzzle rune collar
+   * onto both the hero's shoulder-slung pack mortar and active aiming barrel (`Mk.1` = standard).
+   */
+  public setForgeTierVisual(tier: number): void {
+    const safeTier = Number.isFinite(tier)
+      ? Math.max(1, Math.min(5, Math.floor(tier)))
+      : 1;
+    if (safeTier === this.forgeTier) {
+      return;
+    }
+    this.forgeTier = safeTier;
+    if (safeTier <= 1) {
+      this.packMortarBandMat.color.setHex(0xa68246);
+      this.packMortarBandMat.emissive.setHex(0x000000);
+      this.packMortarBandMat.emissiveIntensity = 0;
+      this.packMortarForgeRing.visible = false;
+      this.aimForgeRing.visible = false;
+      return;
+    }
+    const tierHex =
+      safeTier >= 5
+        ? 0xfbbf24
+        : safeTier === 4
+          ? 0xc084fc
+          : safeTier === 3
+            ? 0x38bdf8
+            : 0x34d399;
+    const emissiveInt =
+      safeTier >= 5 ? 1.38 : safeTier === 4 ? 1.12 : safeTier === 3 ? 0.92 : 0.72;
+    this.packMortarBandMat.color.setHex(tierHex);
+    this.packMortarBandMat.emissive.setHex(tierHex);
+    this.packMortarBandMat.emissiveIntensity = emissiveInt;
+    this.forgeRingMat.color.setHex(tierHex);
+    this.packMortarForgeRing.visible = true;
+    this.aimForgeRing.visible = true;
+  }
+
+  /** Return the currently displayed 3D Siege Forge visual tier (`1..5`). */
+  public getForgeTierVisual(): number {
+    return this.forgeTier;
   }
 
   /** Update displayed HP bar ratio and alive/KO-topple visibility state. */
@@ -2581,8 +2693,8 @@ export class CritterRig {
     );
     if (this.dropShadow.material instanceof THREE.MeshBasicMaterial) {
       this.dropShadow.material.opacity = Math.max(
-        0.24,
-        0.9 - heightAbove * 0.045,
+        0.16,
+        0.64 - heightAbove * 0.036,
       );
     }
   }
@@ -2894,6 +3006,20 @@ export class CritterRig {
         this.baseApexY + Math.sin(this.animTime * 3.4) * 0.055;
     }
     this.animateHardpoints(airborne, moving);
+
+    // Subtle forged weapon rune collar pulse for Mk.2-5 Siege Forge upgrades
+    if (this.forgeTier >= 2) {
+      const pulseHz = 3.8 + (this.forgeTier - 2) * 0.65;
+      const forgePulse = 0.66 + 0.24 * Math.sin(this.animTime * pulseHz);
+      this.forgeRingMat.opacity = forgePulse;
+      const ringScale = 0.97 + 0.055 * Math.sin(this.animTime * pulseHz);
+      this.packMortarForgeRing.scale.set(ringScale, ringScale, 1);
+      this.aimForgeRing.scale.set(ringScale, ringScale, 1);
+      if (this.forgeTier >= 4) {
+        this.packMortarBandMat.emissiveIntensity =
+          0.42 + 0.28 * (0.5 + 0.5 * Math.sin(this.animTime * pulseHz));
+      }
+    }
 
     // Update dynamic per-critter Fresnel rim shader + silhouette hit-flash
     this.updateRimUniforms(isActive, hitShaderFlash);

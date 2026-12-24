@@ -23,3 +23,5 @@ export {
 } from "./hazards.js";
 export * from "./matchEngine.js";
 export * from "./botAi.js";
+export * from "./campaignCatalog.js";
+export * from "./progressionSystems.js";

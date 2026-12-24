@@ -3,6 +3,7 @@ import {
   GALE_SCATTER_CONE_MIN_DOT,
   GALE_SCATTER_REACH,
   SDF_DIMS,
+  clamp,
   type EvoPodState,
   type GadgetId,
   type Vec3,
@@ -215,6 +216,7 @@ interface WaterCrownSlot {
   material: THREE.MeshBasicMaterial;
   age: number;
   maxAge: number;
+  intensity: number;
 }
 
 interface BossMortarShellSlot {
@@ -536,6 +538,7 @@ export class VfxSystem {
         material: mat,
         age: 0,
         maxAge: 0.48,
+        intensity: 1,
       });
     }
 
@@ -3644,11 +3647,15 @@ export class VfxSystem {
     }
   }
 
-  /** Spawn a turquoise ocean splash spray, 3D animated water-crown column, and surface foam ripple. */
-  public spawnSplash(position: Vec3): void {
+  /**
+   * Spawn a turquoise ocean splash spray, 3D animated water-crown column, and surface foam ripple(s).
+   * `intensity` scales geyser height, droplet volume, and adds a secondary concentric whitewater foam crown on big impacts/KOs.
+   */
+  public spawnSplash(position: Vec3, intensity = 1): void {
     if (!isFiniteVec3(position)) {
       return;
     }
+    const scale = clamp(Number.isFinite(intensity) ? intensity : 1, 0.7, 2.1);
 
     if (this.waterCrownSlots.length > 0) {
       const slot =
@@ -3658,11 +3665,12 @@ export class VfxSystem {
       if (slot) {
         slot.active = true;
         slot.age = 0;
-        slot.maxAge = 0.48;
+        slot.maxAge = 0.48 + (scale - 1) * 0.14;
+        slot.intensity = scale;
         slot.mesh.position.set(position.x, position.y + 0.02, position.z);
         slot.mesh.rotation.y = this.nextRand() * Math.PI * 2;
-        slot.mesh.scale.set(0.65, 0.35, 0.65);
-        slot.material.opacity = 0.78;
+        slot.mesh.scale.set(0.65 * scale, 0.35 * scale, 0.65 * scale);
+        slot.material.opacity = Math.min(0.92, 0.76 + (scale - 1) * 0.12);
         slot.mesh.visible = true;
       }
     }
@@ -3675,35 +3683,52 @@ export class VfxSystem {
       opacity: 0.88,
       additive: false,
       vy: 0.02,
-      maxAge: 0.72,
-      startScale: 0.4,
-      endScale: 3.1,
+      maxAge: 0.72 + (scale - 1) * 0.16,
+      startScale: 0.4 * scale,
+      endScale: 3.1 * scale,
     });
+
+    // Heavy shells & Ring-Out KO plunges emit a second expanding outer whitewater surf ring
+    if (scale >= 1.25) {
+      spawnShockwaveRing(this.primCtx, {
+        x: position.x,
+        y: position.y + 0.04,
+        z: position.z,
+        color: 0x99f6e4,
+        opacity: 0.62,
+        additive: false,
+        vy: 0.015,
+        maxAge: 0.94,
+        startScale: 0.65 * scale,
+        endScale: 4.35 * scale,
+      });
+    }
 
     spawnRadialSmokeBurst(this.primCtx, {
       x: position.x,
-      y: position.y + 0.35,
+      y: position.y + 0.35 * scale,
       z: position.z,
-      count: 4,
-      spreadMin: 0.35,
-      spreadRange: 0,
-      horizSpeedMin: 1.1,
-      horizSpeedRange: 0,
-      vyMin: 2.4,
-      vyRange: 1.4,
+      count: scale >= 1.35 ? 6 : 4,
+      spreadMin: 0.35 * scale,
+      spreadRange: 0.25 * scale,
+      horizSpeedMin: 1.1 * scale,
+      horizSpeedRange: 0.45 * scale,
+      vyMin: 2.4 * scale,
+      vyRange: 1.45 * scale,
       gravity: 3.5,
-      maxAgeMin: 0.58,
-      maxAgeRange: 0,
-      startScale: 0.9,
-      endScale: 2.35,
-      baseOpacity: 0.5,
+      maxAgeMin: 0.58 + (scale - 1) * 0.12,
+      maxAgeRange: 0.08,
+      startScale: 0.9 * scale,
+      endScale: 2.35 * scale,
+      baseOpacity: 0.52,
       rotSpeedRange: 0.8,
       colorAt: () => 0xdffeff,
     });
 
-    for (let i = 0; i < 14; i++) {
-      const angle = (i / 14) * Math.PI * 2 + this.nextRand() * 0.35;
-      const radialSpeed = 1.6 + this.nextRand() * 2.6;
+    const dropletCount = Math.min(26, Math.max(10, Math.round(14 * scale)));
+    for (let i = 0; i < dropletCount; i++) {
+      const angle = (i / dropletCount) * Math.PI * 2 + this.nextRand() * 0.35;
+      const radialSpeed = (1.6 + this.nextRand() * 2.6) * (0.75 + 0.32 * scale);
       emitInstanceFromPool(
         this.dropletPool,
         {
@@ -3711,14 +3736,14 @@ export class VfxSystem {
           y: position.y + 0.08,
           z: position.z,
           vx: Math.cos(angle) * radialSpeed,
-          vy: 4.2 + this.nextRand() * 3.4,
+          vy: (4.2 + this.nextRand() * 3.4) * (0.72 + 0.36 * scale),
           vz: Math.sin(angle) * radialSpeed,
           spinX: 0,
           spinY: 0,
           spinZ: 0,
           gravity: 16.5,
           maxAge: 0.65 + this.nextRand() * 0.35,
-          startScale: 1.0,
+          startScale: 0.92 + 0.18 * scale,
           endScale: 0.2,
           sx: 1,
           sy: 1.3,
@@ -4310,6 +4335,10 @@ export class VfxSystem {
         pod.position.z,
       );
       visual.podCore.rotation.y = t * 1.8;
+      if (visual.orbitShardsGroup) {
+        visual.orbitShardsGroup.visible = !pod.parachuting;
+        visual.orbitShardsGroup.rotation.y = -t * 2.35;
+      }
       visual.parachuteGroup.visible = pod.parachuting;
       if (pod.parachuting) {
         visual.parachuteGroup.rotation.z = Math.sin(t * 2.6) * 0.14;
@@ -5113,8 +5142,10 @@ export class VfxSystem {
         }
         const frac = slot.age / slot.maxAge;
         const ease = 1 - Math.pow(1 - frac, 2);
-        const radialScale = 0.65 + ease * 1.45;
-        const heightScale = Math.sin(Math.min(1, frac * 1.15) * Math.PI) * 1.75 + 0.15;
+        const s = slot.intensity || 1;
+        const radialScale = (0.65 + ease * 1.45) * (0.82 + 0.28 * s);
+        const heightScale =
+          (Math.sin(Math.min(1, frac * 1.15) * Math.PI) * 1.75 + 0.15) * s;
         slot.mesh.scale.set(radialScale, heightScale, radialScale);
         slot.material.opacity = Math.max(0, 0.78 * (1 - frac) * (1 - frac * 0.3));
       }

@@ -2,6 +2,7 @@ import "./styles/base.css";
 import "./styles/lobby.css";
 import "./styles/hud.css";
 import "./styles/modals.css";
+import "./styles/campaign.css";
 import "./styles/responsive.css";
 import * as THREE from "three";
 import {
@@ -12,16 +13,23 @@ import {
   SPECIES_CATALOG,
   SPECIES_SKILL_CATALOG,
   SdfWorld,
+  buildCampaignMatchConfig,
   clamp,
   computeCritterStats,
   computeGrappleReach,
+  getCampaignMission,
+  getForgeBonusForTier,
   getGauntletStageSpec,
+  getNextRecommendedCampaignMissionId,
   isEnemyCritter,
   isUtilityGadget,
+  resolveStyleGrade,
   sampleGrappleTarget,
   type BallisticArcMode,
   type BossState,
   type BotDifficulty,
+  type CampaignDifficulty,
+  type CampaignMissionSpec,
   type CarveOp,
   type CritterState,
   type EmoteId,
@@ -34,6 +42,7 @@ import {
   type MutationId,
   type OverdriveGadgetId,
   type RoundCountChoice,
+  type SpeciesId,
   type StandardGadgetId,
   type ThemeId,
   type Vec3,
@@ -301,6 +310,8 @@ function hasMusicContextChanged(
     prev.overdriveActive !== next.overdriveActive ||
     prev.bossPhase !== next.bossPhase ||
     prev.isGauntlet !== next.isGauntlet ||
+    prev.weatherMode !== next.weatherMode ||
+    prev.lightingMood !== next.lightingMood ||
     Math.abs(prev.chargePower - next.chargePower) >= MUSIC_CONTEXT_FLOAT_EPSILON ||
     Math.abs(prev.hpRatio - next.hpRatio) >= MUSIC_CONTEXT_FLOAT_EPSILON ||
     Math.abs(prev.windSpeed - next.windSpeed) >= MUSIC_CONTEXT_FLOAT_EPSILON ||
@@ -401,6 +412,11 @@ class CritterSiegeApp {
   private qaShowcaseBoss: BossState | null = null;
   private activeWorldKey = "";
   private lastMatchRound = 0;
+  private lastObservedBossPhase = 0;
+  private lastOverdriveAnnouncedRound = -1;
+  private lastChargeInSweetSpot = false;
+  private lastTurnWindX = Number.NaN;
+  private lastTurnWindZ = Number.NaN;
   private appliedCarveCount = 0;
   private lastShorelineWaterLevel = 1.8;
   private lastShorelineBakeMs = 0;
@@ -420,6 +436,8 @@ class CritterSiegeApp {
   private hasLastCamListenerPos = false;
   private readonly camListenerVel: Vec3 = { x: 0, y: 0, z: 0 };
   private lastCavernEchoAtMs = 0;
+  private lastStormThunderAtMs = 0;
+  private lastHearthCrackleAtMs = 0;
   private activeDailyPuzzleSpec: DailySiegePuzzleSpec | null = null;
   private wasChargingLastFrame = false;
   private matchBossDefeated = false;
@@ -427,9 +445,25 @@ class CritterSiegeApp {
   private matchBridgeDrops = 0;
   private matchTowerDrops = 0;
 
+  // Story Campaign & live Combat Style / Combo telemetry
+  private activeCampaignMission: CampaignMissionSpec | null = null;
+  private activeCampaignDifficulty: CampaignDifficulty = "normal";
+  private campaignBriefingPending = false;
+  private campaignFirstHitAnnounced = false;
+  private campaignCollapseAnnounced = false;
+  private campaignBossPhaseAnnounced = false;
+  private campaignLowHpAnnounced = false;
+  private campaignCacheSalvaged = false;
+  private matchStylePoints = 0;
+  private matchComboStreak = 0;
+  private matchStyleGradeTier = 0;
+  private matchSetNewBestStyle = false;
+
   private readonly onWindowResizeBound: () => void;
   private readonly onWindowKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onWindowPointerMoveBound: (e: PointerEvent) => void;
+  private readonly onLobbyCanvasPointerDownBound: (e: PointerEvent) => void;
+  private readonly lobbySaluteSphere = new THREE.Sphere(new THREE.Vector3(), 0.98);
   private readonly onWindowErrorBound: (e: ErrorEvent) => void;
   private readonly onUnhandledRejectionBound: (e: PromiseRejectionEvent) => void;
   private readonly runtimeErrors: string[] = [];
@@ -765,15 +799,22 @@ class CritterSiegeApp {
         if (this.onlineLobby?.mode === "online") {
           this.gameClient.sendLobbyConfig({ species });
         }
-        this.refreshLobbyHud();
+        if (!this.hud.isWarRoomOpen()) {
+          this.refreshLobbyHud();
+        }
       },
       onUnlockSpecies: (species) => {
         const res = this.progression.purchaseSpecies(species);
         if (res.ok) {
-          this.audio.playMutationChime();
+          this.audio.playDopamineFanfare("levelup");
           this.progression.selectSpecies(species);
           if (!this.inMatch) {
             this.lobbyShowcase.swapSelectedHero(this.progression.getProfile());
+            const hp = this.lobbyShowcase.heroPos;
+            this.vfx.spawnVictoryBurst(
+              { x: hp.x, y: hp.y + 1.35, z: hp.z },
+              0xfacc15,
+            );
           }
           this.hud.showToast(
             `Unlocked ${SPECIES_CATALOG[species].name}!`,
@@ -790,9 +831,15 @@ class CritterSiegeApp {
       onUnlockCosmetic: (cosmeticId) => {
         const res = this.progression.purchaseCosmetic(cosmeticId);
         if (res.ok) {
-          this.audio.playMutationChime();
+          this.audio.playDopamineFanfare("star");
           if (!this.inMatch) {
             this.lobbyShowcase.swapSelectedHero(this.progression.getProfile());
+            const hp = this.lobbyShowcase.heroPos;
+            this.vfx.spawnVelocitySparkBurst(
+              { x: hp.x, y: hp.y + 1.0, z: hp.z },
+              18,
+              { colorHex: 0xfde047, endColorHex: 0x38bdf8 },
+            );
           }
           const def = COSMETIC_ACCENT_CATALOG.find((c) => c.id === cosmeticId);
           this.hud.showToast(
@@ -921,6 +968,117 @@ class CritterSiegeApp {
         if (!this.hud.isCodexOpen()) {
           this.hud.openCodex();
         }
+      },
+      onGetProfile: () => this.progression.getProfile(),
+      onDeployCampaignMission: (missionId, difficulty) => {
+        this.launchCampaignMission(missionId, difficulty);
+      },
+      onSetCampaignDifficulty: (difficulty) => {
+        this.activeCampaignDifficulty = difficulty;
+        this.progression.setCampaignDifficulty(difficulty);
+        if (!this.hud.isWarRoomOpen()) {
+          this.refreshLobbyHud();
+        }
+      },
+      onInvestTalent: (nodeId) => {
+        const res = this.progression.investTalent(nodeId);
+        if (!res.ok && res.reason) {
+          this.hud.showToast(res.reason, "error");
+        }
+        return res;
+      },
+      onRespecTalents: () => {
+        this.progression.respecTalents();
+        this.audio.playUiClick();
+        this.hud.showToast("Talents reset — all points refunded!", "info");
+      },
+      onUpgradeForge: (gid) => {
+        const res = this.progression.upgradeForgeGadget(gid);
+        if (!res.ok && res.reason) {
+          this.hud.showToast(res.reason, "error");
+        } else if (res.ok && !this.inMatch) {
+          this.lobbyShowcase.syncHeroForgeVisual(this.progression.getProfile());
+        }
+        return res;
+      },
+      onToggleRelic: (rid) => {
+        const res = this.progression.toggleEquipRelic(rid);
+        if (!res.ok && res.reason) {
+          this.hud.showToast(res.reason, "error");
+        }
+        return res;
+      },
+      onAutoEquipRelics: () => {
+        const res = this.progression.autoEquipBestRelics();
+        if (!res.ok && res.reason) {
+          this.hud.showToast(res.reason, "info");
+        }
+        return res;
+      },
+      onOpenWarChest: (tier) => {
+        const res = this.progression.openWarChest(tier);
+        if (!res.ok && res.reason) {
+          this.hud.showToast(res.reason, "error");
+        }
+        return res;
+      },
+      onClaimBounty: (bid) => {
+        const res = this.progression.claimBounty(bid);
+        if (!res.ok && res.reason) {
+          this.hud.showToast(res.reason, "error");
+        }
+        return res;
+      },
+      onRerollBounties: () => {
+        const res = this.progression.rerollOpenBounties();
+        if (!res.ok && res.reason) {
+          this.hud.showToast(res.reason, "info");
+        }
+        return res;
+      },
+      onClaimStarMilestone: (starsReq) => {
+        const res = this.progression.claimStarMilestone(starsReq);
+        if (!res.ok && res.reason) {
+          this.hud.showToast(res.reason, "error");
+        }
+        return res;
+      },
+      onClaimDailySupply: () => {
+        const res = this.progression.claimDailySupply();
+        if (!res.ok && res.reason) {
+          this.hud.showToast(res.reason, "info");
+        }
+        return res;
+      },
+      onClaimAllRewards: () => {
+        const res = this.progression.claimAllReadyRewards();
+        if (res.ok && !this.inMatch) {
+          this.lobbyShowcase.syncHeroForgeVisual(res.profile);
+        }
+        return res;
+      },
+      onPlayDopamineFanfare: (kind, level) => {
+        this.audio.playDopamineFanfare(kind, level);
+      },
+      onPlayRadioChirp: (species, isEnemy) => {
+        this.audio.playRadioTransmission(species, isEnemy);
+      },
+      onStarObjectiveCompleted: (objectiveLabel) => {
+        this.audio.playDopamineFanfare("combo", 2);
+        this.hud.showToast(`STAR OBJECTIVE MET: ${objectiveLabel}`, "success");
+        this.hud.showVisualSoundCue("Star Objective Met", "right");
+      },
+      onStartBriefedCampaignMission: () => {
+        this.handleStartBriefedCampaignMission();
+      },
+      onNextCampaignMission: (missionId) => {
+        this.launchCampaignMission(missionId, this.activeCampaignDifficulty);
+      },
+      onReplayCampaignMission: (missionId) => {
+        this.launchCampaignMission(missionId, this.activeCampaignDifficulty);
+      },
+      onReturnToLobbyFromCampaign: () => {
+        this.returnToLobby();
       },
       onExportProfileCode: () => this.progression.exportTransferCode(),
       onImportProfileCode: (code) => {
@@ -1234,6 +1392,23 @@ class CritterSiegeApp {
         this.syncInputGameplayActive();
       },
       onPlayUiClick: () => this.audio.playUiClick(),
+      onTestAudioCue: (kind) => {
+        if (kind === "cannon") {
+          this.audio.playFire("gale_mortar");
+        } else if (kind === "sweetspot") {
+          this.audio.playSweetSpotPing();
+        } else if (kind === "fanfare") {
+          this.audio.playDopamineFanfare("levelup");
+        } else if (kind === "radio") {
+          this.audio.playRadioTransmission(
+            this.progression.getProfile().selectedSpecies,
+            false,
+          );
+        } else {
+          this.audio.playBossPhaseHorn(3);
+          this.audio.playRadioTransmission("armadillo", true);
+        }
+      },
       onExportProfileCode: () => this.progression.exportTransferCode(),
       onImportProfileCode: (code) => {
         this.audio.playUiClick();
@@ -1346,7 +1521,21 @@ class CritterSiegeApp {
       getLocalPlayerId: () => this.gameClient.getPlayerId(),
       getAimPower: () => this.input.getAimPower(),
       getDronePing: () => this.dronePing,
-      getGadgetColor: (id) => GADGET_COLORS[id],
+      getGadgetColor: (id, shooterId) => {
+        // In Campaign / Solo PvE (never Online PvP), Forged Mk.2-5 shots blaze with their arcane Forge rune trail color!
+        if (
+          shooterId &&
+          shooterId === this.gameClient.getPlayerId() &&
+          this.gameClient.getMode() !== "online"
+        ) {
+          const mk = this.progression.getCachedForgeLevels()[id as StandardGadgetId] ?? 1;
+          if (mk >= 5) return 0xfacc15;
+          if (mk === 4) return 0xc084fc;
+          if (mk === 3) return 0x38bdf8;
+          if (mk === 2) return 0x34d399;
+        }
+        return GADGET_COLORS[id];
+      },
       vfx: this.vfx,
       audio: this.audio,
       announcer: this.announcer,
@@ -1513,6 +1702,32 @@ class CritterSiegeApp {
       this.lobbyPointerY = Math.max(-1, Math.min(1, (e.clientY / h) * 2 - 1));
       this.lobbyShowcase.setPointerOffset(this.lobbyPointerX, this.lobbyPointerY);
     };
+    this.onLobbyCanvasPointerDownBound = (e: PointerEvent) => {
+      if (
+        this.inMatch ||
+        e.button !== 0 ||
+        this.hud.isWarRoomOpen() ||
+        this.hud.isCodexOpen() ||
+        this.settingsModal.isOpen()
+      ) {
+        return;
+      }
+      const rect = this.worldScene.renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      this.cursorNdc.set(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1,
+      );
+      this.cursorRaycaster.setFromCamera(this.cursorNdc, this.cameraRig.camera);
+      const hp = this.lobbyShowcase.heroPos;
+      this.lobbySaluteSphere.center.set(hp.x, hp.y + 0.72, hp.z);
+      if (this.cursorRaycaster.ray.intersectsSphere(this.lobbySaluteSphere)) {
+        const sp = this.progression.getProfile().selectedSpecies;
+        if (this.lobbyShowcase.triggerHeroSalute(sp)) {
+          this.audio.playSpeciesBark(sp, "victory");
+        }
+      }
+    };
     this.onWindowKeyDownBound = (e: KeyboardEvent) => this.handleGlobalKeyDown(e);
     this.onWindowErrorBound = (e: ErrorEvent) => {
       if (this.runtimeErrors.length >= 32) {
@@ -1578,6 +1793,11 @@ class CritterSiegeApp {
     window.addEventListener("pointermove", this.onWindowPointerMoveBound, {
       passive: true,
     });
+    this.worldScene.renderer.domElement.addEventListener(
+      "pointerdown",
+      this.onLobbyCanvasPointerDownBound,
+      { passive: true },
+    );
     window.addEventListener("keydown", this.onWindowKeyDownBound);
     window.addEventListener("pointerdown", this.onUserGestureUnlockBound, {
       passive: true,
@@ -1714,7 +1934,12 @@ class CritterSiegeApp {
 
   private restartOrPlayAgain(): void {
     this.audio.playUiClick();
-    if (this.isDailyPuzzleMatch) {
+    if (this.activeCampaignMission) {
+      this.launchCampaignMission(
+        this.activeCampaignMission.id,
+        this.activeCampaignDifficulty,
+      );
+    } else if (this.isDailyPuzzleMatch) {
       this.launchDailyPuzzleMatch();
     } else if (this.gameClient.getMode() === "sandbox") {
       if (this.matchState?.mode === "gauntlet") {
@@ -1731,12 +1956,40 @@ class CritterSiegeApp {
     if (
       this.settingsModal.isOpen() ||
       this.hud.isCodexOpen() ||
+      this.hud.isWarRoomOpen() ||
       isEditableTarget(e.target) ||
       e.repeat ||
       e.ctrlKey ||
       e.metaKey ||
       e.altKey
     ) {
+      return;
+    }
+    if (this.campaignBriefingPending) {
+      if (e.code === "Enter" || e.code === "Space") {
+        e.preventDefault();
+        this.audio.playUiClick();
+        this.hud.hideCampaignBriefing();
+        this.handleStartBriefedCampaignMission();
+      } else if (e.code === "Escape") {
+        e.preventDefault();
+        this.returnToLobby();
+      }
+      return;
+    }
+    if (this.hud.isCampaignModalOpen()) {
+      if (e.code === "Escape") {
+        e.preventDefault();
+        this.returnToLobby();
+      } else if (e.code === "Enter" || e.code === "Space") {
+        const nextBtn = this.hudRoot.querySelector<HTMLButtonElement>(
+          "[data-co-next-mission]",
+        );
+        if (nextBtn) {
+          e.preventDefault();
+          nextBtn.click();
+        }
+      }
       return;
     }
     const keybinds = this.settingsStore.get().keybinds;
@@ -1949,10 +2202,13 @@ class CritterSiegeApp {
     const active =
       this.inMatch &&
       !this.paused &&
+      !this.campaignBriefingPending &&
       !this.gameClient.isSpectator() &&
       !this.replayController &&
       !this.settingsModal.isOpen() &&
       !this.hud.isCodexOpen() &&
+      !this.hud.isWarRoomOpen() &&
+      !this.hud.isCampaignModalOpen() &&
       !this.hud.isArmoryOpen() &&
       !blockingPhase;
     this.input.setGameplayActive(active);
@@ -2041,6 +2297,16 @@ class CritterSiegeApp {
     this.matchTurretBreaks = 0;
     this.matchBridgeDrops = 0;
     this.matchTowerDrops = 0;
+    this.campaignBriefingPending = false;
+    this.campaignFirstHitAnnounced = false;
+    this.campaignCollapseAnnounced = false;
+    this.campaignBossPhaseAnnounced = false;
+    this.campaignLowHpAnnounced = false;
+    this.campaignCacheSalvaged = false;
+    this.matchStylePoints = 0;
+    this.matchComboStreak = 0;
+    this.matchStyleGradeTier = 0;
+    this.matchSetNewBestStyle = false;
     this.activeDailyPuzzleSpec = null;
     this.wasChargingLastFrame = false;
     this.hasLastCamListenerPos = false;
@@ -2051,6 +2317,11 @@ class CritterSiegeApp {
     this.announcer.preloadMatchClips();
     this.arcMode = "direct";
     this.lastMatchRound = 0;
+    this.lastObservedBossPhase = 0;
+    this.lastOverdriveAnnouncedRound = -1;
+    this.lastChargeInSweetSpot = false;
+    this.lastTurnWindX = Number.NaN;
+    this.lastTurnWindZ = Number.NaN;
     this.quickStartMoved = false;
     this.quickStartFired = false;
     this.cachedStatsSig = "";
@@ -2071,10 +2342,14 @@ class CritterSiegeApp {
     const next = Boolean(paused && this.inMatch);
     this.paused = next;
     this.gameClient.setSandboxPaused(next || this.chipcamPausedSandbox);
+    const pauseCampaignBadge = this.activeCampaignMission
+      ? `ACT ${this.activeCampaignMission.act}.${this.activeCampaignMission.indexInAct} · ${this.activeCampaignMission.title.toUpperCase()}${this.activeCampaignDifficulty !== "normal" ? ` · ${this.activeCampaignDifficulty.toUpperCase()}` : ""}`
+      : null;
     this.hud.setPauseOpen(
       next,
       this.gameClient.getMode() === "online",
       this.legacyTutorialEnabled,
+      pauseCampaignBadge,
     );
     if (next) {
       this.hud.setArmoryOpen(false);
@@ -2162,10 +2437,73 @@ class CritterSiegeApp {
     this.launchGauntletMatch();
   }
 
+  private launchCampaignMission(
+    missionId: string,
+    difficulty: CampaignDifficulty,
+  ): void {
+    const mission = getCampaignMission(missionId);
+    if (!mission) {
+      this.hud.showToast("Campaign mission not found.", "error");
+      return;
+    }
+    this.audio.playUiClick();
+    this.stopReplayPlayback();
+    this.isDailyPuzzleMatch = false;
+    this.hud.closeWarRoom();
+    this.resetMatchTransientState();
+
+    this.activeCampaignMission = mission;
+    this.activeCampaignDifficulty = difficulty;
+    this.progression.setCampaignDifficulty(difficulty);
+    this.campaignBriefingPending = !this.isAgentMode;
+
+    const p = this.progression.getProfile();
+    const combatBonuses = this.progression.getCombatBonuses();
+    const matchConfig = buildCampaignMatchConfig({
+      mission,
+      difficulty,
+      playerName: p.displayName,
+      playerSpecies: p.selectedSpecies,
+      playerColor: p.selectedColor,
+      ...(this.lobbySelection.startingLoadout !== undefined
+        ? { startingLoadout: [...this.lobbySelection.startingLoadout] }
+        : {}),
+      combatBonuses,
+    });
+
+    this.lobbyShowcase.setDioramaVisible(false);
+    this.worldScene.setLightingMood(mission.lightingMood);
+    this.worldScene.setWeatherMode(mission.weather);
+    this.hud.setActivePvEForgeLevels(p.forgeLevels ?? null);
+    this.gameClient.startCampaignMatch(matchConfig);
+
+    if (this.campaignBriefingPending) {
+      this.gameClient.setSandboxTurnClockFrozen(true);
+      this.hud.showCampaignBriefing(mission, this.activeCampaignDifficulty);
+    } else {
+      this.hud.showCampaignRadio(mission.radioComms.onStart, { priority: true });
+    }
+    this.syncInputGameplayActive();
+  }
+
+  private handleStartBriefedCampaignMission(): void {
+    this.campaignBriefingPending = false;
+    this.gameClient.setSandboxTurnClockFrozen(false);
+    if (this.activeCampaignMission) {
+      this.hud.showCampaignRadio(this.activeCampaignMission.radioComms.onStart, {
+        priority: true,
+      });
+    }
+    this.syncInputGameplayActive();
+  }
+
   private launchGauntletMatch(): void {
     this.audio.playUiClick();
     this.stopReplayPlayback();
     this.isDailyPuzzleMatch = false;
+    this.activeCampaignMission = null;
+    this.worldScene.setLightingMood(null);
+    this.lobbyShowcase.setDioramaVisible(false);
     const p = this.progression.getProfile();
     this.resetMatchTransientState();
 
@@ -2183,6 +2521,7 @@ class CritterSiegeApp {
       ...(this.lobbySelection.startingLoadout !== undefined
         ? { startingLoadout: [...this.lobbySelection.startingLoadout] }
         : {}),
+      playerCombatBonuses: this.progression.getCombatBonuses(),
     });
   }
 
@@ -2253,6 +2592,9 @@ class CritterSiegeApp {
     this.audio.playUiClick();
     this.stopReplayPlayback();
     this.isDailyPuzzleMatch = false;
+    this.activeCampaignMission = null;
+    this.worldScene.setLightingMood(null);
+    this.lobbyShowcase.setDioramaVisible(false);
     const p = this.progression.getProfile();
     this.resetMatchTransientState();
 
@@ -2277,6 +2619,7 @@ class CritterSiegeApp {
       ...(this.lobbySelection.startingLoadout !== undefined
         ? { startingLoadout: [...this.lobbySelection.startingLoadout] }
         : {}),
+      playerCombatBonuses: this.progression.getCombatBonuses(),
     });
   }
 
@@ -2284,6 +2627,9 @@ class CritterSiegeApp {
     this.audio.playUiClick();
     this.stopReplayPlayback();
     this.isDailyPuzzleMatch = true;
+    this.activeCampaignMission = null;
+    this.worldScene.setLightingMood(null);
+    this.lobbyShowcase.setDioramaVisible(false);
     const p = this.progression.getProfile();
     const puzzle = buildDailySiegePuzzle(undefined, p.displayName);
     this.resetMatchTransientState();
@@ -2505,9 +2851,14 @@ class CritterSiegeApp {
     this.gameClient.disconnect();
     this.inMatch = false;
     this.isDailyPuzzleMatch = false;
+    this.activeCampaignMission = null;
+    this.campaignBriefingPending = false;
     this.matchState = null;
     this.qaShowcaseBoss = null;
     this.onlineLobby = null;
+    this.hud.resetCampaignOverlays();
+    this.worldScene.setLightingMood(null);
+    this.lobbyShowcase.setDioramaVisible(true);
     this.announcedMatchId = null;
     this.lastTurnPhase = null;
     this.lastActivePlayerId = null;
@@ -2528,6 +2879,11 @@ class CritterSiegeApp {
 
     this.activeWorldKey = "";
     this.lastMatchRound = 0;
+    this.lastObservedBossPhase = 0;
+    this.lastOverdriveAnnouncedRound = -1;
+    this.lastChargeInSweetSpot = false;
+    this.lastTurnWindX = Number.NaN;
+    this.lastTurnWindZ = Number.NaN;
     this.appliedCarveCount = 0;
     this.gauntletStageCleared = false;
     this.hud.setGauntletStageCleared(false);
@@ -2595,9 +2951,14 @@ class CritterSiegeApp {
     if (!localId || this.replayController || this.gameClient.isSpectator()) {
       return;
     }
+    const localCritter =
+      this.matchState?.critters.find((c) => c.id === localId) ?? null;
+    const mode = this.matchState?.mode ?? "ffa";
+
     for (const ev of events) {
       if (ev.type === "SHOT_RESOLVED" && ev.shooterId === localId) {
-        if (ev.simulation.hits.some((h) => h.perfectLaunch)) {
+        const perfect = ev.simulation.hits.some((h) => h.perfectLaunch);
+        if (perfect) {
           this.matchPerfectLaunches += 1;
         }
         const tags = ev.simulation.trickshotTags ?? [];
@@ -2616,19 +2977,286 @@ class CritterSiegeApp {
         if (tags.includes("tower_drop")) {
           this.matchTowerDrops += 1;
         }
+
+        // Live Combat Style Meter & Combo Streak dopamine loop
+        let enemyDamage = ev.simulation.bossHit?.damage ?? 0;
+        let enemyKos = 0;
+        for (const hit of ev.simulation.hits) {
+          const victim = this.matchState?.critters.find(
+            (c) => c.id === hit.critterId,
+          );
+          if (
+            !victim ||
+            (localCritter && isEnemyCritter(localCritter, victim, mode))
+          ) {
+            enemyDamage += hit.damage;
+            if (hit.knockedOut) {
+              enemyKos += 1;
+            }
+          }
+        }
+        const gadgetDef = GADGET_CATALOG[ev.gadgetId];
+        if (enemyDamage > 0) {
+          this.matchComboStreak += 1;
+          const styleGain =
+            Math.round(enemyDamage * 1.45) +
+            enemyKos * 160 +
+            (perfect ? 120 : 0) +
+            tags.length * 95 +
+            (this.matchComboStreak >= 2 ? this.matchComboStreak * 45 : 0);
+          this.matchStylePoints += styleGain;
+          const styleRecord = this.progression.recordCombatStylePersonalBest(
+            this.matchStylePoints,
+            this.matchComboStreak,
+          );
+          if (styleRecord.newBestStyle) {
+            this.matchSetNewBestStyle = true;
+          }
+          const prevTier = this.matchStyleGradeTier;
+          const grade = resolveStyleGrade(this.matchStylePoints);
+          this.matchStyleGradeTier = Math.max(
+            this.matchStyleGradeTier,
+            grade.tier,
+          );
+          if (grade.tier > prevTier && grade.tier >= 1) {
+            this.audio.playDopamineFanfare("levelup");
+            this.worldScene.triggerPostImpactPulse(0.65);
+            if (localCritter) {
+              const lPos = this.rigSync.getLivePosition(localCritter);
+              if (grade.tier >= 3) {
+                const rankHex = Number.parseInt(grade.color.slice(1), 16) || 0xf59e0b;
+                this.vfx.spawnEvolutionBurst(
+                  { x: lPos.x, y: lPos.y + 0.7, z: lPos.z },
+                  rankHex,
+                );
+              }
+              this.spawnWorldPopup(
+                { x: lPos.x, y: lPos.y + 2.2, z: lPos.z },
+                `STYLE UP: ${grade.id}!`,
+                "event",
+                "crit",
+              );
+            }
+          } else if (enemyDamage >= 55 || enemyKos > 0) {
+            this.worldScene.triggerPostImpactPulse(0.5);
+          }
+          const callout =
+            enemyKos > 0
+              ? `KNOCKOUT! +${styleGain}`
+              : perfect
+                ? `PERFECT LAUNCH! +${styleGain}`
+                : tags.length > 0 && tags[0]
+                  ? `${tags[0].replaceAll("_", " ").toUpperCase()}! +${styleGain}`
+                  : this.matchComboStreak >= 2
+                    ? `${this.matchComboStreak}× STREAK! +${styleGain}`
+                    : `+${styleGain} STYLE`;
+          this.hud.updateCombatStyleMeter({
+            visible: true,
+            stylePoints: this.matchStylePoints,
+            comboStreak: this.matchComboStreak,
+            recentCallout: callout,
+          });
+          if (
+            this.matchComboStreak >= 2 ||
+            perfect ||
+            tags.length > 0 ||
+            enemyKos > 0
+          ) {
+            this.audio.playDopamineFanfare("combo", this.matchComboStreak);
+          }
+          if (
+            this.activeCampaignMission?.radioComms.onFirstHit &&
+            !this.campaignFirstHitAnnounced
+          ) {
+            this.campaignFirstHitAnnounced = true;
+            this.hud.showCampaignRadio(
+              this.activeCampaignMission.radioComms.onFirstHit,
+            );
+          }
+        } else if (gadgetDef?.turnEnding) {
+          this.matchComboStreak = 0;
+          if (this.matchStylePoints > 0) {
+            this.hud.updateCombatStyleMeter({
+              visible: true,
+              stylePoints: this.matchStylePoints,
+              comboStreak: 0,
+              recentCallout: null,
+            });
+          }
+        }
+      } else if (
+        ev.type === "BRIDGE_COLLAPSED" ||
+        ev.type === "WATCHTOWER_COLLAPSED"
+      ) {
+        this.matchStylePoints += 160;
+        const grade = resolveStyleGrade(this.matchStylePoints);
+        this.matchStyleGradeTier = Math.max(this.matchStyleGradeTier, grade.tier);
+        this.hud.updateCombatStyleMeter({
+          visible: true,
+          stylePoints: this.matchStylePoints,
+          comboStreak: this.matchComboStreak,
+          recentCallout: "LANDMARK COLLAPSE! +160",
+        });
+        if (localCritter) {
+          const lPos = this.rigSync.getLivePosition(localCritter);
+          this.spawnWorldPopup(
+            { x: lPos.x, y: lPos.y + 1.9, z: lPos.z },
+            "+ALLOY SALVAGE!",
+            "shield",
+          );
+        }
+        if (
+          this.activeCampaignMission?.radioComms.onLandmarkCollapse &&
+          !this.campaignCollapseAnnounced
+        ) {
+          this.campaignCollapseAnnounced = true;
+          this.hud.showCampaignRadio(
+            this.activeCampaignMission.radioComms.onLandmarkCollapse,
+          );
+        }
       } else if (
         ev.type === "BOSS_TURRET_BROKEN" &&
         this.matchState?.activePlayerId === localId
       ) {
         this.matchTurretBreaks += 1;
+        this.matchStylePoints += 220;
+        const grade = resolveStyleGrade(this.matchStylePoints);
+        this.matchStyleGradeTier = Math.max(this.matchStyleGradeTier, grade.tier);
+        this.hud.updateCombatStyleMeter({
+          visible: true,
+          stylePoints: this.matchStylePoints,
+          comboStreak: this.matchComboStreak,
+          recentCallout: "TURRET SHATTERED! +220",
+        });
+        this.audio.playDopamineFanfare("combo", Math.max(3, this.matchComboStreak));
+        if (this.matchState?.boss) {
+          const bp = this.matchState.boss.position;
+          this.vfx.spawnRefractionShockwave(
+            { x: bp.x, y: bp.y + 1.8, z: bp.z },
+            5.2,
+            0xfacc15,
+          );
+          this.vfx.spawnVelocitySparkBurst(
+            { x: bp.x, y: bp.y + 1.8, z: bp.z },
+            22,
+            {
+              colorHex: 0xfde047,
+              endColorHex: 0xf97316,
+              speedMin: 5.5,
+              speedRange: 7.0,
+              gravity: 11,
+            },
+          );
+        }
+        if (
+          this.activeCampaignMission?.radioComms.onBossPhase &&
+          !this.campaignBossPhaseAnnounced
+        ) {
+          this.campaignBossPhaseAnnounced = true;
+          this.hud.showCampaignRadio(
+            this.activeCampaignMission.radioComms.onBossPhase,
+            { priority: true, durationMs: 6200 },
+          );
+        }
       } else if (ev.type === "BOSS_DEFEATED") {
         this.matchBossDefeated = true;
+        this.matchStylePoints += 400;
+        const grade = resolveStyleGrade(this.matchStylePoints);
+        this.matchStyleGradeTier = Math.max(this.matchStyleGradeTier, grade.tier);
+        this.hud.updateCombatStyleMeter({
+          visible: true,
+          stylePoints: this.matchStylePoints,
+          comboStreak: Math.max(1, this.matchComboStreak),
+          recentCallout: "DREADNOUGHT SHATTERED! +400",
+        });
+        this.worldScene.triggerPostImpactPulse(1.0);
+        this.audio.playDopamineFanfare("levelup");
+        if (this.matchState?.boss) {
+          const bp = this.matchState.boss.position;
+          this.vfx.spawnExplosion({ x: bp.x, y: bp.y + 1.8, z: bp.z }, 3.8);
+          this.vfx.spawnRefractionShockwave(
+            { x: bp.x, y: bp.y + 2.0, z: bp.z },
+            6.5,
+            0xf43f5e,
+          );
+          this.vfx.spawnVelocitySparkBurst(
+            { x: bp.x, y: bp.y + 2.2, z: bp.z },
+            28,
+            {
+              colorHex: 0xfef08a,
+              endColorHex: 0xf43f5e,
+              speedMin: 6.5,
+              speedRange: 8.5,
+              gravity: 10,
+            },
+          );
+          setTimeout(() => {
+            if (!this.inMatch) return;
+            this.vfx.spawnExplosion(
+              { x: bp.x + 1.6, y: bp.y + 2.3, z: bp.z - 1.2 },
+              3.2,
+            );
+            this.audio.playExplosion(3.2, bp);
+          }, 190);
+          setTimeout(() => {
+            if (!this.inMatch) return;
+            this.vfx.spawnRefractionShockwave(
+              { x: bp.x, y: bp.y + 2.4, z: bp.z },
+              8.2,
+              0xfacc15,
+            );
+            this.vfx.spawnVictoryBurst(
+              { x: bp.x, y: bp.y + 2.8, z: bp.z },
+              0xfacc15,
+            );
+          }, 390);
+        }
       } else if (
         ev.type === "HAZARD_TRIGGERED" &&
         ev.hazardType === "blast_barrel" &&
         this.matchState?.activePlayerId === localId
       ) {
         this.matchBarrelChains += 1;
+      } else if (
+        ev.type === "EVO_POD_COLLECTED" &&
+        ev.playerId === localId &&
+        ev.podKind === "coin_cache" &&
+        (this.activeCampaignMission !== null ||
+          this.onlineLobby?.mode !== "online")
+      ) {
+        // Mid-match Campaign / Solo PvE dopamine salvage: +12 persistent Forge Alloy + Style boost + gold spark burst!
+        this.campaignCacheSalvaged = true;
+        this.progression.addFieldForgeAlloy(12);
+        this.matchStylePoints += 75;
+        const grade = resolveStyleGrade(this.matchStylePoints);
+        this.matchStyleGradeTier = Math.max(this.matchStyleGradeTier, grade.tier);
+        this.hud.updateCombatStyleMeter({
+          visible: true,
+          stylePoints: this.matchStylePoints,
+          comboStreak: this.matchComboStreak,
+          recentCallout: "GOLDEN CACHE! +12 ALLOY",
+        });
+        this.audio.playDopamineFanfare("bounty");
+        if (localCritter) {
+          const lPos = this.rigSync.getLivePosition(localCritter);
+          this.vfx.spawnVelocitySparkBurst(
+            { x: lPos.x, y: lPos.y + 0.9, z: lPos.z },
+            16,
+            {
+              colorHex: 0xfde047,
+              endColorHex: 0xf97316,
+              speedMin: 4.5,
+              speedRange: 5.5,
+              gravity: 11,
+            },
+          );
+          this.spawnWorldPopup(
+            { x: lPos.x, y: lPos.y + 2.1, z: lPos.z },
+            "+12 FORGE ALLOY!",
+            "event",
+            "crit",
+          );
+        }
       }
     }
   }
@@ -2698,6 +3326,12 @@ class CritterSiegeApp {
     this.inMatch = true;
     if (!wasInMatch) {
       this.hud.hideToast();
+      this.lobbyShowcase.setDioramaVisible(false);
+      this.hud.setActivePvEForgeLevels(
+        this.gameClient.getMode() === "online"
+          ? null
+          : (this.progression.getProfile().forgeLevels ?? null),
+      );
     }
     if (this.gameClient.getMode() === "online") {
       this.isDailyPuzzleMatch = false;
@@ -2784,6 +3418,7 @@ class CritterSiegeApp {
     ) {
       this.activeWorldKey = worldKey;
       this.lastMatchRound = state.round;
+      this.lastObservedBossPhase = state.boss?.phase ?? 0;
       this.gauntletStageCleared = false;
       this.hud.setGauntletStageCleared(false);
       this.activeWorld = new SdfWorld(worldSeed, state.theme, state.mapScale);
@@ -2922,6 +3557,42 @@ class CritterSiegeApp {
     if (!roundSnappedWater) {
       this.worldScene.setWaterTargetLevel(state.waterLevel);
     }
+
+    // Dramatic Boss Phase-Shift Escalation (War Horn + Crimson Pulse + Shockwave + Priority Radio)
+    const liveBoss = state.boss;
+    if (liveBoss && liveBoss.alive && liveBoss.phase > 1) {
+      if (this.lastObservedBossPhase > 0 && liveBoss.phase > this.lastObservedBossPhase) {
+        const isOverdrive = liveBoss.phase >= 3;
+        this.audio.playBossPhaseHorn(liveBoss.phase);
+        this.worldScene.triggerPostImpactPulse(isOverdrive ? 0.92 : 0.65);
+        this.cameraRig.addShake(isOverdrive ? 0.52 : 0.34);
+        const bp = liveBoss.position;
+        this.vfx.spawnRefractionShockwave(
+          { x: bp.x, y: bp.y + 2.0, z: bp.z },
+          isOverdrive ? 7.2 : 5.4,
+          isOverdrive ? 0xf43f5e : 0xf97316,
+        );
+        this.spawnWorldPopup(
+          { x: bp.x, y: bp.y + 3.6, z: bp.z },
+          isOverdrive ? "PHASE 3: OVERDRIVE!" : "PHASE 2: IRONBARRAGE!",
+          "event",
+          "crit",
+        );
+        if (
+          this.activeCampaignMission?.radioComms.onBossPhase &&
+          !this.campaignBossPhaseAnnounced
+        ) {
+          this.campaignBossPhaseAnnounced = true;
+          this.hud.showCampaignRadio(
+            this.activeCampaignMission.radioComms.onBossPhase,
+            { priority: true, durationMs: 6200 },
+          );
+        }
+      }
+      this.lastObservedBossPhase = liveBoss.phase;
+    } else if (liveBoss && liveBoss.alive) {
+      this.lastObservedBossPhase = Math.max(this.lastObservedBossPhase, liveBoss.phase);
+    }
     this.terrainRenderer.setWaterLevel(state.waterLevel);
     if (Math.abs(state.waterLevel - this.lastShorelineWaterLevel) >= 0.1) {
       this.worldScene.updateShorelineFromWorld(this.activeWorld, state.waterLevel);
@@ -2943,6 +3614,29 @@ class CritterSiegeApp {
     const localId = this.gameClient.getPlayerId();
     this.hud.refreshArmoryAndCoinsImmediate(state, localId);
     const localCritter = state.critters.find((c) => c.id === localId) ?? null;
+    if (
+      state.overdriveGrantedRound !== undefined &&
+      state.overdriveGrantedRound >= state.round &&
+      state.round > this.lastOverdriveAnnouncedRound
+    ) {
+      this.lastOverdriveAnnouncedRound = state.round;
+      this.audio.playOverdriveAlert(state.round);
+      this.worldScene.triggerPostImpactPulse(0.55);
+      if (localCritter && localCritter.alive) {
+        const hp = this.rigSync.getLivePosition(localCritter);
+        this.vfx.spawnRefractionShockwave(
+          { x: hp.x, y: hp.y + 1.1, z: hp.z },
+          3.4,
+          0xfbbf24,
+        );
+        this.spawnWorldPopup(
+          { x: hp.x, y: hp.y + 2.4, z: hp.z },
+          "OVERDRIVE READY! [7]",
+          "event",
+          "crit",
+        );
+      }
+    }
     if (localCritter) {
       const isControlling =
         state.activePlayerId === localId &&
@@ -2963,6 +3657,19 @@ class CritterSiegeApp {
         this.shotController.clearPendingMeta();
         if (state.phase === "ACTIVE") {
           const windSpd = Math.hypot(state.wind.x, state.wind.z);
+          if (
+            Number.isFinite(this.lastTurnWindX) &&
+            Number.isFinite(this.lastTurnWindZ) &&
+            Math.hypot(
+              state.wind.x - this.lastTurnWindX,
+              state.wind.z - this.lastTurnWindZ,
+            ) >= 0.75
+          ) {
+            this.audio.playWindShiftBreeze(windSpd);
+            this.hud.showVisualSoundCue("Wind Shift", "center");
+          }
+          this.lastTurnWindX = state.wind.x;
+          this.lastTurnWindZ = state.wind.z;
           if (!this.isAgentMode) {
             this.hud.showTurnBanner(
               "YOUR TURN",
@@ -2970,6 +3677,14 @@ class CritterSiegeApp {
               "mine",
               localCritter.species,
             );
+            if (
+              localCritter.alive &&
+              localCritter.hp > 0 &&
+              localCritter.hp <= localCritter.maxHp * 0.3
+            ) {
+              this.audio.playCriticalVitalityPulse();
+              this.hud.showVisualSoundCue("Low Vitality Pulse", "center");
+            }
           }
           const aimYaw = computeInitialTurnYaw(
             this.activeWorld,
@@ -3196,6 +3911,28 @@ class CritterSiegeApp {
         perfectLaunch,
       };
     }
+    if (this.gameClient.getMode() !== "online") {
+      const forgeLevels = this.progression.getCachedForgeLevels();
+      const fTier =
+        forgeLevels[this.selectedGadget as StandardGadgetId] ?? 1;
+      if (fTier >= 2) {
+        const tierHex: Record<number, number> = {
+          2: 0x34d399,
+          3: 0x38bdf8,
+          4: 0xc084fc,
+          5: 0xfbbf24,
+        };
+        this.vfx.spawnVelocitySparkBurst(
+          {
+            x: this.movement.pos.x + dir.x * 0.55,
+            y: this.movement.pos.y + 0.68,
+            z: this.movement.pos.z + dir.z * 0.55,
+          },
+          8 + fTier * 2,
+          { colorHex: tierHex[fTier] ?? 0x34d399, endColorHex: 0xfde68a },
+        );
+      }
+    }
     this.quickStartFired = true;
     this.tutorialStore.recordAction("fire_shot");
     this.hud.recordOnboardingAction("fire");
@@ -3248,7 +3985,7 @@ class CritterSiegeApp {
     const dir = computeAimDirection(aim.yaw, aim.pitch);
 
     if (utilityGadget === "vine_grapple") {
-      const grappleReach = computeGrappleReach(
+      const grappleReach = this.getEffectiveLocalGrappleReach(
         state.mapScale,
         localCritter.species,
       );
@@ -3531,7 +4268,7 @@ class CritterSiegeApp {
       y: anchorPos.y + 0.6,
       z: anchorPos.z,
     };
-    const grappleReach = computeGrappleReach(
+    const grappleReach = this.getEffectiveLocalGrappleReach(
       state.mapScale,
       localCritter.species,
     );
@@ -4170,10 +4907,27 @@ class CritterSiegeApp {
           this.audio.playCavernEchoDrop({ x: px, y: py, z: pz });
         }
       }
+      const lightningFlash = this.worldScene.getLightningFlash();
+      if (lightningFlash > 0.58) {
+        const nowMs = performance.now();
+        if (nowMs - this.lastStormThunderAtMs > 4600) {
+          this.lastStormThunderAtMs = nowMs;
+          this.audio.playStormThunder(lightningFlash);
+          this.hud.showVisualSoundCue("Thunder Clap", "center");
+        }
+      }
     } else {
       this.lastSubterraneanEnclosed = 0;
       this.audio.setListenerSubterranean(0);
       this.terrainRenderer.setCaveCutawayTarget(null, false);
+      if (!this.audio.isMuted() && !this.hud.isWarRoomOpen()) {
+        const nowMs = performance.now();
+        const interval = 2300 + ((Math.floor(nowMs) * 17) % 1900);
+        if (nowMs - this.lastHearthCrackleAtMs > interval) {
+          this.lastHearthCrackleAtMs = nowMs;
+          this.audio.playHearthCrackle();
+        }
+      }
     }
   }
 
@@ -4297,6 +5051,15 @@ class CritterSiegeApp {
     if (!state) return;
 
     this.worldScene.setWind(state.wind);
+    this.terrainRenderer.setWeatherAtmosphere(
+      state.wind.x,
+      state.wind.z,
+      this.worldScene.getCloudShadowStrength(),
+      this.worldScene.getSurfaceWetness(),
+    );
+    this.environmentProps.setLanternGlowIntensity(
+      this.worldScene.getLanternGlowIntensity(),
+    );
 
     const localId = this.gameClient.getPlayerId();
     const localCritter =
@@ -4345,9 +5108,12 @@ class CritterSiegeApp {
     this.input.setSteadyCharge(Boolean(localStats?.extendedTrajectory));
     const blockingModal =
       this.paused ||
+      this.campaignBriefingPending ||
       armoryOpen ||
       this.settingsModal.isOpen() ||
       this.hud.isCodexOpen() ||
+      this.hud.isWarRoomOpen() ||
+      this.hud.isCampaignModalOpen() ||
       state.phase === "ROUND_DRAFT" ||
       state.phase === "DRAFT_IF_READY" ||
       state.phase === "MATCH_OVER";
@@ -4497,14 +5263,64 @@ class CritterSiegeApp {
       ? this.tutorialStore.getSnapshot()
       : undefined;
     const tutorialClockFrozen =
-      tutorialState !== undefined &&
-      shouldFreezeSoloTurnClock({
-        isSandbox: this.gameClient.getMode() === "sandbox",
-        tutorialState,
-        isMyTurn,
-        phase: state.phase,
-      });
+      this.campaignBriefingPending ||
+      (tutorialState !== undefined &&
+        shouldFreezeSoloTurnClock({
+          isSandbox: this.gameClient.getMode() === "sandbox",
+          tutorialState,
+          isMyTurn,
+          phase: state.phase,
+        }));
     this.gameClient.setSandboxTurnClockFrozen(tutorialClockFrozen);
+
+    if (
+      this.activeCampaignMission?.radioComms.onLowHp &&
+      !this.campaignLowHpAnnounced &&
+      localCritter &&
+      localCritter.alive &&
+      localCritter.hp / Math.max(1, localCritter.maxHp) <= 0.35
+    ) {
+      this.campaignLowHpAnnounced = true;
+      this.hud.showCampaignRadio(this.activeCampaignMission.radioComms.onLowHp);
+    }
+
+    if (this.activeCampaignMission) {
+      const liveHpPct =
+        localCritter && localCritter.alive
+          ? (localCritter.hp / Math.max(1, localCritter.maxHp)) * 100
+          : 0;
+      const showObj =
+        !this.campaignBriefingPending &&
+        !this.hud.isCampaignModalOpen() &&
+        state.phase !== "MATCH_OVER" &&
+        camMode !== "shot_cam";
+      const hasLiveCache = state.evoPods.some(
+        (p) => !p.collected && p.kind === "coin_cache",
+      );
+      const cacheState: "none" | "active" | "salvaged" = this.campaignCacheSalvaged
+        ? "salvaged"
+        : hasLiveCache
+          ? "active"
+          : "none";
+      this.hud.updateCampaignObjectives(
+        this.activeCampaignMission,
+        {
+          won: true,
+          playerHpPct: liveHpPct,
+          turnsElapsed: Math.max(1, state.turnNumber),
+          styleGradeTier: this.matchStyleGradeTier,
+          playerKos: localCritter?.kills ?? 0,
+          podsCollected: localCritter?.podsCollected ?? 0,
+          perfectLaunches: this.matchPerfectLaunches,
+          hazardOrCollapseCount:
+            this.matchBarrelChains + this.matchBridgeDrops + this.matchTowerDrops,
+        },
+        showObj,
+        cacheState,
+      );
+    } else {
+      this.hud.updateCampaignObjectives(null, null, false);
+    }
 
     // Gate countdown ticks when tutorial clock is frozen so opening/closing Armory doesn't replay phantom ticks
     const countdown = evaluateCountdownCue(
@@ -4825,9 +5641,16 @@ class CritterSiegeApp {
       aimPower: moveInput.aimPower,
       chargePower: moveInput.chargePower,
       charging: moveInput.charging,
+      inSweetSpot: moveInput.inSweetSpot,
       distanceAdjustDir: moveInput.distanceAdjustDir,
       selectedGadget: this.selectedGadget,
       gadgetColor: GADGET_COLORS[this.selectedGadget],
+      localForgeTier:
+        this.gameClient.getMode() !== "online"
+          ? (this.progression.getCachedForgeLevels()[
+              this.selectedGadget as StandardGadgetId
+            ] ?? 1)
+          : 1,
       outLivePositions: livePositions,
       outDroneBeacons: droneBeacons,
     });
@@ -4907,7 +5730,7 @@ class CritterSiegeApp {
         z: anchorPos.z,
       };
       const minDotDistanceM = 0.65;
-      const grappleReach = computeGrappleReach(
+      const grappleReach = this.getEffectiveLocalGrappleReach(
         state.mapScale,
         localCritter.species,
       );
@@ -4922,6 +5745,12 @@ class CritterSiegeApp {
         lastRecord !== null &&
         this.selectedGadget !== "quake_club" &&
         this.selectedGadget !== "vine_grapple";
+      const activeForgeTier =
+        this.gameClient.getMode() === "online"
+          ? 1
+          : (this.progression.getCachedForgeLevels()[
+              this.selectedGadget as StandardGadgetId
+            ] ?? 1);
       this.trajectoryPreview.update(
         this.activeWorld,
         {
@@ -4939,11 +5768,13 @@ class CritterSiegeApp {
           elapsedSec: this.elapsedSec,
           minDotDistanceM,
           charging: moveInput.lmbCharging,
+          inSweetSpot: moveInput.inSweetSpot,
           lastShotImpact: showLastShotFlag ? lastRecord.impactPos : null,
           cursorTarget: !moveInput.lmbCharging
             ? this.lastTabletopCursorTarget
             : null,
           speedMultiplier: localStats.projectileSpeedMultiplier,
+          forgeTier: activeForgeTier,
         },
         state.wind,
         localStats.extendedTrajectory,
@@ -4957,6 +5788,15 @@ class CritterSiegeApp {
     } else if (this.trajectoryVisible) {
       this.hideTrajectoryPreview();
     }
+
+    const chargingInSweetSpot = Boolean(
+      showArc && moveInput.lmbCharging && moveInput.inSweetSpot,
+    );
+    if (chargingInSweetSpot && !this.lastChargeInSweetSpot) {
+      this.audio.playSweetSpotPing();
+      this.hud.showVisualSoundCue("Sweet-Spot Chime", "center");
+    }
+    this.lastChargeInSweetSpot = chargingInSweetSpot;
 
     const compass = computeCompassState(state, localCritter, focusPos, viewerYaw);
     const aimDistanceMeters = showArc
@@ -5045,6 +5885,8 @@ class CritterSiegeApp {
         (this.onlineLobby !== null &&
           this.onlineLobby.hostId !== null &&
           this.onlineLobby.hostId === localId),
+      isOnline,
+      suppressMatchOverModal: this.activeCampaignMission !== null,
     });
   }
 
@@ -5078,6 +5920,8 @@ class CritterSiegeApp {
       ...(bossPhase !== undefined ? { bossPhase } : {}),
       ...(isGauntlet ? { isGauntlet: true } : {}),
       subterraneanEnclosed: this.lastSubterraneanEnclosed,
+      weatherMode: this.worldScene.getWeatherMode(),
+      lightingMood: this.worldScene.getLightingMood(),
     });
     if (!hasMusicContextChanged(this.lastMusicContext, ctx)) {
       return;
@@ -5135,6 +5979,7 @@ class CritterSiegeApp {
       towerDrops: this.matchTowerDrops,
     });
 
+    const matchStyleGrade = resolveStyleGrade(this.matchStylePoints);
     this.essenceBreakdown = {
       finishedBonus: 20,
       koBonus: kos * 15,
@@ -5145,19 +5990,145 @@ class CritterSiegeApp {
       totalEarned: result.earned + result.bonusEssence,
       newBalance: result.profile.essence,
       bonusEssence: result.bonusEssence,
+      alloyEarned: result.alloyEarned,
+      newAlloyBalance: result.newAlloyBalance,
+      chestsEarned: result.chestsEarned,
+      styleGradeId: matchStyleGrade.id,
+      stylePoints: this.matchStylePoints,
+      newBestStyle: this.matchSetNewBestStyle,
       xpEarned: result.xpEarned,
       rankBefore: result.rankBefore,
       rankAfter: result.rankAfter,
       newlyUnlockedAchievements: result.newlyUnlockedAchievements,
     };
+
+    if (this.activeCampaignMission) {
+      const mission = this.activeCampaignMission;
+      const hpPct =
+        localCritter && localCritter.alive
+          ? Math.round((localCritter.hp / Math.max(1, localCritter.maxHp)) * 100)
+          : 0;
+      const styleGrade = resolveStyleGrade(this.matchStylePoints);
+      const campRes = this.progression.recordCampaignMissionResult(
+        mission.id,
+        this.activeCampaignDifficulty,
+        {
+          won,
+          playerHpPct: hpPct,
+          turnsElapsed: Math.max(1, state.turnNumber),
+          styleGradeTier: Math.max(this.matchStyleGradeTier, styleGrade.tier),
+          playerKos: kos,
+          podsCollected: pods,
+          perfectLaunches: this.matchPerfectLaunches,
+          hazardOrCollapseCount:
+            this.matchBarrelChains + this.matchBridgeDrops + this.matchTowerDrops,
+        },
+      );
+      if (won) {
+        this.audio.playDopamineFanfare("star");
+        if (localCritter) {
+          const heroPos = localCritter.position;
+          this.vfx.spawnVictoryBurst(
+            { x: heroPos.x, y: heroPos.y + 1.8, z: heroPos.z },
+            0xfacc15,
+          );
+          this.vfx.spawnVelocitySparkBurst(
+            { x: heroPos.x, y: heroPos.y + 2.4, z: heroPos.z },
+            28,
+            { colorHex: 0x34d399, endColorHex: 0xfef08a },
+          );
+          setTimeout(() => {
+            if (!this.inMatch) return;
+            this.vfx.spawnVictoryBurst(
+              { x: heroPos.x + 1.4, y: heroPos.y + 2.6, z: heroPos.z - 1.1 },
+              0x38bdf8,
+            );
+          }, 360);
+        }
+        if (campRes.levelAfter > campRes.levelBefore) {
+          setTimeout(() => this.audio.playDopamineFanfare("levelup"), 420);
+        }
+        if (campRes.chestsGranted.length > 0) {
+          setTimeout(() => this.audio.playDopamineFanfare("chest"), 760);
+        }
+        this.hud.showCampaignRadio(mission.radioComms.onVictory, {
+          priority: true,
+        });
+      }
+      const nextMissionId = getNextRecommendedCampaignMissionId(
+        Object.keys(campRes.profile.campaign?.completedMissions ?? {}),
+      );
+      const cmdAfter = this.progression.getCommanderLevelInfo();
+      const personalRecords: string[] = [];
+      if (this.matchSetNewBestStyle && this.matchStylePoints >= 120) {
+        personalRecords.push(`NEW BEST STYLE! · ${Math.round(this.matchStylePoints)} PTS`);
+      }
+      if (campRes.isNewFastestClear) {
+        personalRecords.push(`NEW FASTEST CLEAR! · ${Math.max(1, state.turnNumber)}T`);
+      }
+      if (campRes.isNewBestStars) {
+        personalRecords.push(`NEW BEST RATING! · ${campRes.starsEarned} STARS`);
+      }
+      this.hud.showCampaignVictory({
+        mission,
+        won,
+        starsEarned: campRes.starsEarned,
+        objectivesMet: campRes.objectivesMet,
+        essenceEarned: campRes.essenceEarned,
+        alloyEarned: campRes.alloyEarned,
+        xpEarned: campRes.xpEarned,
+        chestsGranted: campRes.chestsGranted,
+        unlockedRelicId: campRes.unlockedRelicId,
+        unlockedSpeciesId: campRes.unlockedSpeciesId,
+        actCompleted: campRes.actCompleted,
+        levelBefore: campRes.levelBefore,
+        levelAfter: campRes.levelAfter,
+        styleGradeId: styleGrade.id,
+        stylePoints: this.matchStylePoints,
+        nextMissionId: nextMissionId !== mission.id ? nextMissionId : null,
+        commanderTitle: cmdAfter.title,
+        commanderXp: cmdAfter.xp,
+        commanderNextXp: cmdAfter.nextLevelXp,
+        commanderProgress: cmdAfter.progress,
+        speciesId: campRes.speciesId,
+        speciesMasteryBefore: campRes.speciesMasteryBefore,
+        speciesMasteryAfter: campRes.speciesMasteryAfter,
+        personalRecords,
+        highlights: {
+          kos,
+          perfectLaunches: this.matchPerfectLaunches,
+          hazardTriggers:
+            this.matchBarrelChains + this.matchBridgeDrops + this.matchTowerDrops,
+          podsCollected: pods,
+          goldenCacheSalvaged: this.campaignCacheSalvaged,
+          turnsElapsed: Math.max(1, state.turnNumber),
+        },
+      });
+    }
+  }
+
+  private getEffectiveLocalGrappleReach(
+    mapScale: "duel" | "grand",
+    species: SpeciesId,
+  ): number {
+    const base = computeGrappleReach(mapScale, species);
+    if (this.gameClient.getMode() === "online") {
+      return base;
+    }
+    const mk = this.progression.getCachedForgeLevels().vine_grapple ?? 1;
+    return base * (1 + getForgeBonusForTier(mk).carveBonusPct);
   }
 
   private refreshLobbyHud(): void {
+    const profile = this.progression.getProfile();
     this.hud.showLobby(
-      this.progression.getProfile(),
+      profile,
       this.lobbySelection,
       this.onlineLobby,
     );
+    if (!this.inMatch) {
+      this.lobbyShowcase.syncHeroForgeVisual(profile);
+    }
   }
 
   private handleResize(): void {
@@ -5472,6 +6443,163 @@ class CritterSiegeApp {
         this.returnToLobby();
       }
       this.stepDeterministic(32);
+      return;
+    }
+
+    if (
+      name === "campaign_map" ||
+      name === "war_room_talents" ||
+      name === "war_room_forge" ||
+      name === "war_room_vault" ||
+      name === "war_room_bounties"
+    ) {
+      if (this.inMatch || this.matchState !== null) {
+        this.returnToLobby();
+      }
+      const tab =
+        name === "war_room_talents"
+          ? "talents"
+          : name === "war_room_forge"
+            ? "forge"
+            : name === "war_room_vault"
+              ? "relics"
+              : name === "war_room_bounties"
+                ? "bounties"
+                : "campaign";
+      this.hud.openWarRoom(tab);
+      this.stepDeterministic(64);
+      return;
+    }
+
+    if (name === "campaign_victory") {
+      this.launchCampaignMission("m1_1", "normal");
+      this.announcer.cancelSpeech();
+      const m1 = getCampaignMission("m1_1");
+      if (m1) {
+        this.hud.showCampaignVictory({
+          mission: m1,
+          won: true,
+          starsEarned: 3,
+          objectivesMet: [true, true, true],
+          essenceEarned: 95,
+          alloyEarned: 72,
+          xpEarned: 240,
+          chestsGranted: ["bronze", "silver"],
+          unlockedRelicId: "windcaller_compass",
+          unlockedSpeciesId: null,
+          actCompleted: null,
+          levelBefore: 1,
+          levelAfter: 2,
+          styleGradeId: "S",
+          stylePoints: 385,
+          nextMissionId: "m1_2",
+          commanderTitle: "Recruit",
+          commanderXp: 240,
+          commanderNextXp: 310,
+          commanderProgress: 0.62,
+          personalRecords: ["NEW BEST STYLE! · 385 PTS"],
+          highlights: {
+            kos: 3,
+            perfectLaunches: 2,
+            hazardTriggers: 1,
+            podsCollected: 1,
+            goldenCacheSalvaged: true,
+            turnsElapsed: 4,
+          },
+        });
+      }
+      this.stepDeterministic(64);
+      return;
+    }
+
+    if (name === "campaign_briefing") {
+      this.launchCampaignMission("m1_1", "normal");
+      this.announcer.cancelSpeech();
+      const m1 = getCampaignMission("m1_1");
+      if (m1) {
+        this.campaignBriefingPending = true;
+        this.gameClient.setSandboxTurnClockFrozen(true);
+        this.hud.showCampaignBriefing(m1, this.activeCampaignDifficulty);
+      }
+      this.stepDeterministic(64);
+      return;
+    }
+
+    if (name === "combat_action_style") {
+      this.launchCampaignMission("m1_1", "normal");
+      this.announcer.cancelSpeech();
+      this.campaignBriefingPending = false;
+      this.hud.hideCampaignBriefing();
+      this.gameClient.setSandboxTurnClockFrozen(true);
+      this.stepDeterministic(64);
+      const st = this.matchState;
+      const hero = st?.critters.find((c) => c.alive && !c.isBot);
+      const foe = st?.critters.find((c) => c.alive && c.isBot);
+      const craterCenter: Vec3 = hero
+        ? {
+            x: hero.position.x + (foe ? (foe.position.x - hero.position.x) * 0.28 : 4.2),
+            y: hero.position.y - 0.15,
+            z: hero.position.z + (foe ? (foe.position.z - hero.position.z) * 0.28 : 2.6),
+          }
+        : { x: 30, y: 8, z: 30 };
+      const surfY = this.activeWorld.getSurfaceY(craterCenter.x, craterCenter.z);
+      if (surfY !== null) {
+        craterCenter.y = surfY;
+      }
+      const dirty = this.activeWorld.applyCarve({
+        shape: "sphere",
+        center: craterCenter,
+        radius: 2.75,
+      });
+      this.terrainRenderer.rebuildChunks(this.activeWorld, dirty);
+      this.terrainRenderer.registerBlastCrater(craterCenter, 2.85);
+      this.foliageCards.clearInCrater(craterCenter, 3.1);
+      this.vfx.spawnExplosion(craterCenter, 2.85, false);
+      this.vfx.spawnCraterSmolder(craterCenter, 2.6);
+      this.vfx.spawnVelocitySparkBurst(
+        { x: craterCenter.x, y: craterCenter.y + 0.6, z: craterCenter.z },
+        24,
+        { colorHex: 0xffe484, endColorHex: 0xf97316 },
+      );
+      this.vfx.spawnRefractionShockwave(craterCenter, 3.2, 0xf59e0b);
+      this.matchStylePoints = 345;
+      this.matchComboStreak = 2;
+      this.hud.updateCombatStyleMeter({
+        visible: true,
+        stylePoints: this.matchStylePoints,
+        comboStreak: this.matchComboStreak,
+        recentCallout: "DIRECT ARTILLERY CRATER · +145 PTS",
+      });
+      this.stepDeterministic(140);
+      return;
+    }
+
+    if (
+      name === "golden_hour" ||
+      name === "stormfront" ||
+      name === "twilight_dusk" ||
+      name === "aurora_summit"
+    ) {
+      const targetMissionId =
+        name === "golden_hour"
+          ? "m2_2"
+          : name === "stormfront"
+            ? "m1_5"
+            : name === "twilight_dusk"
+              ? "m3_3"
+              : "m4_6";
+      this.launchCampaignMission(targetMissionId, "normal");
+      this.announcer.cancelSpeech();
+      this.stepDeterministic(96);
+      if (name === "aurora_summit") {
+        const finaleMission = getCampaignMission("m4_6");
+        if (finaleMission?.radioComms.onBossPhase) {
+          this.hud.showCampaignRadio(finaleMission.radioComms.onBossPhase, {
+            priority: true,
+            durationMs: 12000,
+          });
+        }
+      }
       return;
     }
 
@@ -6034,6 +7162,10 @@ class CritterSiegeApp {
     this.uninstallAgentBridge();
     window.removeEventListener("resize", this.onWindowResizeBound);
     window.removeEventListener("pointermove", this.onWindowPointerMoveBound);
+    this.worldScene.renderer.domElement.removeEventListener(
+      "pointerdown",
+      this.onLobbyCanvasPointerDownBound,
+    );
     window.removeEventListener("keydown", this.onWindowKeyDownBound);
     window.removeEventListener("error", this.onWindowErrorBound);
     window.removeEventListener("unhandledrejection", this.onUnhandledRejectionBound);

@@ -3,9 +3,11 @@ import {
   clamp01,
   clamp,
   SDF_DIMS,
+  type LightingMoodId,
   type SdfWorld,
   type ThemeId,
   type Vec3,
+  type WeatherModeId,
 } from "@critter/shared";
 import { disposeObjectTree } from "./vfxShared.js";
 import {
@@ -13,6 +15,11 @@ import {
   resolveDefaultGraphicsQuality,
   type GraphicsQuality,
 } from "./graphicsConfig.js";
+import {
+  createVolumetricSunShaftMaterial,
+  getLightingMoodProfile,
+} from "./atmosphereMoods.js";
+import { WeatherAndWildlifeSystem } from "./weatherAndWildlife.js";
 import { PostProcessingPipeline } from "./postProcessing.js";
 
 const DEFAULT_WORLD_SPAN_X = SDF_DIMS.nx * SDF_DIMS.voxelSize;
@@ -153,101 +160,101 @@ export interface ThemeAtmosphere {
 const THEME_ATMOSPHERES: Readonly<Record<ThemeId, ThemeAtmosphere>> = {
   emerald_spire: {
     theme: "emerald_spire",
-    skyZenith: 0x1664c8,
-    skyMid: 0x58b6f5,
-    skyHorizon: 0xffe8be,
-    oceanBounce: 0x1a95b8,
-    sunColor: 0xffe2ae,
-    sunIntensity: 2.58,
-    sunOffset: { x: 1.25, y: 1.65, z: 0.95 },
-    sunCoreColor: 0xf0ead6,
-    sunHaloColor: 0xffd27a,
-    hemiSkyColor: 0x9ce0ff,
-    hemiGroundColor: 0x4a6b6e,
-    hemiIntensity: 0.76,
-    fillColor: 0x4ca8e8,
-    fillIntensity: 0.52,
-    fogColor: 0xffe3b4,
-    cloudHighlight: 0xfaf6ee,
-    cloudShadow: 0x7ca2cc,
-    oceanShallow: 0x1ed8d4,
-    oceanMid: 0x0c88ba,
-    oceanDeep: 0x093e84,
-    oceanFoam: 0xeaf0ee,
-    isletRockColor: 0xa88b70,
-    isletGrassColor: 0x5ca658,
-    isletPineColor: 0x2a663d,
+    skyZenith: 0x0f56c2,
+    skyMid: 0x42b4f6,
+    skyHorizon: 0xffe4b2,
+    oceanBounce: 0x128cb8,
+    sunColor: 0xffdca0,
+    sunIntensity: 2.86,
+    sunOffset: { x: 1.46, y: 1.38, z: 0.94 },
+    sunCoreColor: 0xfff2da,
+    sunHaloColor: 0xffc966,
+    hemiSkyColor: 0x8cd8ff,
+    hemiGroundColor: 0x3b5856,
+    hemiIntensity: 0.56,
+    fillColor: 0x459ce6,
+    fillIntensity: 0.34,
+    fogColor: 0xffe1ae,
+    cloudHighlight: 0xfffaf0,
+    cloudShadow: 0x6f98c8,
+    oceanShallow: 0x1ae2dc,
+    oceanMid: 0x0a84ba,
+    oceanDeep: 0x07367a,
+    oceanFoam: 0xeef6f4,
+    isletRockColor: 0xa8876a,
+    isletGrassColor: 0x56a452,
+    isletPineColor: 0x246238,
   },
   canyon_arch: {
     theme: "canyon_arch",
-    skyZenith: 0x225eb8,
-    skyMid: 0x76b4ea,
-    skyHorizon: 0xffd49e,
-    oceanBounce: 0x26859b,
-    sunColor: 0xffd096,
-    sunIntensity: 2.58,
-    sunOffset: { x: 1.48, y: 1.32, z: 0.78 },
-    sunCoreColor: 0xf0e4ca,
-    sunHaloColor: 0xffb35c,
-    hemiSkyColor: 0xb6dbff,
+    skyZenith: 0x1b4fb0,
+    skyMid: 0x6ea8e6,
+    skyHorizon: 0xffc98e,
+    oceanBounce: 0x227c94,
+    sunColor: 0xffc682,
+    sunIntensity: 2.84,
+    sunOffset: { x: 1.54, y: 1.24, z: 0.80 },
+    sunCoreColor: 0xfff0d4,
+    sunHaloColor: 0xffa84c,
+    hemiSkyColor: 0xaad4ff,
     hemiGroundColor: 0x6b4534,
-    hemiIntensity: 0.36,
-    fillColor: 0x5c9ce0,
-    fillIntensity: 0.2,
-    fogColor: 0xffd49e,
-    cloudHighlight: 0xf8efe0,
-    cloudShadow: 0x8984b0,
-    oceanShallow: 0x22c8bd,
-    oceanMid: 0x107a9e,
-    oceanDeep: 0x0c3c6b,
-    oceanFoam: 0xf0eae0,
-    isletRockColor: 0xb67654,
-    isletGrassColor: 0x7a9652,
-    isletPineColor: 0x486e46,
+    hemiIntensity: 0.38,
+    fillColor: 0x5594dc,
+    fillIntensity: 0.22,
+    fogColor: 0xffcb92,
+    cloudHighlight: 0xfff2e0,
+    cloudShadow: 0x7e78a8,
+    oceanShallow: 0x1ed0c4,
+    oceanMid: 0x0d769c,
+    oceanDeep: 0x093564,
+    oceanFoam: 0xf4eee4,
+    isletRockColor: 0xb8704c,
+    isletGrassColor: 0x78944e,
+    isletPineColor: 0x446a42,
   },
   twin_pillars: {
     theme: "twin_pillars",
-    skyZenith: 0x1465c8,
-    skyMid: 0x5ec9f5,
-    skyHorizon: 0xdff6ff,
-    oceanBounce: 0x1999bd,
-    sunColor: 0xffeed2,
-    sunIntensity: 2.46,
-    sunOffset: { x: 1.05, y: 1.82, z: 1.12 },
-    sunCoreColor: 0xf0eee2,
-    sunHaloColor: 0xffe49c,
-    hemiSkyColor: 0x94e0ff,
-    hemiGroundColor: 0x295970,
-    hemiIntensity: 0.38,
-    fillColor: 0x52b6ec,
-    fillIntensity: 0.18,
-    fogColor: 0xdff6ff,
-    cloudHighlight: 0xfaf6ee,
-    cloudShadow: 0x739fc8,
-    oceanShallow: 0x20e0da,
-    oceanMid: 0x0b90c6,
-    oceanDeep: 0x08408a,
-    oceanFoam: 0xe6f0ef,
-    isletRockColor: 0x8b959e,
-    isletGrassColor: 0x54a068,
-    isletPineColor: 0x347458,
+    skyZenith: 0x0e58c4,
+    skyMid: 0x4cc4f6,
+    skyHorizon: 0xdaf4ff,
+    oceanBounce: 0x1594ba,
+    sunColor: 0xffebd0,
+    sunIntensity: 2.74,
+    sunOffset: { x: 1.22, y: 1.56, z: 1.12 },
+    sunCoreColor: 0xf8f6ea,
+    sunHaloColor: 0xffdf90,
+    hemiSkyColor: 0x8ad8ff,
+    hemiGroundColor: 0x24526a,
+    hemiIntensity: 0.42,
+    fillColor: 0x4cb0ea,
+    fillIntensity: 0.22,
+    fogColor: 0xd8f3ff,
+    cloudHighlight: 0xfdfaf2,
+    cloudShadow: 0x6896c2,
+    oceanShallow: 0x1ce6e0,
+    oceanMid: 0x098ac2,
+    oceanDeep: 0x073a82,
+    oceanFoam: 0xecf6f5,
+    isletRockColor: 0x86929c,
+    isletGrassColor: 0x4ea064,
+    isletPineColor: 0x2e7054,
   },
   mountain_spine: {
     theme: "mountain_spine",
-    skyZenith: 0x1b4fa8,
-    skyMid: 0x6eaee6,
-    skyHorizon: 0xe6effa,
-    oceanBounce: 0x24739e,
-    sunColor: 0xffeccd,
-    sunIntensity: 2.4,
-    sunOffset: { x: 1.18, y: 1.55, z: -1.05 },
-    sunCoreColor: 0xf0ece0,
-    sunHaloColor: 0xffdfa0,
-    hemiSkyColor: 0xaed8ff,
-    hemiGroundColor: 0x5c6670,
-    hemiIntensity: 0.58,
-    fillColor: 0x9bb8d4,
-    fillIntensity: 0.4,
+    skyZenith: 0x14449c,
+    skyMid: 0x5ea2e0,
+    skyHorizon: 0xe2ecfa,
+    oceanBounce: 0x1e6b98,
+    sunColor: 0xffe8c4,
+    sunIntensity: 2.68,
+    sunOffset: { x: 1.32, y: 1.38, z: -1.08 },
+    sunCoreColor: 0xf6f2e4,
+    sunHaloColor: 0xffd894,
+    hemiSkyColor: 0xa0d0ff,
+    hemiGroundColor: 0x4e5a68,
+    hemiIntensity: 0.52,
+    fillColor: 0x8db0d4,
+    fillIntensity: 0.34,
     fogColor: 0xe6effa,
     cloudHighlight: 0xfaf6ee,
     cloudShadow: 0x7892bf,
@@ -616,6 +623,8 @@ uniform vec2 uWindVec;
 uniform float uTime;
 uniform float uDuskFactor;
 uniform float uFloodFactor;
+uniform float uAuroraFactor;
+uniform float uLightningFlash;
 varying vec3 vWorldDir;
 
 float skyHash(vec2 p) {
@@ -672,8 +681,8 @@ void main() {
   col += scatterTint * (mieScatter + warmGlow) * (1.0 - uFloodFactor * 0.38);
   col += vec3(1.0, 0.96, 0.86) * sunHalo;
 
-  // Stereographic zenith starfield emerging in upper twilight during Round 5 sunset / storm breaks
-  if (uDuskFactor > 0.28 && h > 0.18) {
+  // Stereographic zenith starfield & alpine moon emerging in twilight dusk / Aurora Summit
+  if (max(uDuskFactor, uAuroraFactor) > 0.24 && h > 0.14) {
     vec2 starCoord = (dir.xz / max(max(0.0, dir.y) + 0.35, 1e-4)) * 125.0;
     vec2 starGrid = floor(starCoord);
     vec2 starCell = fract(starCoord) - 0.5;
@@ -682,8 +691,37 @@ void main() {
       float starDist = length(starCell);
       float starPoint = 1.0 - smoothstep(0.06, 0.28, starDist);
       float twinkle = 0.6 + 0.4 * sin(uTime * 2.4 + starSeed * 90.0);
-      float starMask = smoothstep(0.28, 0.95, uDuskFactor) * smoothstep(0.18, 0.62, h) * (1.0 - uFloodFactor * 0.75);
-      col += vec3(0.92, 0.94, 0.98) * starMask * starPoint * twinkle * 0.56;
+      float nightWeight = max(uDuskFactor, uAuroraFactor * 0.92);
+      float starMask = smoothstep(0.24, 0.92, nightWeight) * smoothstep(0.14, 0.58, h) * (1.0 - uFloodFactor * 0.72);
+      col += vec3(0.92, 0.95, 1.0) * starMask * starPoint * twinkle * 0.66;
+    }
+
+    // Subtle luminous alpine moon disc opposite the sun during twilight dusk & Aurora Summit finale
+    float moonNight = smoothstep(0.32, 0.88, max(uDuskFactor, uAuroraFactor));
+    if (moonNight > 0.01) {
+      vec3 moonDir = normalize(vec3(-uSunDir.x, max(0.36, uSunDir.y * 0.58), -uSunDir.z));
+      float moonDot = max(dot(dir, moonDir), 0.0);
+      float moonDisc = smoothstep(0.9986, 0.99935, moonDot);
+      float moonHalo = pow(max(1e-4, moonDot), 42.0) * 0.34;
+      col += (vec3(0.92, 0.96, 1.0) * moonDisc * 0.85 + vec3(0.68, 0.82, 0.98) * moonHalo) * moonNight * (1.0 - uFloodFactor * 0.65);
+
+      // Occasional poetic shooting-star meteor gliding gently across twilight & aurora starfields (~11s cadence)
+      float meteorCycle = mod(uTime, 11.5);
+      if (meteorCycle < 1.35 && h > 0.22) {
+        float mEpoch = floor(uTime / 11.5);
+        float mProg = meteorCycle / 1.35;
+        vec2 mCoord = dir.xz / max(h + 0.35, 1e-4);
+        vec2 mOrigin = vec2(skyHash(vec2(mEpoch, 1.7)) * 1.4 - 0.7, skyHash(vec2(mEpoch, 5.3)) * 1.1 - 0.55);
+        vec2 mVel = normalize(vec2(0.82, 0.36 + skyHash(vec2(mEpoch, 9.1)) * 0.35));
+        vec2 mHead = mOrigin + mVel * (mProg * 0.68);
+        vec2 mRel = mCoord - mHead;
+        float along = dot(mRel, -mVel);
+        float perp = length(mRel + mVel * along);
+        float trailMask = smoothstep(0.0, 0.014, along) * (1.0 - smoothstep(0.014, 0.16, along));
+        float lineCore = 1.0 - smoothstep(0.002, 0.008, perp);
+        float env = sin(mProg * 3.14159265);
+        col += vec3(0.95, 0.97, 1.0) * lineCore * trailMask * env * moonNight * (1.0 - uFloodFactor * 0.8) * 0.92;
+      }
     }
   }
 
@@ -704,6 +742,24 @@ void main() {
     cloudBaseCol = mix(cloudBaseCol, vec3(0.32, 0.38, 0.48), uFloodFactor * 0.62);
     cloudBaseCol += vec3(0.96, 0.90, 0.76) * silverLining * 0.52 * (1.0 - uFloodFactor * 0.55);
     col = mix(col, cloudBaseCol, cloudDensity * altMask * (0.34 + uFloodFactor * 0.24));
+  }
+
+  // Animated alpine Aurora Borealis curtain ribbons for Act IV Aurora Summit finale
+  if (uAuroraFactor > 0.02 && h > 0.06) {
+    vec2 aurUv = dir.xz / max(h + 0.35, 1e-4);
+    float waveA = sin(aurUv.x * 2.1 + uTime * 0.28 + sin(aurUv.y * 1.4 - uTime * 0.18) * 1.6);
+    float waveB = cos(aurUv.x * 3.8 - uTime * 0.22 + aurUv.y * 1.8);
+    float ribbon = smoothstep(0.28, 0.92, 0.5 + 0.32 * waveA + 0.18 * waveB);
+    float curtainAlt = smoothstep(0.08, 0.26, h) * (1.0 - smoothstep(0.42, 0.82, h));
+    float shimmer = 0.65 + 0.35 * sin(aurUv.x * 9.0 + uTime * 0.9);
+    vec3 aurCol = mix(vec3(0.14, 0.94, 0.68), vec3(0.56, 0.36, 0.98), smoothstep(0.20, 0.58, h));
+    col += aurCol * ribbon * curtainAlt * shimmer * uAuroraFactor * 0.62;
+  }
+
+  // Subtle slow distant stormfront sheet-lightning cloud illumination (never strobing)
+  if (uLightningFlash > 0.01 && h > 0.02) {
+    float boltGlow = smoothstep(0.02, 0.35, h) * (1.0 - smoothstep(0.45, 0.95, h));
+    col += vec3(0.55, 0.72, 0.95) * boltGlow * uLightningFlash * 0.26;
   }
 
   gl_FragColor = vec4(col, 1.0);
@@ -864,6 +920,9 @@ uniform sampler2D uShoreTex;
 uniform vec2 uWorldOrigin;
 uniform vec2 uWorldSpan;
 uniform float uHasShoreTex;
+uniform float uCloudShadowStrength;
+uniform float uAuroraFactor;
+uniform float uSurfaceWetness;
 
 varying vec3 vWorldPos;
 varying vec3 vWaveNormal;
@@ -959,14 +1018,26 @@ void main() {
   float shoreDist = shoreProx + foamRipple;
   float causticShallowMask = mix(
     1.0 - shallowToMid,
-    (1.0 - smoothstep(0.14, 0.58, shoreDist)) * smoothstep(0.05, 0.18, shoreDist),
+    (1.0 - smoothstep(0.12, 0.66, shoreDist)) * smoothstep(0.04, 0.16, shoreDist),
     useSdf
   );
   if (causticShallowMask > 0.01) {
     float voronoiA = oceanVoronoiCaustics(caPos * 0.34, uTime);
     float voronoiB = oceanVoronoiCaustics(caPos * 0.52 + vec2(4.1, -2.7), -uTime * 0.82);
     float causticNet = clamp(voronoiA * 0.68 + voronoiB * 0.45, 0.0, 1.0);
-    waterCol += mix(vec3(0.20, 0.46, 0.44), uShallowColor * 0.64, 0.5) * causticNet * causticShallowMask * 0.68;
+    // Luminous crystal-cove shallow reef bounce & sparkling coastal water translucency
+    waterCol += mix(vec3(0.24, 0.62, 0.58), uShallowColor * 0.84, 0.58) * causticNet * causticShallowMask * 0.92;
+    waterCol += uShallowColor * causticShallowMask * 0.14 * (1.0 - uCloudShadowStrength * 0.5);
+  }
+
+  // Drifting world-space cloud shadows gliding smoothly across ocean waves & coves
+  if (uCloudShadowStrength > 0.01) {
+    vec2 cUv = vWorldPos.xz * 0.026 - windDrift * 0.095;
+    float cWave =
+      sin(cUv.x * 1.7 + cos(cUv.y * 1.3 + 0.6) * 1.4) *
+      cos(cUv.y * 1.5 - sin(cUv.x * 1.1) * 1.2);
+    float cloudShade = smoothstep(0.12, 0.78, cWave * 0.5 + 0.5);
+    waterCol *= mix(1.0, 1.0 - clamp(uCloudShadowStrength, 0.0, 0.42) * 0.72, cloudShade);
   }
 
   // Backlit subsurface scattering (SSS) turquoise-emerald glow through sunlit wave crests (distance-damped)
@@ -987,12 +1058,36 @@ void main() {
   float fresnelReflect = mix(0.015, 0.14, fresnelCurve);
   waterCol = mix(waterCol, skyRefl, fresnelReflect);
 
-  // Crisp AgX-calibrated sunlit specular glints & warm sun glitter path (grazing-damped to prevent horizon moiré)
+  // Shimmering Aurora Borealis ocean water reflections during arctic Summit missions (visible from tabletop angle!)
+  if (uAuroraFactor > 0.01) {
+    vec2 aUv = vWorldPos.xz * 0.065;
+    float aWaveA = sin(aUv.x * 1.4 + uTime * 0.55 + sin(aUv.y * 0.9 - uTime * 0.32) * 1.8);
+    float aWaveB = cos(aUv.y * 1.2 - uTime * 0.42 + cos(aUv.x * 1.1) * 1.4);
+    float aRibbon = smoothstep(0.32, 0.96, aWaveA * 0.55 + aWaveB * 0.45);
+    vec3 aCol = mix(vec3(0.14, 0.95, 0.72), vec3(0.54, 0.42, 0.98), clamp(0.5 + 0.5 * aWaveB, 0.0, 1.0));
+    waterCol += aCol * aRibbon * uAuroraFactor * (0.14 + fresnelCurve * 0.28);
+  }
+
+  // Concentric stormfront raindrop splash ripples across nearby waves when raining
+  if (uSurfaceWetness > 0.08 && camDist < 68.0) {
+    vec2 rCell = floor(vWorldPos.xz * 0.52);
+    vec2 rLocal = fract(vWorldPos.xz * 0.52) - 0.5;
+    vec2 rRand = oceanHash22(rCell);
+    float rPhase = fract(uTime * 1.65 + rRand.x * 6.2831);
+    float rDist = length(rLocal - (rRand - 0.5) * 0.36);
+    float ring = (1.0 - smoothstep(0.015, 0.055, abs(rDist - rPhase * 0.42))) * (1.0 - rPhase);
+    float rainFade = 1.0 - smoothstep(26.0, 66.0, camDist);
+    waterCol += vec3(0.55, 0.76, 0.88) * ring * uSurfaceWetness * rainFade * 0.38;
+  }
+
+  // Crisp AgX-calibrated sunlit specular glints & warm golden-hour sun glitter path (grazing-damped to prevent horizon moiré)
   vec3 H = normalize(L + V);
   float grazeDamp = smoothstep(0.08, 0.35, max(dot(N, V), 0.0));
   float specBroad = pow(max(1e-4, max(dot(N, H), 0.0)), 56.0) * 0.28 * grazeDamp;
   float specGlint = pow(max(1e-4, max(dot(N, H), 0.0)), 240.0) * 0.85 * rippleFade;
-  waterCol += mix(vec3(0.92, 0.88, 0.78), uSunColor, 0.55) * (specBroad + specGlint);
+  float lowSunFactor = (1.0 - smoothstep(0.24, 0.58, L.y)) * smoothstep(0.04, 0.18, L.y);
+  float goldenPath = pow(max(1e-4, max(dot(N, H), 0.0)), 28.0) * lowSunFactor * 0.34 * grazeDamp;
+  waterCol += mix(vec3(0.92, 0.88, 0.78), uSunColor, 0.55) * (specBroad + specGlint) + uSunColor * goldenPath;
 
   // Crisp animated double-band shoreline lapping foam (metric-accurate across 60m Duel & 144m Grand)
   float worldFoamFreq = mix(0.75, 0.42, clamp((spanScale - 1.0) / 1.4, 0.0, 1.0));
@@ -1023,6 +1118,22 @@ void main() {
   float crestFroth = smoothstep(0.84, 1.0, vWaveCrest) * whitecapBoost * foamLace * whitecapBreakup * farWaveDamp;
   float foamMask = clamp(mix(radialFoam * farWaveDamp, sdfFoam, useSdf) + crestFroth, 0.0, 0.88);
   waterCol = mix(waterCol, min(uFoamColor, vec3(0.94)), foamMask);
+
+  // Subtle bioluminescent sapphire-cyan tide glow & silver-pearl moonlight glitter path during Twilight Dusk & Aurora Summit
+  float twilightFactor = clamp(uAuroraFactor * 0.85 + (1.0 - smoothstep(0.16, 0.42, L.y)) * 0.55, 0.0, 1.0);
+  if (twilightFactor > 0.05) {
+    float bioPulse = 0.65 + 0.35 * sin(vWorldPos.x * 0.9 - vWorldPos.z * 0.7 + uTime * 2.4);
+    float bioBand = clamp(innerFoamBand + outerFoamBand * 0.55, 0.0, 1.0) * useSdf * farWaveDamp;
+    vec3 bioColor = mix(vec3(0.16, 0.78, 0.96), vec3(0.24, 0.96, 0.78), clamp(uAuroraFactor, 0.0, 1.0));
+    waterCol += bioColor * bioBand * bioPulse * twilightFactor * 0.46;
+
+    vec3 moonL = normalize(vec3(-L.x, max(0.36, L.y * 0.58), -L.z));
+    vec3 moonH = normalize(moonL + V);
+    float moonDot = max(dot(N, moonH), 0.0);
+    float moonPath = pow(max(1e-4, moonDot), 34.0) * 0.24 * grazeDamp;
+    float moonGlint = pow(max(1e-4, moonDot), 180.0) * 0.58 * rippleFade;
+    waterCol += vec3(0.76, 0.88, 1.0) * (moonPath + moonGlint) * twilightFactor * (1.0 - foamMask * 0.7);
+  }
 
   // Exponential atmospheric distance fog + seamless outer horizon sky blend (zero hard ocean edge)
   float fogDist = camDist * uFogDensity;
@@ -1156,6 +1267,9 @@ export function createOceanShaderMaterial(
         value: new THREE.Vector2(DEFAULT_WORLD_SPAN_X, DEFAULT_WORLD_SPAN_Z),
       },
       uHasShoreTex: { value: 0.0 },
+      uCloudShadowStrength: { value: 0.24 },
+      uAuroraFactor: { value: 0.0 },
+      uSurfaceWetness: { value: 0.0 },
     },
   });
   mat.addEventListener("dispose", () => {
@@ -1303,6 +1417,281 @@ function createIsletRockStrataTexture(): THREE.CanvasTexture | null {
   tex.repeat.set(2, 1.5);
   tex.needsUpdate = true;
   return tex;
+}
+
+/**
+ * Create a crisp woven canvas sail emblem texture (Vanguard crimson-gold stripe or
+ * Ironback dark-iron chevron) for distant horizon naval vessels.
+ */
+function createHorizonSailTexture(isIronback: boolean): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") {
+    return null;
+  }
+  const w = 128;
+  const h = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    return null;
+  }
+
+  // Warm sun-bleached canvas cloth or dark armored Ironback sailcloth
+  const bg = ctx.createLinearGradient(0, 0, 0, h);
+  if (isIronback) {
+    bg.addColorStop(0, "#3a353b");
+    bg.addColorStop(0.55, "#28242b");
+    bg.addColorStop(1, "#1e1b22");
+  } else {
+    bg.addColorStop(0, "#f7eed8");
+    bg.addColorStop(0.6, "#ead8b6");
+    bg.addColorStop(1, "#d5bc92");
+  }
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle horizontal cloth seam stitching
+  ctx.strokeStyle = isIronback
+    ? "rgba(255,255,255,0.06)"
+    : "rgba(92,68,42,0.12)";
+  ctx.lineWidth = 1.5;
+  for (let y = 24; y < h; y += 26) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
+    ctx.stroke();
+  }
+
+  if (isIronback) {
+    // Crimson-amber Ironback blockade chevron insignia
+    ctx.fillStyle = "#b91c1c";
+    ctx.beginPath();
+    ctx.moveTo(22, 34);
+    ctx.lineTo(64, 58);
+    ctx.lineTo(106, 34);
+    ctx.lineTo(106, 52);
+    ctx.lineTo(64, 78);
+    ctx.lineTo(22, 52);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = "#f59e0b";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(32, 74);
+    ctx.lineTo(64, 94);
+    ctx.lineTo(96, 74);
+    ctx.stroke();
+  } else {
+    // Vanguard crimson horizontal band + golden compass star
+    ctx.fillStyle = "#9f2b2b";
+    ctx.fillRect(0, 22, w, 16);
+    ctx.fillStyle = "#d99b26";
+    ctx.fillRect(0, 40, w, 4);
+
+    ctx.fillStyle = "#b87a1c";
+    ctx.beginPath();
+    ctx.arc(64, 78, 16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#f7eed8";
+    ctx.beginPath();
+    ctx.arc(64, 78, 9, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Sculpt a curved wooden boat hull geometry with zero BoxGeometry (pinched bow & stern keel).
+ */
+function buildSculptedShipHullGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(1.15, 0.72, 6.4, 12, 5, false);
+  geo.rotateX(Math.PI * 0.5);
+  const pos = geo.getAttribute("position");
+  if (pos instanceof THREE.BufferAttribute) {
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      const z = pos.getZ(i);
+      const t = clamp(z / 3.2, -1, 1);
+      // Taper cleanly to a pointed prow (+Z) and slightly fuller curved stern (-Z)
+      const bowPinch = t > 0 ? Math.pow(1 - t * 0.94, 0.72) : Math.pow(1 + t * 0.68, 0.65);
+      x *= 1.32 * Math.max(0.08, bowPinch);
+      // Flatten upper deck & raise curved prow sheer
+      const sheer = t * t * 0.44 + (t > 0 ? t * 0.24 : 0);
+      y = (y > 0 ? y * 0.42 : y * 0.92) + sheer;
+      pos.setXYZ(i, x, y, z);
+    }
+    pos.needsUpdate = true;
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+  }
+  return geo;
+}
+
+/**
+ * Build a gently wind-billowed curved canvas sail geometry.
+ */
+function buildBillowedSailGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.PlaneGeometry(4.2, 4.5, 6, 5);
+  const pos = geo.getAttribute("position");
+  if (pos instanceof THREE.BufferAttribute) {
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const u = (x / 4.2) + 0.5;
+      const v = (y / 4.5) + 0.5;
+      // Smooth wind-filled belly pushing forward along +Z
+      const belly = Math.sin(clamp01(u) * Math.PI) * Math.sin(clamp01(v) * Math.PI) * 0.88;
+      // Slight trapezoidal taper toward the upper yardarm
+      const topTaper = 1.0 - clamp01(v) * 0.16;
+      pos.setXYZ(i, x * topTaper, y, belly);
+    }
+    pos.needsUpdate = true;
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+  }
+  return geo;
+}
+
+/**
+ * Create a soft feathered V-wake alpha texture for horizon sailing vessels.
+ */
+function createShipWakeTexture(): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") {
+    return null;
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = 64;
+  canvas.height = 128;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.clearRect(0, 0, 64, 128);
+  const grad = ctx.createLinearGradient(0, 0, 0, 128);
+  grad.addColorStop(0.0, "rgba(238,248,252,0.52)");
+  grad.addColorStop(0.45, "rgba(225,244,250,0.24)");
+  grad.addColorStop(1.0, "rgba(225,244,250,0.0)");
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(26, 0);
+  ctx.lineTo(38, 0);
+  ctx.lineTo(62, 126);
+  ctx.lineTo(48, 126);
+  ctx.lineTo(32, 34);
+  ctx.lineTo(16, 126);
+  ctx.lineTo(2, 126);
+  ctx.closePath();
+  ctx.fill();
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createAirshipEnvelopeTexture(
+  isIronback: boolean,
+): THREE.CanvasTexture | null {
+  if (typeof document === "undefined") {
+    return null;
+  }
+  const w = 128;
+  const h = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  const stripes = 8;
+  const stripeW = w / stripes;
+  for (let i = 0; i < stripes; i++) {
+    const even = i % 2 === 0;
+    ctx.fillStyle = isIronback
+      ? even
+        ? "#353945"
+        : "#6e2329"
+      : even
+        ? "#f4e7c6"
+        : "#1e6e58";
+    ctx.fillRect(i * stripeW, 0, stripeW + 1, h);
+    ctx.fillStyle = "rgba(18, 22, 30, 0.24)";
+    ctx.fillRect(i * stripeW, 0, 1.5, h);
+  }
+  ctx.fillStyle = isIronback ? "#9a6b32" : "#d4a14e";
+  ctx.fillRect(0, h * 0.46, w, h * 0.08);
+  ctx.fillStyle = "rgba(255, 240, 196, 0.42)";
+  ctx.fillRect(0, h * 0.46, w, 2);
+  ctx.fillStyle = isIronback ? "#7c5224" : "#b58536";
+  ctx.fillRect(0, h * 0.22, w, h * 0.035);
+  ctx.fillRect(0, h * 0.74, w, h * 0.035);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildSculptedAirshipEnvelopeGeometry(): THREE.BufferGeometry {
+  const pts = [
+    new THREE.Vector2(0.01, -4.6),
+    new THREE.Vector2(0.55, -4.15),
+    new THREE.Vector2(1.18, -3.1),
+    new THREE.Vector2(1.66, -1.6),
+    new THREE.Vector2(1.92, 0.0),
+    new THREE.Vector2(1.86, 1.55),
+    new THREE.Vector2(1.48, 2.95),
+    new THREE.Vector2(0.84, 3.92),
+    new THREE.Vector2(0.24, 4.42),
+    new THREE.Vector2(0.01, 4.58),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 18);
+  geo.rotateX(Math.PI * 0.5);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+interface HorizonVessel {
+  group: THREE.Group;
+  sailMesh: THREE.Mesh;
+  pennantMesh: THREE.Mesh;
+  lanternMat: THREE.MeshBasicMaterial;
+  angle: number;
+  orbitSpeed: number;
+  distRatio: number;
+  dist: number;
+  bobPhase: number;
+  scale: number;
+}
+
+interface HorizonAirship {
+  group: THREE.Group;
+  propellerGroup: THREE.Group;
+  pennantMesh: THREE.Mesh;
+  searchlightPivot: THREE.Group;
+  searchlightMat: THREE.MeshBasicMaterial;
+  lanternMat: THREE.MeshBasicMaterial;
+  angle: number;
+  orbitSpeed: number;
+  distRatio: number;
+  dist: number;
+  baseY: number;
+  bobPhase: number;
+  scale: number;
+}
+
+interface CoastalBuoy {
+  group: THREE.Group;
+  lanternMat: THREE.MeshBasicMaterial;
+  foamMesh: THREE.Mesh;
+  angle: number;
+  distPad: number;
+  phase: number;
 }
 
 /**
@@ -1803,10 +2192,19 @@ export class WorldScene {
   private readonly cloudCardMat: THREE.ShaderMaterial;
   private readonly distantIsletsRoot: THREE.Group;
   private readonly distantIslets: DistantIslet[] = [];
+  private readonly horizonFleetRoot: THREE.Group;
+  private readonly horizonVessels: HorizonVessel[] = [];
+  private readonly horizonAirshipsRoot: THREE.Group;
+  private readonly horizonAirships: HorizonAirship[] = [];
+  private readonly horizonTextures: THREE.CanvasTexture[] = [];
+  private readonly coastalBuoysRoot: THREE.Group;
+  private readonly coastalBuoys: CoastalBuoy[] = [];
   private isletRockInstanced!: THREE.InstancedMesh;
   private isletGrassInstanced!: THREE.InstancedMesh;
   private isletPineInstanced!: THREE.InstancedMesh;
   private isletWaterfallInstanced!: THREE.InstancedMesh;
+  private isletBeaconInstanced!: THREE.InstancedMesh;
+  private isletBeaconMat!: THREE.MeshBasicMaterial;
   private readonly isletWaterfallMat: THREE.ShaderMaterial;
   private readonly isletParentDummy = new THREE.Object3D();
   private readonly isletPartDummy = new THREE.Object3D();
@@ -1844,6 +2242,12 @@ export class WorldScene {
   };
 
   private readonly postProcessing: PostProcessingPipeline;
+  private readonly weatherAndWildlife: WeatherAndWildlifeSystem;
+  private readonly sunBeamsGroup: THREE.Group;
+  private readonly sunBeamMat: THREE.ShaderMaterial;
+  private lightingMood: LightingMoodId | null = null;
+  private lanternGlowIntensity = 0.65;
+  private cloudShadowStrength = 0.24;
   private graphicsQuality: GraphicsQuality;
   private currentShadowMapSize: number = SHADOW_MAP_SIZE;
   private effectivePixelRatio = 1;
@@ -2040,6 +2444,8 @@ export class WorldScene {
         uTime: { value: 0 },
         uDuskFactor: { value: 0 },
         uFloodFactor: { value: 0 },
+        uAuroraFactor: { value: 0 },
+        uLightningFlash: { value: 0 },
       },
     });
     this.skyDome = new THREE.Mesh(skyGeo, this.skyMat);
@@ -2142,6 +2548,30 @@ export class WorldScene {
     this.buildDistantIslets();
     this.scene.add(this.distantIsletsRoot);
 
+    // Patrolling Shattered Archipelago horizon naval fleet (Vanguard skiffs & Ironback blockade barge)
+    this.horizonFleetRoot = new THREE.Group();
+    this.horizonFleetRoot.name = "horizon_naval_fleet";
+    this.horizonFleetRoot.position.set(this.islandCenter.x, 0, this.islandCenter.z);
+    this.buildHorizonFleet();
+    this.horizonFleetRoot.visible = initialPreset.ambientWildlifeEnabled;
+    this.scene.add(this.horizonFleetRoot);
+
+    // High-altitude Guild Courier Airships & Scout Dirigibles cruising along distant cloud lanes (zero BoxGeometry)
+    this.horizonAirshipsRoot = new THREE.Group();
+    this.horizonAirshipsRoot.name = "horizon_guild_airships";
+    this.horizonAirshipsRoot.position.set(this.islandCenter.x, 0, this.islandCenter.z);
+    this.buildHorizonAirships();
+    this.horizonAirshipsRoot.visible = initialPreset.ambientWildlifeEnabled;
+    this.scene.add(this.horizonAirshipsRoot);
+
+    // 4 gently bobbing coastal harbor channel buoys along the island shoals (zero BoxGeometry)
+    this.coastalBuoysRoot = new THREE.Group();
+    this.coastalBuoysRoot.name = "coastal_harbor_buoys";
+    this.coastalBuoysRoot.position.set(this.islandCenter.x, 0, this.islandCenter.z);
+    this.buildCoastalBuoys();
+    this.coastalBuoysRoot.visible = initialPreset.ambientWildlifeEnabled;
+    this.scene.add(this.coastalBuoysRoot);
+
     // Keep sculpted cloud puff geo/mat exported & exercised for atmosphere tests, while rendering soft painterly feathered sky cards (S2-02)
     this.cloudPuffGeo = buildSculptedCloudPuffGeometry();
     bakeCloudPuffVertexColors(
@@ -2182,6 +2612,52 @@ export class WorldScene {
     this.oceanMesh.renderOrder = -1;
     this.waterGroup.add(this.oceanMesh);
     this.scene.add(this.waterGroup);
+
+    // Volumetric crepuscular sunbeam shafts slicing diagonally across the sunlit island (disabled cleanly on Low tier)
+    this.sunBeamMat = createVolumetricSunShaftMaterial(initialAtm.sunHaloColor, 0.088);
+    this.sunBeamsGroup = new THREE.Group();
+    this.sunBeamsGroup.name = "volumetric_sunbeam_shafts";
+    const shaftGeo = new THREE.PlaneGeometry(7.5, 42, 1, 1);
+    const shaftOffsets: ReadonlyArray<readonly [number, number, number, number]> = [
+      [-10, 17, -6, 0.2],
+      [2, 19, -9, 0.9],
+      [12, 16, 4, 1.5],
+      [-5, 18, 10, 2.2],
+      [6, 20, -1, 2.8],
+    ];
+    for (const [ox, oy, oz, rotY] of shaftOffsets) {
+      const m1 = new THREE.Mesh(shaftGeo, this.sunBeamMat);
+      m1.position.set(ox, oy, oz);
+      m1.rotation.set(0.32, rotY, -0.34);
+      m1.renderOrder = 3;
+      const m2 = new THREE.Mesh(shaftGeo, this.sunBeamMat);
+      m2.position.set(ox, oy, oz);
+      m2.rotation.set(0.32, rotY + Math.PI * 0.5, -0.34);
+      m2.renderOrder = 3;
+      this.sunBeamsGroup.add(m1, m2);
+    }
+    this.sunBeamsGroup.position.set(this.islandCenter.x, 0, this.islandCenter.z);
+    this.sunBeamsGroup.visible =
+      initialPreset.volumetricSunEnabled &&
+      (!this.isSoftwareGl ||
+        this.graphicsQuality === "high" ||
+        this.graphicsQuality === "ultra");
+    this.scene.add(this.sunBeamsGroup);
+
+    // Monotonic-phase weather particles + soaring coastal seabirds & shallow reef fish
+    this.weatherAndWildlife = new WeatherAndWildlifeSystem();
+    this.weatherAndWildlife.configureBounds(
+      this.islandCenter.x,
+      this.islandCenter.y,
+      this.islandCenter.z,
+      DEFAULT_WORLD_SPAN_X,
+    );
+    this.weatherAndWildlife.setWildlifeEnabled(
+      initialPreset.ambientWildlifeEnabled,
+      this.graphicsQuality === "low",
+    );
+    this.weatherAndWildlife.setDefaultForTheme(this.activeTheme);
+    this.scene.add(this.weatherAndWildlife.group);
 
     // Defensive post-processing pipeline (selective bloom + linear cinematic grade & dither)
     this.postProcessing = new PostProcessingPipeline(
@@ -2236,6 +2712,14 @@ export class WorldScene {
 
     this.sunCoronaMesh.visible =
       preset.volumetricSunEnabled && (!this.isSoftwareGl || quality === "high" || quality === "ultra");
+    this.sunBeamsGroup.visible = this.sunCoronaMesh.visible;
+    this.weatherAndWildlife.setWildlifeEnabled(
+      preset.ambientWildlifeEnabled,
+      quality === "low",
+    );
+    this.horizonFleetRoot.visible = preset.ambientWildlifeEnabled;
+    this.horizonAirshipsRoot.visible = preset.ambientWildlifeEnabled;
+    this.coastalBuoysRoot.visible = preset.ambientWildlifeEnabled;
     this.sunHaloMat.opacity = this.sunCoronaMesh.visible
       ? Math.max(0.1, 0.24 * (1 - this.floodIntensity * 0.55))
       : Math.max(0.16, 0.34 * (1 - this.floodIntensity * 0.5));
@@ -2348,6 +2832,61 @@ export class WorldScene {
     if (oceanWind && oceanWind.value instanceof THREE.Vector2) {
       oceanWind.value.copy(this.windVec);
     }
+    this.weatherAndWildlife.setWind(wx, wz);
+  }
+
+  /** Apply an art-directed Campaign/Showcase lighting mood (`null` restores biome default daylight arc). */
+  public setLightingMood(mood: LightingMoodId | null): void {
+    this.lightingMood = mood;
+    this.weatherAndWildlife.setNightMoodActive(
+      mood === "twilight_dusk" || mood === "aurora_summit",
+    );
+    this.shadowDirty = true;
+    this.lastIblKey = "";
+    this.applyAtmosphere();
+    this.setShadowFocus(this.lastShadowFocus);
+  }
+
+  /** Return the currently active lighting mood override (or null for default biome arc). */
+  public getLightingMood(): LightingMoodId | null {
+    return this.lightingMood;
+  }
+
+  /** Set the active monotonic-phase weather mode (`clear`, `breeze_pollen`, `heat_embers`, `rain_squall`, `alpine_snow`, `aurora_mist`). */
+  public setWeatherMode(mode: WeatherModeId): void {
+    this.weatherAndWildlife.setWeatherMode(mode);
+  }
+
+  /** Return active weather mode ID. */
+  public getWeatherMode(): WeatherModeId {
+    return this.weatherAndWildlife.getWeatherMode();
+  }
+
+  /** Return live stormfront lightning flash envelope (`0..1`) for thunder audio sync. */
+  public getLightningFlash(): number {
+    return this.weatherAndWildlife.getLightningFlash();
+  }
+
+  /** Return current mood-driven lantern & brazier warmth intensity multiplier for EnvironmentProps & Lobby. */
+  public getLanternGlowIntensity(): number {
+    return this.lanternGlowIntensity;
+  }
+
+  /** Return current drifting cloud shadow strength (`[0, 0.4]`) for terrain shader sync. */
+  public getCloudShadowStrength(): number {
+    return this.cloudShadowStrength;
+  }
+
+  /** Return active surface wetness (`0..1`, raised during rain_squall / flood) for terrain PBR sheen. */
+  public getSurfaceWetness(): number {
+    const rainWet =
+      this.weatherAndWildlife.getWeatherMode() === "rain_squall" ? 0.62 : 0;
+    return clamp(Math.max(rainWet, this.floodIntensity * 0.72), 0, 1);
+  }
+
+  /** Return live wind vector copy for terrain cloud-shadow sync. */
+  public getWindVector(): { x: number; z: number } {
+    return { x: this.windVec.x, z: this.windVec.y };
   }
 
   /** Return a defensive copy of the live normalized directional sunlight vector (tracks Round 1-5 sun arc). */
@@ -2451,9 +2990,18 @@ export class WorldScene {
 
     this.shadowDirty = true;
     this.lastIblKey = "";
+    this.weatherAndWildlife.setBiomeWildlifePalette(theme);
+    if (!this.lightingMood) {
+      this.weatherAndWildlife.setDefaultForTheme(theme);
+    }
     this.applyAtmosphere();
     this.setShadowFocus(this.lastShadowFocus);
     this.updateIsletInstances(this.lastElapsedSec);
+    this.updateHorizonFleet(this.lastElapsedSec);
+    this.updateHorizonAirships(this.lastElapsedSec);
+
+    this.coastalBuoysRoot.position.set(this.islandCenter.x, 0, this.islandCenter.z);
+    this.updateCoastalBuoys(this.lastElapsedSec);
   }
 
   /** Recompute and upload the SDF-hugging shoreline lookup texture in-place (zero per-call GPU/CPU churn). */
@@ -2647,6 +3195,31 @@ export class WorldScene {
     }
     this.updateIsletInstances(this.lastElapsedSec);
 
+    this.horizonFleetRoot.position.set(this.islandCenter.x, 0, this.islandCenter.z);
+    for (const vessel of this.horizonVessels) {
+      vessel.dist = Math.max(
+        this.worldHalf + 18,
+        metrics.isletMinDist * vessel.distRatio,
+      );
+      const scaleMult = Math.max(1.0, (spanXZ / DEFAULT_WORLD_SPAN_X) * 0.78);
+      vessel.group.scale.setScalar(vessel.scale * scaleMult);
+    }
+    this.updateHorizonFleet(this.lastElapsedSec);
+
+    this.horizonAirshipsRoot.position.set(this.islandCenter.x, 0, this.islandCenter.z);
+    for (const ship of this.horizonAirships) {
+      ship.dist = Math.max(
+        this.worldHalf + 24,
+        metrics.isletMinDist * ship.distRatio,
+      );
+      const airScaleMult = Math.max(1.0, (spanXZ / DEFAULT_WORLD_SPAN_X) * 0.82);
+      ship.group.scale.setScalar(ship.scale * airScaleMult);
+    }
+    this.updateHorizonAirships(this.lastElapsedSec);
+
+    this.coastalBuoysRoot.position.set(this.islandCenter.x, 0, this.islandCenter.z);
+    this.updateCoastalBuoys(this.lastElapsedSec);
+
     const nextCloudScale = metrics.cloudRadius / BASE_CLOUD_RADIUS;
     const prevCloudScale = this.cloudRadiusScale > 0 ? this.cloudRadiusScale : 1.0;
     const posRatio = nextCloudScale / prevCloudScale;
@@ -2663,6 +3236,15 @@ export class WorldScene {
       this.islandCenter.x,
       this.waterLevel,
       this.islandCenter.z,
+    );
+    this.sunBeamsGroup.position.set(this.islandCenter.x, 0, this.islandCenter.z);
+    const beamScale = Math.max(1.0, this.worldScale * 0.88);
+    this.sunBeamsGroup.scale.set(beamScale, 1, beamScale);
+    this.weatherAndWildlife.configureBounds(
+      this.islandCenter.x,
+      this.islandCenter.y,
+      this.islandCenter.z,
+      metrics.worldSize,
     );
     const oceanScale = metrics.oceanSpan / BASE_OCEAN_SPAN;
     this.oceanMesh.scale.set(oceanScale, oceanScale, 1);
@@ -2788,11 +3370,26 @@ export class WorldScene {
     if (cloudTimeUniform) {
       cloudTimeUniform.value = t;
     }
+    const beamTimeUniform = this.sunBeamMat.uniforms.uTime;
+    if (beamTimeUniform) {
+      beamTimeUniform.value = t;
+    }
+
+    // Advance monotonic weather particles & soaring coastal seabirds / reef fish
+    this.weatherAndWildlife.setWaterLevel(this.waterLevel);
+    this.weatherAndWildlife.update(safeDt, t);
+    const skyLightningUniform = this.skyMat.uniforms.uLightningFlash;
+    if (skyLightningUniform) {
+      skyLightningUniform.value = this.weatherAndWildlife.getLightningFlash();
+    }
 
     this.lastElapsedSec = t;
 
-    // Gentle vertical hover on batched distant silhouette floating islets
+    // Gentle vertical hover on batched distant silhouette floating islets & patrolling naval fleet
     this.updateIsletInstances(t);
+    this.updateHorizonFleet(t);
+    this.updateHorizonAirships(t);
+    this.updateCoastalBuoys(t);
 
     // Wind-coupled drifting clouds spanning the archipelago sky (1 batched InstancedMesh)
     const wrapHalf = DEFAULT_WORLD_HALF * 3.4 * this.cloudRadiusScale;
@@ -2862,6 +3459,21 @@ export class WorldScene {
     this.scene.remove(this.distantIsletsRoot);
     this.distantIslets.length = 0;
 
+    disposeObjectTree(this.horizonFleetRoot);
+    disposeObjectTree(this.horizonAirshipsRoot);
+    for (const tex of this.horizonTextures) {
+      tex.dispose();
+    }
+    this.horizonTextures.length = 0;
+    this.scene.remove(this.horizonFleetRoot);
+    this.scene.remove(this.horizonAirshipsRoot);
+    this.horizonVessels.length = 0;
+    this.horizonAirships.length = 0;
+
+    disposeObjectTree(this.coastalBuoysRoot);
+    this.scene.remove(this.coastalBuoysRoot);
+    this.coastalBuoys.length = 0;
+
     disposeObjectTree(this.cloudsRoot);
     this.cloudPuffGeo.dispose();
     this.cloudMat.dispose();
@@ -2869,6 +3481,13 @@ export class WorldScene {
     this.cloudCardMat.dispose();
     this.scene.remove(this.cloudsRoot);
     this.clouds.length = 0;
+
+    disposeObjectTree(this.sunBeamsGroup);
+    this.sunBeamMat.dispose();
+    this.scene.remove(this.sunBeamsGroup);
+
+    this.weatherAndWildlife.dispose();
+    this.scene.remove(this.weatherAndWildlife.group);
 
     this.oceanMesh.geometry.dispose();
     this.oceanMat.dispose();
@@ -3065,13 +3684,67 @@ export class WorldScene {
     if (oceanSunUniform && oceanSunUniform.value instanceof THREE.Vector3) {
       oceanSunUniform.value.copy(sunDir);
     }
+    const moodProfile = this.lightingMood
+      ? getLightingMoodProfile(this.lightingMood)
+      : null;
+    const effectiveFlood = clamp(
+      Math.max(flood, moodProfile ? moodProfile.stormCover * 0.85 : 0),
+      0,
+      1,
+    );
+    const effectiveDusk = moodProfile
+      ? Math.max(rp, moodProfile.duskFactor)
+      : rp;
+    this.lanternGlowIntensity = moodProfile
+      ? moodProfile.lanternGlowIntensity
+      : clamp(0.62 + rp * 0.95 + effectiveFlood * 0.65, 0.45, 2.0);
+    this.cloudShadowStrength = moodProfile
+      ? moodProfile.cloudShadowStrength
+      : clamp(0.24 + effectiveFlood * 0.12 - rp * 0.08, 0.1, 0.38);
+
     const duskUniform = this.skyMat.uniforms.uDuskFactor;
     if (duskUniform) {
-      duskUniform.value = rp;
+      duskUniform.value = effectiveDusk;
     }
     const skyFloodUniform = this.skyMat.uniforms.uFloodFactor;
     if (skyFloodUniform) {
-      skyFloodUniform.value = flood;
+      skyFloodUniform.value = effectiveFlood;
+    }
+    const auroraUniform = this.skyMat.uniforms.uAuroraFactor;
+    if (auroraUniform) {
+      auroraUniform.value = moodProfile?.auroraFactor ?? 0;
+    }
+    const oceanCloudShadow = this.oceanMat.uniforms.uCloudShadowStrength;
+    if (oceanCloudShadow) {
+      oceanCloudShadow.value = this.cloudShadowStrength;
+    }
+    const beamColor = this.sunBeamMat.uniforms.uBeamColor;
+    if (beamColor && beamColor.value instanceof THREE.Color) {
+      const moodBeamHex =
+        moodProfile?.id === "golden_hour"
+          ? 0xffb866
+          : moodProfile?.id === "twilight_dusk"
+            ? 0xd2b8ff
+            : moodProfile?.id === "aurora_summit"
+              ? 0x5eead4
+              : (moodProfile?.sunColorHex ?? atm.sunHaloColor);
+      beamColor.value.setHex(moodBeamHex);
+    }
+    const beamOpacity = this.sunBeamMat.uniforms.uOpacity;
+    if (beamOpacity) {
+      const baseOp =
+        moodProfile?.id === "golden_hour"
+          ? 0.135
+          : moodProfile?.id === "twilight_dusk"
+            ? 0.088
+            : moodProfile?.id === "aurora_summit"
+              ? 0.072
+              : 0.084;
+      beamOpacity.value = clamp(
+        baseOp * (1 - effectiveFlood * 0.72),
+        0.015,
+        0.15,
+      );
     }
 
     // Layer progressive Round 1-5 atmosphere smoothly while retaining >= 38% biome theme identity
@@ -3103,8 +3776,14 @@ export class WorldScene {
         ATMOSPHERE_AFTERNOON.zenith,
         ATMOSPHERE_SUNSET_STORM.zenith,
       );
-      if (flood > 0) {
-        zenithUniform.value.lerp(STORM_FOG_TINT, flood * 0.25);
+      if (moodProfile) {
+        zenithUniform.value.lerp(
+          this.atmColorScratch.setHex(moodProfile.zenithHex),
+          moodProfile.blendWeight,
+        );
+      }
+      if (effectiveFlood > 0) {
+        zenithUniform.value.lerp(STORM_FOG_TINT, effectiveFlood * 0.25);
       }
     }
     const midSkyUniform = this.skyMat.uniforms.uMidSkyColor;
@@ -3115,8 +3794,14 @@ export class WorldScene {
         ATMOSPHERE_AFTERNOON.midSky,
         ATMOSPHERE_SUNSET_STORM.midSky,
       );
-      if (flood > 0) {
-        midSkyUniform.value.lerp(STORM_FOG_TINT, flood * 0.35);
+      if (moodProfile) {
+        midSkyUniform.value.lerp(
+          this.atmColorScratch.setHex(moodProfile.midSkyHex),
+          moodProfile.blendWeight,
+        );
+      }
+      if (effectiveFlood > 0) {
+        midSkyUniform.value.lerp(STORM_FOG_TINT, effectiveFlood * 0.35);
       }
     }
     const horizonUniform = this.skyMat.uniforms.uHorizonColor;
@@ -3127,6 +3812,12 @@ export class WorldScene {
         ATMOSPHERE_AFTERNOON.horizon,
         ATMOSPHERE_SUNSET_STORM.horizon,
       );
+      if (moodProfile) {
+        horizonUniform.value.lerp(
+          this.atmColorScratch.setHex(moodProfile.horizonHex),
+          moodProfile.blendWeight,
+        );
+      }
     }
     const oceanBounceUniform = this.skyMat.uniforms.uOceanBounceColor;
     if (oceanBounceUniform && oceanBounceUniform.value instanceof THREE.Color) {
@@ -3136,8 +3827,14 @@ export class WorldScene {
         ATMOSPHERE_AFTERNOON.oceanBounce,
         ATMOSPHERE_SUNSET_STORM.oceanBounce,
       );
-      if (flood > 0) {
-        oceanBounceUniform.value.lerp(OCEAN_DEEP_STORM, flood * 0.45);
+      if (moodProfile) {
+        oceanBounceUniform.value.lerp(
+          this.atmColorScratch.setHex(moodProfile.oceanBounceHex),
+          moodProfile.blendWeight,
+        );
+      }
+      if (effectiveFlood > 0) {
+        oceanBounceUniform.value.lerp(OCEAN_DEEP_STORM, effectiveFlood * 0.45);
       }
     }
 
@@ -3147,7 +3844,17 @@ export class WorldScene {
       ATMOSPHERE_AFTERNOON.sunColor,
       ATMOSPHERE_SUNSET_STORM.sunColor,
     );
-    this.sunLight.intensity = atm.sunIntensity * sunScale * (1 - flood * 0.16);
+    if (moodProfile) {
+      this.sunLight.color.lerp(
+        this.atmColorScratch.setHex(moodProfile.sunColorHex),
+        moodProfile.blendWeight,
+      );
+    }
+    this.sunLight.intensity =
+      atm.sunIntensity *
+      sunScale *
+      (moodProfile?.sunIntensityMult ?? 1.0) *
+      (1 - effectiveFlood * 0.18);
     blendThemeColor(
       this.hemiLight.color,
       atm.hemiSkyColor,
@@ -3160,10 +3867,22 @@ export class WorldScene {
       ATMOSPHERE_AFTERNOON.hemiGround,
       ATMOSPHERE_SUNSET_STORM.hemiGround,
     );
-    const baseHemiIntensity = atm.hemiIntensity * hemiScale;
-    const baseFillIntensity = atm.fillIntensity * fillScale;
+    if (moodProfile) {
+      this.hemiLight.color.lerp(
+        this.atmColorScratch.setHex(moodProfile.hemiSkyHex),
+        moodProfile.blendWeight,
+      );
+      this.hemiLight.groundColor.lerp(
+        this.atmColorScratch.setHex(moodProfile.hemiGroundHex),
+        moodProfile.blendWeight,
+      );
+    }
+    const baseHemiIntensity =
+      atm.hemiIntensity * hemiScale * (moodProfile?.hemiIntensityMult ?? 1.0);
+    const baseFillIntensity =
+      atm.fillIntensity * fillScale * (moodProfile?.fillIntensityMult ?? 1.0);
     const relief = computeFogReliefParameters(
-      this.baseFogDensity,
+      this.baseFogDensity * (moodProfile?.fogDensityMult ?? 1.0),
       baseHemiIntensity,
       baseFillIntensity,
       this.fogReliefEnabled,
@@ -3264,6 +3983,14 @@ export class WorldScene {
     if (oceanSunCol && oceanSunCol.value instanceof THREE.Color) {
       oceanSunCol.value.copy(this.sunLight.color);
     }
+    const oceanAuroraU = this.oceanMat.uniforms.uAuroraFactor;
+    if (oceanAuroraU) {
+      oceanAuroraU.value = moodProfile ? moodProfile.auroraFactor : 0.0;
+    }
+    const oceanWetU = this.oceanMat.uniforms.uSurfaceWetness;
+    if (oceanWetU) {
+      oceanWetU.value = this.getSurfaceWetness();
+    }
     const wfWater = this.isletWaterfallMat.uniforms.uWaterColor;
     if (wfWater && wfWater.value instanceof THREE.Color) {
       wfWater.value.setHex(atm.oceanShallow).lerp(OCEAN_SHALLOW_STORM, flood * 0.5);
@@ -3351,9 +4078,25 @@ export class WorldScene {
       .setHex(atm.isletPineColor)
       .lerp(this.atmFogScratch, isletStormWeight * 0.12);
 
+    // Subtle atmospheric horizon rim bounce so distant coastal sea-stacks glow warmly in sunset/aurora moods
+    const horizonRimLift =
+      this.lightingMood === "aurora_summit"
+        ? 0.22
+        : this.lightingMood === "golden_hour" || this.lightingMood === "twilight_dusk"
+          ? 0.18
+          : this.activeTheme === "mountain_spine"
+            ? 0.16
+            : 0.1;
+    this.isletRockMat.emissive.copy(this.atmFogScratch);
+    this.isletRockMat.emissiveIntensity = horizonRimLift;
+    this.isletGrassMat.emissive.copy(this.atmFogScratch);
+    this.isletGrassMat.emissiveIntensity = horizonRimLift * 0.72;
+    this.isletPineMat.emissive.copy(this.atmFogScratch);
+    this.isletPineMat.emissiveIntensity = horizonRimLift * 0.48;
+
     // Sync PMREM IBL when theme, round, or quantized storm flood bucket changes (zero per-frame overhead)
-    const floodBucket = Math.round(flood * 4);
-    const iblKey = `${this.activeTheme}:${this.currentRound}/${this.currentMaxRounds}:${floodBucket}`;
+    const floodBucket = Math.round(effectiveFlood * 4);
+    const iblKey = `${this.activeTheme}:${this.lightingMood ?? "default"}:${this.currentRound}/${this.currentMaxRounds}:${floodBucket}`;
     if (
       iblKey !== this.lastIblKey &&
       zenithUniform?.value instanceof THREE.Color &&
@@ -3414,10 +4157,27 @@ export class WorldScene {
       .lerp(this.atmBlendScratch.setHex(0xffe0bd), rp * 0.48)
       .lerp(this.atmColorScratch.setHex(0xdce6f2), flood * 0.45);
 
+    if (moodProfile) {
+      this.gradeShadowScratch.lerp(
+        this.atmColorScratch.setHex(moodProfile.gradeShadowHex),
+        moodProfile.blendWeight * 0.85,
+      );
+      this.gradeHighlightScratch.lerp(
+        this.atmColorScratch.setHex(moodProfile.gradeHighlightHex),
+        moodProfile.blendWeight * 0.85,
+      );
+    }
+
     this.postProcessing.setAtmosphereGrade({
-      warmth: baseWarmth + rp * 0.036 - flood * 0.042,
-      saturation: baseSat + rp * 0.03 - flood * 0.14,
-      cavityContrast: 0.09 + rp * 0.03 + flood * 0.04,
+      warmth: moodProfile
+        ? moodProfile.gradeWarmth
+        : baseWarmth + rp * 0.036 - effectiveFlood * 0.042,
+      saturation: moodProfile
+        ? moodProfile.gradeSaturation
+        : baseSat + rp * 0.03 - effectiveFlood * 0.14,
+      cavityContrast: moodProfile
+        ? moodProfile.gradeCavityContrast
+        : 0.11 + rp * 0.03 + effectiveFlood * 0.04,
       shadowTint: this.gradeShadowScratch,
       highlightTint: this.gradeHighlightScratch,
       dioramaFocus: this.lobbyDioramaFocus,
@@ -3490,11 +4250,29 @@ export class WorldScene {
     this.isletWaterfallInstanced.name = "distant_islets_waterfalls_instanced";
     this.isletWaterfallInstanced.frustumCulled = false;
 
+    const beaconGeo = new THREE.OctahedronGeometry(0.62, 1);
+    this.isletBeaconMat = new THREE.MeshBasicMaterial({
+      color: 0xffc864,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      fog: false,
+    });
+    this.isletBeaconMat.userData.excludeFromGtao = true;
+    this.isletBeaconInstanced = new THREE.InstancedMesh(
+      beaconGeo,
+      this.isletBeaconMat,
+      specs.length,
+    );
+    this.isletBeaconInstanced.name = "distant_islets_beacons_instanced";
+    this.isletBeaconInstanced.frustumCulled = false;
+
     this.distantIsletsRoot.add(
       this.isletRockInstanced,
       this.isletGrassInstanced,
       this.isletPineInstanced,
       this.isletWaterfallInstanced,
+      this.isletBeaconInstanced,
     );
 
     for (const sp of specs) {
@@ -3516,11 +4294,18 @@ export class WorldScene {
     this.updateIsletInstances(0);
   }
 
-  private updateIsletInstances(_elapsedSec: number): void {
+  private updateIsletInstances(elapsedSec: number): void {
     let rockIdx = 0;
     let grassIdx = 0;
     let pineIdx = 0;
     let wfIdx = 0;
+    let beaconIdx = 0;
+    const lanternGlow = this.getLanternGlowIntensity();
+    const showBeacons = lanternGlow >= 1.02;
+    this.isletBeaconInstanced.visible = showBeacons;
+    if (showBeacons) {
+      this.isletBeaconMat.opacity = clamp((lanternGlow - 0.92) * 0.78, 0.25, 0.88);
+    }
 
     // Biome-distinct architectural silhouettes for distant parallax islands
     const isMesa = this.activeTheme === "canyon_arch";
@@ -3695,6 +4480,7 @@ export class WorldScene {
       // Animated concentric coastal surf-foam ring flush on the ocean surface around each sea-stack base
       const parentScale = 0.92 + (islet.visualScale - 0.95) * 0.85;
       const ringLocalY = (this.waterLevel + 0.14 - y) / Math.max(0.25, parentScale);
+      const surfBreath = 1.0 + 0.048 * Math.sin(elapsedSec * 1.15 + islet.bobPhase);
       writePart(
         this.isletWaterfallInstanced,
         wfIdx++,
@@ -3704,16 +4490,614 @@ export class WorldScene {
         -Math.PI * 0.5,
         0,
         0,
-        17.5 * rockWidthMult,
-        16.5 * rockWidthMult,
+        19.2 * rockWidthMult * surfBreath,
+        18.2 * rockWidthMult * surfBreath,
         1.0,
       );
+
+      // Warm distant archipelago watch-fire / coastal lighthouse beacon atop alternating sea-stack summits
+      if (showBeacons && i % 2 === 0) {
+        const pulse = 0.82 + 0.28 * Math.sin(elapsedSec * 2.4 + i * 1.7);
+        writePart(
+          this.isletBeaconInstanced,
+          beaconIdx++,
+          0.15 * rockWidthMult,
+          0.92 + mainSY * 0.96,
+          0.12,
+          0,
+          elapsedSec * 0.6 + i,
+          0,
+          pulse,
+          pulse * 1.18,
+          pulse,
+        );
+      } else {
+        writePart(this.isletBeaconInstanced, beaconIdx++, 0, -999, 0, 0, 0, 0, 0, 0, 0);
+      }
     }
 
     this.isletRockInstanced.instanceMatrix.needsUpdate = true;
     this.isletGrassInstanced.instanceMatrix.needsUpdate = true;
     this.isletPineInstanced.instanceMatrix.needsUpdate = true;
     this.isletWaterfallInstanced.instanceMatrix.needsUpdate = true;
+    this.isletBeaconInstanced.instanceMatrix.needsUpdate = true;
+  }
+
+  private buildHorizonFleet(): void {
+    const initialMetrics = computeWorldSceneMetrics(DEFAULT_WORLD_SPAN_X);
+    const hullGeo = buildSculptedShipHullGeometry();
+    const cabinGeo = new THREE.CylinderGeometry(0.95, 1.05, 1.35, 10);
+    const mastGeo = new THREE.CylinderGeometry(0.11, 0.16, 6.8, 8);
+    const yardGeo = new THREE.CylinderGeometry(0.08, 0.08, 4.6, 8);
+    const bowspritGeo = new THREE.CylinderGeometry(0.06, 0.11, 2.5, 6);
+    const crowNestGeo = new THREE.TorusGeometry(0.32, 0.08, 6, 12);
+    const sailGeo = buildBillowedSailGeometry();
+    const pennantGeo = new THREE.ConeGeometry(0.24, 1.35, 4);
+    const lanternGeo = new THREE.SphereGeometry(0.26, 8, 6);
+    const wakeGeo = new THREE.PlaneGeometry(3.4, 8.2);
+
+    const vanguardSailTex = createHorizonSailTexture(false);
+    const ironbackSailTex = createHorizonSailTexture(true);
+    const wakeTex = createShipWakeTexture();
+    if (vanguardSailTex) this.horizonTextures.push(vanguardSailTex);
+    if (ironbackSailTex) this.horizonTextures.push(ironbackSailTex);
+    if (wakeTex) this.horizonTextures.push(wakeTex);
+
+    const vanguardHullMat = new THREE.MeshStandardMaterial({
+      color: 0x5c3c24,
+      roughness: 0.86,
+      metalness: 0.05,
+    });
+    const ironbackHullMat = new THREE.MeshStandardMaterial({
+      color: 0x2f3540,
+      roughness: 0.56,
+      metalness: 0.45,
+    });
+    const timberMat = new THREE.MeshStandardMaterial({
+      color: 0x704a2b,
+      roughness: 0.88,
+      metalness: 0.04,
+    });
+    const vanguardSailMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: vanguardSailTex ?? undefined,
+      roughness: 0.84,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    });
+    const ironbackSailMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: ironbackSailTex ?? undefined,
+      roughness: 0.78,
+      metalness: 0.08,
+      side: THREE.DoubleSide,
+    });
+    const wakeMat = new THREE.MeshBasicMaterial({
+      color: 0xeef8fc,
+      map: wakeTex ?? undefined,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    wakeMat.userData.excludeFromGtao = true;
+
+    const fleetSpecs: ReadonlyArray<{
+      angle: number;
+      orbitSpeed: number;
+      distRatio: number;
+      scale: number;
+      bobPhase: number;
+      isIronback: boolean;
+    }> = [
+      // Vanguard supply skiff visible across the open strait behind the Lobby Windmill & Emerald shores
+      { angle: 0.78, orbitSpeed: 0.0085, distRatio: 0.84, scale: 1.08, bobPhase: 0.4, isIronback: false },
+      // Ironback blockade barge patrolling the eastern maritime channel
+      { angle: 2.35, orbitSpeed: -0.0068, distRatio: 0.92, scale: 1.26, bobPhase: 2.1, isIronback: true },
+      // Vanguard scout brigantine framed across the southwest coastal horizon
+      { angle: 3.92, orbitSpeed: 0.0072, distRatio: 0.86, scale: 1.04, bobPhase: 3.5, isIronback: false },
+      // Ironback patrol cutter sweeping the northern archipelago sea lane
+      { angle: 5.42, orbitSpeed: -0.0076, distRatio: 0.9, scale: 1.14, bobPhase: 5.1, isIronback: true },
+    ];
+
+    for (let i = 0; i < fleetSpecs.length; i++) {
+      const sp = fleetSpecs[i];
+      if (!sp) continue;
+      const ship = new THREE.Group();
+      ship.name = sp.isIronback
+        ? `ironback_blockade_barge_${i}`
+        : `vanguard_supply_skiff_${i}`;
+
+      const hull = new THREE.Mesh(
+        hullGeo,
+        sp.isIronback ? ironbackHullMat : vanguardHullMat,
+      );
+      hull.position.y = 0.25;
+      ship.add(hull);
+
+      // Curved stern cabin quarterdeck
+      const cabin = new THREE.Mesh(
+        cabinGeo,
+        sp.isIronback ? ironbackHullMat : timberMat,
+      );
+      cabin.position.set(0, 1.05, -1.65);
+      cabin.scale.set(1.05, 0.82, 1.15);
+      ship.add(cabin);
+
+      // Tapered mast, yardarm, bowsprit & crow's nest
+      const mast = new THREE.Mesh(mastGeo, timberMat);
+      mast.position.set(0, 3.65, 0.2);
+      ship.add(mast);
+
+      const yard = new THREE.Mesh(yardGeo, timberMat);
+      yard.rotation.z = Math.PI * 0.5;
+      yard.position.set(0, 5.65, 0.35);
+      ship.add(yard);
+
+      const bowsprit = new THREE.Mesh(bowspritGeo, timberMat);
+      bowsprit.rotation.x = Math.PI * 0.38;
+      bowsprit.position.set(0, 1.35, 3.55);
+      ship.add(bowsprit);
+
+      const nest = new THREE.Mesh(crowNestGeo, timberMat);
+      nest.rotation.x = Math.PI * 0.5;
+      nest.position.set(0, 6.2, 0.2);
+      ship.add(nest);
+
+      // Billowing main canvas sail
+      const sailMesh = new THREE.Mesh(
+        sailGeo,
+        sp.isIronback ? ironbackSailMat : vanguardSailMat,
+      );
+      sailMesh.position.set(0, 3.6, 0.55);
+      ship.add(sailMesh);
+
+      // Masthead pennant streaming in the ocean breeze
+      const pennantMat = new THREE.MeshStandardMaterial({
+        color: sp.isIronback ? 0xdc2626 : 0xf59e0b,
+        roughness: 0.72,
+        metalness: 0.05,
+      });
+      const pennantMesh = new THREE.Mesh(pennantGeo, pennantMat);
+      pennantMesh.rotation.x = -Math.PI * 0.5;
+      pennantMesh.position.set(0, 6.95, -0.55);
+      ship.add(pennantMesh);
+
+      // Warm stern brass cabin lantern glowing across dusk, stormfront & aurora waters
+      const lanternMat = new THREE.MeshBasicMaterial({
+        color: sp.isIronback ? 0xff7a3d : 0xffd57a,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      });
+      lanternMat.userData.excludeFromGtao = true;
+      const lantern = new THREE.Mesh(lanternGeo, lanternMat);
+      lantern.position.set(0, 1.68, -2.75);
+      ship.add(lantern);
+
+      // Translucent foaming V-wake trailing astern on the water surface
+      const wake = new THREE.Mesh(wakeGeo, wakeMat);
+      wake.rotation.x = -Math.PI * 0.5;
+      wake.position.set(0, 0.08, -6.5);
+      ship.add(wake);
+
+      ship.scale.setScalar(sp.scale);
+      this.horizonFleetRoot.add(ship);
+
+      this.horizonVessels.push({
+        group: ship,
+        sailMesh,
+        pennantMesh,
+        lanternMat,
+        angle: sp.angle,
+        orbitSpeed: sp.orbitSpeed,
+        distRatio: sp.distRatio,
+        dist: Math.max(
+          this.worldHalf + 18,
+          initialMetrics.isletMinDist * sp.distRatio,
+        ),
+        bobPhase: sp.bobPhase,
+        scale: sp.scale,
+      });
+    }
+
+    this.updateHorizonFleet(0);
+  }
+
+  private updateHorizonFleet(elapsedSec: number): void {
+    if (!this.horizonFleetRoot.visible || this.horizonVessels.length === 0) {
+      return;
+    }
+    const lanternGlow = this.getLanternGlowIntensity();
+    const lanternAlpha = clamp(0.45 + (lanternGlow - 0.5) * 0.52, 0.35, 0.96);
+
+    for (const v of this.horizonVessels) {
+      const a = v.angle + elapsedSec * v.orbitSpeed;
+      const x = Math.cos(a) * v.dist;
+      const z = Math.sin(a) * v.dist;
+      const bobY =
+        this.waterLevel +
+        0.04 +
+        Math.sin(elapsedSec * 1.35 + v.bobPhase) * 0.22;
+      v.group.position.set(x, bobY, z);
+
+      // Face smoothly along tangent of orbital patrol path
+      const dirSign = v.orbitSpeed >= 0 ? 1 : -1;
+      const tangentX = -Math.sin(a) * dirSign;
+      const tangentZ = Math.cos(a) * dirSign;
+      v.group.rotation.y = Math.atan2(tangentX, tangentZ);
+      // Gentle ocean pitch and roll rocking
+      v.group.rotation.x = Math.sin(elapsedSec * 1.15 + v.bobPhase) * 0.042;
+      v.group.rotation.z = Math.cos(elapsedSec * 0.92 + v.bobPhase * 1.4) * 0.055;
+
+      // Subtle wind breathing on billowed sail & streaming masthead pennant
+      const windPulse = 1.0 + Math.sin(elapsedSec * 2.1 + v.bobPhase) * 0.06;
+      v.sailMesh.scale.set(1.0, 1.0, windPulse);
+      v.pennantMesh.rotation.y = Math.sin(elapsedSec * 3.8 + v.bobPhase) * 0.24;
+      v.lanternMat.opacity = lanternAlpha;
+    }
+  }
+
+  private buildHorizonAirships(): void {
+    const initialMetrics = computeWorldSceneMetrics(DEFAULT_WORLD_SPAN_X);
+    const envelopeGeo = buildSculptedAirshipEnvelopeGeometry();
+    const noseCapGeo = new THREE.ConeGeometry(0.46, 0.85, 12);
+    noseCapGeo.rotateX(Math.PI * 0.5);
+    const finGeo = new THREE.ConeGeometry(0.62, 2.35, 4);
+    finGeo.scale(0.18, 1.0, 0.85);
+    const gondolaPts = [
+      new THREE.Vector2(0.01, -1.45),
+      new THREE.Vector2(0.46, -1.1),
+      new THREE.Vector2(0.56, 0.0),
+      new THREE.Vector2(0.48, 1.1),
+      new THREE.Vector2(0.01, 1.45),
+    ];
+    const gondolaGeo = new THREE.LatheGeometry(gondolaPts, 10);
+    gondolaGeo.rotateX(Math.PI * 0.5);
+    gondolaGeo.scale(1.0, 0.72, 1.0);
+    const strutGeo = new THREE.CylinderGeometry(0.035, 0.035, 1.65, 6);
+    const propHubGeo = new THREE.SphereGeometry(0.16, 8, 6);
+    const propBladeGeo = new THREE.CylinderGeometry(0.08, 0.14, 1.05, 6);
+    propBladeGeo.scale(1.0, 1.0, 0.22);
+    const lanternGeo = new THREE.SphereGeometry(0.24, 8, 6);
+
+    const vanguardEnvTex = createAirshipEnvelopeTexture(false);
+    const ironbackEnvTex = createAirshipEnvelopeTexture(true);
+    if (vanguardEnvTex) this.horizonTextures.push(vanguardEnvTex);
+    if (ironbackEnvTex) this.horizonTextures.push(ironbackEnvTex);
+
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: 0xc89a45,
+      roughness: 0.42,
+      metalness: 0.74,
+    });
+    const timberMat = new THREE.MeshStandardMaterial({
+      color: 0x623f24,
+      roughness: 0.84,
+      metalness: 0.08,
+    });
+    const ironHullMat = new THREE.MeshStandardMaterial({
+      color: 0x333946,
+      roughness: 0.52,
+      metalness: 0.55,
+    });
+
+    const specs: ReadonlyArray<{
+      angle: number;
+      orbitSpeed: number;
+      distRatio: number;
+      baseY: number;
+      scale: number;
+      bobPhase: number;
+      isIronback: boolean;
+    }> = [
+      // Vanguard Guild Sky-Courier cruising cleanly across the sunlit azure sky window between the Lobby Banner & Windmill
+      { angle: 3.74, orbitSpeed: -0.0042, distRatio: 0.98, baseY: 28.5, scale: 0.96, bobPhase: 0.6, isIronback: false },
+      // Ironback Reconnaissance Zeppelin patrolling the opposing horizon cloud lane
+      { angle: 0.56, orbitSpeed: 0.0048, distRatio: 1.04, baseY: 31.5, scale: 1.08, bobPhase: 2.8, isIronback: true },
+    ];
+
+    for (let i = 0; i < specs.length; i++) {
+      const sp = specs[i];
+      if (!sp) continue;
+      const ship = new THREE.Group();
+      ship.name = sp.isIronback
+        ? `ironback_scout_zeppelin_${i}`
+        : `vanguard_sky_courier_${i}`;
+
+      const envMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: (sp.isIronback ? ironbackEnvTex : vanguardEnvTex) ?? undefined,
+        roughness: 0.76,
+        metalness: sp.isIronback ? 0.14 : 0.04,
+      });
+      const envelope = new THREE.Mesh(envelopeGeo, envMat);
+      ship.add(envelope);
+
+      const nose = new THREE.Mesh(noseCapGeo, brassMat);
+      nose.position.z = 4.65;
+      ship.add(nose);
+
+      const finMat = new THREE.MeshStandardMaterial({
+        color: sp.isIronback ? 0x7f1d1d : 0x15803d,
+        roughness: 0.74,
+        metalness: 0.1,
+      });
+      for (let f = 0; f < 4; f++) {
+        const fin = new THREE.Mesh(finGeo, finMat);
+        const fAng = (f / 4) * Math.PI * 2;
+        fin.position.set(Math.cos(fAng) * 1.15, Math.sin(fAng) * 1.15, -3.4);
+        fin.rotation.z = fAng - Math.PI * 0.5;
+        fin.rotation.x = -0.24;
+        ship.add(fin);
+      }
+
+      const gondola = new THREE.Mesh(
+        gondolaGeo,
+        sp.isIronback ? ironHullMat : timberMat,
+      );
+      gondola.position.set(0, -2.55, 0.1);
+      ship.add(gondola);
+
+      for (const sx of [-0.42, 0.42]) {
+        for (const sz of [-0.72, 0.85]) {
+          const strut = new THREE.Mesh(strutGeo, brassMat);
+          strut.position.set(sx * 1.35, -1.78, sz);
+          strut.rotation.z = sx > 0 ? 0.24 : -0.24;
+          ship.add(strut);
+        }
+      }
+
+      const propellerGroup = new THREE.Group();
+      propellerGroup.name = "airship_stern_propeller";
+      propellerGroup.position.set(0, -2.55, -1.48);
+      const hub = new THREE.Mesh(propHubGeo, brassMat);
+      propellerGroup.add(hub);
+      for (let b = 0; b < 3; b++) {
+        const blade = new THREE.Mesh(propBladeGeo, brassMat);
+        const bAng = (b / 3) * Math.PI * 2;
+        blade.position.set(Math.cos(bAng) * 0.45, Math.sin(bAng) * 0.45, 0);
+        blade.rotation.z = bAng + Math.PI * 0.5;
+        propellerGroup.add(blade);
+      }
+      ship.add(propellerGroup);
+
+      const lanternMat = new THREE.MeshBasicMaterial({
+        color: sp.isIronback ? 0xff7043 : 0xffe082,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      });
+      lanternMat.userData.excludeFromGtao = true;
+      const lantern = new THREE.Mesh(lanternGeo, lanternMat);
+      lantern.position.set(0, -2.72, 1.52);
+      ship.add(lantern);
+
+      // Sweeping Translucent Night/Twilight/Stormfront Reconnaissance Searchlight Beam (zero BoxGeometry)
+      const searchlightPivot = new THREE.Group();
+      searchlightPivot.name = "airship_searchlight_pivot";
+      searchlightPivot.position.set(0, -2.85, 1.48);
+      const beamGeo = new THREE.ConeGeometry(2.6, 13.5, 12, 1, true);
+      beamGeo.translate(0, -6.75, 0);
+      const searchlightMat = new THREE.MeshBasicMaterial({
+        color: sp.isIronback ? 0xff9466 : 0xffe6a3,
+        transparent: true,
+        opacity: 0.13,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      searchlightMat.userData.excludeFromGtao = true;
+      const beamMesh = new THREE.Mesh(beamGeo, searchlightMat);
+      beamMesh.name = "airship_searchlight_cone";
+      beamMesh.rotation.x = 0.24;
+      searchlightPivot.add(beamMesh);
+      searchlightPivot.visible = false;
+      ship.add(searchlightPivot);
+
+      // Fluttering Guild Silk Swallowtail Stern Pennant (zero BoxGeometry)
+      const pennantGeo = new THREE.BufferGeometry();
+      const pennantVerts = new Float32Array([
+        0, 0.38, 0,
+        0, -0.38, 0,
+        0, 0.24, -1.6,
+        0, -0.24, -1.6,
+        0, 0.14, -3.1,
+        0, 0.0, -2.55,
+        0, -0.14, -3.1,
+      ]);
+      pennantGeo.setAttribute(
+        "position",
+        new THREE.BufferAttribute(pennantVerts, 3),
+      );
+      pennantGeo.setIndex([
+        0, 1, 2,
+        1, 3, 2,
+        2, 5, 4,
+        2, 3, 5,
+        3, 6, 5,
+      ]);
+      pennantGeo.computeVertexNormals();
+      const pennantMat = new THREE.MeshStandardMaterial({
+        color: sp.isIronback ? 0xdc2626 : 0xf59e0b,
+        emissive: sp.isIronback ? 0x450a0a : 0x78350f,
+        emissiveIntensity: 0.22,
+        roughness: 0.72,
+        metalness: 0.05,
+        side: THREE.DoubleSide,
+      });
+      const pennantMesh = new THREE.Mesh(pennantGeo, pennantMat);
+      pennantMesh.name = "airship_guild_pennant";
+      pennantMesh.position.set(0, 0.12, -4.55);
+      ship.add(pennantMesh);
+
+      ship.scale.setScalar(sp.scale);
+      this.horizonAirshipsRoot.add(ship);
+
+      this.horizonAirships.push({
+        group: ship,
+        propellerGroup,
+        pennantMesh,
+        searchlightPivot,
+        searchlightMat,
+        lanternMat,
+        angle: sp.angle,
+        orbitSpeed: sp.orbitSpeed,
+        distRatio: sp.distRatio,
+        dist: Math.max(
+          this.worldHalf + 24,
+          initialMetrics.isletMinDist * sp.distRatio,
+        ),
+        baseY: sp.baseY,
+        bobPhase: sp.bobPhase,
+        scale: sp.scale,
+      });
+    }
+
+    this.updateHorizonAirships(0);
+  }
+
+  private updateHorizonAirships(elapsedSec: number): void {
+    if (!this.horizonAirshipsRoot.visible || this.horizonAirships.length === 0) {
+      return;
+    }
+    const lanternGlow = this.getLanternGlowIntensity();
+    const lanternAlpha = clamp(0.42 + (lanternGlow - 0.5) * 0.55, 0.32, 0.98);
+
+    for (const s of this.horizonAirships) {
+      const a = s.angle + elapsedSec * s.orbitSpeed;
+      const x = Math.cos(a) * s.dist;
+      const z = Math.sin(a) * s.dist;
+      const bobY = s.baseY + Math.sin(elapsedSec * 0.72 + s.bobPhase) * 1.15;
+      s.group.position.set(x, bobY, z);
+
+      const dirSign = s.orbitSpeed >= 0 ? 1 : -1;
+      const tangentX = -Math.sin(a) * dirSign;
+      const tangentZ = Math.cos(a) * dirSign;
+      s.group.rotation.y = Math.atan2(tangentX, tangentZ);
+      s.group.rotation.x = Math.sin(elapsedSec * 0.65 + s.bobPhase) * 0.032;
+      s.group.rotation.z = Math.cos(elapsedSec * 0.52 + s.bobPhase) * 0.045;
+      s.propellerGroup.rotation.z = elapsedSec * 9.5 + s.bobPhase;
+      s.pennantMesh.rotation.y =
+        Math.sin(elapsedSec * 4.4 + s.bobPhase) * 0.24;
+      s.pennantMesh.rotation.z =
+        Math.cos(elapsedSec * 3.1 + s.bobPhase) * 0.08;
+      s.lanternMat.opacity = lanternAlpha;
+      const showSearchlight = lanternGlow > 1.04;
+      s.searchlightPivot.visible = showSearchlight;
+      if (showSearchlight) {
+        s.searchlightPivot.rotation.z =
+          Math.sin(elapsedSec * 0.55 + s.bobPhase) * 0.34;
+        s.searchlightPivot.rotation.x =
+          Math.cos(elapsedSec * 0.41 + s.bobPhase) * 0.14;
+        s.searchlightMat.opacity = clamp((lanternGlow - 1.0) * 0.19, 0.06, 0.18);
+      }
+    }
+  }
+
+  private buildCoastalBuoys(): void {
+    const floatGeo = new THREE.CylinderGeometry(0.68, 0.56, 0.72, 12);
+    const collarGeo = new THREE.TorusGeometry(0.68, 0.08, 6, 14);
+    const towerGeo = new THREE.ConeGeometry(0.42, 1.55, 6);
+    const lanternGeo = new THREE.SphereGeometry(0.22, 8, 6);
+    const foamGeo = new THREE.RingGeometry(0.74, 1.25, 16);
+
+    const ironMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.52,
+      metalness: 0.42,
+    });
+    const foamMat = new THREE.MeshBasicMaterial({
+      color: 0xeef8fc,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    foamMat.userData.excludeFromGtao = true;
+
+    const specs: ReadonlyArray<{
+      angle: number;
+      distPad: number;
+      phase: number;
+      isStarboard: boolean;
+    }> = [
+      { angle: 0.55, distPad: 7.5, phase: 0.3, isStarboard: true },
+      { angle: 2.08, distPad: 9.0, phase: 1.9, isStarboard: false },
+      { angle: 3.68, distPad: 8.2, phase: 3.4, isStarboard: true },
+      { angle: 5.22, distPad: 8.8, phase: 4.8, isStarboard: false },
+    ];
+
+    for (let i = 0; i < specs.length; i++) {
+      const sp = specs[i];
+      if (!sp) continue;
+      const g = new THREE.Group();
+      g.name = `coastal_buoy_${i}`;
+
+      const bodyMat = new THREE.MeshStandardMaterial({
+        color: sp.isStarboard ? 0x0f766e : 0x9f1239,
+        roughness: 0.62,
+        metalness: 0.18,
+      });
+      const base = new THREE.Mesh(floatGeo, bodyMat);
+      base.position.y = 0.22;
+      g.add(base);
+
+      const collar = new THREE.Mesh(collarGeo, ironMat);
+      collar.rotation.x = Math.PI * 0.5;
+      collar.position.y = 0.52;
+      g.add(collar);
+
+      const tower = new THREE.Mesh(towerGeo, ironMat);
+      tower.position.y = 1.25;
+      g.add(tower);
+
+      const lanternMat = new THREE.MeshBasicMaterial({
+        color: sp.isStarboard ? 0x6ee7b7 : 0xfda4af,
+        transparent: true,
+        opacity: 0.82,
+        depthWrite: false,
+      });
+      lanternMat.userData.excludeFromGtao = true;
+      const lantern = new THREE.Mesh(lanternGeo, lanternMat);
+      lantern.position.y = 2.12;
+      g.add(lantern);
+
+      const foamMesh = new THREE.Mesh(foamGeo, foamMat);
+      foamMesh.rotation.x = -Math.PI * 0.5;
+      foamMesh.position.y = 0.05;
+      g.add(foamMesh);
+
+      this.coastalBuoysRoot.add(g);
+      this.coastalBuoys.push({
+        group: g,
+        lanternMat,
+        foamMesh,
+        angle: sp.angle,
+        distPad: sp.distPad,
+        phase: sp.phase,
+      });
+    }
+    this.updateCoastalBuoys(0);
+  }
+
+  private updateCoastalBuoys(elapsedSec: number): void {
+    if (!this.coastalBuoysRoot.visible || this.coastalBuoys.length === 0) {
+      return;
+    }
+    const lanternGlow = this.getLanternGlowIntensity();
+    const baseR = this.worldHalf + 6.5;
+    for (const b of this.coastalBuoys) {
+      const r = baseR + b.distPad * Math.max(1.0, this.worldScale * 0.72);
+      const bx = Math.cos(b.angle) * r;
+      const bz = Math.sin(b.angle) * r;
+      const bob = Math.sin(elapsedSec * 1.85 + b.phase) * 0.16;
+      b.group.position.set(bx, this.waterLevel + bob, bz);
+      b.group.rotation.x = Math.sin(elapsedSec * 1.45 + b.phase) * 0.12;
+      b.group.rotation.z = Math.cos(elapsedSec * 1.28 + b.phase * 1.3) * 0.14;
+      const pulse = 0.55 + 0.45 * Math.sin(elapsedSec * 2.6 + b.phase * 2.1);
+      b.lanternMat.opacity = clamp(0.35 + pulse * 0.55 * lanternGlow, 0.3, 0.98);
+      const foamScale = 0.92 + 0.14 * Math.sin(elapsedSec * 1.9 + b.phase);
+      b.foamMesh.scale.set(foamScale, foamScale, 1);
+    }
   }
 
   private buildClouds(): void {

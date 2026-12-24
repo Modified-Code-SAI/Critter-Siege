@@ -244,6 +244,11 @@
   text-shadow: 0 0 8px color-mix(in srgb, var(--cyan) 70%, transparent);
 }
 
+.cs-compass-pod.cs-compass-cache {
+  color: #fde047;
+  text-shadow: 0 0 10px rgba(250, 204, 21, 0.78);
+}
+
 /* Top-Right Mini Utility Buttons */
 .cs-top-right-controls {
   position: static;
@@ -482,6 +487,21 @@
   pointer-events: none;
 }
 
+@keyframes csBlCriticalPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(244, 63, 94, 0.55), 0 0 12px rgba(244, 63, 94, 0.24);
+  }
+  50% {
+    box-shadow: 0 0 0 1.5px rgba(251, 113, 133, 0.9), 0 0 20px rgba(244, 63, 94, 0.45);
+  }
+}
+
+.cs-bottom-left.cs-bl-critical .cs-status-pill {
+  border-color: rgba(251, 113, 133, 0.82);
+  box-shadow: 0 0 0 1.5px rgba(251, 113, 133, 0.82);
+  animation: csBlCriticalPulse 1.45s ease-in-out infinite;
+}
+
 .cs-status-pill {
   display: inline-flex;
   align-items: center;
@@ -536,6 +556,18 @@
   border-radius: 999px;
   background: rgba(56, 189, 248, 0.25);
   color: #bae6fd;
+}
+
+.cs-bl-team[data-faction="ally"] {
+  background: rgba(16, 185, 129, 0.24);
+  border: 1px solid rgba(52, 211, 153, 0.48);
+  color: #a7f3d0;
+}
+
+.cs-bl-team[data-faction="enemy"] {
+  background: rgba(244, 63, 94, 0.24);
+  border: 1px solid rgba(251, 113, 133, 0.48);
+  color: #fecdd3;
 }
 
 .cs-bl-shield {
@@ -681,6 +713,28 @@
   );
   border: 1px solid rgba(253, 224, 71, 0.6);
   color: #fef9c3;
+}
+
+.cs-synergy-hud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--syn-hud-color, #fde68a);
+  background: rgba(14, 20, 34, 0.86);
+  border: 1px solid var(--syn-hud-color, #f5c469);
+  box-shadow: 0 0 10px rgba(245, 196, 105, 0.22);
+  width: fit-content;
+  pointer-events: auto;
+}
+
+.cs-syn-hud-dot {
+  font-size: 12px;
+  line-height: 1;
 }
 
 /* Bottom-Center Icon-First Gadget Dock + Compact Aim Gauge */
@@ -1000,6 +1054,18 @@
   color: #cffafe;
 }
 
+.cs-dm-team.cs-dm-team-ally {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(52, 211, 153, 0.54);
+  color: #a7f3d0;
+}
+
+.cs-dm-team.cs-dm-team-enemy {
+  background: rgba(244, 63, 94, 0.22);
+  border-color: rgba(251, 113, 133, 0.52);
+  color: #fecdd3;
+}
+
 .cs-dm-guard {
   font-size: 12px;
   font-weight: 800;
@@ -1131,6 +1197,16 @@
   text-shadow: 0 0 22px color-mix(in srgb, var(--alert-danger) 72%, transparent),
     0 5px 16px rgba(4, 10, 22, 0.96);
   animation: csFloatCritRise 1.48s cubic-bezier(0.16, 0.92, 0.24, 1) forwards;
+}
+
+.cs-float-ko {
+  font-size: 40px;
+  color: #fef08a;
+  letter-spacing: 0.06em;
+  -webkit-text-stroke: 5px rgba(127, 29, 29, 0.96);
+  text-shadow: 0 0 28px rgba(244, 63, 94, 0.85),
+    0 6px 18px rgba(4, 10, 22, 0.98);
+  animation: csFloatCritRise 1.62s cubic-bezier(0.14, 0.94, 0.22, 1) forwards;
 }
 
 @keyframes csFloatRise {
@@ -1417,6 +1493,18 @@
   color: #fdba74;
 }
 
+.cs-power-bar-wrap.cs-power-sweetspot {
+  border-color: rgba(250, 204, 21, 0.98);
+  box-shadow: 0 0 30px rgba(250, 204, 21, 0.56),
+    0 10px 28px rgba(4, 12, 24, 0.65);
+}
+
+.cs-power-bar-wrap.cs-power-sweetspot .cs-power-bar-label,
+.cs-power-bar-wrap.cs-power-sweetspot .cs-power-bar-pct {
+  color: #fef08a;
+  text-shadow: 0 0 14px rgba(250, 204, 21, 0.85);
+}
+
 .cs-power-bar-head {
   display: flex;
   align-items: center;
@@ -1465,6 +1553,38 @@
 
 .cs-power-wind-rel.cs-wind-immune .cs-wind-rel-arrow {
   opacity: 0.35;
+}
+
+.cs-power-forge-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(52, 211, 153, 0.62);
+  color: #a7f3d0;
+  white-space: nowrap;
+}
+
+.cs-power-forge-chip[data-mk="3"] {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #bae6fd;
+}
+
+.cs-power-forge-chip[data-mk="4"] {
+  background: rgba(168, 85, 247, 0.24);
+  border-color: rgba(192, 132, 252, 0.68);
+  color: #e9d5ff;
+}
+
+.cs-power-forge-chip[data-mk="5"] {
+  background: rgba(234, 179, 8, 0.24);
+  border-color: rgba(250, 204, 21, 0.78);
+  color: #fef08a;
 }
 
 .cs-power-bracket-chip {
@@ -1563,6 +1683,111 @@
   background: rgba(255, 255, 255, 0.24);
   pointer-events: none;
   z-index: 1;
+}
+
+.cs-power-sweet-zone {
+  position: absolute;
+  left: 82%;
+  width: 8%;
+  top: -1px;
+  bottom: -1px;
+  border-radius: 4px;
+  background: rgba(250, 204, 21, 0.26);
+  border-left: 1.5px solid rgba(253, 224, 71, 0.72);
+  border-right: 1.5px solid rgba(253, 224, 71, 0.72);
+  pointer-events: none;
+  z-index: 2;
+  transition: background 0.1s ease, box-shadow 0.1s ease, transform 0.1s ease;
+}
+
+.cs-power-bar-wrap.cs-power-sweetspot .cs-power-sweet-zone {
+  background: rgba(254, 240, 138, 0.72);
+  border-color: #ffffff;
+  box-shadow: 0 0 16px rgba(250, 204, 21, 0.95);
+  transform: scaleY(1.24);
+}
+
+.cs-st-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1.5px solid var(--cyan);
+  flex-shrink: 0;
+}
+
+.cs-st-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+}
+
+.cs-st-shape-pin {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: rgba(8, 15, 28, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.cs-st-mut {
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.36);
+}
+
+.cs-st-mut.cs-st-apex {
+  color: #fef08a;
+  background: rgba(250, 204, 21, 0.22);
+  border-color: rgba(250, 204, 21, 0.65);
+}
+
+.cs-standings-row.cs-st-boss {
+  background: linear-gradient(90deg, rgba(127, 29, 29, 0.44), rgba(15, 23, 42, 0.8));
+  border-color: rgba(244, 63, 94, 0.56);
+}
+
+.cs-st-boss-pip {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(244, 63, 94, 0.28);
+  border: 1.5px solid #fb7185;
+  color: #fecdd3;
+  font-size: 12px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.cs-st-boss-phase {
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.22);
+  border: 1px solid rgba(244, 63, 94, 0.48);
+}
+
+.cs-standings-hp-fill[data-tier="boss"] {
+  background: linear-gradient(90deg, #f43f5e, #fb923c);
 }
 
 .cs-power-bar-fill {
@@ -1899,16 +2124,16 @@
   position: absolute;
   top: 66px;
   right: 16px;
-  width: 228px;
+  width: 258px;
   border-radius: 16px;
   padding: 9px 11px;
   display: flex;
   flex-direction: column;
   gap: 7px;
-  background: rgba(10, 21, 36, 0.66);
-  border-color: rgba(77, 244, 255, 0.24);
+  background: rgba(10, 18, 32, 0.88);
+  border-color: rgba(77, 244, 255, 0.32);
   pointer-events: auto;
-  z-index: 18;
+  z-index: 25;
   transition: opacity 0.16s ease, transform 0.16s ease;
 }
 
@@ -2052,6 +2277,16 @@
   background: rgba(56, 189, 248, 0.24);
   color: #bae6fd;
   flex-shrink: 0;
+}
+
+.cs-st-team.cs-st-team-ally {
+  background: rgba(16, 185, 129, 0.22);
+  color: #a7f3d0;
+}
+
+.cs-st-team.cs-st-team-enemy {
+  background: rgba(244, 63, 94, 0.24);
+  color: #fecdd3;
 }
 
 .cs-standings-hp {
@@ -3413,6 +3648,11 @@
   border-color: rgba(245, 185, 66, 0.56);
   background: rgba(15, 24, 34, 0.9);
   pointer-events: auto;
+  transition: top 160ms ease;
+}
+
+body:has(.cs-compass-strip:not(.cs-hidden)) .cs-onboarding-coach {
+  top: 90px;
 }
 
 .cs-coach-pips {

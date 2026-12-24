@@ -673,17 +673,61 @@ function perturbBoulderGeometry(geometry: THREE.BufferGeometry): void {
     const ny = vy / len;
     const nz = vz / len;
 
-    const waveA = Math.sin(nx * 3.7 + ny * 2.9 - nz * 4.1) * 0.12;
-    const waveB = Math.cos(nz * 5.3 - nx * 4.4 + ny * 3.1) * 0.065;
-    const ridge = Math.sin((nx - nz) * 6.1 + ny * 2.2) * 0.035;
-    const flatBase = ny < -0.22 ? 1.0 + (ny + 0.22) * 0.18 : 1.0;
-    const scale = Math.max(0.72, (1.0 + waveA + waveB + ridge) * flatBase);
+    const waveA = Math.sin(nx * 3.7 + ny * 2.9 - nz * 4.1) * 0.14;
+    const waveB = Math.cos(nz * 5.3 - nx * 4.4 + ny * 3.1) * 0.075;
+    const ridge = Math.sin((nx - nz) * 6.1 + ny * 2.2) * 0.045;
+    const strataLedge = Math.sin(ny * 10.5 + nx * 2.2) * 0.036;
+    const microChisel = Math.cos((nx + ny) * 8.4 - nz * 7.2) * 0.018;
+    const flatBase = ny < -0.22 ? 1.0 + (ny + 0.22) * 0.24 : 1.0;
+    const crownFlatten = ny > 0.62 ? 1.0 - (ny - 0.62) * 0.22 : 1.0;
+    const scale = Math.max(
+      0.68,
+      (1.0 + waveA + waveB + ridge + strataLedge + microChisel) * flatBase * crownFlatten,
+    );
 
     pos.setXYZ(i, vx * scale, vy * scale, vz * scale);
   }
 
   pos.needsUpdate = true;
   geometry.computeVertexNormals();
+
+  // Polyhedra like DodecahedronGeometry are non-indexed (unique vertices per triangle),
+  // which forces flat per-triangle normals. Weld coincident vertices via spatial hash
+  // to produce buttery-smooth hand-sculpted granite shading while preserving geometry.type!
+  const normAttr = geometry.getAttribute("normal");
+  if (!geometry.index && normAttr instanceof THREE.BufferAttribute && normAttr.count === pos.count) {
+    const accum = new Map<string, [number, number, number]>();
+    const keys = new Array<string>(pos.count);
+    for (let i = 0; i < pos.count; i++) {
+      const kx = Math.round(pos.getX(i) * 500);
+      const ky = Math.round(pos.getY(i) * 500);
+      const kz = Math.round(pos.getZ(i) * 500);
+      const key = `${kx},${ky},${kz}`;
+      keys[i] = key;
+      const entry = accum.get(key);
+      const nx = normAttr.getX(i);
+      const ny = normAttr.getY(i);
+      const nz = normAttr.getZ(i);
+      if (entry) {
+        entry[0] += nx;
+        entry[1] += ny;
+        entry[2] += nz;
+      } else {
+        accum.set(key, [nx, ny, nz]);
+      }
+    }
+    for (let i = 0; i < pos.count; i++) {
+      const key = keys[i];
+      if (!key) continue;
+      const entry = accum.get(key);
+      if (!entry) continue;
+      const len = Math.hypot(entry[0], entry[1], entry[2]);
+      if (len > 1e-6) {
+        normAttr.setXYZ(i, entry[0] / len, entry[1] / len, entry[2] / len);
+      }
+    }
+    normAttr.needsUpdate = true;
+  }
 }
 
 /**
@@ -1376,6 +1420,7 @@ interface LanternFlickerRef {
   readonly crystalMat: THREE.MeshStandardMaterial;
   readonly halo: THREE.Sprite;
   readonly groundPool: THREE.Mesh;
+  readonly fireflies?: readonly THREE.Mesh[];
   readonly phase: number;
 }
 
@@ -1626,6 +1671,7 @@ interface BridgeVisual {
   readonly debrisGroup: THREE.Group;
   readonly planks: BridgePlankRuntime[];
   readonly debris: BridgeCollapseDebris[];
+  readonly pennants: THREE.Mesh[];
   readonly plankMaterial: THREE.MeshStandardMaterial;
   readonly span: number;
   readonly yaw: number;
@@ -1652,6 +1698,12 @@ interface WatchtowerVisual {
   readonly group: THREE.Group;
   readonly bodyGroup: THREE.Group;
   readonly pennants: WatchtowerPennantRef[];
+  beaconPivot?: THREE.Group;
+  beaconMat?: THREE.ShaderMaterial;
+  beaconPhase?: number;
+  weathervaneArrow?: THREE.Group;
+  weathervanePhase?: number;
+  bellPivot?: THREE.Group;
   alive: boolean;
 }
 
@@ -1708,12 +1760,60 @@ export class EnvironmentProps {
     visible: boolean;
   }> = [];
   private readonly lanternFlickers: LanternFlickerRef[] = [];
+  private readonly archRunes: Array<{
+    crystal: THREE.Mesh;
+    mat: THREE.MeshStandardMaterial;
+    halo: THREE.Sprite;
+    pool: THREE.Mesh;
+    baseY: number;
+    phase: number;
+  }> = [];
+  private lanternMoodMultiplier = 1.0;
   private readonly windmillRotors: Array<{ group: THREE.Object3D; phase: number }> = [];
+  private readonly windmillHearths: Array<{
+    halo: THREE.Sprite;
+    pool: THREE.Mesh;
+    phase: number;
+  }> = [];
+  private readonly obeliskCrowns: Array<{
+    crystal: THREE.Mesh;
+    mat: THREE.MeshStandardMaterial;
+    outerRing: THREE.Mesh;
+    innerRing: THREE.Mesh;
+    halo: THREE.Sprite;
+    baseY: number;
+    phase: number;
+  }> = [];
   private readonly waterfallUniforms: Array<{ value: number }> = [];
+  private readonly waterfallMists: Array<{
+    sprite: THREE.Sprite;
+    baseX: number;
+    baseY: number;
+    baseZ: number;
+    nx: number;
+    nz: number;
+    baseW: number;
+    baseH: number;
+    phase: number;
+  }> = [];
   private readonly fireUniforms: Array<{ value: number }> = [];
   private readonly updraftUniforms: Array<{ value: number }> = [];
   private readonly updraftVortices: Array<{ group: THREE.Group; phase: number; baseY: number }> = [];
   private readonly brazierFlames: Array<{ mesh: THREE.Object3D; halo: THREE.Sprite; pool: THREE.Mesh; phase: number }> = [];
+  private readonly windmillSmokeWisps: Array<{
+    sprite: THREE.Sprite;
+    baseX: number;
+    baseY: number;
+    baseZ: number;
+    cosInvYaw: number;
+    sinInvYaw: number;
+    phase: number;
+  }> = [];
+  private readonly citadelEmberSparks: Array<{
+    mesh: THREE.Mesh;
+    baseY: number;
+    phase: number;
+  }> = [];
   private heroCenterpiecePos: Vec3 | null = null;
   private heroCenterpieceYaw = 0;
   private firstWaterfallAnchor: { top: Vec3; normal: Vec3 } | null = null;
@@ -1849,6 +1949,13 @@ export class EnvironmentProps {
     return this.heroCenterpieceYaw;
   }
 
+  /** Dynamically scale lantern crystals, glow halos, and brazier ground pools to match Time-of-Day & Mood. */
+  public setLanternGlowIntensity(multiplier: number): void {
+    if (Number.isFinite(multiplier)) {
+      this.lanternMoodMultiplier = Math.max(0.35, Math.min(2.4, multiplier));
+    }
+  }
+
   /** Advance GPU vertex-shader wind sway, warm lantern hearth flicker, and soaring ambient sky-birds. */
   public updateWind(wind: Vec3, elapsedSec: number): void {
     const t = Number.isFinite(elapsedSec) ? elapsedSec : this.windTimeUniform.value;
@@ -1859,6 +1966,8 @@ export class EnvironmentProps {
     const wz = Number.isFinite(wind.z) ? wind.z : 0;
     this.windVecUniform.value.set(wx, wz);
 
+    const moodMult = this.lanternMoodMultiplier;
+
     // Subtle organic hearth flicker on lantern crystals, glow halos, and ground light pools
     for (const lantern of this.lanternFlickers) {
       if (!lantern.halo.parent || !lantern.halo.parent.visible) {
@@ -1868,11 +1977,33 @@ export class EnvironmentProps {
         0.88 +
         0.08 * Math.sin(t * 5.8 + lantern.phase) +
         0.04 * Math.sin(t * 13.4 + lantern.phase * 2.1);
-      lantern.crystalMat.emissiveIntensity = 1.42 * flk;
-      const haloScale = 1.48 * (0.94 + (flk - 0.88) * 0.85);
+      lantern.crystalMat.emissiveIntensity =
+        1.55 * flk * Math.min(1.65, 0.72 + moodMult * 0.45);
+      const haloScale =
+        1.82 *
+        (0.94 + (flk - 0.88) * 0.85) *
+        Math.min(1.45, 0.78 + moodMult * 0.34);
       lantern.halo.scale.set(haloScale, haloScale, 1);
       if (lantern.groundPool.material instanceof THREE.MeshBasicMaterial) {
-        lantern.groundPool.material.opacity = 0.36 * flk;
+        lantern.groundPool.material.opacity = Math.min(0.82, 0.44 * flk * moodMult);
+      }
+      if (lantern.fireflies) {
+        const showFlies = moodMult >= 0.72;
+        for (let fi = 0; fi < lantern.fireflies.length; fi++) {
+          const fly = lantern.fireflies[fi];
+          if (!fly) continue;
+          fly.visible = showFlies;
+          if (!showFlies) continue;
+          const ang = t * (1.8 + fi * 0.75) + lantern.phase + fi * 3.1;
+          const r = 0.28 + 0.14 * Math.sin(t * 2.4 + fi * 2.0 + lantern.phase);
+          fly.position.set(
+            0.5 + Math.cos(ang) * r,
+            1.92 + Math.sin(t * 3.1 + fi * 1.9 + lantern.phase) * 0.18,
+            Math.sin(ang) * r,
+          );
+          const pulse = 0.75 + 0.45 * Math.sin(t * 7.2 + fi * 2.5 + lantern.phase);
+          fly.scale.setScalar(pulse);
+        }
       }
     }
 
@@ -1912,6 +2043,32 @@ export class EnvironmentProps {
           p.baseRotY + (windYaw - p.baseRotY) * 0.35 + wave * flutterAmp;
         p.mesh.rotation.z = ripple * 0.08;
       }
+      // Align rooftop forged-brass weathervane cleanly into TRUE world wind direction
+      if (wt.weathervaneArrow && wt.alive) {
+        const localWindYaw = windYaw - wt.group.rotation.y;
+        const gustOsc =
+          Math.sin(t * (2.6 + Math.min(3.5, windSpeed * 0.45)) + (wt.weathervanePhase ?? 0)) *
+          Math.min(0.18, 0.04 + windSpeed * 0.025);
+        wt.weathervaneArrow.rotation.y = localWindYaw + gustOsc;
+      }
+      if (wt.bellPivot && wt.alive) {
+        const bellSway =
+          Math.sin(t * (2.9 + Math.min(2.4, windSpeed * 0.4)) + (wt.weathervanePhase ?? 0) * 1.4) *
+          Math.min(0.24, 0.04 + windSpeed * 0.042);
+        wt.bellPivot.rotation.z = bellSway;
+      }
+      // Sweep soft golden Watchtower Lighthouse Beacon Beam during Dusk, Stormfront, Golden Hour & Aurora moods
+      if (wt.beaconPivot && wt.beaconMat) {
+        const showBeacon = wt.alive && moodMult > 1.04;
+        wt.beaconPivot.visible = showBeacon;
+        if (showBeacon) {
+          wt.beaconPivot.rotation.y = t * 0.42 + (wt.beaconPhase ?? 0);
+          const opU = wt.beaconMat.uniforms.uOpacity;
+          if (opU) {
+            opU.value = Math.min(0.32, (moodMult - 1.02) * 0.28);
+          }
+        }
+      }
     }
 
     // Advance rope bridge catenary wind sway & tumbling plank collapse animations
@@ -1930,9 +2087,63 @@ export class EnvironmentProps {
       rotor.group.rotation.z = t * sailSpeed + rotor.phase;
     }
 
-    // Advance animated plunging island waterfall cascades, brazier fire & updraft wind ribbons
+    // Pulse warm Siege Windmill hanging balcony lantern glow & doorway pool with mood
+    for (const hearth of this.windmillHearths) {
+      const flk =
+        0.88 +
+        0.08 * Math.sin(t * 5.2 + hearth.phase) +
+        0.04 * Math.sin(t * 11.7 + hearth.phase * 1.9);
+      const hScale = 1.24 * (0.94 + (flk - 0.88) * 0.85) * Math.min(1.42, 0.78 + moodMult * 0.34);
+      hearth.halo.scale.set(hScale, hScale, 1);
+      if (hearth.halo.material instanceof THREE.SpriteMaterial) {
+        hearth.halo.material.opacity = Math.min(0.46, 0.22 * flk * Math.min(1.5, 0.65 + moodMult * 0.45));
+      }
+      if (hearth.pool.material instanceof THREE.MeshBasicMaterial) {
+        hearth.pool.material.opacity = Math.min(0.48, 0.2 * flk * moodMult);
+      }
+    }
+
+    // Levitate & counter-rotate sanctuary_obelisk Arcane Gyro-Rings & Crown Crystals
+    for (const ob of this.obeliskCrowns) {
+      const bob = Math.sin(t * 1.9 + ob.phase) * 0.22;
+      const pulse = 0.8 + 0.2 * Math.sin(t * 3.4 + ob.phase * 1.4);
+      ob.crystal.position.y = ob.baseY + bob;
+      ob.crystal.rotation.y = t * 0.72 + ob.phase;
+      ob.outerRing.position.y = ob.baseY + bob;
+      ob.outerRing.rotation.set(
+        0.58 + Math.sin(t * 0.65 + ob.phase) * 0.25,
+        t * 0.85 + ob.phase,
+        0.32,
+      );
+      ob.innerRing.position.y = ob.baseY + bob;
+      ob.innerRing.rotation.set(
+        -0.74,
+        -t * 1.22 + ob.phase * 1.3,
+        0.48 + Math.cos(t * 0.8 + ob.phase) * 0.25,
+      );
+      ob.mat.emissiveIntensity =
+        1.15 * pulse * Math.min(1.85, 0.72 + moodMult * 0.56);
+      ob.halo.position.y = ob.baseY + bob;
+      const hScale = 1.65 * (0.94 + 0.1 * pulse) * Math.min(1.38, 0.8 + moodMult * 0.34);
+      ob.halo.scale.set(hScale, hScale, 1);
+    }
+
+    // Advance animated plunging island waterfall cascades, billowing spray plumes, brazier fire & updraft wind ribbons
     for (const wfTime of this.waterfallUniforms) {
       wfTime.value = t;
+    }
+    for (const wm of this.waterfallMists) {
+      const cyc = (t * 0.42 + wm.phase) % 1;
+      const puffGrow = 0.72 + cyc * 0.68;
+      wm.sprite.position.set(
+        wm.baseX + wm.nx * cyc * 0.9 + Math.sin(t * 1.4 + wm.phase * 6.0) * 0.35,
+        wm.baseY + cyc * 1.75,
+        wm.baseZ + wm.nz * cyc * 0.9 + Math.cos(t * 1.2 + wm.phase * 6.0) * 0.35,
+      );
+      wm.sprite.scale.set(wm.baseW * puffGrow, wm.baseH * puffGrow, 1);
+      if (wm.sprite.material instanceof THREE.SpriteMaterial) {
+        wm.sprite.material.opacity = Math.sin(cyc * Math.PI) * 0.36;
+      }
     }
     for (const ft of this.fireUniforms) {
       ft.value = t;
@@ -1947,13 +2158,63 @@ export class EnvironmentProps {
       uv.group.position.y = uv.baseY + Math.sin(t * 1.8 + uv.phase) * 0.2;
     }
 
-    // Flicker mountain_spine Citadel Brazier forge fires
+    // Drift cozy Siege Windmill chimney wood-smoke wisps gently downwind (world-wind rotated into landmark local frame)
+    for (const sw of this.windmillSmokeWisps) {
+      const cyc = (t * 0.24 + sw.phase) % 1;
+      const driftScale = Math.min(2.6, 0.55 + windSpeed * 0.36);
+      const worldDirX = windSpeed > 0.1 ? wx / windSpeed : 0.8;
+      const worldDirZ = windSpeed > 0.1 ? wz / windSpeed : 0.4;
+      const localDirX = worldDirX * sw.cosInvYaw - worldDirZ * sw.sinInvYaw;
+      const localDirZ = worldDirX * sw.sinInvYaw + worldDirZ * sw.cosInvYaw;
+      sw.sprite.position.set(
+        sw.baseX + localDirX * cyc * driftScale + Math.sin(t * 1.1 + sw.phase * 6.2) * 0.18,
+        sw.baseY + cyc * 2.45,
+        sw.baseZ + localDirZ * cyc * driftScale + Math.cos(t * 0.95 + sw.phase * 5.4) * 0.18,
+      );
+      const puff = 0.55 + cyc * 1.25;
+      sw.sprite.scale.set(puff, puff, 1);
+      if (sw.sprite.material instanceof THREE.SpriteMaterial) {
+        sw.sprite.material.opacity = Math.sin(cyc * Math.PI) * 0.22;
+      }
+    }
+
+    // Flicker mountain_spine Citadel Brazier forge fires scaled by mood darkness
     for (const bf of this.brazierFlames) {
       const f = 0.88 + 0.12 * Math.sin(t * 7.2 + bf.phase) + 0.05 * Math.cos(t * 15.1 + bf.phase * 1.7);
-      const hs = 2.6 * (0.92 + (f - 0.88) * 0.9);
+      const hs = 2.9 * (0.92 + (f - 0.88) * 0.9) * Math.min(1.4, 0.8 + moodMult * 0.3);
       bf.halo.scale.set(hs, hs, 1);
       if (bf.pool.material instanceof THREE.MeshBasicMaterial) {
-        bf.pool.material.opacity = 0.36 * f;
+        bf.pool.material.opacity = Math.min(0.84, 0.44 * f * moodMult);
+      }
+    }
+
+    // Rise glowing iron-forge ember sparks from Citadel Brazier cauldron
+    for (const em of this.citadelEmberSparks) {
+      const cyc = (t * 0.58 + em.phase) % 1;
+      const swirlAng = t * 2.4 + em.phase * 12.0;
+      const swirlR = 0.22 + cyc * 0.45;
+      em.mesh.position.set(
+        Math.cos(swirlAng) * swirlR,
+        em.baseY + cyc * 2.65,
+        Math.sin(swirlAng) * swirlR,
+      );
+      const s = Math.sin(cyc * Math.PI) * (0.65 + 0.35 * Math.sin(t * 8.0 + em.phase * 9.0));
+      em.mesh.scale.setScalar(Math.max(0.001, s));
+    }
+
+    // Pulse and gently hover carved arcane runestone keystones suspended inside ruin_arch crowns
+    for (const ar of this.archRunes) {
+      if (!ar.crystal.parent || !ar.crystal.parent.visible) {
+        continue;
+      }
+      const wave = 0.5 + 0.5 * Math.sin(t * 2.1 + ar.phase);
+      ar.crystal.position.y = ar.baseY + Math.sin(t * 1.65 + ar.phase) * 0.065;
+      ar.crystal.rotation.y = t * 0.72 + ar.phase;
+      ar.mat.emissiveIntensity = (0.78 + wave * 0.52) * Math.min(1.85, 0.65 + moodMult * 0.62);
+      const hs = (0.96 + wave * 0.18) * Math.min(1.55, 0.75 + moodMult * 0.45);
+      ar.halo.scale.set(hs, hs, 1);
+      if (ar.pool.material instanceof THREE.MeshBasicMaterial) {
+        ar.pool.material.opacity = Math.min(0.62, (0.22 + wave * 0.1) * moodMult);
       }
     }
   }
@@ -2750,8 +3011,25 @@ export class EnvironmentProps {
     const safeDt = Number.isFinite(dtSec) ? Math.max(0, Math.min(dtSec, 0.1)) : 0;
     const t = Number.isFinite(elapsedSec) ? elapsedSec : 0;
     const windMag = clamp01(this.windVecUniform.value.length() / 10);
+    const windHeading = Math.atan2(
+      -this.windVecUniform.value.y,
+      Math.abs(this.windVecUniform.value.x) < 1e-3 &&
+        Math.abs(this.windVecUniform.value.y) < 1e-3
+        ? 1
+        : this.windVecUniform.value.x,
+    );
 
     for (const visual of this.bridgeVisuals.values()) {
+      // Gently stream & flutter bridge entry gate swallowtail pennants in O(1) with real island wind
+      for (let pi = 0; pi < visual.pennants.length; pi++) {
+        const penn = visual.pennants[pi];
+        if (!penn) continue;
+        const flutter =
+          Math.sin(t * (4.6 + windMag * 5.2) + visual.seed * 0.7 + pi * 1.9) *
+          (0.14 + windMag * 0.16);
+        penn.rotation.y = windHeading - visual.yaw + flutter;
+      }
+
       if (visual.intact) {
         const damageTremor = visual.lastHpRatio < 0.7 ? (1 - visual.lastHpRatio) * 0.05 : 0;
         const swayAmp = (0.045 + windMag * 0.075) * Math.min(1.5, visual.span * 0.12);
@@ -3000,12 +3278,18 @@ export class EnvironmentProps {
     this.skyBirdsInstanced = null;
     this.skyBirds.length = 0;
     this.lanternFlickers.length = 0;
+    this.archRunes.length = 0;
     this.windmillRotors.length = 0;
+    this.windmillHearths.length = 0;
+    this.obeliskCrowns.length = 0;
     this.waterfallUniforms.length = 0;
+    this.waterfallMists.length = 0;
     this.fireUniforms.length = 0;
     this.updraftUniforms.length = 0;
     this.updraftVortices.length = 0;
     this.brazierFlames.length = 0;
+    this.windmillSmokeWisps.length = 0;
+    this.citadelEmberSparks.length = 0;
     this.heroCenterpiecePos = null;
     this.heroCenterpieceYaw = 0;
     this.firstWaterfallAnchor = null;
@@ -3925,19 +4209,18 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
     if (count === 0) return;
     const palette = getBiomePropPalette(theme);
     const isAlpine = theme === "mountain_spine";
-    const isCanyon = theme === "canyon_arch";
 
-    const rockGeo = new THREE.DodecahedronGeometry(0.56, 1);
+    const rockGeo = new THREE.DodecahedronGeometry(0.56, 2);
     perturbBoulderGeometry(rockGeo);
-    bakeVerticalVertexGradient(rockGeo, [0.64, 0.68, 0.74], [1.0, 1.0, 0.96]);
+    bakeVerticalVertexGradient(rockGeo, [0.58, 0.62, 0.68], [1.02, 1.0, 0.94]);
     const rockOcclusion = attachOcclusionAttribute(rockGeo, count);
     const rockMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.rockPaintTexture,
       vertexColors: true,
-      roughness: 0.88,
+      roughness: 0.86,
       metalness: 0.0,
-      flatShading: true,
+      flatShading: false,
     });
     applyInstancedOcclusionDitherShader(
       rockMat,
@@ -3958,7 +4241,7 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
     let mossCaps: THREE.InstancedMesh | null = null;
     let mossOcclusion: THREE.InstancedBufferAttribute | undefined;
     if (mossyTotal > 0) {
-      const mossGeo = new THREE.SphereGeometry(0.42, isAlpine ? 6 : 8, isAlpine ? 4 : 6);
+      const mossGeo = new THREE.SphereGeometry(0.42, isAlpine ? 8 : 10, isAlpine ? 5 : 7);
       bakeVerticalVertexGradient(
         mossGeo,
         isAlpine ? [0.76, 0.9, 1.0] : [0.56, 0.72, 0.78],
@@ -3971,9 +4254,9 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
         emissive: isAlpine ? 0x2c6896 : 0x000000,
         emissiveIntensity: isAlpine ? 0.24 : 0,
         vertexColors: true,
-        roughness: isAlpine ? 0.28 : 0.9,
+        roughness: isAlpine ? 0.28 : 0.88,
         metalness: 0.0,
-        flatShading: isAlpine || isCanyon,
+        flatShading: isAlpine,
       });
       applyInstancedOcclusionDitherShader(
         mossMat,
@@ -4358,11 +4641,20 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
           float cLo = 0.78 - n1 * 0.05;
           float cHi = 0.98 - n2 * 0.03;
           float crestFade = 1.0 - smoothstep(cLo, cHi, vUv.y);
-          vec3 deepTurq = vec3(0.16, 0.68, 0.82);
-          vec3 froth = vec3(0.90, 0.97, 0.98);
-          vec3 col = mix(deepTurq, froth, clamp(foamBand * 0.72 + topLip + splashBot, 0.0, 1.0));
-          float alpha = sideFade * crestFade * (0.58 + foamBand * 0.30 + topLip * 0.25 + splashBot * 0.25);
-          gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
+          vec3 deepTurq = vec3(0.14, 0.72, 0.86);
+          vec3 froth = vec3(0.92, 0.98, 1.0);
+          vec3 col = mix(deepTurq, froth, clamp(foamBand * 0.74 + topLip + splashBot, 0.0, 1.0));
+          // Subtle sunlit prism rainbow mist refract shimmer hovering inside waterfall plunge spray
+          float mistZone = (1.0 - smoothstep(0.06, 0.34, vUv.y)) * smoothstep(0.18, 0.82, vUv.x);
+          float prismT = clamp((vUv.x - 0.2) * 1.6 + sin(uTime * 0.8) * 0.08, 0.0, 1.0);
+          vec3 prismCol = vec3(
+            0.55 + 0.45 * sin(prismT * 6.2831),
+            0.55 + 0.45 * sin(prismT * 6.2831 + 2.094),
+            0.55 + 0.45 * sin(prismT * 6.2831 + 4.188)
+          );
+          col += prismCol * mistZone * 0.16;
+          float alpha = sideFade * crestFade * (0.62 + foamBand * 0.30 + topLip * 0.25 + splashBot * 0.28);
+          gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.95));
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
@@ -4521,16 +4813,32 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
         group.add(crestWeir);
       }
 
-      // Soft billowing plunge mist puff
-      const mist = new THREE.Sprite(mistMat);
-      mist.position.set(
-        wf.bottom.x + wf.normal.x * 0.5,
-        wf.bottom.y + 1.05,
-        wf.bottom.z + wf.normal.z * 0.5,
-      );
-      mist.scale.set(effWidth * 2.1, effWidth * 1.4, 1);
+      // 3 softly rising, billowing plunge spray mist puffs animated continuously in updateWind()
+      for (let mIdx = 0; mIdx < 3; mIdx++) {
+        const puffMat = mistMat.clone();
+        const mist = new THREE.Sprite(puffMat);
+        const mx = wf.bottom.x + wf.normal.x * (0.45 + mIdx * 0.22);
+        const my = wf.bottom.y + 0.72;
+        const mz = wf.bottom.z + wf.normal.z * (0.45 + mIdx * 0.22);
+        const bw = effWidth * (1.75 + mIdx * 0.24);
+        const bh = effWidth * (1.15 + mIdx * 0.16);
+        mist.position.set(mx, my, mz);
+        mist.scale.set(bw, bh, 1);
+        group.add(mist);
+        this.waterfallMists.push({
+          sprite: mist,
+          baseX: mx,
+          baseY: my,
+          baseZ: mz,
+          nx: wf.normal.x,
+          nz: wf.normal.z,
+          baseW: bw,
+          baseH: bh,
+          phase: mIdx / 3 + (wf.top.x * 0.13) % 1,
+        });
+      }
 
-      group.add(sheet, plungePool, mist);
+      group.add(sheet, plungePool);
       this.sceneryGroup.add(group);
     }
   }
@@ -5609,10 +5917,116 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
       }
       group.add(rotor);
       this.windmillRotors.push({ group: rotor, phase: bestPos.x * 0.21 });
+
+      // Warm flickering glow halo nestled inside the Windmill's balcony iron lantern + doorway light pool
+      const hearthHalo = this.createGlowHaloSprite(0xffb44c, 1.24, 0.24);
+      hearthHalo.name = "windmill_hearth_halo";
+      hearthHalo.position.set(0.0, 2.74, 1.62);
+      const hearthPool = new THREE.Mesh(
+        new THREE.CircleGeometry(1.55, 18),
+        new THREE.MeshBasicMaterial({
+          map: this.glowTexture,
+          color: 0xffb852,
+          transparent: true,
+          opacity: 0.22,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+        }),
+      );
+      hearthPool.name = "windmill_hearth_pool";
+      hearthPool.rotation.x = -Math.PI * 0.5;
+      hearthPool.position.set(0.0, 0.06, 1.65);
+      group.add(hearthHalo, hearthPool);
+      this.windmillHearths.push({
+        halo: hearthHalo,
+        pool: hearthPool,
+        phase: bestPos.z * 0.31,
+      });
+
+      // Soft cozy Ghibli cottage chimney wood-smoke wisps rising gently from the Siege Windmill roof peak
+      for (let wi = 0; wi < 4; wi++) {
+        const smokeMat = new THREE.SpriteMaterial({
+          map: this.glowTexture,
+          color: 0xe6dfd6,
+          transparent: true,
+          opacity: 0.18,
+          depthWrite: false,
+        });
+        const wisp = new THREE.Sprite(smokeMat);
+        wisp.name = `windmill_chimney_smoke_${wi}`;
+        wisp.position.set(0.0, 6.22, -0.18);
+        wisp.scale.set(0.7, 0.7, 1);
+        wisp.renderOrder = 3;
+        group.add(wisp);
+        this.windmillSmokeWisps.push({
+          sprite: wisp,
+          baseX: 0.0,
+          baseY: 6.22,
+          baseZ: -0.18,
+          cosInvYaw: Math.cos(heroYaw),
+          sinInvYaw: Math.sin(heroYaw),
+          phase: wi / 4 + ((bestPos.x * 0.17) % 1),
+        });
+      }
     } else if (heroKind === "sanctuary_obelisk") {
-      const runeHalo = this.createGlowHaloSprite(0x28c7c2, 1.48, 0.24);
-      runeHalo.position.y = 4.65;
-      group.add(runeHalo);
+      const isCanyon = this.activeTheme === "canyon_arch";
+      const crownHex = isCanyon ? 0xffb84c : 0x38f2ff;
+      const ringHex = isCanyon ? 0xf59e0b : 0x28c7c2;
+      const baseY = 4.95;
+
+      const crystalMat = new THREE.MeshStandardMaterial({
+        color: crownHex,
+        emissive: crownHex,
+        emissiveIntensity: 1.15,
+        roughness: 0.22,
+        metalness: 0.18,
+      });
+      const crystal = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.42, 0),
+        crystalMat,
+      );
+      crystal.name = "obelisk_crown_crystal";
+      crystal.position.y = baseY;
+      crystal.scale.set(0.76, 1.48, 0.76);
+
+      const ringMat = new THREE.MeshStandardMaterial({
+        color: 0xd9a84e,
+        emissive: ringHex,
+        emissiveIntensity: 0.55,
+        roughness: 0.34,
+        metalness: 0.82,
+      });
+      const outerRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.96, 0.048, 8, 28),
+        ringMat,
+      );
+      outerRing.name = "obelisk_gyro_outer";
+      outerRing.position.y = baseY;
+      outerRing.rotation.set(0.58, 0, 0.32);
+
+      const innerRing = new THREE.Mesh(
+        new THREE.TorusGeometry(0.68, 0.036, 8, 24),
+        ringMat,
+      );
+      innerRing.name = "obelisk_gyro_inner";
+      innerRing.position.y = baseY;
+      innerRing.rotation.set(-0.74, 0, 0.48);
+
+      const runeHalo = this.createGlowHaloSprite(crownHex, 1.68, 0.28);
+      runeHalo.name = "obelisk_crown_halo";
+      runeHalo.position.y = baseY;
+
+      group.add(crystal, outerRing, innerRing, runeHalo);
+      this.obeliskCrowns.push({
+        crystal,
+        mat: crystalMat,
+        outerRing,
+        innerRing,
+        halo: runeHalo,
+        baseY,
+        phase: bestPos.x * 0.27,
+      });
     } else if (heroKind === "citadel_brazier_bastion") {
       // S2-01: Custom GLSL multi-tongue flickering fire shader on 3 crossed flame cards (zero flat orange cone!)
       const fireTimeUniform = { value: 0 };
@@ -5685,6 +6099,32 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
       pool.position.y = 0.08;
       group.add(flameGroup, halo, pool);
       this.brazierFlames.push({ mesh: flameGroup, halo, pool, phase: bestPos.z * 0.33 });
+
+      // 8 rising glowing forge ember motes swirling skyward from the alpine Citadel Brazier
+      const emberGeo = this.getOrCreateSharedGeo(
+        "citadel_brazier_ember",
+        () => new THREE.OctahedronGeometry(0.068, 0),
+      );
+      const emberMat = new THREE.MeshBasicMaterial({
+        color: 0xffc857,
+        transparent: true,
+        opacity: 0.92,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      emberMat.userData.excludeFromGtao = true;
+      for (let ei = 0; ei < 8; ei++) {
+        const spark = new THREE.Mesh(emberGeo, emberMat);
+        spark.name = `citadel_brazier_ember_${ei}`;
+        spark.position.set(0, 5.15, 0);
+        spark.renderOrder = 4;
+        group.add(spark);
+        this.citadelEmberSparks.push({
+          mesh: spark,
+          baseY: 5.15,
+          phase: ei / 8 + ((bestPos.x * 0.13) % 1),
+        });
+      }
     }
 
     this.sceneryGroup.add(group);
@@ -5970,12 +6410,12 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
 
     let flowers: THREE.InstancedMesh | null = null;
     if (flowerTotal > 0) {
-      const flowerGeo = new THREE.OctahedronGeometry(0.11, 0);
+      const flowerGeo = new THREE.OctahedronGeometry(0.135, 0);
       const flowerMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
-        emissive: 0x2a1a05,
-        emissiveIntensity: 0.25,
-        roughness: 0.55,
+        emissive: 0x3b2408,
+        emissiveIntensity: 0.36,
+        roughness: 0.48,
         metalness: 0.0,
       });
       // Sway blossoms together with their host shrubs & grass tufts so flowers never float rigidly detached
@@ -6247,11 +6687,30 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
         );
         cageBase.position.set(0.5, 1.78, 0);
 
-        const lanternHalo = this.createGlowHaloSprite(0xffab3b, 0.68, 0.26);
+        const lanternHalo = this.createGlowHaloSprite(0xffad3b, 0.92, 0.44);
         lanternHalo.position.set(0.5, 1.92, 0);
 
-        const lanternPool = this.createGroundLightPool(0xffbe55, 1.35, 0.24);
+        const lanternPool = this.createGroundLightPool(0xffb84d, 2.05, 0.42);
         lanternPool.position.set(0.38, 0.06, 0);
+
+        // Two warm Studio Ghibli golden lantern fireflies orbiting around each lamp crystal at dusk/night
+        const fireflyGeo = this.getOrCreateSharedGeo(
+          "landmark_lantern_firefly_oct",
+          () => new THREE.OctahedronGeometry(0.032, 0),
+        );
+        const fireflyMat = new THREE.MeshBasicMaterial({
+          color: 0xffe484,
+          transparent: true,
+          opacity: 0.9,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const flyA = new THREE.Mesh(fireflyGeo, fireflyMat);
+        flyA.position.set(0.75, 1.96, 0.14);
+        flyA.renderOrder = 5;
+        const flyB = new THREE.Mesh(fireflyGeo, fireflyMat);
+        flyB.position.set(0.28, 1.88, -0.18);
+        flyB.renderOrder = 5;
 
         group.add(
           footing,
@@ -6262,12 +6721,15 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
           cageBase,
           lanternHalo,
           lanternPool,
+          flyA,
+          flyB,
         );
         this.lanternFlickers.push({
           group,
           crystalMat: glowMat,
           halo: lanternHalo,
           groundPool: lanternPool,
+          fireflies: [flyA, flyB],
           phase: i * 1.9 + sp.pos.x * 0.3,
         });
       } else if (!attachedCachedGlb && sp.kind === "watchtower") {
@@ -6441,6 +6903,70 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
         cap.castShadow = true;
 
         group.add(base, shaft, collar, cap);
+      }
+
+      if (sp.kind === "ruin_arch") {
+        // Suspended biome-attuned glowing arcane runestone keystone beneath every stone arch crown
+        const runeHexByTheme: Readonly<Record<ThemeId, number>> = {
+          emerald_spire: 0x5eead4,
+          canyon_arch: 0xffb443,
+          twin_pillars: 0x38bdf8,
+          mountain_spine: 0x64f5d6,
+        };
+        const runeHex = runeHexByTheme[theme] ?? 0x5eead4;
+        const runeY = 1.96;
+        const runeMat = new THREE.MeshStandardMaterial({
+          color: 0xf0fbff,
+          emissive: runeHex,
+          emissiveIntensity: 1.28,
+          roughness: 0.2,
+          metalness: 0.15,
+        });
+        const bronzeRingMat = this.getOrCreateSharedMat(
+          "ruin_arch_rune_cradle_bronze",
+          () =>
+            new THREE.MeshStandardMaterial({
+              color: 0x5a4c3a,
+              roughness: 0.56,
+              metalness: 0.68,
+            }),
+        );
+        const cradle = new THREE.Mesh(
+          this.getOrCreateSharedGeo(
+            "ruin_arch_rune_cradle",
+            () => new THREE.TorusGeometry(0.28, 0.028, 6, 16),
+          ),
+          bronzeRingMat,
+        );
+        cradle.name = "ruin_arch_rune_cradle";
+        cradle.position.set(0, runeY, 0);
+
+        const crystal = new THREE.Mesh(
+          this.getOrCreateSharedGeo(
+            "ruin_arch_rune_crystal",
+            () => new THREE.OctahedronGeometry(0.145, 0),
+          ),
+          runeMat,
+        );
+        crystal.name = "ruin_arch_rune_keystone";
+        crystal.position.set(0, runeY, 0);
+        crystal.scale.set(1.05, 1.78, 0.76);
+
+        const runeHalo = this.createGlowHaloSprite(runeHex, 1.32, 0.54);
+        runeHalo.position.set(0, runeY, 0);
+
+        const runePool = this.createGroundLightPool(runeHex, 2.05, 0.34);
+        runePool.position.set(0, 0.08, 0);
+
+        group.add(cradle, crystal, runeHalo, runePool);
+        this.archRunes.push({
+          crystal,
+          mat: runeMat,
+          halo: runeHalo,
+          pool: runePool,
+          baseY: runeY,
+          phase: i * 1.7 + sp.pos.x * 0.23,
+        });
       }
 
       const collapseKind: CollapsedPropInfo["kind"] =
@@ -7237,6 +7763,43 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
         postY: sampleVisualDeckY(1) - 0.14,
       },
     ];
+    const bridgePennants: THREE.Mesh[] = [];
+    const pennantPoleGeo = this.getOrCreateSharedGeo(
+      "bridge_pennant_pole",
+      () => new THREE.CylinderGeometry(0.028, 0.036, 0.88, 6),
+    );
+    const pennantClothGeo = this.getOrCreateSharedGeo(
+      "bridge_pennant_cloth",
+      () => createSwallowtailClothGeometry(0.66, 0.28, 5),
+    );
+    const pennantPoleMat = this.getOrCreateSharedMat(
+      "bridge_pennant_pole_mat",
+      () =>
+        new THREE.MeshStandardMaterial({
+          color: 0x7c5438,
+          roughness: 0.86,
+          metalness: 0.04,
+        }),
+    );
+    const pennantColorHex =
+      this.activeTheme === "canyon_arch"
+        ? 0xea580c
+        : this.activeTheme === "twin_pillars"
+          ? 0x10b981
+          : this.activeTheme === "mountain_spine"
+            ? 0x38bdf8
+            : 0xd97706;
+    const pennantMat = this.getOrCreateSharedMat(
+      `bridge_pennant_mat_${this.activeTheme}`,
+      () =>
+        new THREE.MeshStandardMaterial({
+          color: pennantColorHex,
+          roughness: 0.78,
+          metalness: 0.04,
+          side: THREE.DoubleSide,
+        }),
+    );
+
     for (const sp of anchorSpecs) {
       const postHolder = new THREE.Group();
       postHolder.name = sp.name;
@@ -7254,6 +7817,72 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
         );
       }
       group.add(postHolder);
+
+      // Sibling decor group survives async GLB swap cleanly & anchors strictly onto rope_bridge_post.glb's centered stone pinnacle (x=0, maxY=2.60)
+      const postDecor = new THREE.Group();
+      postDecor.name = `${sp.name}_decor`;
+      postDecor.position.set(sp.pos.x, sp.postY, sp.pos.z);
+      postDecor.rotation.y = sp.rotY;
+      const lanternHalo = this.createGlowHaloSprite(0xffbe55, 0.96, 0.42);
+      lanternHalo.name = "bridge_entry_lantern_halo";
+      lanternHalo.position.set(0, 2.15, 0.34);
+
+      // Sculpted Forged-Brass Hanging Bridge Entry Lantern centered inside the warm halo (zero BoxGeometry)
+      const bridgeLantern = new THREE.Group();
+      bridgeLantern.name = "bridge_entry_lantern";
+      bridgeLantern.position.set(0, 2.15, 0.34);
+      const blArmGeo = this.getOrCreateSharedGeo(
+        "bridge_lantern_arm",
+        () => {
+          const g = new THREE.CylinderGeometry(0.022, 0.026, 0.36, 5);
+          g.rotateX(Math.PI * 0.5);
+          return g;
+        },
+      );
+      const blGlassGeo = this.getOrCreateSharedGeo(
+        "bridge_lantern_glass",
+        () => new THREE.CylinderGeometry(0.095, 0.075, 0.19, 6),
+      );
+      const blRoofGeo = this.getOrCreateSharedGeo(
+        "bridge_lantern_roof",
+        () => new THREE.ConeGeometry(0.145, 0.12, 6),
+      );
+      const blIronMat = this.getOrCreateSharedMat(
+        "wt_hanging_lantern_cap",
+        () =>
+          new THREE.MeshStandardMaterial({
+            color: 0x3b4048,
+            roughness: 0.56,
+            metalness: 0.68,
+          }),
+      );
+      const blGlassMat = this.getOrCreateSharedMat(
+        "wt_hanging_lantern_glass",
+        () =>
+          new THREE.MeshStandardMaterial({
+            color: 0xf4cf82,
+            emissive: 0xffaa33,
+            emissiveIntensity: 0.92,
+            roughness: 0.35,
+            metalness: 0.0,
+          }),
+      );
+      const blArm = new THREE.Mesh(blArmGeo, blIronMat);
+      blArm.position.set(0, 0.15, -0.17);
+      const blGlass = new THREE.Mesh(blGlassGeo, blGlassMat);
+      const blRoof = new THREE.Mesh(blRoofGeo, blIronMat);
+      blRoof.position.y = 0.14;
+      bridgeLantern.add(blArm, blGlass, blRoof);
+
+      const pennantPole = new THREE.Mesh(pennantPoleGeo, pennantPoleMat);
+      pennantPole.position.set(0, 2.74, 0);
+      const pennantCloth = new THREE.Mesh(pennantClothGeo, pennantMat);
+      pennantCloth.name = "bridge_entry_pennant";
+      pennantCloth.position.set(0, 2.98, 0);
+      pennantCloth.rotation.y = 0.35;
+      postDecor.add(lanternHalo, bridgeLantern, pennantPole, pennantCloth);
+      bridgePennants.push(pennantCloth);
+      group.add(postDecor);
     }
 
     // 2. Catenary suspended wooden planks aligned cleanly to sampleBridgeDeckY
@@ -7481,6 +8110,7 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
       debrisGroup,
       planks,
       debris: [],
+      pennants: bridgePennants,
       plankMaterial: plankMat,
       span,
       yaw,
@@ -8010,6 +8640,151 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
     }
     group.add(pennantGroup);
 
+    // Sweeping soft volumetric Watchtower Lighthouse Beacon Beam (visible during dusk/stormfront/aurora)
+    const beaconPivot = new THREE.Group();
+    beaconPivot.name = "watchtower_beacon_pivot";
+    beaconPivot.position.set(0, 4.92, 0);
+    beaconPivot.visible = false;
+    const beaconGeo = this.getOrCreateSharedGeo("watchtower_beacon_cone", () => {
+      const g = new THREE.ConeGeometry(1.38, 7.8, 16, 1, true);
+      g.translate(0, -3.9, 0);
+      g.rotateX(Math.PI * 0.5);
+      return g;
+    });
+    const beaconMat = new THREE.ShaderMaterial({
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vNormalView;
+        varying vec3 vViewPos;
+        void main() {
+          vUv = uv;
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vViewPos = -mvPos.xyz;
+          vNormalView = normalize(normalMatrix * normal);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec2 vUv;
+        varying vec3 vNormalView;
+        varying vec3 vViewPos;
+        void main() {
+          vec3 V = normalize(vViewPos);
+          float edgeSoft = pow(max(1e-4, abs(dot(normalize(vNormalView), V))), 1.45);
+          // vUv.y = 1 at apex near lantern, 0 at far wide mouth
+          float axialFade = smoothstep(0.0, 0.78, vUv.y) * (1.0 - smoothstep(0.92, 1.0, vUv.y));
+          float alpha = edgeSoft * axialFade * uOpacity;
+          if (alpha < 0.008) discard;
+          gl_FragColor = vec4(uColor, clamp(alpha, 0.0, 0.36));
+        }
+      `,
+      uniforms: {
+        uColor: { value: new THREE.Color(0xffe19c) },
+        uOpacity: { value: 0.22 },
+      },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    beaconMat.userData.excludeFromGtao = true;
+    const beaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
+    beaconMesh.name = "watchtower_beacon_beam";
+    beaconMesh.rotation.x = 0.14;
+    beaconMesh.renderOrder = 5;
+    beaconPivot.add(beaconMesh);
+    group.add(beaconPivot);
+    visual.beaconPivot = beaconPivot;
+    visual.beaconMat = beaconMat;
+    visual.beaconPhase = anchor.position.x * 0.37 + anchor.position.z * 0.29;
+
+    // Sculpted Forged-Brass Rooftop Nautical Weathervane (sockets flush into both GLB & fallback apex at y=5.38; zero BoxGeometry)
+    const vaneRoot = new THREE.Group();
+    vaneRoot.name = "watchtower_weathervane";
+    vaneRoot.position.set(0, 5.38, 0);
+    const vaneSpindleGeo = this.getOrCreateSharedGeo(
+      "wt_vane_spindle",
+      () => new THREE.CylinderGeometry(0.024, 0.045, 0.88, 7),
+    );
+    const vaneCollarGeo = this.getOrCreateSharedGeo(
+      "wt_vane_collar",
+      () => new THREE.CylinderGeometry(0.095, 0.14, 0.16, 8),
+    );
+    const vaneCrossGeo = this.getOrCreateSharedGeo(
+      "wt_vane_crossbar",
+      () => new THREE.CylinderGeometry(0.014, 0.014, 0.56, 6),
+    );
+    const vaneBeadGeo = this.getOrCreateSharedGeo(
+      "wt_vane_bead",
+      () => new THREE.SphereGeometry(0.036, 7, 6),
+    );
+    const vaneShaftGeo = this.getOrCreateSharedGeo(
+      "wt_vane_shaft",
+      () => {
+        const g = new THREE.CylinderGeometry(0.016, 0.016, 0.94, 6);
+        g.rotateZ(-Math.PI * 0.5);
+        return g;
+      },
+    );
+    const vaneHeadGeo = this.getOrCreateSharedGeo(
+      "wt_vane_head",
+      () => {
+        const g = new THREE.ConeGeometry(0.085, 0.28, 6);
+        g.rotateZ(-Math.PI * 0.5);
+        return g;
+      },
+    );
+    const vaneTailGeo = this.getOrCreateSharedGeo(
+      "wt_vane_tail",
+      () => {
+        const g = new THREE.ConeGeometry(0.16, 0.32, 4);
+        g.scale(0.18, 1.0, 1.0);
+        g.rotateZ(Math.PI * 0.5);
+        return g;
+      },
+    );
+    const vaneTailMat = this.getOrCreateSharedMat(
+      "wt_vane_tail_mat",
+      () =>
+        new THREE.MeshStandardMaterial({
+          color: 0xc2410c,
+          emissive: 0x431407,
+          emissiveIntensity: 0.18,
+          roughness: 0.42,
+          metalness: 0.65,
+        }),
+    );
+
+    const collarMesh = new THREE.Mesh(vaneCollarGeo, finialMat);
+    collarMesh.position.y = 0.06;
+    const spindleMesh = new THREE.Mesh(vaneSpindleGeo, finialMat);
+    spindleMesh.position.y = 0.44;
+    const topOrb = new THREE.Mesh(vaneBeadGeo, finialMat);
+    topOrb.position.y = 0.9;
+    const crossNS = new THREE.Mesh(vaneCrossGeo, finialMat);
+    crossNS.rotation.x = Math.PI * 0.5;
+    crossNS.position.y = 0.36;
+    const crossEW = new THREE.Mesh(vaneCrossGeo, finialMat);
+    crossEW.rotation.z = Math.PI * 0.5;
+    crossEW.position.y = 0.36;
+    vaneRoot.add(collarMesh, spindleMesh, topOrb, crossNS, crossEW);
+
+    const arrowPivot = new THREE.Group();
+    arrowPivot.name = "watchtower_weathervane_arrow";
+    arrowPivot.position.y = 0.68;
+    const shaftMesh = new THREE.Mesh(vaneShaftGeo, finialMat);
+    const headMesh = new THREE.Mesh(vaneHeadGeo, finialMat);
+    headMesh.position.x = 0.52;
+    const tailMesh = new THREE.Mesh(vaneTailGeo, vaneTailMat);
+    tailMesh.position.x = -0.38;
+    arrowPivot.add(shaftMesh, headMesh, tailMesh);
+    vaneRoot.add(arrowPivot);
+    group.add(vaneRoot);
+    visual.weathervaneArrow = arrowPivot;
+    visual.weathervanePhase = anchor.position.x * 0.51 - anchor.position.z * 0.33;
+
     // Pair of warm hanging brass deck lanterns (Ref 01 & 03, NormalBlending halo — zero AdditiveBlending)
     const lanternGlassMat = this.getOrCreateSharedMat(
       "wt_hanging_lantern_glass",
@@ -8070,6 +8845,49 @@ outgoingLight += diffuseColor.rgb * vec3( 1.15, 1.18, 0.72 ) * fSss;
       halo.position.set(side * 1.18, 2.98, 0.32);
       group.add(arm, chain, glass, cap, halo);
     }
+
+    // Sculpted Forged-Brass Coastal Lookout Alarm Bell mounted on front deck beam (zero BoxGeometry)
+    const bellRoot = new THREE.Group();
+    bellRoot.name = "watchtower_lookout_bell";
+    bellRoot.position.set(0, 3.22, 0.92);
+    const bellArmGeo = this.getOrCreateSharedGeo(
+      "wt_bell_arm",
+      () => {
+        const g = new THREE.CylinderGeometry(0.026, 0.032, 0.48, 6);
+        g.rotateX(Math.PI * 0.5);
+        return g;
+      },
+    );
+    const bellCupGeo = this.getOrCreateSharedGeo(
+      "wt_bell_cup",
+      () => {
+        const pts = [
+          new THREE.Vector2(0.015, 0.0),
+          new THREE.Vector2(0.065, -0.02),
+          new THREE.Vector2(0.092, -0.09),
+          new THREE.Vector2(0.115, -0.2),
+          new THREE.Vector2(0.158, -0.27),
+          new THREE.Vector2(0.145, -0.285),
+          new THREE.Vector2(0.102, -0.21),
+        ];
+        return new THREE.LatheGeometry(pts, 10);
+      },
+    );
+    const bellClapperGeo = this.getOrCreateSharedGeo(
+      "wt_bell_clapper",
+      () => new THREE.SphereGeometry(0.036, 7, 6),
+    );
+    const bellArm = new THREE.Mesh(bellArmGeo, lanternCapMat);
+    bellArm.position.set(0, 0, 0.06);
+    const bellPivot = new THREE.Group();
+    bellPivot.position.set(0, -0.02, 0.24);
+    const bellCup = new THREE.Mesh(bellCupGeo, finialMat);
+    const bellClapper = new THREE.Mesh(bellClapperGeo, lanternCapMat);
+    bellClapper.position.set(0, -0.28, 0);
+    bellPivot.add(bellCup, bellClapper);
+    bellRoot.add(bellArm, bellPivot);
+    group.add(bellRoot);
+    visual.bellPivot = bellPivot;
 
     return visual;
   }

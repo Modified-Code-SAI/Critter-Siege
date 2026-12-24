@@ -191,9 +191,12 @@ export function computeCompassState(
     if (pod.collected) continue;
     const res = calcBearing(pod.position);
     if (!bestPod || res.distanceM < bestPod.distanceM) {
+      const isGoldenCache = pod.kind === "coin_cache";
       bestPod = {
         bearingRad: res.bearingRad,
         distanceM: res.distanceM,
+        label: isGoldenCache ? "CACHE" : "POD",
+        ...(isGoldenCache ? { color: "#fde047" } : {}),
       };
     }
   }

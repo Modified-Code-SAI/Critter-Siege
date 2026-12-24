@@ -1,4 +1,4 @@
-import type { ThemeId } from "@critter/shared";
+import type { LightingMoodId, ThemeId, WeatherModeId } from "@critter/shared";
 
 export type MusicMood =
   | "lobby"
@@ -40,6 +40,8 @@ export interface MusicGameplayContext {
   bossPhase?: BossPhase;
   isGauntlet?: boolean;
   subterraneanEnclosed?: number;
+  weatherMode?: WeatherModeId;
+  lightingMood?: LightingMoodId | null;
 }
 
 export interface StemMixTargets {

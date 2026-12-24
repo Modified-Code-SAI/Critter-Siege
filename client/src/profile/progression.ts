@@ -5,11 +5,48 @@ import {
   unwrapStoredProfileRecord,
 } from "./profileIntegrity.js";
 import {
+  CAMPAIGN_ACTS,
+  CAMPAIGN_MISSIONS,
+  CAMPAIGN_STAR_MILESTONES,
   GADGET_CATALOG,
+  MAX_EQUIPPED_RELICS,
+  MAX_FORGE_TIER,
   SPECIES_CATALOG,
   SPECIES_IDS,
+  STANDARD_GADGET_IDS,
+  TALENT_TREE_CATALOG,
+  canInvestTalent,
+  computeCampaignMissionPayout,
+  computeCommanderLevel,
+  computePlayerCombatBonuses,
+  computeSpeciesMastery,
+  countSpentTalentPoints,
+  createSeededRng,
+  evaluateCampaignMissionStars,
+  generateBountyBatch,
+  getBountyDefinition,
+  getCampaignMission,
+  getCampaignMissionsByAct,
+  getCampaignStarMilestone,
+  getDailySupplyReward,
+  getLevelUpMilestoneChest,
+  getNextForgeUpgradeCost,
+  getRelicDefinition,
+  resolveActiveRelicSynergies,
+  rollWarChestRewards,
+  type ActiveBountyState,
+  type CampaignDifficulty,
+  type CampaignMissionTelemetry,
+  type ChestPityState,
+  type CommanderLevelInfo,
   type GadgetId,
+  type PlayerCombatBonuses,
   type SpeciesId,
+  type SpeciesMasteryInfo,
+  type StandardGadgetId,
+  type TalentNodeId,
+  type WarChestRollResult,
+  type WarChestTier,
 } from "@critter/shared";
 
 /** LocalStorage key for persisting the player's Critter Siege Essence profile. */
@@ -129,6 +166,9 @@ export interface CareerStats {
   bridgeDrops?: number;
   towerDrops?: number;
   dailyGoldMedals?: number;
+  bestStylePoints?: number;
+  bestComboStreak?: number;
+  goldenCachesSalvaged?: number;
 }
 
 /** Supported career achievement identifiers. */
@@ -390,10 +430,32 @@ export function getPlayerRank(xp: number): PlayerRankInfo {
   };
 }
 
-/** Persistent browser-local player profile and Siege Essence unlocks. */
+/** Persistent per-mission campaign completion record. */
+export interface CampaignMissionRecord {
+  stars: number;
+  bestDifficulty: CampaignDifficulty;
+  bestTurns: number;
+  clears: number;
+}
+
+/** Persistent Shattered Archipelago Story Campaign progress stored on PlayerProfile. */
+export interface CampaignSaveState {
+  completedMissions: Record<string, CampaignMissionRecord>;
+  selectedDifficulty: CampaignDifficulty;
+  claimedActs: number[];
+  claimedStarMilestones?: number[];
+  lastMissionId: string;
+}
+
+/** Persistent War Chest inventory counts by rarity tier. */
+export type WarChestInventory = Record<WarChestTier, number>;
+
+/** Persistent browser-local player profile, Story Campaign, Forge, Talents, Relics & Bounties. */
 export interface PlayerProfile {
   displayName: string;
   essence: number;
+  alloy?: number;
+  chests?: WarChestInventory;
   unlockedSpecies: SpeciesId[];
   unlockedBonusGadgets: GadgetId[];
   unlockedCosmetics: string[];
@@ -404,6 +466,19 @@ export interface PlayerProfile {
   xp?: number;
   achievements?: string[];
   careerStats?: CareerStats;
+  campaign?: CampaignSaveState;
+  speciesXp?: Partial<Record<SpeciesId, number>>;
+  talentRanks?: Partial<Record<TalentNodeId, number>>;
+  forgeLevels?: Partial<Record<StandardGadgetId, number>>;
+  unlockedRelics?: string[];
+  equippedRelics?: string[];
+  pityState?: ChestPityState;
+  bounties?: ActiveBountyState[];
+  bountyRotation?: number;
+  dailySupply?: {
+    lastClaimDate: string;
+    streakDay: number;
+  };
 }
 
 /** Match performance stats used to compute Siege Essence rewards, career XP, and achievements. */
@@ -460,6 +535,9 @@ function createDefaultCareerStats(): CareerStats {
     bridgeDrops: 0,
     towerDrops: 0,
     dailyGoldMedals: 0,
+    bestStylePoints: 0,
+    bestComboStreak: 0,
+    goldenCachesSalvaged: 0,
   };
 }
 
@@ -491,10 +569,26 @@ function resolveDefaultStorage(): StorageLike {
   return createMemoryFallbackStorage();
 }
 
+function createDefaultCampaignState(): CampaignSaveState {
+  return {
+    completedMissions: {},
+    selectedDifficulty: "normal",
+    claimedActs: [],
+    claimedStarMilestones: [],
+    lastMissionId: "m1_1",
+  };
+}
+
+function createDefaultChests(): WarChestInventory {
+  return { bronze: 1, silver: 0, gold: 0, mythic: 0 };
+}
+
 function createDefaultProfile(): PlayerProfile {
   return {
     displayName: DEFAULT_DISPLAY_NAME,
     essence: 0,
+    alloy: 0,
+    chests: createDefaultChests(),
     unlockedSpecies: [...STARTER_SPECIES],
     unlockedBonusGadgets: [],
     unlockedCosmetics: [],
@@ -505,6 +599,31 @@ function createDefaultProfile(): PlayerProfile {
     xp: 0,
     achievements: [],
     careerStats: createDefaultCareerStats(),
+    campaign: createDefaultCampaignState(),
+    speciesXp: {},
+    talentRanks: {},
+    forgeLevels: {},
+    unlockedRelics: [],
+    equippedRelics: [],
+    pityState: { epicMisses: 0, legendaryMisses: 0 },
+    bounties: generateBountyBatch(0),
+    bountyRotation: 0,
+    dailySupply: { lastClaimDate: "", streakDay: 0 },
+  };
+}
+
+function cloneCampaignState(c: CampaignSaveState | undefined): CampaignSaveState {
+  if (!c) return createDefaultCampaignState();
+  const completedMissions: Record<string, CampaignMissionRecord> = {};
+  for (const [k, v] of Object.entries(c.completedMissions)) {
+    completedMissions[k] = { ...v };
+  }
+  return {
+    completedMissions,
+    selectedDifficulty: c.selectedDifficulty,
+    claimedActs: [...c.claimedActs],
+    claimedStarMilestones: [...(c.claimedStarMilestones ?? [])],
+    lastMissionId: c.lastMissionId || "m1_1",
   };
 }
 
@@ -512,6 +631,8 @@ function cloneProfile(profile: PlayerProfile): PlayerProfile {
   return {
     displayName: profile.displayName,
     essence: profile.essence,
+    alloy: profile.alloy ?? 0,
+    chests: profile.chests ? { ...profile.chests } : createDefaultChests(),
     unlockedSpecies: [...profile.unlockedSpecies],
     unlockedBonusGadgets: [...profile.unlockedBonusGadgets],
     unlockedCosmetics: [...profile.unlockedCosmetics],
@@ -524,6 +645,20 @@ function cloneProfile(profile: PlayerProfile): PlayerProfile {
     careerStats: profile.careerStats
       ? { ...profile.careerStats }
       : createDefaultCareerStats(),
+    campaign: cloneCampaignState(profile.campaign),
+    speciesXp: { ...(profile.speciesXp ?? {}) },
+    talentRanks: { ...(profile.talentRanks ?? {}) },
+    forgeLevels: { ...(profile.forgeLevels ?? {}) },
+    unlockedRelics: [...(profile.unlockedRelics ?? [])],
+    equippedRelics: [...(profile.equippedRelics ?? [])],
+    pityState: profile.pityState
+      ? { ...profile.pityState }
+      : { epicMisses: 0, legendaryMisses: 0 },
+    bounties: (profile.bounties ?? generateBountyBatch(0)).map((b) => ({ ...b })),
+    bountyRotation: profile.bountyRotation ?? 0,
+    dailySupply: profile.dailySupply
+      ? { ...profile.dailySupply }
+      : { lastClaimDate: "", streakDay: 0 },
   };
 }
 
@@ -673,11 +808,215 @@ export function sanitizeProfileRecord(
     bridgeDrops: sanitizeNonNegativeInt(rawCareer.bridgeDrops, 0),
     towerDrops: sanitizeNonNegativeInt(rawCareer.towerDrops, 0),
     dailyGoldMedals: sanitizeNonNegativeInt(rawCareer.dailyGoldMedals, 0),
+    bestStylePoints: sanitizeNonNegativeInt(rawCareer.bestStylePoints, 0),
+    bestComboStreak: sanitizeNonNegativeInt(rawCareer.bestComboStreak, 0),
+    goldenCachesSalvaged: sanitizeNonNegativeInt(rawCareer.goldenCachesSalvaged, 0),
   };
+
+  const alloy = sanitizeNonNegativeInt(parsed.alloy, 0);
+  const rawChests =
+    typeof parsed.chests === "object" &&
+    parsed.chests !== null &&
+    !Array.isArray(parsed.chests)
+      ? (parsed.chests as Record<string, unknown>)
+      : {};
+  const chests: WarChestInventory = {
+    bronze: sanitizeNonNegativeInt(rawChests.bronze, 0),
+    silver: sanitizeNonNegativeInt(rawChests.silver, 0),
+    gold: sanitizeNonNegativeInt(rawChests.gold, 0),
+    mythic: sanitizeNonNegativeInt(rawChests.mythic, 0),
+  };
+
+  // Campaign progress sanitization
+  const rawCampaign =
+    typeof parsed.campaign === "object" &&
+    parsed.campaign !== null &&
+    !Array.isArray(parsed.campaign)
+      ? (parsed.campaign as Record<string, unknown>)
+      : {};
+  const completedMissions: Record<string, CampaignMissionRecord> = {};
+  if (
+    typeof rawCampaign.completedMissions === "object" &&
+    rawCampaign.completedMissions !== null &&
+    !Array.isArray(rawCampaign.completedMissions)
+  ) {
+    for (const [mId, rawRec] of Object.entries(
+      rawCampaign.completedMissions as Record<string, unknown>,
+    )) {
+      if (!getCampaignMission(mId) || typeof rawRec !== "object" || rawRec === null) {
+        continue;
+      }
+      const r = rawRec as Record<string, unknown>;
+      const diff =
+        r.bestDifficulty === "mythic" || r.bestDifficulty === "veteran"
+          ? r.bestDifficulty
+          : "normal";
+      completedMissions[mId] = {
+        stars: Math.min(3, sanitizeNonNegativeInt(r.stars, 1)),
+        bestDifficulty: diff,
+        bestTurns: Math.max(1, sanitizeNonNegativeInt(r.bestTurns, 1)),
+        clears: Math.max(1, sanitizeNonNegativeInt(r.clears, 1)),
+      };
+    }
+  }
+  const selectedDifficulty: CampaignDifficulty =
+    rawCampaign.selectedDifficulty === "mythic" ||
+    rawCampaign.selectedDifficulty === "veteran"
+      ? rawCampaign.selectedDifficulty
+      : "normal";
+  const claimedActs = Array.isArray(rawCampaign.claimedActs)
+    ? Array.from(
+        new Set(
+          rawCampaign.claimedActs
+            .filter((n): n is number => typeof n === "number" && n >= 1 && n <= 4)
+            .map((n) => Math.floor(n)),
+        ),
+      )
+    : [];
+  const validMilestoneStars = new Set(
+    CAMPAIGN_STAR_MILESTONES.map((m) => m.starsRequired),
+  );
+  const claimedStarMilestones = Array.isArray(rawCampaign.claimedStarMilestones)
+    ? Array.from(
+        new Set(
+          rawCampaign.claimedStarMilestones
+            .filter(
+              (n): n is number =>
+                typeof n === "number" && validMilestoneStars.has(Math.floor(n)),
+            )
+            .map((n) => Math.floor(n)),
+        ),
+      )
+    : [];
+  const lastMissionId =
+    typeof rawCampaign.lastMissionId === "string" &&
+    getCampaignMission(rawCampaign.lastMissionId)
+      ? rawCampaign.lastMissionId
+      : "m1_1";
+  const campaign: CampaignSaveState = {
+    completedMissions,
+    selectedDifficulty,
+    claimedActs,
+    claimedStarMilestones,
+    lastMissionId,
+  };
+
+  // Species Mastery XP
+  const speciesXp: Partial<Record<SpeciesId, number>> = {};
+  if (
+    typeof parsed.speciesXp === "object" &&
+    parsed.speciesXp !== null &&
+    !Array.isArray(parsed.speciesXp)
+  ) {
+    for (const [sp, val] of Object.entries(
+      parsed.speciesXp as Record<string, unknown>,
+    )) {
+      if (isValidSpeciesId(sp)) {
+        speciesXp[sp] = sanitizeNonNegativeInt(val, 0);
+      }
+    }
+  }
+
+  // Talent Ranks
+  const talentRanks: Partial<Record<TalentNodeId, number>> = {};
+  const validTalentMap = new Map(TALENT_TREE_CATALOG.map((t) => [t.id, t.maxRank]));
+  if (
+    typeof parsed.talentRanks === "object" &&
+    parsed.talentRanks !== null &&
+    !Array.isArray(parsed.talentRanks)
+  ) {
+    for (const [tid, val] of Object.entries(
+      parsed.talentRanks as Record<string, unknown>,
+    )) {
+      const maxR = validTalentMap.get(tid as TalentNodeId);
+      if (maxR !== undefined) {
+        const clampedR = Math.min(maxR, sanitizeNonNegativeInt(val, 0));
+        if (clampedR > 0) {
+          talentRanks[tid as TalentNodeId] = clampedR;
+        }
+      }
+    }
+  }
+
+  // Siege Forge Levels
+  const forgeLevels: Partial<Record<StandardGadgetId, number>> = {};
+  const stdSet = new Set<string>(STANDARD_GADGET_IDS);
+  if (
+    typeof parsed.forgeLevels === "object" &&
+    parsed.forgeLevels !== null &&
+    !Array.isArray(parsed.forgeLevels)
+  ) {
+    for (const [gid, val] of Object.entries(
+      parsed.forgeLevels as Record<string, unknown>,
+    )) {
+      if (stdSet.has(gid)) {
+        const clampedT = Math.min(MAX_FORGE_TIER, Math.max(1, sanitizeNonNegativeInt(val, 1)));
+        if (clampedT > 1) {
+          forgeLevels[gid as StandardGadgetId] = clampedT;
+        }
+      }
+    }
+  }
+
+  // Relics
+  const unlockedRelicsSet = new Set<string>();
+  if (Array.isArray(parsed.unlockedRelics)) {
+    for (const r of parsed.unlockedRelics) {
+      if (typeof r === "string" && getRelicDefinition(r)) {
+        unlockedRelicsSet.add(r);
+      }
+    }
+  }
+  const unlockedRelics = Array.from(unlockedRelicsSet);
+  const equippedRelics: string[] = [];
+  if (Array.isArray(parsed.equippedRelics)) {
+    for (const r of parsed.equippedRelics) {
+      if (
+        typeof r === "string" &&
+        unlockedRelicsSet.has(r) &&
+        !equippedRelics.includes(r) &&
+        equippedRelics.length < MAX_EQUIPPED_RELICS
+      ) {
+        equippedRelics.push(r);
+      }
+    }
+  }
+
+  // Pity State & Bounties
+  const rawPity =
+    typeof parsed.pityState === "object" &&
+    parsed.pityState !== null &&
+    !Array.isArray(parsed.pityState)
+      ? (parsed.pityState as Record<string, unknown>)
+      : {};
+  const pityState: ChestPityState = {
+    epicMisses: sanitizeNonNegativeInt(rawPity.epicMisses, 0),
+    legendaryMisses: sanitizeNonNegativeInt(rawPity.legendaryMisses, 0),
+  };
+  const bountyRotation = sanitizeNonNegativeInt(parsed.bountyRotation, 0);
+  let bounties: ActiveBountyState[] = [];
+  if (Array.isArray(parsed.bounties)) {
+    for (const rawB of parsed.bounties) {
+      if (typeof rawB !== "object" || rawB === null) continue;
+      const b = rawB as Record<string, unknown>;
+      if (typeof b.id === "string" && getBountyDefinition(b.id)) {
+        bounties.push({
+          id: b.id,
+          progress: sanitizeNonNegativeInt(b.progress, 0),
+          claimed: Boolean(b.claimed),
+        });
+      }
+    }
+  }
+  if (bounties.length === 0) {
+    bounties = generateBountyBatch(bountyRotation);
+  }
 
   return {
     displayName,
     essence,
+    alloy,
+    chests,
     unlockedSpecies,
     unlockedBonusGadgets,
     unlockedCosmetics,
@@ -688,6 +1027,30 @@ export function sanitizeProfileRecord(
     xp,
     achievements,
     careerStats,
+    campaign,
+    speciesXp,
+    talentRanks,
+    forgeLevels,
+    unlockedRelics,
+    equippedRelics,
+    pityState,
+    bounties,
+    bountyRotation,
+    dailySupply: (() => {
+      const rawDaily =
+        typeof parsed.dailySupply === "object" &&
+        parsed.dailySupply !== null &&
+        !Array.isArray(parsed.dailySupply)
+          ? (parsed.dailySupply as Record<string, unknown>)
+          : {};
+      const lastClaimDate =
+        typeof rawDaily.lastClaimDate === "string" &&
+        /^\d{4}-\d{2}-\d{2}$/.test(rawDaily.lastClaimDate)
+          ? rawDaily.lastClaimDate
+          : "";
+      const streakDay = Math.min(7, sanitizeNonNegativeInt(rawDaily.streakDay, 0));
+      return { lastClaimDate, streakDay };
+    })(),
   };
 }
 
@@ -820,6 +1183,18 @@ export class ProgressionStore {
     return this.reloadFromStorage();
   }
 
+  private static readonly EMPTY_FORGE_LEVELS: Readonly<
+    Partial<Record<StandardGadgetId, number>>
+  > = Object.freeze({});
+
+  /**
+   * Zero-allocation O(1) read of the in-memory Siege Forge tiers for 60 FPS hot-path rendering,
+   * avoiding per-frame `localStorage` reads, signature verification, and deep profile cloning.
+   */
+  public getCachedForgeLevels(): Readonly<Partial<Record<StandardGadgetId, number>>> {
+    return this.profile.forgeLevels ?? ProgressionStore.EMPTY_FORGE_LEVELS;
+  }
+
   /** Update and persist the player's display name (1..20 chars, control chars stripped). */
   public setDisplayName(name: string): PlayerProfile {
     this.reloadFromStorage();
@@ -859,6 +1234,9 @@ export class ProgressionStore {
   public awardMatchEssence(input: MatchRewardInput): {
     earned: number;
     bonusEssence: number;
+    alloyEarned: number;
+    newAlloyBalance: number;
+    chestsEarned: WarChestTier[];
     xpEarned: number;
     newlyUnlockedAchievements: AchievementDefinition[];
     rankBefore: PlayerRankInfo;
@@ -981,20 +1359,1105 @@ export class ProgressionStore {
       ringOuts * 20 +
       longShots * 15;
     const xpEarned = baseXp + achievementXp;
+    const prevCmdLevel = computeCommanderLevel(
+      this.profile.xp ?? 0,
+      this.getTotalCampaignStarsInternal(),
+    ).level;
     this.profile.xp = (this.profile.xp ?? 0) + xpEarned;
     this.profile.essence += earned + bonusEssence;
+
+    // Award Forge Alloy & Species Mastery XP from every match
+    const alloyEarned =
+      (input.finished ? 14 : 6) +
+      kos * 10 +
+      (input.won ? 20 : 0) +
+      (input.bossDefeated ? 35 : 0);
+    this.profile.alloy = (this.profile.alloy ?? 0) + alloyEarned;
+
+    const sp = this.profile.selectedSpecies;
+    const nextSpeciesXp = { ...(this.profile.speciesXp ?? {}) };
+    nextSpeciesXp[sp] = (nextSpeciesXp[sp] ?? 0) + Math.round(xpEarned * 0.65);
+    this.profile.speciesXp = nextSpeciesXp;
+
+    // Grant Level-Up Milestone War Chests + Gauntlet Clear / Daily Gold bonus chests
+    const nextCmdLevel = computeCommanderLevel(
+      this.profile.xp,
+      this.getTotalCampaignStarsInternal(),
+    ).level;
+    const chestsEarned: WarChestTier[] = [
+      ...this.grantLevelUpChestsInternal(prevCmdLevel, nextCmdLevel),
+    ];
+    if (input.gauntletCleared) {
+      const ch = this.profile.chests
+        ? { ...this.profile.chests }
+        : createDefaultChests();
+      ch.silver = (ch.silver ?? 0) + 1;
+      this.profile.chests = ch;
+      chestsEarned.push("silver");
+    } else if (input.dailyMedal === "gold") {
+      const ch = this.profile.chests
+        ? { ...this.profile.chests }
+        : createDefaultChests();
+      ch.bronze = (ch.bronze ?? 0) + 1;
+      this.profile.chests = ch;
+      chestsEarned.push("bronze");
+    }
+
+    // Advance active Bounty Contracts automatically
+    this.advanceBountiesInternal({
+      kos,
+      damage: damageDealt,
+      perfectLaunches,
+      pods,
+      ringOuts,
+      collapses: bridgeDrops + towerDrops,
+      barrelChains,
+      won: input.won,
+    });
 
     const rankAfter = getPlayerRank(this.profile.xp);
     this.saveProfile();
     return {
       earned,
       bonusEssence,
+      alloyEarned,
+      newAlloyBalance: this.profile.alloy,
+      chestsEarned,
       xpEarned,
       newlyUnlockedAchievements,
       rankBefore,
       rankAfter,
       profile: cloneProfile(this.profile),
     };
+  }
+
+  /** Total earned Campaign Stars (`0..72`) across all 24 missions. */
+  public getTotalCampaignStars(): number {
+    this.reloadFromStorage();
+    return this.getTotalCampaignStarsInternal();
+  }
+
+  /** Full Commander Level (`1..50`) & Talent Point progression info. */
+  public getCommanderLevelInfo(): CommanderLevelInfo {
+    this.reloadFromStorage();
+    return computeCommanderLevel(
+      this.profile.xp ?? 0,
+      this.getTotalCampaignStarsInternal(),
+    );
+  }
+
+  /** Available unspent Commander Talent Points. */
+  public getAvailableTalentPoints(): number {
+    this.reloadFromStorage();
+    const info = computeCommanderLevel(
+      this.profile.xp ?? 0,
+      this.getTotalCampaignStarsInternal(),
+    );
+    return Math.max(
+      0,
+      info.totalTalentPointsEarned -
+        countSpentTalentPoints(this.profile.talentRanks ?? {}),
+    );
+  }
+
+  /** Current Species Mastery info (`Lv 1..10`) for a species. */
+  public getSpeciesMastery(species: SpeciesId): SpeciesMasteryInfo {
+    this.reloadFromStorage();
+    return computeSpeciesMastery(species, this.profile.speciesXp?.[species] ?? 0);
+  }
+
+  /** Live capped PvE combat bonuses combining Talents, Relics, Forge, and Species Mastery. */
+  public getCombatBonuses(): PlayerCombatBonuses {
+    this.reloadFromStorage();
+    return computePlayerCombatBonuses({
+      selectedSpecies: this.profile.selectedSpecies,
+      speciesXp: this.profile.speciesXp,
+      talentRanks: this.profile.talentRanks,
+      equippedRelics: this.profile.equippedRelics,
+      forgeLevels: this.profile.forgeLevels,
+    });
+  }
+
+  /** Persist the player's selected Campaign difficulty (`normal` / `veteran` / `mythic`). */
+  public setCampaignDifficulty(difficulty: CampaignDifficulty): PlayerProfile {
+    this.reloadFromStorage();
+    const camp = cloneCampaignState(this.profile.campaign);
+    camp.selectedDifficulty = difficulty;
+    this.profile.campaign = camp;
+    this.saveProfile();
+    return cloneProfile(this.profile);
+  }
+
+  /**
+   * Record a completed Story Campaign Mission: evaluates 0..3 Stars, awards first-clear or
+   * repeat Essence, Forge Alloy, Commander XP, Species Mastery XP, War Chests, Guaranteed Relics,
+   * Story Species Unlocks, Act Completion Bonus, and Level-Up Milestone Chests!
+   */
+  public recordCampaignMissionResult(
+    missionId: string,
+    difficulty: CampaignDifficulty,
+    telemetry: CampaignMissionTelemetry,
+  ): {
+    ok: boolean;
+    won: boolean;
+    isFirstClear: boolean;
+    isNewFastestClear: boolean;
+    isNewBestStars: boolean;
+    starsEarned: number;
+    newStarsGained: number;
+    objectivesMet: [boolean, boolean, boolean];
+    essenceEarned: number;
+    alloyEarned: number;
+    xpEarned: number;
+    chestsGranted: WarChestTier[];
+    unlockedRelicId: string | null;
+    unlockedSpeciesId: SpeciesId | null;
+    actCompleted: number | null;
+    levelBefore: number;
+    levelAfter: number;
+    speciesId: SpeciesId;
+    speciesMasteryBefore: number;
+    speciesMasteryAfter: number;
+    profile: PlayerProfile;
+  } {
+    this.reloadFromStorage();
+    const mission = getCampaignMission(missionId);
+    const levelBefore = computeCommanderLevel(
+      this.profile.xp ?? 0,
+      this.getTotalCampaignStarsInternal(),
+    ).level;
+    const spBeforeId = this.profile.selectedSpecies;
+    const speciesMasteryBefore = computeSpeciesMastery(
+      spBeforeId,
+      this.profile.speciesXp?.[spBeforeId] ?? 0,
+    ).level;
+    if (!mission) {
+      return {
+        ok: false,
+        won: false,
+        isFirstClear: false,
+        isNewFastestClear: false,
+        isNewBestStars: false,
+        starsEarned: 0,
+        newStarsGained: 0,
+        objectivesMet: [false, false, false],
+        essenceEarned: 0,
+        alloyEarned: 0,
+        xpEarned: 0,
+        chestsGranted: [],
+        unlockedRelicId: null,
+        unlockedSpeciesId: null,
+        actCompleted: null,
+        levelBefore,
+        levelAfter: levelBefore,
+        speciesId: spBeforeId,
+        speciesMasteryBefore,
+        speciesMasteryAfter: speciesMasteryBefore,
+        profile: cloneProfile(this.profile),
+      };
+    }
+
+    const camp = cloneCampaignState(this.profile.campaign);
+    camp.lastMissionId = mission.id;
+    const prevRec = camp.completedMissions[mission.id];
+    const isFirstClear = telemetry.won && !prevRec;
+    const evalStars = evaluateCampaignMissionStars(mission, telemetry);
+    const chestsGranted: WarChestTier[] = [];
+    const chests = this.profile.chests
+      ? { ...this.profile.chests }
+      : createDefaultChests();
+
+    if (!telemetry.won) {
+      // Consolation XP & Alloy so even tough defeats move the player forward
+      const consolationXp = 45;
+      const consolationAlloy = 12;
+      this.profile.xp = (this.profile.xp ?? 0) + consolationXp;
+      this.profile.alloy = (this.profile.alloy ?? 0) + consolationAlloy;
+      this.profile.campaign = camp;
+      const levelAfter = computeCommanderLevel(
+        this.profile.xp,
+        this.getTotalCampaignStarsInternal(),
+      ).level;
+      this.saveProfile();
+      return {
+        ok: true,
+        won: false,
+        isFirstClear: false,
+        isNewFastestClear: false,
+        isNewBestStars: false,
+        starsEarned: 0,
+        newStarsGained: 0,
+        objectivesMet: [false, false, false],
+        essenceEarned: 0,
+        alloyEarned: consolationAlloy,
+        xpEarned: consolationXp,
+        chestsGranted: [],
+        unlockedRelicId: null,
+        unlockedSpeciesId: null,
+        actCompleted: null,
+        levelBefore,
+        levelAfter,
+        speciesId: spBeforeId,
+        speciesMasteryBefore,
+        speciesMasteryAfter: speciesMasteryBefore,
+        profile: cloneProfile(this.profile),
+      };
+    }
+
+    const bonuses = computePlayerCombatBonuses({
+      selectedSpecies: this.profile.selectedSpecies,
+      speciesXp: this.profile.speciesXp,
+      talentRanks: this.profile.talentRanks,
+      equippedRelics: this.profile.equippedRelics,
+      forgeLevels: this.profile.forgeLevels,
+    });
+    const payout = computeCampaignMissionPayout(
+      mission,
+      difficulty,
+      isFirstClear,
+      evalStars.stars,
+      1 + bonuses.rewardGoldBonusPct,
+    );
+
+    const diffRank = (d: CampaignDifficulty): number =>
+      d === "mythic" ? 3 : d === "veteran" ? 2 : 1;
+    const prevStars = prevRec?.stars ?? 0;
+    const bestStars = Math.max(prevStars, evalStars.stars);
+    const newStarsGained = Math.max(0, bestStars - prevStars);
+    const turnsNow = Math.max(1, telemetry.turnsElapsed);
+    const isNewFastestClear = Boolean(prevRec && turnsNow < prevRec.bestTurns);
+    const isNewBestStars = Boolean(prevRec && evalStars.stars > prevStars);
+    const bestDiff =
+      prevRec && diffRank(prevRec.bestDifficulty) > diffRank(difficulty)
+        ? prevRec.bestDifficulty
+        : difficulty;
+    camp.completedMissions[mission.id] = {
+      stars: bestStars,
+      bestDifficulty: bestDiff,
+      bestTurns: prevRec ? Math.min(prevRec.bestTurns, turnsNow) : turnsNow,
+      clears: (prevRec?.clears ?? 0) + 1,
+    };
+
+    let essenceEarned = payout.essence;
+    let alloyEarned = payout.alloy;
+    const xpEarned = payout.xp;
+
+    if (payout.chest) {
+      chests[payout.chest] = (chests[payout.chest] ?? 0) + 1;
+      chestsGranted.push(payout.chest);
+    }
+
+    // Story guaranteed Relic unlock (or Alloy salvage if already owned)
+    let unlockedRelicId: string | null = null;
+    if (payout.guaranteedRelicId && getRelicDefinition(payout.guaranteedRelicId)) {
+      const owned = new Set(this.profile.unlockedRelics ?? []);
+      if (!owned.has(payout.guaranteedRelicId)) {
+        owned.add(payout.guaranteedRelicId);
+        this.profile.unlockedRelics = Array.from(owned);
+        unlockedRelicId = payout.guaranteedRelicId;
+        // Auto-equip into open relic slot for instant power dopamine!
+        const equipped = [...(this.profile.equippedRelics ?? [])];
+        if (equipped.length < MAX_EQUIPPED_RELICS && !equipped.includes(unlockedRelicId)) {
+          equipped.push(unlockedRelicId);
+          this.profile.equippedRelics = equipped;
+        }
+      } else {
+        alloyEarned += getRelicDefinition(payout.guaranteedRelicId)?.salvageAlloy ?? 40;
+      }
+    }
+
+    // Story Rescue Species Unlock (e.g., Sable Hedgehog in 2.3, Titan Armadillo in 3.3)
+    let unlockedSpeciesId: SpeciesId | null = null;
+    if (
+      payout.unlockSpecies &&
+      !this.profile.unlockedSpecies.includes(payout.unlockSpecies)
+    ) {
+      this.profile.unlockedSpecies.push(payout.unlockSpecies);
+      unlockedSpeciesId = payout.unlockSpecies;
+    }
+
+    // Check Act Completion Bonus (all 6 missions in Act completed)
+    let actCompleted: number | null = null;
+    const actMissions = getCampaignMissionsByAct(mission.act);
+    if (
+      !camp.claimedActs.includes(mission.act) &&
+      actMissions.every((am) => Boolean(camp.completedMissions[am.id]))
+    ) {
+      camp.claimedActs.push(mission.act);
+      actCompleted = mission.act;
+      const actSpec = CAMPAIGN_ACTS.find((a) => a.act === mission.act);
+      if (actSpec) {
+        essenceEarned += actSpec.completionBonusEssence;
+        alloyEarned += actSpec.completionBonusAlloy;
+        chests[actSpec.completionChest] =
+          (chests[actSpec.completionChest] ?? 0) + 1;
+        chestsGranted.push(actSpec.completionChest);
+      }
+    }
+
+    this.profile.campaign = camp;
+    this.profile.essence += essenceEarned;
+    this.profile.alloy = (this.profile.alloy ?? 0) + alloyEarned;
+    this.profile.xp = (this.profile.xp ?? 0) + xpEarned;
+
+    const sp = this.profile.selectedSpecies;
+    const nextSpeciesXp = { ...(this.profile.speciesXp ?? {}) };
+    nextSpeciesXp[sp] = (nextSpeciesXp[sp] ?? 0) + Math.round(xpEarned * 0.75);
+    this.profile.speciesXp = nextSpeciesXp;
+    const speciesMasteryAfter = computeSpeciesMastery(
+      sp,
+      nextSpeciesXp[sp] ?? 0,
+    ).level;
+
+    const levelAfter = computeCommanderLevel(
+      this.profile.xp,
+      this.getTotalCampaignStarsInternal(),
+    ).level;
+    this.profile.chests = chests;
+    const lvChests = this.grantLevelUpChestsInternal(levelBefore, levelAfter);
+    chestsGranted.push(...lvChests);
+
+    this.saveProfile();
+    return {
+      ok: true,
+      won: true,
+      isFirstClear,
+      isNewFastestClear,
+      isNewBestStars,
+      starsEarned: evalStars.stars,
+      newStarsGained,
+      objectivesMet: evalStars.objectivesMet,
+      essenceEarned,
+      alloyEarned,
+      xpEarned,
+      chestsGranted,
+      unlockedRelicId,
+      unlockedSpeciesId,
+      actCompleted,
+      levelBefore,
+      levelAfter,
+      speciesId: sp,
+      speciesMasteryBefore,
+      speciesMasteryAfter,
+      profile: cloneProfile(this.profile),
+    };
+  }
+
+  /** Invest 1 available Talent Point into a Commander Talent Tree node. */
+  public investTalent(nodeId: TalentNodeId): {
+    ok: boolean;
+    reason?: string;
+    profile: PlayerProfile;
+  } {
+    this.reloadFromStorage();
+    const ranks = { ...(this.profile.talentRanks ?? {}) };
+    const info = computeCommanderLevel(
+      this.profile.xp ?? 0,
+      this.getTotalCampaignStarsInternal(),
+    );
+    const available = Math.max(
+      0,
+      info.totalTalentPointsEarned - countSpentTalentPoints(ranks),
+    );
+    const check = canInvestTalent(nodeId, ranks, available);
+    if (!check.ok) {
+      return { ok: false, reason: check.reason, profile: cloneProfile(this.profile) };
+    }
+    ranks[nodeId] = (ranks[nodeId] ?? 0) + 1;
+    this.profile.talentRanks = ranks;
+    this.saveProfile();
+    return { ok: true, profile: cloneProfile(this.profile) };
+  }
+
+  /** Free 1-click full Talent Tree respec refunding all spent Talent Points. */
+  public respecTalents(): PlayerProfile {
+    this.reloadFromStorage();
+    this.profile.talentRanks = {};
+    this.saveProfile();
+    return cloneProfile(this.profile);
+  }
+
+  /** Upgrade a Standard Arsenal Gadget in the Siege Forge (Mk.I -> Mk.V). */
+  public upgradeForgeGadget(gadgetId: StandardGadgetId): {
+    ok: boolean;
+    reason?: string;
+    newTier: number;
+    profile: PlayerProfile;
+  } {
+    this.reloadFromStorage();
+    const levels = { ...(this.profile.forgeLevels ?? {}) };
+    const currentTier = levels[gadgetId] ?? 1;
+    const nextCost = getNextForgeUpgradeCost(currentTier);
+    if (!nextCost) {
+      return {
+        ok: false,
+        reason: "Already forged to Mk.V Masterwork!",
+        newTier: currentTier,
+        profile: cloneProfile(this.profile),
+      };
+    }
+    const alloy = this.profile.alloy ?? 0;
+    if (this.profile.essence < nextCost.essenceCost) {
+      return {
+        ok: false,
+        reason: `Need ${nextCost.essenceCost} Siege Essence (${nextCost.essenceCost - this.profile.essence} short).`,
+        newTier: currentTier,
+        profile: cloneProfile(this.profile),
+      };
+    }
+    if (alloy < nextCost.alloyCost) {
+      return {
+        ok: false,
+        reason: `Need ${nextCost.alloyCost} Forge Alloy (${nextCost.alloyCost - alloy} short).`,
+        newTier: currentTier,
+        profile: cloneProfile(this.profile),
+      };
+    }
+    this.profile.essence -= nextCost.essenceCost;
+    this.profile.alloy = alloy - nextCost.alloyCost;
+    levels[gadgetId] = nextCost.targetTier;
+    this.profile.forgeLevels = levels;
+    this.saveProfile();
+    return {
+      ok: true,
+      newTier: nextCost.targetTier,
+      profile: cloneProfile(this.profile),
+    };
+  }
+
+  /** Award mid-match salvaged Forge Alloy from Campaign / Solo PvE Golden Supply Caches. */
+  public addFieldForgeAlloy(amount: number): PlayerProfile {
+    this.reloadFromStorage();
+    const safeDelta = Number.isFinite(amount)
+      ? Math.max(0, Math.min(250, Math.floor(amount)))
+      : 0;
+    if (safeDelta > 0) {
+      this.profile.alloy = (this.profile.alloy ?? 0) + safeDelta;
+      const stats = this.profile.careerStats ?? createDefaultCareerStats();
+      stats.goldenCachesSalvaged = (stats.goldenCachesSalvaged ?? 0) + 1;
+      this.profile.careerStats = stats;
+      this.saveProfile();
+    }
+    return cloneProfile(this.profile);
+  }
+
+  /** Record personal-best Style Points & Combo Streak telemetry into CareerStats. */
+  public recordCombatStylePersonalBest(
+    stylePoints: number,
+    comboStreak: number,
+  ): { newBestStyle: boolean; newBestCombo: boolean } {
+    const safePts = Number.isFinite(stylePoints) ? Math.max(0, Math.floor(stylePoints)) : 0;
+    const safeCombo = Number.isFinite(comboStreak) ? Math.max(0, Math.floor(comboStreak)) : 0;
+    const stats = this.profile.careerStats ?? createDefaultCareerStats();
+    const prevBestStyle = stats.bestStylePoints ?? 0;
+    const prevBestCombo = stats.bestComboStreak ?? 0;
+    const newBestStyle = safePts > prevBestStyle && safePts >= 120;
+    const newBestCombo = safeCombo > prevBestCombo && safeCombo >= 2;
+    let changed = false;
+    if (safePts > prevBestStyle) {
+      stats.bestStylePoints = safePts;
+      changed = true;
+    }
+    if (safeCombo > prevBestCombo) {
+      stats.bestComboStreak = safeCombo;
+      changed = true;
+    }
+    if (changed) {
+      this.reloadFromStorage();
+      const fresh = this.profile.careerStats ?? createDefaultCareerStats();
+      fresh.bestStylePoints = Math.max(fresh.bestStylePoints ?? 0, safePts);
+      fresh.bestComboStreak = Math.max(fresh.bestComboStreak ?? 0, safeCombo);
+      this.profile.careerStats = fresh;
+      this.saveProfile();
+    }
+    return { newBestStyle, newBestCombo };
+  }
+
+  /** Equip or unequip an owned Archipelago Relic (up to 3 active slots). */
+  public toggleEquipRelic(relicId: string): {
+    ok: boolean;
+    equipped: boolean;
+    reason?: string;
+    profile: PlayerProfile;
+  } {
+    this.reloadFromStorage();
+    const owned = this.profile.unlockedRelics ?? [];
+    if (!owned.includes(relicId)) {
+      return {
+        ok: false,
+        equipped: false,
+        reason: "Relic not yet discovered.",
+        profile: cloneProfile(this.profile),
+      };
+    }
+    const equipped = [...(this.profile.equippedRelics ?? [])];
+    const idx = equipped.indexOf(relicId);
+    if (idx >= 0) {
+      equipped.splice(idx, 1);
+      this.profile.equippedRelics = equipped;
+      this.saveProfile();
+      return { ok: true, equipped: false, profile: cloneProfile(this.profile) };
+    }
+    if (equipped.length >= MAX_EQUIPPED_RELICS) {
+      return {
+        ok: false,
+        equipped: false,
+        reason: `All ${MAX_EQUIPPED_RELICS} Relic slots are full — unequip one first.`,
+        profile: cloneProfile(this.profile),
+      };
+    }
+    equipped.push(relicId);
+    this.profile.equippedRelics = equipped;
+    this.saveProfile();
+    return { ok: true, equipped: true, profile: cloneProfile(this.profile) };
+  }
+
+  /** Automatically equip up to 3 strongest owned Relics, preferring Guild Set Synergies. */
+  public autoEquipBestRelics(): {
+    ok: boolean;
+    equippedIds: string[];
+    reason?: string;
+    profile: PlayerProfile;
+  } {
+    this.reloadFromStorage();
+    const owned = [...(this.profile.unlockedRelics ?? [])];
+    if (owned.length === 0) {
+      return {
+        ok: false,
+        equippedIds: [],
+        reason: "Open War Chests or clear Campaign Missions to discover Relics first!",
+        profile: cloneProfile(this.profile),
+      };
+    }
+    const rarityScore: Readonly<Record<string, number>> = {
+      legendary: 40,
+      epic: 30,
+      rare: 20,
+      common: 10,
+    };
+    const scored = owned
+      .map((id) => {
+        const def = getRelicDefinition(id);
+        return {
+          id,
+          def,
+          score: def ? (rarityScore[def.rarity] ?? 10) : 0,
+        };
+      })
+      .filter((item) => item.def !== null)
+      .sort((a, b) => b.score - a.score);
+
+    const bestIds: string[] = [];
+    if (scored.length <= MAX_EQUIPPED_RELICS) {
+      for (const s of scored) bestIds.push(s.id);
+    } else {
+      // Evaluate top 10 owned relics (C(10,3)=120 combos max) to maximize rarity + active Guild Set Synergy!
+      const pool = scored.slice(0, 10);
+      let bestTotal = -1;
+      for (let i = 0; i < pool.length; i++) {
+        for (let j = i + 1; j < pool.length; j++) {
+          for (let k = j + 1; k < pool.length; k++) {
+            const a = pool[i];
+            const b = pool[j];
+            const c = pool[k];
+            if (!a || !b || !c) continue;
+            const combo = [a.id, b.id, c.id];
+            const synCount = resolveActiveRelicSynergies(combo).length;
+            const total = a.score + b.score + c.score + synCount * 14;
+            if (total > bestTotal) {
+              bestTotal = total;
+              bestIds.length = 0;
+              bestIds.push(a.id, b.id, c.id);
+            }
+          }
+        }
+      }
+    }
+    this.profile.equippedRelics = bestIds;
+    this.saveProfile();
+    return {
+      ok: true,
+      equippedIds: bestIds,
+      profile: cloneProfile(this.profile),
+    };
+  }
+
+  /** Open 1 owned War Chest (Bronze/Silver/Gold/Mythic) with Soft+Hard Pity and 3-card reveal. */
+  public openWarChest(
+    tier: WarChestTier,
+    seedOverride?: number,
+  ): {
+    ok: boolean;
+    reason?: string;
+    result?: WarChestRollResult;
+    profile: PlayerProfile;
+  } {
+    this.reloadFromStorage();
+    const chests = this.profile.chests
+      ? { ...this.profile.chests }
+      : createDefaultChests();
+    if ((chests[tier] ?? 0) <= 0) {
+      return {
+        ok: false,
+        reason: `No ${tier} War Chests available.`,
+        profile: cloneProfile(this.profile),
+      };
+    }
+    chests[tier] -= 1;
+    const seed =
+      seedOverride ??
+      ((Date.now() ^ (this.profile.essence * 31) ^ ((this.profile.xp ?? 0) * 17)) >>> 0);
+    const rng = createSeededRng(seed || 9001);
+    const roll = rollWarChestRewards(
+      tier,
+      this.profile.unlockedRelics ?? [],
+      this.profile.pityState ?? { epicMisses: 0, legendaryMisses: 0 },
+      rng,
+    );
+    this.profile.chests = chests;
+    this.profile.essence += roll.totalEssence;
+    this.profile.alloy = (this.profile.alloy ?? 0) + roll.totalAlloy;
+    this.profile.pityState = roll.nextPity;
+    if (roll.unlockedRelicId) {
+      const owned = new Set(this.profile.unlockedRelics ?? []);
+      owned.add(roll.unlockedRelicId);
+      this.profile.unlockedRelics = Array.from(owned);
+      const equipped = [...(this.profile.equippedRelics ?? [])];
+      if (
+        equipped.length < MAX_EQUIPPED_RELICS &&
+        !equipped.includes(roll.unlockedRelicId)
+      ) {
+        equipped.push(roll.unlockedRelicId);
+        this.profile.equippedRelics = equipped;
+      }
+    }
+    this.saveProfile();
+    return {
+      ok: true,
+      result: roll,
+      profile: cloneProfile(this.profile),
+    };
+  }
+
+  /** Claim a completed Bounty Contract and automatically refresh batch when all 3 are claimed. */
+  public claimBounty(bountyId: string): {
+    ok: boolean;
+    reason?: string;
+    rewardEssence: number;
+    rewardAlloy: number;
+    rewardXp: number;
+    rewardChest: WarChestTier | null;
+    profile: PlayerProfile;
+  } {
+    this.reloadFromStorage();
+    const bounties = (this.profile.bounties ?? []).map((b) => ({ ...b }));
+    const target = bounties.find((b) => b.id === bountyId);
+    const def = getBountyDefinition(bountyId);
+    if (!target || !def) {
+      return {
+        ok: false,
+        reason: "Bounty contract not found.",
+        rewardEssence: 0,
+        rewardAlloy: 0,
+        rewardXp: 0,
+        rewardChest: null,
+        profile: cloneProfile(this.profile),
+      };
+    }
+    if (target.claimed) {
+      return {
+        ok: false,
+        reason: "Bounty already claimed.",
+        rewardEssence: 0,
+        rewardAlloy: 0,
+        rewardXp: 0,
+        rewardChest: null,
+        profile: cloneProfile(this.profile),
+      };
+    }
+    if (target.progress < def.target) {
+      return {
+        ok: false,
+        reason: `Progress ${target.progress}/${def.target} — not complete yet.`,
+        rewardEssence: 0,
+        rewardAlloy: 0,
+        rewardXp: 0,
+        rewardChest: null,
+        profile: cloneProfile(this.profile),
+      };
+    }
+
+    const updated = bounties.map((b) =>
+      b.id === bountyId ? { ...b, claimed: true } : b,
+    );
+    const prevLv = computeCommanderLevel(
+      this.profile.xp ?? 0,
+      this.getTotalCampaignStarsInternal(),
+    ).level;
+    this.profile.essence += def.rewardEssence;
+    this.profile.alloy = (this.profile.alloy ?? 0) + def.rewardAlloy;
+    this.profile.xp = (this.profile.xp ?? 0) + def.rewardXp;
+    const chests = this.profile.chests
+      ? { ...this.profile.chests }
+      : createDefaultChests();
+    if (def.rewardChest) {
+      chests[def.rewardChest] = (chests[def.rewardChest] ?? 0) + 1;
+    }
+    this.profile.chests = chests;
+    const nextLv = computeCommanderLevel(
+      this.profile.xp,
+      this.getTotalCampaignStarsInternal(),
+    ).level;
+    this.grantLevelUpChestsInternal(prevLv, nextLv);
+
+    if (updated.every((b) => b.claimed)) {
+      const nextRot = (this.profile.bountyRotation ?? 0) + 1;
+      this.profile.bountyRotation = nextRot;
+      this.profile.bounties = generateBountyBatch(nextRot);
+    } else {
+      this.profile.bounties = updated;
+    }
+    this.saveProfile();
+    return {
+      ok: true,
+      rewardEssence: def.rewardEssence,
+      rewardAlloy: def.rewardAlloy,
+      rewardXp: def.rewardXp,
+      rewardChest: def.rewardChest ?? null,
+      profile: cloneProfile(this.profile),
+    };
+  }
+
+  /** Rotate unclaimed 0-progress Bounties to fresh contracts while preserving in-progress work. */
+  public rerollOpenBounties(): {
+    ok: boolean;
+    rerolledCount: number;
+    reason?: string;
+    profile: PlayerProfile;
+  } {
+    this.reloadFromStorage();
+    const cur = (this.profile.bounties ?? []).map((b) => ({ ...b }));
+    const openIndices: number[] = [];
+    for (let i = 0; i < cur.length; i++) {
+      const b = cur[i];
+      if (b && !b.claimed && b.progress <= 0) {
+        openIndices.push(i);
+      }
+    }
+    if (openIndices.length === 0) {
+      return {
+        ok: false,
+        rerolledCount: 0,
+        reason: "No 0-progress bounties to refresh — finish or claim active ones first!",
+        profile: cloneProfile(this.profile),
+      };
+    }
+    const nextRot = (this.profile.bountyRotation ?? 0) + 1;
+    const candidates = generateBountyBatch(nextRot);
+    const usedIds = new Set(
+      cur
+        .filter((_, idx) => !openIndices.includes(idx))
+        .map((b) => b.id),
+    );
+    let candIdx = 0;
+    let rerolledCount = 0;
+    for (const slotIdx of openIndices) {
+      let chosen = candidates[candIdx % candidates.length];
+      let guard = 0;
+      while (chosen && usedIds.has(chosen.id) && guard < 12) {
+        candIdx += 1;
+        guard += 1;
+        const altBatch = generateBountyBatch(nextRot + guard);
+        chosen = altBatch[candIdx % altBatch.length];
+      }
+      if (chosen) {
+        cur[slotIdx] = { id: chosen.id, progress: 0, claimed: false };
+        usedIds.add(chosen.id);
+        rerolledCount += 1;
+      }
+      candIdx += 1;
+    }
+    this.profile.bountyRotation = nextRot;
+    this.profile.bounties = cur;
+    this.saveProfile();
+    return {
+      ok: true,
+      rerolledCount,
+      profile: cloneProfile(this.profile),
+    };
+  }
+
+  /**
+   * Atomically claim every ready reward across Today's Quartermaster Supply Drop,
+   * completed Bounty Contracts, and unlocked Campaign Star Milestones in one burst.
+   */
+  public claimAllReadyRewards(todayIso?: string): {
+    ok: boolean;
+    claimedCount: number;
+    totalEssence: number;
+    totalAlloy: number;
+    totalXp: number;
+    chestsGranted: WarChestTier[];
+    profile: PlayerProfile;
+  } {
+    let claimedCount = 0;
+    let totalEssence = 0;
+    let totalAlloy = 0;
+    let totalXp = 0;
+    const chestsGranted: WarChestTier[] = [];
+
+    if (this.canClaimDailySupply(todayIso)) {
+      const daily = this.claimDailySupply(todayIso);
+      if (daily.ok) {
+        claimedCount += 1;
+        totalEssence += daily.essenceEarned;
+        totalAlloy += daily.alloyEarned;
+        if (daily.rewardChest) chestsGranted.push(daily.rewardChest);
+      }
+    }
+
+    const readyBountyIds = (this.getProfile().bounties ?? [])
+      .filter((b) => {
+        const def = getBountyDefinition(b.id);
+        return def !== null && !b.claimed && b.progress >= def.target;
+      })
+      .map((b) => b.id);
+    for (const bid of readyBountyIds) {
+      const bRes = this.claimBounty(bid);
+      if (bRes.ok) {
+        claimedCount += 1;
+        totalEssence += bRes.rewardEssence;
+        totalAlloy += bRes.rewardAlloy;
+        totalXp += bRes.rewardXp;
+        if (bRes.rewardChest) chestsGranted.push(bRes.rewardChest);
+      }
+    }
+
+    const totalStars = this.getTotalCampaignStars();
+    const claimedMs = new Set(
+      this.getProfile().campaign?.claimedStarMilestones ?? [],
+    );
+    for (const ms of CAMPAIGN_STAR_MILESTONES) {
+      if (totalStars >= ms.starsRequired && !claimedMs.has(ms.starsRequired)) {
+        const mRes = this.claimStarMilestone(ms.starsRequired);
+        if (mRes.ok) {
+          claimedCount += 1;
+          totalEssence += ms.rewardEssence;
+          totalAlloy += ms.rewardAlloy;
+          if (mRes.rewardChest) chestsGranted.push(mRes.rewardChest);
+        }
+      }
+    }
+
+    return {
+      ok: claimedCount > 0,
+      claimedCount,
+      totalEssence,
+      totalAlloy,
+      totalXp,
+      chestsGranted,
+      profile: this.getProfile(),
+    };
+  }
+
+  /** Claim a 72-Star Campaign Milestone tier (6 / 15 / 30 / 48 / 60 / 72 Stars). */
+  public claimStarMilestone(starsRequired: number): {
+    ok: boolean;
+    reason?: string;
+    rewardChest: WarChestTier | null;
+    profile: PlayerProfile;
+  } {
+    this.reloadFromStorage();
+    const milestone = getCampaignStarMilestone(starsRequired);
+    if (!milestone) {
+      return {
+        ok: false,
+        reason: "Unknown campaign star milestone.",
+        rewardChest: null,
+        profile: cloneProfile(this.profile),
+      };
+    }
+    const totalStars = this.getTotalCampaignStarsInternal();
+    if (totalStars < milestone.starsRequired) {
+      return {
+        ok: false,
+        reason: `Earn ${milestone.starsRequired - totalStars} more Campaign Stars to unlock.`,
+        rewardChest: null,
+        profile: cloneProfile(this.profile),
+      };
+    }
+    const camp = cloneCampaignState(this.profile.campaign);
+    const claimed = new Set(camp.claimedStarMilestones ?? []);
+    if (claimed.has(milestone.starsRequired)) {
+      return {
+        ok: false,
+        reason: "Milestone already claimed.",
+        rewardChest: null,
+        profile: cloneProfile(this.profile),
+      };
+    }
+    claimed.add(milestone.starsRequired);
+    camp.claimedStarMilestones = Array.from(claimed);
+    this.profile.campaign = camp;
+    this.profile.essence += milestone.rewardEssence;
+    this.profile.alloy = (this.profile.alloy ?? 0) + milestone.rewardAlloy;
+    const chests = this.profile.chests
+      ? { ...this.profile.chests }
+      : createDefaultChests();
+    chests[milestone.rewardChest] = (chests[milestone.rewardChest] ?? 0) + 1;
+    this.profile.chests = chests;
+    if (milestone.bonusRelicId && getRelicDefinition(milestone.bonusRelicId)) {
+      const owned = new Set(this.profile.unlockedRelics ?? []);
+      owned.add(milestone.bonusRelicId);
+      this.profile.unlockedRelics = Array.from(owned);
+    }
+    this.saveProfile();
+    return {
+      ok: true,
+      rewardChest: milestone.rewardChest,
+      profile: cloneProfile(this.profile),
+    };
+  }
+
+  /** Return UTC YYYY-MM-DD key for offline-safe Daily Quartermaster Supply Drops. */
+  public static getTodayUtcKey(nowDate: Date = new Date()): string {
+    return nowDate.toISOString().slice(0, 10);
+  }
+
+  /** Return true when today's 7-Day Quartermaster Supply Drop has not been claimed yet. */
+  public canClaimDailySupply(todayUtc = ProgressionStore.getTodayUtcKey()): boolean {
+    const last = this.profile.dailySupply?.lastClaimDate ?? "";
+    return last !== todayUtc;
+  }
+
+  /** Claim today's escalating 7-Day Quartermaster Supply Drop (Essence, Alloy, and Milestone Chests). */
+  public claimDailySupply(todayUtc = ProgressionStore.getTodayUtcKey()): {
+    ok: boolean;
+    reason?: string;
+    day: number;
+    essenceEarned: number;
+    alloyEarned: number;
+    rewardChest: WarChestTier | null;
+    profile: PlayerProfile;
+  } {
+    this.reloadFromStorage();
+    const cur = this.profile.dailySupply ?? { lastClaimDate: "", streakDay: 0 };
+    if (cur.lastClaimDate === todayUtc) {
+      return {
+        ok: false,
+        reason: "Today's Quartermaster Supply Drop was already claimed. Check back tomorrow!",
+        day: cur.streakDay,
+        essenceEarned: 0,
+        alloyEarned: 0,
+        rewardChest: null,
+        profile: cloneProfile(this.profile),
+      };
+    }
+    const nextDay = (cur.streakDay % 7) + 1;
+    const reward = getDailySupplyReward(nextDay);
+    this.profile.essence += reward.essence;
+    this.profile.alloy = (this.profile.alloy ?? 0) + reward.alloy;
+    const chests = this.profile.chests
+      ? { ...this.profile.chests }
+      : createDefaultChests();
+    if (reward.chest) {
+      chests[reward.chest] = (chests[reward.chest] ?? 0) + 1;
+    }
+    this.profile.chests = chests;
+    this.profile.dailySupply = {
+      lastClaimDate: todayUtc,
+      streakDay: nextDay,
+    };
+    this.saveProfile();
+    return {
+      ok: true,
+      day: nextDay,
+      essenceEarned: reward.essence,
+      alloyEarned: reward.alloy,
+      rewardChest: reward.chest ?? null,
+      profile: cloneProfile(this.profile),
+    };
+  }
+
+  private getTotalCampaignStarsInternal(): number {
+    const camp = this.profile.campaign;
+    if (!camp) return 0;
+    let sum = 0;
+    for (const m of CAMPAIGN_MISSIONS) {
+      const rec = camp.completedMissions[m.id];
+      if (rec) sum += Math.min(3, Math.max(0, rec.stars));
+    }
+    return sum;
+  }
+
+  private grantLevelUpChestsInternal(
+    levelBefore: number,
+    levelAfter: number,
+  ): WarChestTier[] {
+    if (levelAfter <= levelBefore) return [];
+    const chests = this.profile.chests
+      ? { ...this.profile.chests }
+      : createDefaultChests();
+    const granted: WarChestTier[] = [];
+    for (let lv = levelBefore + 1; lv <= levelAfter; lv++) {
+      const c = getLevelUpMilestoneChest(lv);
+      if (c) {
+        chests[c] = (chests[c] ?? 0) + 1;
+        granted.push(c);
+      }
+    }
+    this.profile.chests = chests;
+    return granted;
+  }
+
+  private advanceBountiesInternal(delta: {
+    kos: number;
+    damage: number;
+    perfectLaunches: number;
+    pods: number;
+    ringOuts: number;
+    collapses: number;
+    barrelChains: number;
+    won: boolean;
+  }): void {
+    const current = this.profile.bounties ?? generateBountyBatch(this.profile.bountyRotation ?? 0);
+    this.profile.bounties = current.map((b) => {
+      if (b.claimed) return b;
+      const def = getBountyDefinition(b.id);
+      if (!def) return b;
+      let inc = 0;
+      switch (def.metric) {
+        case "kos":
+          inc = delta.kos;
+          break;
+        case "damage":
+          inc = delta.damage;
+          break;
+        case "perfect_launches":
+          inc = delta.perfectLaunches;
+          break;
+        case "pods":
+          inc = delta.pods;
+          break;
+        case "ring_outs":
+          inc = delta.ringOuts;
+          break;
+        case "bridge_or_tower_drops":
+          inc = delta.collapses;
+          break;
+        case "barrel_chains":
+          inc = delta.barrelChains;
+          break;
+        case "matches_won":
+          inc = delta.won ? 1 : 0;
+          break;
+      }
+      if (inc <= 0) return b;
+      return {
+        ...b,
+        progress: Math.min(def.target, b.progress + inc),
+      };
+    });
   }
 
   /** Unlock a locked species using Siege Essence if affordable. */

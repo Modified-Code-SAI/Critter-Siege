@@ -124,14 +124,14 @@
 .cs-title-rail {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  margin: 16px 0;
+  gap: 10px;
+  margin: 10px 0;
 }
 
 .cs-title-rail-tier {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 3px;
 }
 
 .cs-title-rail-sep {
@@ -144,7 +144,7 @@
   appearance: none;
   border: none;
   background: transparent;
-  padding: 8px 12px 8px 2px;
+  padding: 6px 12px 6px 2px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -153,6 +153,47 @@
   color: var(--ink-parchment);
   border-radius: 6px;
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms ease, background-color 160ms ease;
+}
+
+.cs-title-cmd-campaign .cs-title-cmd-label {
+  font-size: 21px;
+  color: #f8d37f;
+  text-shadow:
+    0 2px 16px rgba(240, 178, 64, 0.52),
+    0 2px 10px rgba(8, 10, 16, 0.94);
+}
+
+.cs-title-cmd-label-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cs-title-act-pips {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cs-title-act-pip {
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  border-radius: 1.5px;
+  border: 1.2px solid rgba(240, 203, 126, 0.45);
+  background: rgba(14, 18, 27, 0.55);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+.cs-title-act-pip.cs-act-active {
+  border-color: rgba(248, 211, 127, 0.92);
+  background: rgba(245, 196, 105, 0.38);
+}
+
+.cs-title-act-pip.cs-act-liberated {
+  border-color: #fef08a;
+  background: linear-gradient(135deg, #fde047, #f59e0b);
+  box-shadow: 0 0 8px rgba(250, 204, 21, 0.68);
 }
 
 .cs-title-cmd-ptr {
@@ -167,12 +208,12 @@
 .cs-title-cmd-copy {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .cs-title-cmd-label {
   font-family: var(--font-display);
-  font-size: 21px;
+  font-size: 19px;
   font-weight: 700;
   letter-spacing: 0.04em;
   line-height: 1.08;
@@ -192,6 +233,7 @@
 }
 
 .cs-title-cmd-util {
+  width: min(256px, 100%);
   padding: 6px 10px 6px 2px;
 }
 
@@ -246,6 +288,31 @@
 .cs-title-rank-label {
   color: var(--brass-bright);
   font-variant-numeric: tabular-nums;
+}
+
+.cs-title-rank-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: 5px;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: color 130ms ease, background-color 130ms ease, text-shadow 130ms ease;
+}
+
+.cs-title-rank-btn:hover,
+.cs-title-rank-btn:focus-visible {
+  color: #fff2cc;
+  background: rgba(212, 161, 78, 0.14);
+  text-shadow: 0 0 10px rgba(240, 203, 126, 0.45);
+  outline: none;
+}
+
+.cs-title-rank-btn:focus-visible {
+  box-shadow: 0 0 0 2px rgba(240, 203, 126, 0.55);
 }
 
 /* ── Beat 2: Squad & Island Staging Panel (Slate-Ink & Hammered Brass 9-Slice Frame) ── */
@@ -415,6 +482,21 @@
   font-variant-numeric: tabular-nums;
   color: var(--brass-bright);
   line-height: 1;
+}
+
+.cs-rank-pill-btn {
+  appearance: none;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 120ms ease;
+}
+
+.cs-rank-pill-btn:hover,
+.cs-rank-pill-btn:focus-visible {
+  border-color: var(--brass-bright);
+  background: rgba(212, 161, 78, 0.16);
+  transform: translateY(-1px);
+  outline: none;
 }
 
 .cs-rank-xp-track {
@@ -943,14 +1025,16 @@
   background: rgba(212, 161, 78, 0.22);
   color: var(--brass-bright);
   border-radius: 999px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   font-size: 12px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .cs-sp-unlock svg {
@@ -958,7 +1042,9 @@
 }
 
 .cs-sp-unlock:disabled {
-  opacity: 0.48;
+  color: rgba(244, 239, 228, 0.46);
+  background: rgba(212, 161, 78, 0.09);
+  border-color: rgba(212, 161, 78, 0.24);
   cursor: not-allowed;
 }
 
@@ -1227,14 +1313,14 @@
 .cs-loadout-drawer,
 .cs-shop-drawer {
   pointer-events: auto;
-  width: min(440px, calc(100vw - 420px));
-  max-height: calc(100vh - 48px);
+  width: min(396px, calc(100vw - 440px));
+  max-height: calc(100vh - 24px);
   overflow-y: auto;
   border-radius: 14px;
-  padding: 16px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
   background: linear-gradient(180deg, rgba(23, 29, 42, 0.96), rgba(14, 18, 27, 0.98));
   border: 1px solid rgba(212, 161, 78, 0.42);
   box-shadow: 0 20px 44px rgba(8, 10, 16, 0.68);
@@ -1254,22 +1340,24 @@
   align-items: center;
   gap: 6px;
   font-family: var(--font-display);
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   color: var(--ink-parchment);
+  white-space: nowrap;
 }
 
 .cs-loadout-head-right {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .cs-coin-badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 9px;
+  gap: 4px;
+  padding: 3px 8px;
   border-radius: 999px;
   background: rgba(212, 161, 78, 0.16);
   border: 1px solid rgba(212, 161, 78, 0.36);
@@ -1277,6 +1365,8 @@
   font-size: 12px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .cs-close-btn {
@@ -1358,15 +1448,15 @@
 .cs-loadout-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 5px;
 }
 
 .cs-loadout-card {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 6px;
-  padding: 10px;
+  gap: 2px;
+  padding: 5px 8px;
   border-radius: 10px;
   text-align: left;
   background: rgba(14, 18, 27, 0.78);
@@ -1389,28 +1479,37 @@
 }
 
 .cs-loadout-card:disabled:not(.cs-starter) {
-  opacity: 0.45;
+  background: rgba(14, 18, 27, 0.42);
+  border-color: rgba(244, 239, 228, 0.08);
+  color: rgba(244, 239, 228, 0.46);
   cursor: not-allowed;
+}
+
+.cs-loadout-card:disabled:not(.cs-starter) .cs-loadout-card-desc,
+.cs-loadout-card:disabled:not(.cs-starter) .cs-loadout-stat-line {
+  color: rgba(244, 239, 228, 0.38);
 }
 
 .cs-loadout-card-top {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .cs-loadout-card-icon {
   display: inline-flex;
+  flex-shrink: 0;
 }
 
 .cs-loadout-card-name {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 800;
+  white-space: nowrap;
 }
 
 .cs-loadout-card-desc {
   font-size: 12px;
-  line-height: 1.3;
+  line-height: 1.2;
   color: rgba(244, 239, 228, 0.76);
 }
 
@@ -1533,6 +1632,26 @@
   background: linear-gradient(90deg, var(--brass), var(--brass-bright));
 }
 
+.cs-hero-stage-rpg-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(168, 85, 247, 0.12);
+  border: 1px solid rgba(192, 132, 252, 0.34);
+  font-size: 12px;
+  font-weight: 700;
+  color: #e9d5ff;
+}
+
+.cs-hero-stage-rpg-row.cs-rpg-pvp-fair {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(52, 211, 153, 0.38);
+  color: #a7f3d0;
+}
+
 .cs-hero-stage-foot {
   display: flex;
   justify-content: space-between;
@@ -1541,4 +1660,169 @@
   color: rgba(244, 239, 228, 0.74);
   padding-top: 4px;
   border-top: 1px solid rgba(244, 239, 228, 0.1);
+}
+
+.cs-daily-stage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(46, 33, 12, 0.65), rgba(14, 22, 36, 0.85));
+  border: 1px solid rgba(245, 196, 105, 0.44);
+  font-size: 12px;
+}
+
+.cs-daily-stage-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.cs-daily-stage-head strong {
+  color: #fde68a;
+  font-size: 13px;
+}
+
+.cs-daily-stage-head span {
+  color: rgba(244, 239, 228, 0.72);
+  font-variant-numeric: tabular-nums;
+}
+
+.cs-daily-stage-pars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.cs-daily-stage-pars span {
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-weight: 700;
+  font-size: 12px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  color: #e2e8f0;
+}
+
+.cs-daily-stage-pars .cs-par-gold {
+  border-color: rgba(250, 204, 21, 0.56);
+  color: #fef08a;
+}
+
+.cs-daily-stage-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  color: rgba(244, 239, 228, 0.78);
+  padding-top: 3px;
+  border-top: 1px solid rgba(245, 196, 105, 0.16);
+}
+
+.cs-daily-stage-foot strong {
+  color: #fbbf24;
+}
+
+.cs-gauntlet-stage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(56, 18, 28, 0.65), rgba(14, 22, 36, 0.88));
+  border: 1px solid rgba(244, 63, 94, 0.44);
+  font-size: 12px;
+}
+
+.cs-gauntlet-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: rgba(244, 239, 228, 0.82);
+  font-weight: 700;
+}
+
+.cs-gauntlet-boss-step {
+  color: #fda4af;
+}
+
+.cs-shop-bal {
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.36);
+}
+
+.cs-shop-forge-cta {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(245, 196, 105, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: rgba(244, 239, 228, 0.78);
+}
+
+.cs-loadout-icon-chip.cs-loadout-mk2 {
+  border-color: rgba(52, 211, 153, 0.72);
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.32);
+}
+
+.cs-loadout-icon-chip.cs-loadout-mk3 {
+  border-color: rgba(56, 189, 248, 0.78);
+  box-shadow: 0 0 8px rgba(14, 165, 233, 0.36);
+}
+
+.cs-loadout-icon-chip.cs-loadout-mk4 {
+  border-color: rgba(192, 132, 252, 0.82);
+  box-shadow: 0 0 8px rgba(168, 85, 247, 0.4);
+}
+
+.cs-loadout-icon-chip.cs-loadout-mk5 {
+  border-color: rgba(250, 204, 21, 0.88);
+  box-shadow: 0 0 10px rgba(250, 204, 21, 0.44);
+}
+
+.cs-loadout-forge-pill {
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+
+.cs-lmk2 { color: #6ee7b7; background: rgba(16, 185, 129, 0.16); }
+.cs-lmk3 { color: #7dd3fc; background: rgba(14, 165, 233, 0.18); }
+.cs-lmk4 { color: #d8b4fe; background: rgba(168, 85, 247, 0.2); }
+.cs-lmk5 { color: #fef08a; background: rgba(250, 204, 21, 0.22); }
+
+.cs-loadout-stat-line {
+  font-size: 12px;
+  font-weight: 700;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+
+.cs-loadout-stat-line.cs-stat-forged {
+  color: #6ee7b7;
+}
+
+.cs-loadout-card.cs-loadout-forge-cta {
+  background: linear-gradient(135deg, rgba(48, 34, 14, 0.72), rgba(16, 22, 36, 0.88));
+  border-color: rgba(245, 196, 105, 0.46);
+}
+
+.cs-loadout-card.cs-loadout-forge-cta:hover {
+  border-color: #fde68a;
+  background: linear-gradient(135deg, rgba(64, 45, 18, 0.82), rgba(20, 28, 44, 0.92));
 }

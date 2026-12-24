@@ -31,6 +31,7 @@ import {
   type HardpointSlot,
   type LobbyState,
   type MapScaleChoice,
+  type MatchCombatBonusProfile,
   type MatchConfig,
   type MatchPlayerSeed,
   type MatchState,
@@ -198,6 +199,7 @@ export interface SandboxConfig {
   botDifficulty?: BotDifficulty;
   bonusGadget: GadgetId | null;
   startingLoadout?: GadgetId[];
+  playerCombatBonuses?: MatchCombatBonusProfile;
 }
 
 /** Lobby configuration update sent by a room host or participant. */
@@ -724,6 +726,9 @@ export class GameClient {
       botDifficulty: this.sandboxBotDifficulty,
       ...(config.mapScale !== undefined ? { mapScale: config.mapScale } : {}),
       ...(config.maxRounds !== undefined ? { maxRounds: config.maxRounds } : {}),
+      ...(config.playerCombatBonuses !== undefined
+        ? { playerCombatBonuses: { p1: config.playerCombatBonuses } }
+        : {}),
       players,
     };
     this.sandboxEngine = new MatchEngine(matchConfig);
@@ -845,6 +850,79 @@ export class GameClient {
       bonusGadget: null,
       ...(startingLoadout !== undefined
         ? { startingLoadout: [...startingLoadout] }
+        : {}),
+      connected: true,
+      error: null,
+    };
+
+    this.callbacks.onLobbyUpdate(this.lobbyView);
+    this.emitSandboxSnapshot();
+
+    this.sandboxLastTickMs = Date.now();
+    this.sandboxLastSnapMs = this.sandboxLastTickMs;
+    this.sandboxTickTimer = setInterval(() => {
+      this.tickSandbox();
+    }, 60);
+
+    this.syncSandboxBots();
+  }
+
+  /**
+   * Launch a deterministic Story Campaign mission locally in Sandbox mode using
+   * a pre-built `MatchConfig` (including mission mutators, story allies/rivals,
+   * custom Act Boss overrides, and PvE Commander/Forge/Relic combat bonuses).
+   */
+  public startCampaignMatch(matchConfig: MatchConfig): void {
+    this.cleanupSession(false);
+
+    this.mode = "sandbox";
+    const humanSeed = matchConfig.players.find((pl) => !pl.isBot);
+    this.playerId = humanSeed?.id ?? "p1";
+    this.sandboxBotDifficulty = matchConfig.botDifficulty ?? "tactical";
+
+    const seededPlayers: MatchPlayerSeed[] = matchConfig.players.map((pl) =>
+      pl.isBot && (!pl.startingLoadout || pl.startingLoadout.length === 0)
+        ? {
+            ...pl,
+            startingLoadout: chooseBotStartingLoadout(pl.species),
+          }
+        : { ...pl },
+    );
+
+    const finalConfig: MatchConfig = {
+      ...matchConfig,
+      players: seededPlayers,
+    };
+    this.sandboxEngine = new MatchEngine(finalConfig);
+    this.callbacks.onMatchConfigReady?.(finalConfig);
+
+    this.lobbyView = {
+      mode: "sandbox",
+      roomCode: finalConfig.roomCode ?? "CAMP",
+      playerId: this.playerId,
+      hostId: this.playerId,
+      gameMode: finalConfig.mode,
+      theme: finalConfig.theme,
+      mapScale: finalConfig.mapScale ?? "auto",
+      maxRounds: (finalConfig.maxRounds ?? 5) as RoundCountChoice,
+      botCount: seededPlayers.filter((pl) => pl.isBot).length,
+      botDifficulty: this.sandboxBotDifficulty,
+      players: seededPlayers.map((pl, idx) => ({
+        id: pl.id,
+        name: pl.name,
+        species: pl.species,
+        team: pl.team === "B" ? 1 : 0,
+        color:
+          pl.color ??
+          PLAYER_COLOR_PALETTE[idx % PLAYER_COLOR_PALETTE.length] ??
+          "#f97316",
+        isBot: Boolean(pl.isBot),
+        connected: true,
+        ready: true,
+      })),
+      bonusGadget: humanSeed?.bonusGadget ?? null,
+      ...(humanSeed?.startingLoadout !== undefined
+        ? { startingLoadout: [...humanSeed.startingLoadout] }
         : {}),
       connected: true,
       error: null,

@@ -585,7 +585,8 @@
   .cs-broadcast-ticker,
   .cs-emote-callout,
   .cs-hold-fire-btn,
-  .cs-slot-overdrive {
+  .cs-slot-overdrive,
+  .cs-bottom-left.cs-bl-critical .cs-status-pill {
     animation: none;
   }
 
