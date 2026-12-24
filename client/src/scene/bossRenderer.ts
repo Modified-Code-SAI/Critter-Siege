@@ -36,6 +36,76 @@ export const BOSS_TELEGRAPH_COLORS: Readonly<Record<BossTelegraphKind, number>> 
   overdrive_salvo: 0xfacc15,
 };
 
+const BOSS_RUNE_RING_VERTEX_SHADER = `
+varying vec2 vLocalPos;
+void main() {
+  vLocalPos = position.xy;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const BOSS_RUNE_RING_FRAGMENT_SHADER = `
+uniform vec3 uColor;
+uniform float uTime;
+uniform float uOpacity;
+uniform float uInnerR;
+uniform float uOuterR;
+uniform float uSegments;
+varying vec2 vLocalPos;
+
+void main() {
+  float r = length(vLocalPos);
+  float bandT = clamp((r - uInnerR) / max(0.001, uOuterR - uInnerR), 0.0, 1.0);
+  // Soft Gaussian radial feather so the ring never reads as a hard solid sticker on snow
+  float distMid = abs(bandT - 0.5) * 2.0;
+  float radialSoft = 1.0 - smoothstep(0.18, 1.0, distMid);
+
+  // Rotating arcane rune ticks & crisp inner/outer rim accents
+  float ang = atan(vLocalPos.y, vLocalPos.x);
+  float waveA = sin(ang * uSegments + uTime * 1.6);
+  float glyphDash = smoothstep(0.08, 0.52, waveA);
+  float fineTick = smoothstep(0.65, 0.92, sin(ang * (uSegments * 2.0) - uTime * 0.9));
+  float rimLines = (1.0 - smoothstep(0.0, 0.16, abs(bandT - 0.16)))
+                 + (1.0 - smoothstep(0.0, 0.16, abs(bandT - 0.84)));
+
+  float pattern = clamp(glyphDash * 0.72 + fineTick * 0.34 + rimLines * 0.55, 0.0, 1.0);
+  float alpha = radialSoft * (0.28 + 0.72 * pattern) * uOpacity;
+  if (alpha < 0.015) discard;
+
+  // Deep molten bronze-slate edge contrast so glowing amber/gold runes pop even on bright white snow
+  vec3 deepBorder = uColor * 0.34 + vec3(0.08, 0.05, 0.03);
+  vec3 brightCore = mix(uColor, vec3(1.0, 0.95, 0.78), 0.38);
+  vec3 finalRgb = mix(deepBorder, brightCore, clamp(pattern * 0.85 + radialSoft * 0.25, 0.0, 1.0));
+  gl_FragColor = vec4(finalRgb, clamp(alpha, 0.0, 0.92));
+}
+`;
+
+function createBossRuneRingMaterial(
+  colorHex: number,
+  innerR: number,
+  outerR: number,
+  segments: number,
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: BOSS_RUNE_RING_VERTEX_SHADER,
+    fragmentShader: BOSS_RUNE_RING_FRAGMENT_SHADER,
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uTime: { value: 0 },
+      uOpacity: { value: 0.78 },
+      uInnerR: { value: innerR },
+      uOuterR: { value: outerR },
+      uSegments: { value: segments },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.NormalBlending,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+  });
+}
+
 interface TelegraphVisual {
   readonly id: string;
   readonly kind: BossTelegraphKind;
@@ -46,6 +116,8 @@ interface TelegraphVisual {
   readonly pulseRing: THREE.Mesh;
   readonly hatchDisc: THREE.Mesh;
   readonly shapeNotches: THREE.Group;
+  readonly verticalBeacon: THREE.Mesh;
+  readonly elevatedRing: THREE.Mesh;
 }
 
 interface TurretSmokePuff {
@@ -185,6 +257,14 @@ export class BossRenderer {
   private readonly vulnerableHaloRing: THREE.Mesh;
   private readonly vulnerableHaloMat: THREE.MeshBasicMaterial;
   private readonly vulnerableGlowSprite: THREE.Sprite;
+  private readonly actAuraRing: THREE.Mesh;
+  private readonly actAuraMat: THREE.ShaderMaterial;
+  private readonly phaseInnerRing: THREE.Mesh;
+  private readonly phaseInnerMat: THREE.ShaderMaterial;
+  private readonly phaseOrbs: THREE.Mesh[] = [];
+  private readonly phaseOrbMat: THREE.MeshBasicMaterial;
+  private readonly phaseEmbers: THREE.Mesh[] = [];
+  private readonly phaseEmberMat: THREE.MeshBasicMaterial;
   private readonly turretSmokePuffs: TurretSmokePuff[] = [];
   private readonly telegraphVisuals = new Map<string, TelegraphVisual>();
   private readonly activeTelegraphIds = new Set<string>();
@@ -286,7 +366,71 @@ export class BossRenderer {
     this.vulnerableGlowSprite.position.set(0, 2.2, 0);
     this.vulnerableGlowSprite.scale.set(5.4, 5.4, 1);
     this.vulnerableGlowSprite.visible = false;
-    this.effectsGroup.add(this.vulnerableHaloRing, this.vulnerableGlowSprite);
+
+    // Signature Act Boss ground arcane rune ring (custom GLSL, NormalBlending so it pops even on snow!)
+    this.actAuraMat = createBossRuneRingMaterial(0xffb830, 2.28, 2.95, 12.0);
+    this.actAuraRing = new THREE.Mesh(
+      new THREE.RingGeometry(2.28, 2.95, 48),
+      this.actAuraMat,
+    );
+    this.actAuraRing.name = "boss_act_aura_ring";
+    this.actAuraRing.rotation.x = -Math.PI * 0.5;
+    this.actAuraRing.position.y = 0.24;
+    this.actAuraRing.renderOrder = 3;
+
+    // Counter-rotating Phase 2/3 inner arcane rune ring & 4 orbiting elemental power orbs
+    this.phaseInnerMat = createBossRuneRingMaterial(0xff6a1a, 1.65, 2.12, 8.0);
+    this.phaseInnerRing = new THREE.Mesh(
+      new THREE.RingGeometry(1.65, 2.12, 36),
+      this.phaseInnerMat,
+    );
+    this.phaseInnerRing.name = "boss_phase_inner_ring";
+    this.phaseInnerRing.rotation.x = -Math.PI * 0.5;
+    this.phaseInnerRing.position.y = 0.28;
+    this.phaseInnerRing.visible = false;
+    this.phaseInnerRing.renderOrder = 3;
+
+    this.phaseOrbMat = new THREE.MeshBasicMaterial({
+      color: 0xffb830,
+      transparent: true,
+      opacity: 0.88,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const orbGeo = new THREE.OctahedronGeometry(0.22, 0);
+    for (let i = 0; i < 4; i++) {
+      const orb = new THREE.Mesh(orbGeo, this.phaseOrbMat);
+      orb.name = `boss_phase_orb_${i}`;
+      orb.visible = false;
+      orb.renderOrder = 4;
+      this.effectsGroup.add(orb);
+      this.phaseOrbs.push(orb);
+    }
+
+    // 6 swirling rising magma/crimson ember sparks ascending around the carapace in Phase 2/3
+    const emberGeo = new THREE.OctahedronGeometry(0.085, 0);
+    this.phaseEmberMat = new THREE.MeshBasicMaterial({
+      color: 0xff7b24,
+      transparent: true,
+      opacity: 0.88,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    for (let i = 0; i < 6; i++) {
+      const em = new THREE.Mesh(emberGeo, this.phaseEmberMat);
+      em.name = `boss_phase_ember_${i}`;
+      em.visible = false;
+      em.renderOrder = 4;
+      this.effectsGroup.add(em);
+      this.phaseEmbers.push(em);
+    }
+
+    this.effectsGroup.add(
+      this.vulnerableHaloRing,
+      this.vulnerableGlowSprite,
+      this.actAuraRing,
+      this.phaseInnerRing,
+    );
 
     // Rising smoke puffs for destroyed left/right turret sockets
     const puffGeo = new THREE.SphereGeometry(0.28, 8, 6);
@@ -1237,12 +1381,18 @@ export class BossRenderer {
   }
 
   private updatePhaseAndVulnerableVisuals(boss: BossState, t: number): void {
+    const customAccentHex =
+      boss.accentColor && /^#[0-9a-fA-F]{6}$/.test(boss.accentColor)
+        ? Number.parseInt(boss.accentColor.slice(1), 16)
+        : null;
     const runeHex =
-      BOSS_PHASE_RUNE_COLORS[boss.phase] ?? BOSS_PHASE_RUNE_COLORS[1];
+      boss.phase === 1 && customAccentHex !== null
+        ? customAccentHex
+        : (BOSS_PHASE_RUNE_COLORS[boss.phase] ?? BOSS_PHASE_RUNE_COLORS[1]);
     this.currentRuneHex = runeHex;
 
     const pulseSpeed = boss.phase === 3 ? 8.4 : boss.phase === 2 ? 5.2 : 2.9;
-    const baseEmissive = boss.phase === 3 ? 2.35 : boss.phase === 2 ? 1.65 : 1.15;
+    const baseEmissive = boss.phase === 3 ? 2.35 : boss.phase === 2 ? 1.65 : 1.25;
     const pulse = 0.72 + 0.28 * Math.sin(t * pulseSpeed);
     this.runeColorScratch.setHex(runeHex);
 
@@ -1250,6 +1400,81 @@ export class BossRenderer {
       mat.color.copy(this.runeColorScratch);
       mat.emissive.copy(this.runeColorScratch);
       mat.emissiveIntensity = baseEmissive * pulse;
+    }
+
+    // Rotate & breathe Act Boss signature GLSL arcane rune ring + Phase 2/3 elemental power surge orbs
+    this.actAuraRing.visible = boss.alive;
+    const outerColorU = this.actAuraMat.uniforms.uColor;
+    if (outerColorU && outerColorU.value instanceof THREE.Color) {
+      outerColorU.value.copy(this.runeColorScratch);
+    }
+    if (this.actAuraMat.uniforms.uTime) {
+      this.actAuraMat.uniforms.uTime.value = t;
+    }
+    if (this.actAuraMat.uniforms.uOpacity) {
+      this.actAuraMat.uniforms.uOpacity.value = (boss.phase === 3 ? 0.88 : 0.72) * pulse;
+    }
+    this.actAuraRing.rotation.z = t * (boss.phase === 3 ? 0.65 : 0.28);
+    this.actAuraRing.position.y = 0.24 + 0.045 * Math.sin(t * 2.4);
+    const auraScale = 0.98 + 0.04 * Math.sin(t * pulseSpeed);
+    this.actAuraRing.scale.set(auraScale, auraScale, 1);
+
+    const surgeActive = boss.alive && boss.phase >= 2;
+    this.phaseInnerRing.visible = surgeActive;
+    if (surgeActive) {
+      const innerColorU = this.phaseInnerMat.uniforms.uColor;
+      if (innerColorU && innerColorU.value instanceof THREE.Color) {
+        innerColorU.value.copy(this.runeColorScratch);
+      }
+      if (this.phaseInnerMat.uniforms.uTime) {
+        this.phaseInnerMat.uniforms.uTime.value = -t * 1.4;
+      }
+      if (this.phaseInnerMat.uniforms.uOpacity) {
+        this.phaseInnerMat.uniforms.uOpacity.value = (boss.phase === 3 ? 0.92 : 0.76) * pulse;
+      }
+      this.phaseInnerRing.rotation.z = -t * (boss.phase === 3 ? 1.15 : 0.65);
+      this.phaseInnerRing.position.y = 0.28 + 0.045 * Math.cos(t * 2.8);
+    }
+    this.phaseOrbMat.color.copy(this.runeColorScratch);
+    this.phaseOrbMat.opacity = (boss.phase === 3 ? 0.95 : 0.72) * pulse;
+    const orbCount = boss.phase === 3 ? 4 : boss.phase === 2 ? 2 : 0;
+    for (let i = 0; i < this.phaseOrbs.length; i++) {
+      const orb = this.phaseOrbs[i];
+      if (!orb) continue;
+      const showOrb = boss.alive && i < orbCount;
+      orb.visible = showOrb;
+      if (!showOrb) continue;
+      const ang = t * (boss.phase === 3 ? 2.1 : 1.25) + (i * Math.PI * 2) / Math.max(1, orbCount);
+      const rad = 2.55;
+      orb.position.set(
+        Math.cos(ang) * rad,
+        1.55 + Math.sin(t * 3.4 + i * 1.7) * 0.42,
+        Math.sin(ang) * rad,
+      );
+      orb.rotation.set(t * 2.2, t * 2.8, 0);
+    }
+
+    // Swirling upward volcanic ash / magma sparks surging off carapace in Phase 2/3
+    const emberCount = boss.phase === 3 ? 6 : boss.phase === 2 ? 3 : 0;
+    this.phaseEmberMat.color.copy(this.runeColorScratch);
+    this.phaseEmberMat.opacity = (boss.phase === 3 ? 0.94 : 0.72) * pulse;
+    for (let i = 0; i < this.phaseEmbers.length; i++) {
+      const em = this.phaseEmbers[i];
+      if (!em) continue;
+      const showEm = boss.alive && i < emberCount;
+      em.visible = showEm;
+      if (!showEm) continue;
+      const cyc = (t * (boss.phase === 3 ? 0.92 : 0.56) + i / 6) % 1;
+      const swirl = t * (boss.phase === 3 ? 2.8 : 1.7) + i * 1.15;
+      const r = 1.65 + cyc * 1.15;
+      em.position.set(
+        Math.cos(swirl) * r,
+        0.85 + cyc * 3.1,
+        Math.sin(swirl) * r,
+      );
+      const sc = Math.sin(cyc * Math.PI) * (boss.phase === 3 ? 1.35 : 0.95);
+      em.scale.setScalar(Math.max(0.05, sc));
+      em.rotation.set(t * 3.4 + i, t * 2.6, 0);
     }
 
     // Golden vulnerable carapace shimmer when both turrets are destroyed + hit flash
@@ -1331,6 +1556,18 @@ export class BossRenderer {
       tv.pulseRing.scale.set(pulseScale, pulseScale, 1);
       if (tv.pulseRing.material instanceof THREE.MeshBasicMaterial) {
         tv.pulseRing.material.opacity = (1 - waveCycle) * (imminent ? 0.68 : 0.45);
+      }
+      if (tv.verticalBeacon.material instanceof THREE.MeshBasicMaterial) {
+        tv.verticalBeacon.material.opacity = imminent
+          ? 0.24 + pulse * 0.14
+          : 0.12 + pulse * 0.08;
+      }
+      tv.elevatedRing.position.y = 0.24 + (1 - waveCycle) * 3.2;
+      const elevScale = 0.52 + waveCycle * 0.54;
+      tv.elevatedRing.scale.set(elevScale, elevScale, 1);
+      if (tv.elevatedRing.material instanceof THREE.MeshBasicMaterial) {
+        tv.elevatedRing.material.opacity =
+          Math.sin(waveCycle * Math.PI) * (imminent ? 0.72 : 0.48);
       }
       if (tv.innerFill.material instanceof THREE.MeshBasicMaterial) {
         tv.innerFill.material.opacity = (imminent ? 0.22 : 0.14) + pulse * 0.1;
@@ -1446,7 +1683,42 @@ export class BossRenderer {
       shapeNotches.add(notch);
     }
 
-    group.add(outerRing, innerFill, pulseRing, hatchDisc, shapeNotches);
+    // 6. Tapered vertical drop-zone beacon + descending sky-ring so incoming strikes read across hills & top-down angles
+    const verticalBeacon = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.72, 0.24, 4.8, 12, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.18,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    verticalBeacon.name = "telegraph_vertical_beacon";
+    verticalBeacon.position.y = 2.4;
+
+    const elevatedRing = new THREE.Mesh(
+      new THREE.TorusGeometry(rad * 0.74, 0.06, 6, 32),
+      new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 0.52,
+        depthWrite: false,
+      }),
+    );
+    elevatedRing.name = "telegraph_elevated_ring";
+    elevatedRing.rotation.x = Math.PI * 0.5;
+    elevatedRing.position.y = 2.4;
+
+    group.add(
+      outerRing,
+      innerFill,
+      pulseRing,
+      hatchDisc,
+      shapeNotches,
+      verticalBeacon,
+      elevatedRing,
+    );
     return {
       id: zone.id,
       kind: zone.kind,
@@ -1457,6 +1729,8 @@ export class BossRenderer {
       pulseRing,
       hatchDisc,
       shapeNotches,
+      verticalBeacon,
+      elevatedRing,
     };
   }
 }

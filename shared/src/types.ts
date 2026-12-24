@@ -191,6 +191,7 @@ export interface BossState {
   vulnerable: boolean;
   staggeredTurns: number;
   alive: boolean;
+  accentColor?: string;
   telegraphs: BossTelegraphZone[];
 }
 
@@ -726,6 +727,33 @@ export interface MatchPlayerSeed {
   bonusGadget?: GadgetId | null;
   unlockedBonusGadgets?: GadgetId[];
   startingLoadout?: GadgetId[];
+  /** Optional PvE campaign HP multiplier (e.g., 0.75 early tutorial, 1.25 veteran boss guard). */
+  hpScale?: number;
+  /** Optional pre-equipped PvE campaign mutations for elite story foes. */
+  startingMutations?: readonly MutationId[];
+}
+
+/** Optional PvE-only capped combat modifiers derived from Talents, Siege Forge, Relics & Species Mastery. */
+export interface MatchCombatBonusProfile {
+  readonly damageBonusPct: number;
+  readonly carveBonusPct: number;
+  readonly knockbackBonusPct: number;
+  readonly bonusMaxHp: number;
+  readonly firstHitArmorPct: number;
+  readonly bonusStartingCoins: number;
+  readonly rewardGoldBonusPct: number;
+  readonly braceHealHp: number;
+  readonly windResistPct: number;
+  readonly overdriveEarlyCycles: number;
+  readonly forgeLevels: Readonly<Partial<Record<StandardGadgetId, number>>>;
+}
+
+/** Optional Act Boss override for Story Campaign boss sieges across all 4 biomes. */
+export interface CampaignBossOverrideConfig {
+  readonly name: string;
+  readonly maxHp: number;
+  readonly turretHp: number;
+  readonly accentColor?: string;
 }
 
 /** Alias preserving compatibility with earlier MatchPlayerConfig name. */
@@ -750,6 +778,14 @@ export interface MatchConfig {
   retreatDurationMs?: number;
   /** Optional fixed island wind vector (e.g. for deterministic Daily Siege Puzzles). */
   fixedWind?: Vec3;
+  /** Optional Story Campaign mission ID (`"m1_1"`..`"m4_6"`), preserving mission biome theme even in boss mode. */
+  campaignMissionId?: string;
+  /** Optional active Campaign Mutator IDs (`high_winds`, `fortified_garrison`, `overdrive_surge`, etc.). */
+  campaignMutators?: readonly string[];
+  /** Optional Story Campaign Act Boss override (custom name, carapace HP, and turret HP). */
+  campaignBossOverride?: CampaignBossOverrideConfig;
+  /** Optional PvE-only per-player combat bonuses (Talents, Siege Forge, Relics, Species Mastery). */
+  playerCombatBonuses?: Readonly<Record<string, MatchCombatBonusProfile>>;
   players: MatchPlayerSeed[];
 }
 
@@ -788,6 +824,7 @@ export interface MatchState {
   watchtowers?: WatchtowerAnchor[];
   boss?: BossState | null;
   gauntlet?: GauntletRunState | null;
+  campaignMissionId?: string;
   pendingDrafts: PendingDraftState[];
   carveLog: CarveOp[];
   scores: Record<string, number>;

@@ -5,6 +5,9 @@ import {
   BOSS_TURRET_BREAK_STAGGER_DAMAGE,
   BOSS_TURRET_MAX_HP,
   BOSS_VULNERABLE_DAMAGE_MULT,
+  CAMPAIGN_ACTS,
+  CAMPAIGN_CHARACTERS,
+  CAMPAIGN_MISSIONS,
   ENEMY_ARCHETYPE_CATALOG,
   ENEMY_ARCHETYPE_IDS,
   GADGET_CATALOG,
@@ -12,8 +15,14 @@ import {
   GUILD_LORE_CATALOG,
   MUTATION_CATALOG,
   SPECIES_CATALOG,
+  SPECIES_IDS,
+  SPECIES_MASTERY_PERKS,
+  SPECIES_SKILL_CATALOG,
+  computeSpeciesMastery,
+  type SpeciesId,
   type ThemeId,
 } from "@critter/shared";
+import type { PlayerProfile } from "../profile/progression.js";
 import {
   getArchetypeSvgIcon,
   getBossSvgIcon,
@@ -36,6 +45,8 @@ export const CODEX_TABS: readonly CodexTabId[] = [
 export interface CodexDialogOptions {
   onOpenChange?: (open: boolean) => void;
   onPlayUiClick?: () => void;
+  getSpeciesPortraitUrl?: (species: SpeciesId) => string;
+  getProfile?: () => PlayerProfile;
 }
 
 const BIOME_LABELS: Readonly<Record<ThemeId, string>> = {
@@ -71,6 +82,7 @@ export class CodexDialog {
   private readonly parent: HTMLElement;
   private readonly onOpenChange: ((open: boolean) => void) | undefined;
   private readonly onPlayUiClick: (() => void) | undefined;
+  private readonly getProfile: (() => PlayerProfile) | undefined;
   private readonly dialog: HTMLDialogElement;
   private readonly tabButtons = new Map<CodexTabId, HTMLButtonElement>();
   private readonly tabPanels = new Map<CodexTabId, HTMLDivElement>();
@@ -87,12 +99,36 @@ export class CodexDialog {
     this.parent = parent;
     this.onOpenChange = options.onOpenChange;
     this.onPlayUiClick = options.onPlayUiClick;
+    this.getProfile = options.getProfile;
 
     const doc = parent.ownerDocument ?? document;
     this.dialog = doc.createElement("dialog");
     this.dialog.className = "cs-codex-dialog cs-glass";
     this.dialog.setAttribute("closedby", "any");
     this.dialog.setAttribute("aria-labelledby", "cs-codex-title");
+
+    const resolvePortrait =
+      options.getSpeciesPortraitUrl ??
+      ((sp: SpeciesId) => `/portraits/${sp}.jpg`);
+
+    const castChronicleHtml = Object.values(CAMPAIGN_CHARACTERS)
+      .map((c) => {
+        const isVanguard = c.faction === "vanguard";
+        return `
+          <article class="cs-codex-cast-card" style="--cast-accent:${c.accentColor}">
+            <img class="cs-codex-cast-portrait" src="${resolvePortrait(c.species)}" alt="${escapeHtml(c.name)}" loading="lazy" />
+            <div class="cs-codex-cast-copy">
+              <div class="cs-codex-cast-head">
+                <strong>${escapeHtml(c.name)}</strong>
+                <em class="cs-codex-cast-faction ${isVanguard ? "cs-fac-vanguard" : "cs-fac-ironback"}">${isVanguard ? "VANGUARD" : "IRONBACK"}</em>
+              </div>
+              <span>${escapeHtml(c.title)} · ${escapeHtml(SPECIES_CATALOG[c.species].name)}</span>
+              <small>${escapeHtml(c.bio)}</small>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
 
     const guildsHtml = GUILD_IDS.map((guildId, idx) => {
       const entry = GUILD_LORE_CATALOG[guildId];
@@ -148,6 +184,48 @@ export class CodexDialog {
       `;
     }).join("");
 
+    const speciesFieldGuideHtml = SPECIES_IDS.map((spId) => {
+      const sp = SPECIES_CATALOG[spId];
+      const skill = SPECIES_SKILL_CATALOG[sp.skillId];
+      const perks = SPECIES_MASTERY_PERKS[spId] ?? [];
+      const unlockLabel = sp.starter
+        ? "STARTER HERO"
+        : spId === "hedgehog"
+          ? "ACT II RESCUE"
+          : spId === "armadillo"
+            ? "ACT III RESCUE"
+            : `${sp.unlockCost} ESSENCE`;
+      const accent =
+        spId === "mole"
+          ? "#f59e0b"
+          : spId === "norway_rat"
+            ? "#38bdf8"
+            : spId === "badger"
+              ? "#f43f5e"
+              : spId === "glider_squirrel"
+                ? "#34d399"
+                : spId === "hedgehog"
+                  ? "#a78bfa"
+                  : "#fb923c";
+      const perkSummary = perks
+        .map((pk) => `Lv.${pk.unlockLevel} ${pk.name}`)
+        .join(" · ");
+      return `
+        <article class="cs-codex-cast-card" data-species-codex="${spId}" style="--cast-accent:${accent}">
+          <img class="cs-codex-cast-portrait" src="${resolvePortrait(spId)}" alt="${escapeHtml(sp.name)}" loading="lazy" />
+          <div class="cs-codex-cast-copy">
+            <div class="cs-codex-cast-head">
+              <strong>${escapeHtml(sp.name)}</strong>
+              <em class="cs-codex-cast-faction cs-fac-vanguard" data-codex-sp-status="${spId}">${escapeHtml(unlockLabel)}</em>
+            </div>
+            <span>Skill [V]: ${escapeHtml(skill.name)} · SPD ${sp.moveSpeed.toFixed(1)} · JMP ${sp.jumpImpulse.toFixed(1)}</span>
+            <small>${escapeHtml(skill.description)}</small>
+            ${perkSummary ? `<small>Mastery: ${escapeHtml(perkSummary)}</small>` : ""}
+          </div>
+        </article>
+      `;
+    }).join("");
+
     const bossHtml = `
       <article class="cs-codex-boss-dossier" data-ref="codex-boss-dossier">
         <div class="cs-codex-boss-hero">
@@ -156,6 +234,7 @@ export class CodexDialog {
             <span class="cs-codex-kicker">STAGE 4/4 FINALE · IRONBACK CITADEL</span>
             <h3 class="cs-codex-boss-name">${escapeHtml(BOSS_NAME)}</h3>
           </div>
+          <span class="cs-codex-slain-pill" data-ref="codex-boss-slain" title="Total Ironback Bosses defeated across Campaign &amp; Gauntlet">0 Slain</span>
           <span class="cs-codex-shape-pip">${getShapeMarkerSvg("square", { size: 18, color: "#fb7185", danger: true, title: "Boss Threat Marker" })}</span>
         </div>
         <p class="cs-codex-blurb">${escapeHtml(GUILD_LORE_CATALOG.ironback_citadel.codexBlurb)} Twin top-shell mortar turrets guard its armored carapace.</p>
@@ -183,6 +262,29 @@ export class CodexDialog {
           <li><strong>Phase 3 (≤32% HP):</strong> Citadel Overdrive Salvo — 3 overlapping hazard rings; use Retreat Brace or tunnels to hold footing.</li>
         </ol>
       </article>
+      <section class="cs-codex-cast-section">
+        <h3 class="cs-codex-cast-title">Story Campaign Act Bosses (Acts I–IV)</h3>
+        <div class="cs-codex-cast-grid">
+          ${CAMPAIGN_MISSIONS.map((m) => {
+            const b = m.boss;
+            if (!b) return "";
+            const act = CAMPAIGN_ACTS[m.act - 1];
+            return `
+              <article class="cs-codex-cast-card" data-codex-boss-mission="${m.id}" style="--cast-accent:${b.accentColor}">
+                <span class="cs-codex-crest">${getBossSvgIcon(24, b.name)}</span>
+                <div class="cs-codex-cast-copy">
+                  <div class="cs-codex-cast-head">
+                    <strong>Act ${m.act} · ${escapeHtml(b.name)}</strong>
+                    <em class="cs-codex-cast-faction cs-fac-ironback" data-codex-boss-status="${m.id}">UNCONQUERED</em>
+                  </div>
+                  <span>${escapeHtml(m.locationName)} (${escapeHtml(act?.subtitle ?? "")}) · ${b.maxHp} HP / ${b.turretHp}×2 Turrets</span>
+                  <small>${escapeHtml(m.synopsis)}</small>
+                </div>
+              </article>
+            `;
+          }).join("")}
+        </div>
+      </section>
     `;
 
     this.dialog.innerHTML = `
@@ -200,16 +302,27 @@ export class CodexDialog {
 
         <div class="cs-settings-tablist cs-codex-tablist" role="tablist" aria-label="Codex Sections">
           <button type="button" role="tab" class="cs-settings-tab" id="cs-codex-tab-guilds" data-codex-tab="guilds" aria-selected="true" tabindex="0">Guilds (4)</button>
-          <button type="button" role="tab" class="cs-settings-tab" id="cs-codex-tab-elites" data-codex-tab="elites" aria-selected="false" tabindex="-1">Elites (3)</button>
+          <button type="button" role="tab" class="cs-settings-tab" id="cs-codex-tab-elites" data-codex-tab="elites" aria-selected="false" tabindex="-1">Heroes &amp; Elites</button>
           <button type="button" role="tab" class="cs-settings-tab" id="cs-codex-tab-boss" data-codex-tab="boss" aria-selected="false" tabindex="-1">Ironback Boss</button>
         </div>
 
         <div class="cs-codex-body">
           <div class="cs-codex-panel" role="tabpanel" id="cs-codex-panel-guilds" aria-labelledby="cs-codex-tab-guilds" data-codex-panel="guilds">
             <div class="cs-codex-grid">${guildsHtml}</div>
+            <section class="cs-codex-cast-section">
+              <h3 class="cs-codex-cast-title">Story Campaign Cast Chronicle (10 Characters)</h3>
+              <div class="cs-codex-cast-grid">${castChronicleHtml}</div>
+            </section>
           </div>
           <div class="cs-codex-panel" role="tabpanel" id="cs-codex-panel-elites" aria-labelledby="cs-codex-tab-elites" data-codex-panel="elites" hidden>
-            <div class="cs-codex-grid">${elitesHtml}</div>
+            <section class="cs-codex-cast-section cs-codex-cast-top">
+              <h3 class="cs-codex-cast-title">Playable Vanguard Heroes (6 Species Field Guide)</h3>
+              <div class="cs-codex-cast-grid">${speciesFieldGuideHtml}</div>
+            </section>
+            <section class="cs-codex-cast-section">
+              <h3 class="cs-codex-cast-title">Enemy Guild Elite Archetypes (3 Units)</h3>
+              <div class="cs-codex-grid cs-codex-elites-grid">${elitesHtml}</div>
+            </section>
           </div>
           <div class="cs-codex-panel" role="tabpanel" id="cs-codex-panel-boss" aria-labelledby="cs-codex-tab-boss" data-codex-panel="boss" hidden>
             ${bossHtml}
@@ -237,6 +350,79 @@ export class CodexDialog {
     }
 
     this.bindEvents();
+    this.syncLiveProgress();
+  }
+
+  /** Refresh live Species Mastery & Boss Trophy badges inside the Codex from the current Commander profile. */
+  public syncLiveProgress(): void {
+    if (this.disposed || !this.getProfile) return;
+    if (typeof this.dialog.querySelector !== "function") return;
+    const profile = this.getProfile();
+    const unlockedSet = new Set(profile.unlockedSpecies ?? []);
+    for (const spId of SPECIES_IDS) {
+      const badge = this.dialog.querySelector<HTMLElement>(
+        `[data-codex-sp-status="${spId}"]`,
+      );
+      if (!badge) continue;
+      const unlocked = unlockedSet.has(spId);
+      const isSelected = profile.selectedSpecies === spId;
+      const mastery = computeSpeciesMastery(
+        spId,
+        profile.speciesXp?.[spId] ?? 0,
+      );
+      badge.classList.remove("cs-fac-vanguard", "cs-fac-ironback", "cs-fac-active");
+      if (isSelected) {
+        badge.textContent = `ACTIVE · Lv.${mastery.level}`;
+        badge.classList.add("cs-fac-active");
+      } else if (unlocked) {
+        badge.textContent = `UNLOCKED · Lv.${mastery.level}`;
+        badge.classList.add("cs-fac-vanguard");
+      } else {
+        const sp = SPECIES_CATALOG[spId];
+        badge.textContent =
+          spId === "hedgehog"
+            ? "ACT II RESCUE"
+            : spId === "armadillo"
+              ? "ACT III RESCUE"
+              : `${sp.unlockCost} ESSENCE`;
+        badge.title = "Rescue in Story Campaign or unlock in Essence Shop";
+        badge.classList.add("cs-fac-ironback");
+      }
+    }
+
+    const slainEl = this.dialog.querySelector<HTMLElement>(
+      '[data-ref="codex-boss-slain"]',
+    );
+    if (slainEl) {
+      const slain = profile.careerStats?.bossDefeats ?? 0;
+      slainEl.textContent = `${slain} Slain`;
+    }
+
+    const completedMap = profile.campaign?.completedMissions ?? {};
+    for (const m of CAMPAIGN_MISSIONS) {
+      if (!m.boss) continue;
+      const bossBadge = this.dialog.querySelector<HTMLElement>(
+        `[data-codex-boss-status="${m.id}"]`,
+      );
+      if (!bossBadge) continue;
+      const rec = completedMap[m.id];
+      bossBadge.classList.remove("cs-fac-vanguard", "cs-fac-ironback", "cs-fac-active");
+      if (rec) {
+        const diffTag =
+          rec.bestDifficulty === "mythic"
+            ? "MYTHIC"
+            : rec.bestDifficulty === "veteran"
+              ? "VETERAN"
+              : "DEFEATED";
+        bossBadge.textContent = `${diffTag} · ${rec.stars}/3★`;
+        bossBadge.classList.add(
+          rec.bestDifficulty === "mythic" ? "cs-fac-active" : "cs-fac-vanguard",
+        );
+      } else {
+        bossBadge.textContent = "UNCONQUERED";
+        bossBadge.classList.add("cs-fac-ironback");
+      }
+    }
   }
 
   /** Return the underlying native `<dialog>` element. */
@@ -258,6 +444,7 @@ export class CodexDialog {
   /** Open the native `<dialog>` Codex via `showModal()` (with graceful JSDOM fallback). */
   public open(initialTab?: CodexTabId): void {
     if (this.disposed) return;
+    this.syncLiveProgress();
     this.backdropPointerDownOutside = false;
     if (initialTab) {
       this.selectTab(initialTab, false);

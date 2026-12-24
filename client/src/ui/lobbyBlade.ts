@@ -1,8 +1,10 @@
 import {
   BIOME_MAP_CATALOG,
+  CAMPAIGN_STAR_MILESTONES,
   DEFAULT_STARTING_COINS,
   GADGET_CATALOG,
   GAME_TITLE,
+  MAX_FORGE_TIER,
   MAX_LOADOUT_SLOTS,
   PLAYER_COLOR_PALETTE,
   ROUND_COUNT_CHOICES,
@@ -10,6 +12,14 @@ import {
   SPECIES_IDS,
   SPECIES_SKILL_CATALOG,
   STANDARD_GADGET_IDS,
+  computeCommanderLevel,
+  computeCommanderPowerRating,
+  computeSpeciesMastery,
+  countSpentTalentPoints,
+  getBountyDefinition,
+  getCampaignMission,
+  getForgeBonusForTier,
+  getNextRecommendedCampaignMissionId,
   validateAndBuildStartingLoadout,
   type BotDifficulty,
   type GadgetId,
@@ -57,6 +67,8 @@ export interface LobbyBladeCallbacks {
   onStartGauntlet?: () => void;
   onQuickMatch?: (mode?: GameMode) => void;
   onPlayDailyPuzzle?: () => void;
+  onOpenCampaign?: () => void;
+  onOpenWarRoom?: (tab?: "campaign" | "talents" | "forge" | "relics" | "bounties") => void;
   onOpenCodex?: () => void;
   onExportProfileCode?: () => string;
   onImportProfileCode?: (code: string) => void;
@@ -128,6 +140,7 @@ export interface LobbyBladeActions {
   onToggleBackup?: () => void;
   onCloseBackup?: () => void;
   onOpenCodexDialog: () => void;
+  onOpenWarRoomDialog?: (tab?: "campaign" | "talents" | "forge" | "relics" | "bounties") => void;
   onExportCodePreview?: (code: string) => void;
   onShowToast: (message: string, tone?: "info" | "success" | "error") => void;
 }
@@ -373,14 +386,22 @@ export function renderLobbyBladeHtml(params: {
     `,
   ).join("");
 
+  const isOnlineLoadoutPreview =
+    isOnlineRoom ||
+    flags.multiplayerOpen ||
+    flags.selectedTitleMode === "online";
+
   const loadoutBarIconsHtml = activeLoadout
-    .map(
-      (gid) => `
-      <span class="cs-loadout-icon-chip" style="--icon-accent:${gadgetAccents[gid]}" title="${escapeHtml(GADGET_CATALOG[gid].name)}">
+    .map((gid) => {
+      const mk = isOnlineLoadoutPreview
+        ? 1
+        : (profile.forgeLevels?.[gid as StandardGadgetId] ?? 1);
+      return `
+      <span class="cs-loadout-icon-chip ${mk >= 2 ? `cs-loadout-mk${Math.min(5, mk)}` : ""}" style="--icon-accent:${gadgetAccents[gid]}" title="${escapeHtml(GADGET_CATALOG[gid].name)}${mk >= 2 ? ` (Forged Mk.${mk})` : ""}">
         ${getGadgetSvgIcon(gid, 18)}
       </span>
-    `,
-    )
+    `;
+    })
     .join("");
 
   const loadoutCardsHtml = STANDARD_GADGET_IDS.map((gid) => {
@@ -399,6 +420,26 @@ export function renderLobbyBladeHtml(params: {
       : isSelected
         ? `EQUIPPED · ${def.shopCost} ${getUiIcon("coin", 12)}`
         : `${def.shopCost} ${getUiIcon("coin", 12)}`;
+    const forgeTier = isOnlineLoadoutPreview
+      ? 1
+      : (profile.forgeLevels?.[gid] ?? 1);
+    const forgeBonus = forgeTier >= 2 ? getForgeBonusForTier(forgeTier) : null;
+    const forgePillHtml = forgeBonus
+      ? `<span class="cs-loadout-forge-pill cs-lmk${Math.min(5, forgeTier)}">Mk.${forgeTier}</span>`
+      : "";
+    const effDmg = Math.round(
+      def.baseDamage * (1 + (forgeBonus?.damageBonusPct ?? 0)),
+    );
+    const effCarve =
+      def.carveRadius > 0
+        ? (def.carveRadius * (1 + (forgeBonus?.carveBonusPct ?? 0))).toFixed(1)
+        : null;
+    const statLine =
+      gid === "mend_brew"
+        ? `Heal +${Math.round((def.healAmount ?? 45) * (1 + (forgeBonus?.damageBonusPct ?? 0)))} HP · Free`
+        : gid === "vine_grapple"
+          ? `Zip ${(18 * (1 + (forgeBonus?.carveBonusPct ?? 0))).toFixed(forgeBonus ? 1 : 0)}m · Free`
+          : `${def.subSporeCount && def.subSporeCount > 1 ? `${effDmg}×${def.subSporeCount}` : effDmg} DMG${effCarve ? ` · ${effCarve}m` : ""}`;
 
     return `
       <button
@@ -410,7 +451,9 @@ export function renderLobbyBladeHtml(params: {
         <div class="cs-loadout-card-top">
           <span class="cs-loadout-card-icon" style="--icon-accent:${gadgetAccents[gid]}">${getGadgetSvgIcon(gid, 28)}</span>
           <span class="cs-loadout-card-name">${escapeHtml(def.name)}</span>
+          ${forgePillHtml}
         </div>
+        <div class="cs-loadout-stat-line ${forgeBonus ? "cs-stat-forged" : ""}">${escapeHtml(statLine)}</div>
         <div class="cs-loadout-card-desc">${escapeHtml(gadgetConciseEffect[gid])}</div>
         <div class="cs-loadout-card-foot">
           <span class="cs-loadout-charges">${chargeLabel}</span>
@@ -420,19 +463,39 @@ export function renderLobbyBladeHtml(params: {
     `;
   }).join("");
 
+  const totalForgeMk = STANDARD_GADGET_IDS.reduce(
+    (sum, g) => sum + Math.max(1, Math.min(MAX_FORGE_TIER, profile.forgeLevels?.[g] ?? 1)),
+    0,
+  );
+  const maxForgeMk = STANDARD_GADGET_IDS.length * MAX_FORGE_TIER;
+  const forgePromoCardHtml = `
+    <button type="button" class="cs-loadout-card cs-loadout-forge-cta" data-action="open-warroom-forge">
+      <div class="cs-loadout-card-top">
+        <span class="cs-loadout-card-icon" style="--icon-accent:#f59e0b">${getUiIcon("armory", 24)}</span>
+        <span class="cs-loadout-card-name">Pip's Siege Forge</span>
+      </div>
+      <div class="cs-loadout-stat-line cs-stat-forged">${totalForgeMk}/${maxForgeMk} Mk · ${profile.alloy ?? 0} Alloy</div>
+      <div class="cs-loadout-card-desc">${isOnlineLoadoutPreview ? "Fair PvP · Forged 3D rune skins still display!" : "Temper weapons Mk.II–V for PvE power & 3D runes."}</div>
+      <div class="cs-loadout-card-foot">
+        <span class="cs-loadout-charges">WAR ROOM</span>
+        <span class="cs-loadout-price">Open Forge →</span>
+      </div>
+    </button>
+  `;
+
   const loadoutDrawerHtml = flags.loadoutOpen
     ? `
       <aside class="cs-loadout-drawer cs-glass">
         <div class="cs-loadout-head">
-          <span class="cs-loadout-title">Starting Loadout (${MAX_LOADOUT_SLOTS} Slots)</span>
+          <span class="cs-loadout-title">Starting Loadout</span>
           <div class="cs-loadout-head-right">
-            <span class="cs-coin-badge">${getUiIcon("coin", 13)}<span>${remainingStartCoins} / ${DEFAULT_STARTING_COINS}</span></span>
+            <span class="cs-coin-badge">${getUiIcon("coin", 13)}<span>${remainingStartCoins}/${DEFAULT_STARTING_COINS}</span></span>
             <button type="button" class="cs-mini-pill-btn" data-action="reset-loadout">Reset</button>
             <button type="button" class="cs-close-btn" data-action="close-loadout" aria-label="Close Loadout Customizer">×</button>
           </div>
         </div>
-        <div class="cs-shop-sub">Unspent Siege Coins carry straight into Round 1! Click equipped abilities to refund.</div>
-        <div class="cs-loadout-grid">${loadoutCardsHtml}</div>
+        <div class="cs-shop-sub">${isOnlineLoadoutPreview ? "Fair Online PvP: Base weapon stats active. Unspent Siege Coins carry into Round 1!" : "Unspent Siege Coins carry straight into Round 1! Forged Mk.II–V bonuses active in PvE."}</div>
+        <div class="cs-loadout-grid">${loadoutCardsHtml}${forgePromoCardHtml}</div>
       </aside>
     `
     : "";
@@ -675,13 +738,17 @@ export function renderLobbyBladeHtml(params: {
     ? `
       <aside class="cs-shop-drawer cs-glass">
         <div class="cs-shop-head">
-          <span class="cs-shop-head-title">${getUiIcon("essence", 16)}<span>Essence Shop</span></span>
+          <span class="cs-shop-head-title">${getUiIcon("essence", 16)}<span>Essence Shop</span><strong class="cs-shop-bal">${profile.essence} Ess</strong></span>
           <button type="button" class="cs-close-btn" data-action="close-shop" aria-label="Close Shop">×</button>
         </div>
         <div class="cs-shop-sub">Unlockable Critters</div>
         <div class="cs-shop-list">${unlockableSpeciesHtml}</div>
         <div class="cs-shop-sub">Cosmetic Aura Accents</div>
         <div class="cs-shop-list">${cosmeticCardsHtml}</div>
+        <div class="cs-shop-forge-cta">
+          <span>Want to temper Mk.II–V weapons or open War Chests?</span>
+          <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-action="open-warroom-forge">Open War Room &amp; Siege Forge →</button>
+        </div>
       </aside>
     `
     : "";
@@ -700,9 +767,21 @@ export function renderLobbyBladeHtml(params: {
   const activeDiffMeta =
     BOT_DIFFICULTY_META.find((d) => d.id === activeBotDifficulty) ??
     BOT_DIFFICULTY_META[1];
+  const selectedTitleMode: TitleStageMode =
+    flags.selectedTitleMode ??
+    (isOnlineRoom || flags.multiplayerOpen
+      ? "online"
+      : activeMode === "gauntlet"
+        ? "gauntlet"
+        : "skirmish");
   const showRulesBody = flags.rulesExpanded || isOnlineRoom;
   const modeLabel = (activeMode ?? "ffa").toUpperCase();
-  const rulesSummary = `${activeThemeMeta?.shortLabel ?? "Emerald"} · ${activeRoundsMeta?.label ?? "5 Rds"} · ${modeLabel} · ${activeBots ?? 3} ${activeDiffMeta?.label ?? "Tactical"}`;
+  const rulesSummary =
+    !isOnlineRoom && selectedTitleMode === "gauntlet"
+      ? `4 Islands · Boss Siege · ${activeBots ?? 3} ${activeDiffMeta?.label ?? "Tactical"}`
+      : !isOnlineRoom && selectedTitleMode === "daily"
+        ? `${dailyThemeMeta?.shortLabel ?? "Spire"} · Fixed Seed · Par ${dailyPuzzle.turnParGold ?? 3}T/${dailyPuzzle.turnParSilver ?? 5}T/${dailyPuzzle.turnParBronze ?? 7}T`
+        : `${activeThemeMeta?.shortLabel ?? "Emerald"} · ${activeRoundsMeta?.label ?? "5 Rds"} · ${modeLabel} · ${activeBots ?? 3} ${activeDiffMeta?.label ?? "Tactical"}`;
 
   const hpBarPct = Math.round(
     Math.min(100, Math.max(25, (activeSpecDef.baseHp / 150) * 100)),
@@ -714,15 +793,99 @@ export function renderLobbyBladeHtml(params: {
     Math.min(100, Math.max(25, (activeSpecDef.jumpImpulse / 12.2) * 100)),
   );
 
+  const completedMissionRecs = Object.values(
+    profile.campaign?.completedMissions ?? {},
+  );
+  const campaignClearedCount = completedMissionRecs.length;
+  let campaignTotalStars = 0;
+  for (const rec of completedMissionRecs) {
+    campaignTotalStars += Math.min(3, Math.max(0, rec.stars));
+  }
+  const cmdLevelInfo = computeCommanderLevel(
+    profile.xp ?? 0,
+    campaignTotalStars,
+  );
+  const cmdPowerRating = computeCommanderPowerRating({
+    commanderLevel: cmdLevelInfo.level,
+    totalStars: campaignTotalStars,
+    talentRanks: profile.talentRanks,
+    forgeLevels: profile.forgeLevels,
+    unlockedRelics: profile.unlockedRelics,
+    equippedRelics: profile.equippedRelics,
+  });
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const dailySupplyReady =
+    (profile.dailySupply?.lastClaimDate ?? "") !== todayUtc ? 1 : 0;
   const playerRank = getPlayerRank(profile.xp ?? 0);
-  const rankProgressPct = Math.round(playerRank.progress * 100);
-  const selectedTitleMode: TitleStageMode =
-    flags.selectedTitleMode ??
-    (isOnlineRoom || flags.multiplayerOpen
-      ? "online"
-      : activeMode === "gauntlet"
-        ? "gauntlet"
-        : "skirmish");
+  const rankProgressPct = Math.round(cmdLevelInfo.progress * 100);
+  const heroMasteryInfo = computeSpeciesMastery(
+    profile.selectedSpecies,
+    profile.speciesXp?.[profile.selectedSpecies] ?? 0,
+  );
+  const equippedRelicsCount = (profile.equippedRelics ?? []).length;
+  const highestForgeMark = Math.max(
+    1,
+    ...Object.values(profile.forgeLevels ?? {}).filter(
+      (n): n is number => typeof n === "number" && Number.isFinite(n),
+    ),
+  );
+  const unspentTalentPts = Math.max(
+    0,
+    cmdLevelInfo.totalTalentPointsEarned -
+      countSpentTalentPoints(profile.talentRanks ?? {}),
+  );
+  const ownedChestCount =
+    (profile.chests?.bronze ?? 0) +
+    (profile.chests?.silver ?? 0) +
+    (profile.chests?.gold ?? 0) +
+    (profile.chests?.mythic ?? 0);
+  const claimableBountyCount = (profile.bounties ?? []).filter((b) => {
+    const def = getBountyDefinition(b.id);
+    return def !== null && !b.claimed && b.progress >= def.target;
+  }).length;
+  const claimedMilestones = new Set(profile.campaign?.claimedStarMilestones ?? []);
+  const claimableMilestoneCount = CAMPAIGN_STAR_MILESTONES.filter(
+    (m) =>
+      campaignTotalStars >= m.starsRequired &&
+      !claimedMilestones.has(m.starsRequired),
+  ).length;
+  const warRoomAlertCount =
+    unspentTalentPts +
+    ownedChestCount +
+    claimableBountyCount +
+    claimableMilestoneCount +
+    dailySupplyReady;
+  const nextCampaignMission =
+    campaignClearedCount > 0
+      ? getCampaignMission(
+          getNextRecommendedCampaignMissionId(
+            Object.keys(profile.campaign?.completedMissions ?? {}),
+          ),
+        )
+      : null;
+  const campaignSubText = nextCampaignMission
+    ? `Next: ${nextCampaignMission.act}.${nextCampaignMission.indexInAct} ${nextCampaignMission.title} · ${campaignTotalStars}/72 Stars`
+    : t("title.mode.campaign_sub", {
+        cleared: campaignClearedCount,
+        stars: campaignTotalStars,
+      });
+  const completedMissionMap = profile.campaign?.completedMissions ?? {};
+  const actLiberationPipsHtml = ([1, 2, 3, 4] as const)
+    .map((actNum) => {
+      const liberated = Boolean(completedMissionMap[`m${actNum}_6`]);
+      const started = [1, 2, 3, 4, 5, 6].some((idx) =>
+        Boolean(completedMissionMap[`m${actNum}_${idx}`]),
+      );
+      const cls = liberated
+        ? "cs-act-liberated"
+        : started
+          ? "cs-act-active"
+          : "";
+      return `<span class="cs-title-act-pip ${cls}"></span>`;
+    })
+    .join("");
+  const isOnlineStaging =
+    isOnlineRoom || flags.multiplayerOpen || selectedTitleMode === "online";
   const showStagingPanel =
     Boolean(flags.stagingOpen) ||
     isOnlineRoom ||
@@ -775,6 +938,16 @@ export function renderLobbyBladeHtml(params: {
 
       <nav class="cs-title-rail" aria-label="Main Menu">
         <div class="cs-title-rail-tier" role="group" aria-label="Game Modes">
+          <button type="button" class="cs-title-cmd cs-title-cmd-campaign" data-action="open-campaign" data-mode-cta="campaign">
+            <span class="cs-title-cmd-ptr" aria-hidden="true">▸</span>
+            <span class="cs-title-cmd-copy">
+              <span class="cs-title-cmd-label-row">
+                <span class="cs-title-cmd-label">${escapeHtml(t("title.mode.campaign"))}</span>
+                <span class="cs-title-act-pips" aria-hidden="true" title="Acts I–IV Liberation Progress">${actLiberationPipsHtml}</span>
+              </span>
+              <span class="cs-title-cmd-sub">${escapeHtml(campaignSubText)}</span>
+            </span>
+          </button>
           <button type="button" class="cs-title-cmd" data-action="enter-staging" data-stage-mode="skirmish" data-mode-cta="skirmish">
             <span class="cs-title-cmd-ptr" aria-hidden="true">▸</span>
             <span class="cs-title-cmd-copy">
@@ -818,6 +991,11 @@ export function renderLobbyBladeHtml(params: {
         <div class="cs-title-rail-sep" aria-hidden="true"></div>
 
         <div class="cs-title-rail-tier cs-title-rail-utility">
+          <button type="button" class="cs-title-cmd cs-title-cmd-util" data-action="open-warroom">
+            <span class="cs-title-cmd-ptr" aria-hidden="true">▸</span>
+            <span class="cs-title-cmd-label">${escapeHtml(t("title.utility.warroom"))}</span>
+            ${warRoomAlertCount > 0 ? `<span class="cs-wr-badge-alert">${warRoomAlertCount}</span>` : ""}
+          </button>
           <button type="button" class="cs-title-cmd cs-title-cmd-util" data-action="open-codex">
             <span class="cs-title-cmd-ptr" aria-hidden="true">▸</span>
             <span class="cs-title-cmd-label">${escapeHtml(t("title.utility.codex"))}</span>
@@ -835,7 +1013,7 @@ export function renderLobbyBladeHtml(params: {
       </nav>
 
       <footer class="cs-title-meta-foot">
-        <span class="cs-title-rank-label">Lv.${playerRank.level} · ${escapeHtml(playerRank.title)}</span>
+        <button type="button" class="cs-title-rank-label cs-title-rank-btn" data-action="open-warroom-talents" title="Open Commander Talents &amp; Species Mastery">Lv.${cmdLevelInfo.level} · ${escapeHtml(cmdLevelInfo.title)} · PWR ${cmdPowerRating}</button>
         <span class="cs-title-hero-caption">${escapeHtml(activeSpecDef.name)} (${escapeHtml(profile.displayName)})</span>
       </footer>
     </div>
@@ -851,21 +1029,60 @@ export function renderLobbyBladeHtml(params: {
         </div>
       `
       : selectedTitleMode === "gauntlet"
-        ? `
-          <div class="cs-staging-launch-row">
-            <button type="button" class="cs-btn cs-btn-primary cs-btn-full cs-launch-cta" data-action="start-gauntlet" data-mode-cta="gauntlet" data-start="true">
-              ${getModeSvgIcon("gauntlet", 18)}<span>${escapeHtml(t("title.mode.gauntlet"))} · LAUNCH</span>
-            </button>
-          </div>
-        `
+        ? (() => {
+            const gauntletClears = profile.careerStats?.gauntletClears ?? 0;
+            const bossDefeats = profile.careerStats?.bossDefeats ?? 0;
+            return `
+              <div class="cs-staging-launch-row">
+                <button type="button" class="cs-btn cs-btn-primary cs-btn-full cs-launch-cta" data-action="start-gauntlet" data-mode-cta="gauntlet" data-start="true">
+                  ${getModeSvgIcon("gauntlet", 18)}<span>${escapeHtml(t("title.mode.gauntlet"))} · LAUNCH</span>
+                </button>
+              </div>
+              <div class="cs-gauntlet-stage-card" aria-label="4-Stage Archipelago Gauntlet Preview">
+                <div class="cs-daily-stage-head">
+                  <strong>4-Island Escalating Boss Siege</strong>
+                  <span>+1 Silver Chest on Clear</span>
+                </div>
+                <div class="cs-gauntlet-steps">
+                  <span>1. Emerald</span><span>→</span><span>2. Canyon</span><span>→</span><span>3. Pillars</span><span>→</span><strong class="cs-gauntlet-boss-step">4. Dreadnought</strong>
+                </div>
+                <div class="cs-daily-stage-foot">
+                  <span>Keep Mutations Across Stages · PvE Build Active</span>
+                  <strong>${gauntletClears} Clears · ${bossDefeats} Boss KOs</strong>
+                </div>
+              </div>
+            `;
+          })()
         : selectedTitleMode === "daily"
-          ? `
-            <div class="cs-staging-launch-row">
-              <button type="button" class="cs-btn cs-btn-primary cs-btn-full cs-launch-cta" data-action="play-daily-puzzle" data-mode-cta="daily" data-start="true">
-                ${getModeSvgIcon("daily", 18)}<span>${escapeHtml(t("title.mode.daily"))} · ${escapeHtml(dailySpeciesMeta.shortName)}</span>
-              </button>
-            </div>
-          `
+          ? (() => {
+              const parGold = dailyPuzzle.turnParGold ?? 3;
+              const parSilver = dailyPuzzle.turnParSilver ?? 5;
+              const parBronze = dailyPuzzle.turnParBronze ?? 7;
+              const dailyGolds = profile.careerStats?.dailyGoldMedals ?? 0;
+              const dailyWins = profile.careerStats?.dailyWins ?? 0;
+              return `
+                <div class="cs-staging-launch-row">
+                  <button type="button" class="cs-btn cs-btn-primary cs-btn-full cs-launch-cta" data-action="play-daily-puzzle" data-mode-cta="daily" data-start="true">
+                    ${getModeSvgIcon("daily", 18)}<span>${escapeHtml(t("title.mode.daily"))} · ${escapeHtml(dailySpeciesMeta.shortName)}</span>
+                  </button>
+                </div>
+                <div class="cs-daily-stage-card" aria-label="Today's Daily Siege Challenge">
+                  <div class="cs-daily-stage-head">
+                    <strong>${escapeHtml(dailyPuzzle.title)}</strong>
+                    <span>${escapeHtml(dailyPuzzle.dateKey)}</span>
+                  </div>
+                  <div class="cs-daily-stage-pars">
+                    <span class="cs-par-gold">Gold ≤ ${parGold}T (+100 Ess · +1 Chest)</span>
+                    <span class="cs-par-silver">Silver ≤ ${parSilver}T</span>
+                    <span class="cs-par-bronze">Bronze ≤ ${parBronze}T</span>
+                  </div>
+                  <div class="cs-daily-stage-foot">
+                    <span>Hero: ${escapeHtml(dailySpeciesMeta.shortName)} · ${escapeHtml(dailyThemeMeta?.shortLabel ?? "Spire")} · Fixed Seed</span>
+                    <strong>${dailyGolds > 0 ? `${dailyGolds} Gold · ${dailyWins} Clears` : `${dailyWins} Career Clears`}</strong>
+                  </div>
+                </div>
+              `;
+            })()
           : `
             <div class="cs-staging-launch-row">
               <button type="button" class="cs-btn cs-btn-primary cs-btn-full cs-launch-cta" data-action="play-sandbox" data-mode-cta="skirmish" data-start="true">
@@ -888,11 +1105,11 @@ export function renderLobbyBladeHtml(params: {
             <h1 class="cs-title">${escapeHtml(t("lobby.staging.roster"))}</h1>
           </div>
           <div class="cs-head-badges">
-            <div class="cs-rank-pill" title="Rank ${playerRank.level}: ${escapeHtml(playerRank.title)} (${playerRank.xp} XP)">
-              <span>Lv.${playerRank.level}</span>
+            <button type="button" class="cs-rank-pill cs-rank-pill-btn" data-action="open-warroom-talents" title="Commander Lv.${cmdLevelInfo.level}: ${escapeHtml(cmdLevelInfo.title)} · PWR ${cmdPowerRating} (Click to open War Room &amp; Talents)">
+              <span>Lv.${cmdLevelInfo.level} · PWR ${cmdPowerRating}</span>
               <div class="cs-rank-xp-track"><div class="cs-rank-xp-fill" style="width:${rankProgressPct}%"></div></div>
-            </div>
-            <div class="cs-essence-pill" title="Siege Essence">
+            </button>
+            <div class="cs-essence-pill" title="Siege Essence · Rank ${playerRank.level}">
               ${getUiIcon("essence", 14)}<strong>${profile.essence}</strong>
             </div>
           </div>
@@ -1017,9 +1234,21 @@ export function renderLobbyBladeHtml(params: {
           <div class="cs-hero-stat-track"><div class="cs-hero-stat-fill" style="width:${jmpBarPct}%"></div></div>
         </div>
       </div>
+      <div class="cs-hero-stage-rpg-row ${isOnlineStaging ? "cs-rpg-pvp-fair" : ""}">
+        ${
+          isOnlineStaging
+            ? `<span>FAIR PVP · Equalized Stats</span><span>Cosmetic Showcase</span>`
+            : `<span>Mastery Lv.${heroMasteryInfo.level}/10</span><span>${equippedRelicsCount}/3 Relics · Mk.${highestForgeMark}</span>`
+        }
+      </div>
       <div class="cs-hero-stage-foot">
-        <span>${escapeHtml(activeThemeMeta?.label ?? "Emerald Spire")}</span>
-        <span>${modeLabel} · ${escapeHtml(activeRoundsMeta?.label ?? "5 Rds")}</span>
+        ${
+          selectedTitleMode === "daily"
+            ? `<span>Daily Siege · ${escapeHtml(dailyThemeMeta?.shortLabel ?? "Spire")}</span><span>Fixed Seed · ${escapeHtml(dailySpeciesMeta.shortName)}</span>`
+            : selectedTitleMode === "gauntlet"
+              ? `<span>Archipelago Gauntlet</span><span>4-Stage Boss Siege</span>`
+              : `<span>${escapeHtml(activeThemeMeta?.label ?? "Emerald Spire")}</span><span>${modeLabel} · ${escapeHtml(activeRoundsMeta?.label ?? "5 Rds")}</span>`
+        }
       </div>
     </div>
   `;
@@ -1068,7 +1297,7 @@ export function bindLobbyBladeEvents(params: {
     const hoverCb = callbacks.onUiHover;
     lobbyLayer
       .querySelectorAll(
-        ".cs-btn, .cs-title-cmd, .cs-blade-mode-btn, .cs-sp-tile, .cs-daily-puzzle-btn, .cs-loadout-toggle, .cs-shop-toggle",
+        ".cs-btn, .cs-title-cmd, .cs-title-rank-btn, .cs-blade-mode-btn, .cs-sp-tile, .cs-daily-puzzle-btn, .cs-loadout-toggle, .cs-shop-toggle",
       )
       .forEach((el) => {
         el.addEventListener("pointerenter", () => hoverCb());
@@ -1430,6 +1659,58 @@ export function bindLobbyBladeEvents(params: {
         const pid = btn.dataset.transferHost;
         if (pid) callbacks.onTransferHost?.(pid);
       });
+    });
+
+  lobbyLayer
+    .querySelector('[data-action="open-campaign"]')
+    ?.addEventListener("click", () => {
+      callbacks.onUiTabSwitch?.();
+      if (actions.onOpenWarRoomDialog) {
+        actions.onOpenWarRoomDialog("campaign");
+      } else {
+        callbacks.onOpenCampaign?.();
+      }
+    });
+
+  lobbyLayer
+    .querySelector('[data-action="open-warroom-talents"]')
+    ?.addEventListener("click", () => {
+      callbacks.onUiTabSwitch?.();
+      if (actions.onOpenWarRoomDialog) {
+        actions.onOpenWarRoomDialog("talents");
+      } else {
+        callbacks.onOpenWarRoom?.("talents");
+      }
+    });
+
+  lobbyLayer
+    .querySelector('[data-action="open-warroom-forge"]')
+    ?.addEventListener("click", () => {
+      callbacks.onUiTabSwitch?.();
+      if (actions.onOpenWarRoomDialog) {
+        actions.onOpenWarRoomDialog("forge");
+      } else {
+        callbacks.onOpenWarRoom?.("forge");
+      }
+    });
+
+  lobbyLayer
+    .querySelector('[data-action="open-warroom"]')
+    ?.addEventListener("click", () => {
+      callbacks.onUiTabSwitch?.();
+      const defaultTab =
+        (profile.chests?.bronze ?? 0) +
+          (profile.chests?.silver ?? 0) +
+          (profile.chests?.gold ?? 0) +
+          (profile.chests?.mythic ?? 0) >
+        0
+          ? "relics"
+          : "talents";
+      if (actions.onOpenWarRoomDialog) {
+        actions.onOpenWarRoomDialog(defaultTab);
+      } else {
+        callbacks.onOpenWarRoom?.(defaultTab);
+      }
     });
 
   lobbyLayer

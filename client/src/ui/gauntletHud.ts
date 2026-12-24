@@ -2,6 +2,7 @@ import {
   BOSS_VULNERABLE_DAMAGE_MULT,
   GAUNTLET_MAX_STAGES,
   MUTATION_CATALOG,
+  getCampaignMission,
   getGauntletStageSpec,
   getGuildForTheme,
   type BossState,
@@ -258,6 +259,26 @@ export class GauntletHudController {
     if (!isGauntlet || matchState.phase === "MATCH_OVER") {
       this.stageHeaderEl.classList.add("cs-hidden");
       this.lastHeaderSig = "";
+      return;
+    }
+
+    const campaignMission = matchState.campaignMissionId
+      ? getCampaignMission(matchState.campaignMissionId)
+      : null;
+
+    if (campaignMission) {
+      const guildId = getGuildForTheme(campaignMission.theme);
+      const headerTitle = `ACT ${campaignMission.act} · MISSION ${campaignMission.act}.${campaignMission.indexInAct} · ${campaignMission.title.toUpperCase()}`;
+      const sig = `camp|${campaignMission.id}|${guildId}`;
+      this.stageHeaderEl.classList.remove("cs-hidden");
+      if (sig === this.lastHeaderSig) {
+        return;
+      }
+      this.lastHeaderSig = sig;
+      this.stageHeaderEl.innerHTML = `
+        <span class="cs-gauntlet-guild-crest">${getGuildSvgIcon(guildId, 18)}</span>
+        <span class="cs-gauntlet-stage-text" data-ref="gauntlet-stage-text">${escapeHtml(headerTitle)}</span>
+      `;
       return;
     }
 

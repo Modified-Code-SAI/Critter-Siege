@@ -177,7 +177,7 @@ export interface ShotPlaybackServices {
   getLocalPlayerId: () => string | null;
   getAimPower: () => number;
   getDronePing: () => Vec3 | null;
-  getGadgetColor: (id: GadgetId) => number;
+  getGadgetColor: (id: GadgetId, shooterId?: string) => number;
   vfx: VfxSystem;
   audio: SynthAudio;
   announcer: SarcasticAnnouncer;
@@ -586,7 +586,7 @@ export class ShotPlaybackController {
       deferredEventsFlushed: false,
     };
 
-    const gadgetColor = this.svc.getGadgetColor(gadgetId);
+    const gadgetColor = this.svc.getGadgetColor(gadgetId, shooterId);
     const extVfx = this.svc.vfx as unknown as ExtendedVfxHooks;
     extVfx.spawnMuzzleFlash?.(origin, aimDir, gadgetColor, isOverdrive);
     if (isSweetSpotLaunch) {
@@ -802,7 +802,7 @@ export class ShotPlaybackController {
         }
         this.svc.vfx.setProjectileVisual(
           currentPos,
-          this.svc.getGadgetColor("spore_burst"),
+          this.svc.getGadgetColor("spore_burst", pb.shooterId),
           {
             gadgetId: "spore_burst",
             direction: dir,
@@ -839,7 +839,7 @@ export class ShotPlaybackController {
     } else {
       this.svc.vfx.setProjectileVisual(
         inFlight ? currentPos : null,
-        this.svc.getGadgetColor(pb.gadgetId),
+        this.svc.getGadgetColor(pb.gadgetId, pb.shooterId),
         {
           gadgetId: pb.gadgetId,
           direction: dir,
@@ -894,11 +894,16 @@ export class ShotPlaybackController {
       if (pb.impacts.length === 0) {
         const lastPt = pb.path[pb.path.length - 1];
         if (lastPt && lastPt.y <= state.waterLevel + 0.35) {
-          this.svc.vfx.spawnSplash({
-            x: lastPt.x,
-            y: state.waterLevel,
-            z: lastPt.z,
-          });
+          const gadgetRadius = GADGET_CATALOG[pb.gadgetId]?.carveRadius ?? 2.4;
+          const splashIntensity = Math.min(1.85, Math.max(0.9, 0.8 + gadgetRadius * 0.22));
+          this.svc.vfx.spawnSplash(
+            {
+              x: lastPt.x,
+              y: state.waterLevel,
+              z: lastPt.z,
+            },
+            splashIntensity,
+          );
           this.svc.audio.playSplash({ x: lastPt.x, y: state.waterLevel, z: lastPt.z });
           this.svc.cameraRig.triggerShake(0.22, 0.2);
         }
@@ -906,7 +911,7 @@ export class ShotPlaybackController {
       this.emitHitPopups(pb, state);
       this.announceShotOutcome(pb, state);
       for (const dp of pb.drownedPositions) {
-        this.svc.vfx.spawnSplash({ x: dp.x, y: state.waterLevel, z: dp.z });
+        this.svc.vfx.spawnSplash({ x: dp.x, y: state.waterLevel, z: dp.z }, 1.65);
         this.svc.audio.playSplash({ x: dp.x, y: state.waterLevel, z: dp.z });
       }
     }
@@ -962,7 +967,7 @@ export class ShotPlaybackController {
                       y: state.waterLevel,
                       z: landPos.z,
                     };
-                    this.svc.vfx.spawnSplash(splashPos);
+                    this.svc.vfx.spawnSplash(splashPos, hit.knockedOut ? 1.65 : 1.3);
                     this.svc.audio.playSplash(splashPos);
                     this.svc.cameraRig.triggerShake(0.24, 0.22);
                   }

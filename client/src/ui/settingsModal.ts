@@ -40,11 +40,15 @@ export const SETTINGS_TABS: readonly SettingsTabId[] = [
   "backup",
 ] as const;
 
+/** Live audio mix test cues available in the Settings Audio tab. */
+export type AudioTestCueKind = "cannon" | "sweetspot" | "fanfare" | "radio" | "boss";
+
 /** Configuration options for {@link SettingsModal}. */
 export interface SettingsModalOptions {
   store: SettingsStore;
   onOpenChange?: (open: boolean) => void;
   onPlayUiClick?: () => void;
+  onTestAudioCue?: (kind: AudioTestCueKind) => void;
   onExportProfileCode?: () => string;
   onImportProfileCode?: (code: string) => void;
   onShowToast?: (message: string, tone?: "info" | "success" | "error") => void;
@@ -314,6 +318,9 @@ export class SettingsModal {
   private readonly onShowToast:
     | ((message: string, tone?: "info" | "success" | "error") => void)
     | undefined;
+  private readonly onTestAudioCue:
+    | ((kind: AudioTestCueKind) => void)
+    | undefined;
   private readonly dialog: HTMLDialogElement;
   private readonly tabButtons = new Map<SettingsTabId, HTMLButtonElement>();
   private readonly tabPanels = new Map<SettingsTabId, HTMLDivElement>();
@@ -398,6 +405,7 @@ export class SettingsModal {
     this.store = options.store;
     this.onOpenChange = options.onOpenChange;
     this.onPlayUiClick = options.onPlayUiClick;
+    this.onTestAudioCue = options.onTestAudioCue;
     this.onExportProfileCode = options.onExportProfileCode;
     this.onImportProfileCode = options.onImportProfileCode;
     this.onShowToast = options.onShowToast;
@@ -513,47 +521,49 @@ export class SettingsModal {
 
           <div class="cs-settings-panel" role="tabpanel" id="cs-panel-audio" aria-labelledby="cs-tab-audio" data-panel="audio" hidden>
             <div class="cs-setting-group">
-              <div class="cs-setting-slider-row">
-                <div class="cs-setting-slider-head">
-                  <label class="cs-setting-label" for="cs-set-master-vol">Master Volume</label>
-                  <span class="cs-setting-val" data-ref="val-master-vol">85%</span>
+              <div class="cs-audio-mixer-grid">
+                <div class="cs-setting-slider-row">
+                  <div class="cs-setting-slider-head">
+                    <label class="cs-setting-label" for="cs-set-master-vol">Master Volume</label>
+                    <span class="cs-setting-val" data-ref="val-master-vol">85%</span>
+                  </div>
+                  <input type="range" id="cs-set-master-vol" class="cs-settings-range" min="0" max="100" step="1" value="85" data-ref="set-master-vol" />
                 </div>
-                <input type="range" id="cs-set-master-vol" class="cs-settings-range" min="0" max="100" step="1" value="85" data-ref="set-master-vol" />
-              </div>
-              <div class="cs-setting-slider-row">
-                <div class="cs-setting-slider-head">
-                  <label class="cs-setting-label" for="cs-set-sfx-vol">SFX &amp; Foley Volume</label>
-                  <span class="cs-setting-val" data-ref="val-sfx-vol">90%</span>
+                <div class="cs-setting-slider-row">
+                  <div class="cs-setting-slider-head">
+                    <label class="cs-setting-label" for="cs-set-sfx-vol">SFX &amp; Foley</label>
+                    <span class="cs-setting-val" data-ref="val-sfx-vol">90%</span>
+                  </div>
+                  <input type="range" id="cs-set-sfx-vol" class="cs-settings-range" min="0" max="100" step="1" value="90" data-ref="set-sfx-vol" />
                 </div>
-                <input type="range" id="cs-set-sfx-vol" class="cs-settings-range" min="0" max="100" step="1" value="90" data-ref="set-sfx-vol" />
-              </div>
-              <div class="cs-setting-slider-row">
-                <div class="cs-setting-slider-head">
-                  <label class="cs-setting-label" for="cs-set-music-vol">Music Volume</label>
-                  <span class="cs-setting-val" data-ref="val-music-vol">65%</span>
+                <div class="cs-setting-slider-row">
+                  <div class="cs-setting-slider-head">
+                    <label class="cs-setting-label" for="cs-set-music-vol">Music Volume</label>
+                    <span class="cs-setting-val" data-ref="val-music-vol">65%</span>
+                  </div>
+                  <input type="range" id="cs-set-music-vol" class="cs-settings-range" min="0" max="100" step="1" value="65" data-ref="set-music-vol" />
                 </div>
-                <input type="range" id="cs-set-music-vol" class="cs-settings-range" min="0" max="100" step="1" value="65" data-ref="set-music-vol" />
-              </div>
-              <div class="cs-setting-slider-row">
-                <div class="cs-setting-slider-head">
-                  <label class="cs-setting-label" for="cs-set-ambience-vol">${t("settings.audio.ambience_vol")}</label>
-                  <span class="cs-setting-val" data-ref="val-ambience-vol">75%</span>
+                <div class="cs-setting-slider-row">
+                  <div class="cs-setting-slider-head">
+                    <label class="cs-setting-label" for="cs-set-ambience-vol">${t("settings.audio.ambience_vol")}</label>
+                    <span class="cs-setting-val" data-ref="val-ambience-vol">75%</span>
+                  </div>
+                  <input type="range" id="cs-set-ambience-vol" class="cs-settings-range" min="0" max="100" step="1" value="75" data-ref="set-ambience-vol" />
                 </div>
-                <input type="range" id="cs-set-ambience-vol" class="cs-settings-range" min="0" max="100" step="1" value="75" data-ref="set-ambience-vol" />
-              </div>
-              <div class="cs-setting-slider-row">
-                <div class="cs-setting-slider-head">
-                  <label class="cs-setting-label" for="cs-set-ui-vol">${t("settings.audio.ui_vol")}</label>
-                  <span class="cs-setting-val" data-ref="val-ui-vol">85%</span>
+                <div class="cs-setting-slider-row">
+                  <div class="cs-setting-slider-head">
+                    <label class="cs-setting-label" for="cs-set-ui-vol">${t("settings.audio.ui_vol")}</label>
+                    <span class="cs-setting-val" data-ref="val-ui-vol">85%</span>
+                  </div>
+                  <input type="range" id="cs-set-ui-vol" class="cs-settings-range" min="0" max="100" step="1" value="85" data-ref="set-ui-vol" />
                 </div>
-                <input type="range" id="cs-set-ui-vol" class="cs-settings-range" min="0" max="100" step="1" value="85" data-ref="set-ui-vol" />
-              </div>
-              <div class="cs-setting-slider-row">
-                <div class="cs-setting-slider-head">
-                  <label class="cs-setting-label" for="cs-set-announcer-vol">Announcer Commentary Volume</label>
-                  <span class="cs-setting-val" data-ref="val-announcer-vol">95%</span>
+                <div class="cs-setting-slider-row">
+                  <div class="cs-setting-slider-head">
+                    <label class="cs-setting-label" for="cs-set-announcer-vol">Announcer</label>
+                    <span class="cs-setting-val" data-ref="val-announcer-vol">95%</span>
+                  </div>
+                  <input type="range" id="cs-set-announcer-vol" class="cs-settings-range" min="0" max="100" step="1" value="95" data-ref="set-announcer-vol" />
                 </div>
-                <input type="range" id="cs-set-announcer-vol" class="cs-settings-range" min="0" max="100" step="1" value="95" data-ref="set-announcer-vol" />
               </div>
               <div class="cs-setting-row">
                 <label class="cs-setting-label" for="cs-set-dynamic-range">${t("settings.audio.dynamic_range")}</label>
@@ -563,6 +573,22 @@ export class SettingsModal {
                 <label class="cs-setting-label" for="cs-set-spatial">3D Spatial Audio Positioning</label>
                 <input type="checkbox" id="cs-set-spatial" class="cs-settings-check" data-ref="set-spatial" />
               </div>
+              ${
+                this.onTestAudioCue
+                  ? `
+                <div class="cs-audio-soundcheck" aria-label="Live Audio Mix Calibration">
+                  <span class="cs-setting-label">Audio Mix Soundcheck</span>
+                  <div class="cs-soundcheck-row">
+                    <button type="button" class="cs-soundcheck-btn" data-test-audio="cannon">Cannon SFX</button>
+                    <button type="button" class="cs-soundcheck-btn" data-test-audio="sweetspot">Sweet-Spot</button>
+                    <button type="button" class="cs-soundcheck-btn" data-test-audio="fanfare">Fanfare</button>
+                    <button type="button" class="cs-soundcheck-btn" data-test-audio="radio">Ally Radio</button>
+                    <button type="button" class="cs-soundcheck-btn" data-test-audio="boss">Boss Alert</button>
+                  </div>
+                </div>
+              `
+                  : ""
+              }
             </div>
           </div>
 
@@ -579,23 +605,25 @@ export class SettingsModal {
                 <label class="cs-setting-label" for="cs-set-snap-assist">Target Snap-Assist</label>
                 <input type="checkbox" id="cs-set-snap-assist" class="cs-settings-check" data-ref="set-snap-assist" />
               </div>
-              <div class="cs-setting-slider-row">
-                <div class="cs-setting-slider-head">
-                  <label class="cs-setting-label" for="cs-set-sens">Mouse &amp; Aim Sensitivity</label>
-                  <span class="cs-setting-val" data-ref="val-sens">1.00×</span>
+              <div class="cs-audio-mixer-grid">
+                <div class="cs-setting-slider-row">
+                  <div class="cs-setting-slider-head">
+                    <label class="cs-setting-label" for="cs-set-sens">Mouse &amp; Aim Sensitivity</label>
+                    <span class="cs-setting-val" data-ref="val-sens">1.00×</span>
+                  </div>
+                  <input type="range" id="cs-set-sens" class="cs-settings-range" min="0.3" max="2.5" step="0.05" value="1" data-ref="set-sens" />
                 </div>
-                <input type="range" id="cs-set-sens" class="cs-settings-range" min="0.3" max="2.5" step="0.05" value="1" data-ref="set-sens" />
+                <div class="cs-setting-slider-row">
+                  <div class="cs-setting-slider-head">
+                    <label class="cs-setting-label" for="cs-set-deadzone">Gamepad Stick Deadzone</label>
+                    <span class="cs-setting-val" data-ref="val-deadzone">16%</span>
+                  </div>
+                  <input type="range" id="cs-set-deadzone" class="cs-settings-range" min="5" max="35" step="1" value="16" data-ref="set-deadzone" />
+                </div>
               </div>
               <div class="cs-setting-row cs-setting-toggle-row">
                 <label class="cs-setting-label" for="cs-set-invert-y">Invert Vertical Orbit (Y-Axis)</label>
                 <input type="checkbox" id="cs-set-invert-y" class="cs-settings-check" data-ref="set-invert-y" />
-              </div>
-              <div class="cs-setting-slider-row">
-                <div class="cs-setting-slider-head">
-                  <label class="cs-setting-label" for="cs-set-deadzone">Gamepad Stick Deadzone</label>
-                  <span class="cs-setting-val" data-ref="val-deadzone">16%</span>
-                </div>
-                <input type="range" id="cs-set-deadzone" class="cs-settings-range" min="5" max="35" step="1" value="16" data-ref="set-deadzone" />
               </div>
               ${keybindSectionsHtml}
             </div>
@@ -603,16 +631,31 @@ export class SettingsModal {
 
           <div class="cs-settings-panel" role="tabpanel" id="cs-panel-accessibility" aria-labelledby="cs-tab-accessibility" data-panel="accessibility" hidden>
             <div class="cs-setting-group">
-              <div class="cs-setting-row">
-                <label class="cs-setting-label" for="cs-set-colorblind">Colorblind HUD Palette</label>
-                <select id="cs-set-colorblind" class="cs-settings-select" data-ref="set-colorblind">${colorblindOptionsHtml}</select>
-              </div>
-              <div class="cs-setting-slider-row">
-                <div class="cs-setting-slider-head">
-                  <label class="cs-setting-label" for="cs-set-ui-scale">HUD UI Scale</label>
-                  <span class="cs-setting-val" data-ref="val-ui-scale">100%</span>
+              <div class="cs-settings-select-grid">
+                <div class="cs-settings-select-field">
+                  <label class="cs-setting-label" for="cs-set-colorblind">Colorblind HUD Palette</label>
+                  <select id="cs-set-colorblind" class="cs-settings-select" data-ref="set-colorblind">${colorblindOptionsHtml}</select>
                 </div>
-                <input type="range" id="cs-set-ui-scale" class="cs-settings-range" min="80" max="150" step="5" value="100" data-ref="set-ui-scale" />
+                <div class="cs-settings-select-field">
+                  <label class="cs-setting-label" for="cs-set-subtitle-size">${t("settings.a11y.subtitle_size")}</label>
+                  <select id="cs-set-subtitle-size" class="cs-settings-select" data-ref="set-subtitle-size">${subtitleSizeOptionsHtml}</select>
+                </div>
+              </div>
+              <div class="cs-audio-mixer-grid">
+                <div class="cs-setting-slider-row">
+                  <div class="cs-setting-slider-head">
+                    <label class="cs-setting-label" for="cs-set-ui-scale">HUD UI Scale</label>
+                    <span class="cs-setting-val" data-ref="val-ui-scale">100%</span>
+                  </div>
+                  <input type="range" id="cs-set-ui-scale" class="cs-settings-range" min="80" max="150" step="5" value="100" data-ref="set-ui-scale" />
+                </div>
+                <div class="cs-setting-slider-row">
+                  <div class="cs-setting-slider-head">
+                    <label class="cs-setting-label" for="cs-set-subtitle-opacity">${t("settings.a11y.subtitle_opacity")}</label>
+                    <span class="cs-setting-val" data-ref="val-subtitle-opacity">85%</span>
+                  </div>
+                  <input type="range" id="cs-set-subtitle-opacity" class="cs-settings-range" min="40" max="100" step="5" value="85" data-ref="set-subtitle-opacity" />
+                </div>
               </div>
               <div class="cs-setting-row cs-setting-toggle-row">
                 <label class="cs-setting-label" for="cs-set-high-contrast">High-Contrast HUD Borders &amp; Panels</label>
@@ -625,17 +668,6 @@ export class SettingsModal {
               <div class="cs-setting-row cs-setting-toggle-row">
                 <label class="cs-setting-label" for="cs-set-visual-cues">Visual Sound Cues (Directional Audio Captions)</label>
                 <input type="checkbox" id="cs-set-visual-cues" class="cs-settings-check" data-ref="set-visual-cues" />
-              </div>
-              <div class="cs-setting-row">
-                <label class="cs-setting-label" for="cs-set-subtitle-size">${t("settings.a11y.subtitle_size")}</label>
-                <select id="cs-set-subtitle-size" class="cs-settings-select" data-ref="set-subtitle-size">${subtitleSizeOptionsHtml}</select>
-              </div>
-              <div class="cs-setting-slider-row">
-                <div class="cs-setting-slider-head">
-                  <label class="cs-setting-label" for="cs-set-subtitle-opacity">${t("settings.a11y.subtitle_opacity")}</label>
-                  <span class="cs-setting-val" data-ref="val-subtitle-opacity">85%</span>
-                </div>
-                <input type="range" id="cs-set-subtitle-opacity" class="cs-settings-range" min="40" max="100" step="5" value="85" data-ref="set-subtitle-opacity" />
               </div>
               <div class="cs-setting-row cs-setting-toggle-row">
                 <label class="cs-setting-label" for="cs-set-shape-markers">Shape-Coded Team, Enemy &amp; Boss Markers</label>
@@ -1022,6 +1054,25 @@ export class SettingsModal {
       this.cancelKeybindListening();
       this.store.resetDefaults();
     });
+
+    if (this.onTestAudioCue) {
+      const testButtons =
+        this.dialog.querySelectorAll<HTMLButtonElement>("[data-test-audio]");
+      testButtons.forEach((btn) => {
+        this.listen(btn, "click", () => {
+          const kind = btn.dataset.testAudio as AudioTestCueKind | undefined;
+          if (
+            kind === "cannon" ||
+            kind === "sweetspot" ||
+            kind === "fanfare" ||
+            kind === "radio" ||
+            kind === "boss"
+          ) {
+            this.onTestAudioCue?.(kind);
+          }
+        });
+      });
+    }
 
     // Native <dialog> close event syncs state whether dismissed via Esc, light-dismiss, or close()
     this.listen(this.dialog, "close", () => {

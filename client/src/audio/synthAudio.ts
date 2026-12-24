@@ -1970,6 +1970,20 @@ export class SynthAudio {
         now + 0.13,
       );
     }
+    // 6. Far-cliffside canyon echo on colossal Overdrive / Boss / Forged Mortar craters
+    if (r >= 3.3) {
+      this.playFilteredNoise(
+        ctx,
+        master,
+        "lowpass",
+        340 * debrisEqC,
+        92,
+        0.52 * scale,
+        0.085 * scale,
+        0.8,
+        now + 0.34,
+      );
+    }
   }
 
   /**
@@ -3668,5 +3682,407 @@ export class SynthAudio {
     this.noiseOffsetSec = (this.noiseOffsetSec + 0.371) % bufDur;
     src.start(startTime, offsetSec);
     src.stop(startTime + durationSec + 0.01);
+  }
+
+  /**
+   * Play tactile AAA dopamine reward chimes & fanfares for Siege Forge tempering,
+   * War Chest unsealing, Talent unlocks, Bounty claims, Victory Star slams, Level-Ups, and Combat Combos.
+   */
+  public playDopamineFanfare(
+    kind: "forge" | "chest" | "talent" | "bounty" | "star" | "levelup" | "combo",
+    comboLevel = 1,
+  ): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, ui } = ready;
+    const now = getSafeCurrentTime(ctx);
+
+    if (kind === "forge") {
+      // Metallic anvil strike + shimmering warm fifth resonance (Mk.4/Mk.5 Masterwork double-strike chord!)
+      const isMasterwork = comboLevel >= 4;
+      const rootHz = isMasterwork ? 659.25 : 523.25;
+      this.playFilteredTone(ctx, ui, "triangle", 1180, 920, 0.22, 0.24, "bandpass", 2400, 1400, 4.5, now);
+      this.playFilteredTone(ctx, ui, "sine", rootHz, rootHz * 1.5, 0.34, 0.16, "lowpass", 2800, 1200, 1.2, now + 0.04);
+      this.playFilteredNoise(ctx, ui, "highpass", 2800, 1600, 0.08, 0.14, 1.5, now);
+      if (isMasterwork) {
+        // Heroic second hammer ring + radiant major-9th mythic shimmer
+        this.playFilteredTone(ctx, ui, "triangle", 1480, 1180, 0.26, 0.22, "bandpass", 3100, 1650, 4.2, now + 0.13);
+        this.playFilteredTone(ctx, ui, "sine", rootHz * 1.5, rootHz * 2.0, 0.42, 0.15, "lowpass", 3800, 1800, 1.1, now + 0.16);
+        this.playFilteredTone(ctx, ui, "triangle", rootHz * 2.25, rootHz * 2.26, 0.36, 0.09, "lowpass", 4400, 2200, 1.2, now + 0.21);
+      }
+      return;
+    }
+
+    if (kind === "chest") {
+      // Rising crystalline harp arpeggio + triumphant gold chord burst
+      const notes = [392.0, 493.88, 587.33, 783.99, 987.77, 1174.66];
+      notes.forEach((hz, idx) => {
+        this.playFilteredTone(
+          ctx,
+          ui,
+          "triangle",
+          hz,
+          hz * 1.005,
+          0.32,
+          0.14,
+          "lowpass",
+          3600,
+          1600,
+          1.4,
+          now + idx * 0.055,
+        );
+      });
+      this.playFilteredTone(ctx, ui, "sawtooth", 196.0, 196.0, 0.55, 0.12, "lowpass", 900, 520, 1.1, now + 0.22);
+      return;
+    }
+
+    if (kind === "levelup") {
+      // Heroic ascending brass triad fanfare
+      const triad = [329.63, 440.0, 554.37, 659.25, 880.0];
+      triad.forEach((hz, idx) => {
+        this.playFilteredTone(
+          ctx,
+          ui,
+          "sawtooth",
+          hz,
+          hz,
+          idx === triad.length - 1 ? 0.58 : 0.2,
+          0.13,
+          "lowpass",
+          2400,
+          1200,
+          1.3,
+          now + idx * 0.075,
+        );
+      });
+      return;
+    }
+
+    if (kind === "star") {
+      const pitch = 587.33 * Math.pow(1.122, Math.max(0, Math.min(4, comboLevel - 1)));
+      this.playFilteredTone(ctx, ui, "triangle", pitch, pitch * 1.02, 0.26, 0.2, "lowpass", 3200, 1400, 1.5, now);
+      this.playFilteredTone(ctx, ui, "sine", pitch * 0.5, pitch * 0.5, 0.14, 0.16, "lowpass", 600, 260, 1.0, now);
+      return;
+    }
+
+    if (kind === "combo") {
+      // Rising D-major pentatonic chime ladder with shimmering 5th & octave flourish on 2x/3x+ chains
+      const pentatonicSteps = [0, 2, 4, 7, 9, 12, 14, 16];
+      const stepIdx = Math.max(
+        0,
+        Math.min(pentatonicSteps.length - 1, Math.floor(comboLevel) - 1),
+      );
+      const semitone = pentatonicSteps[stepIdx] ?? 0;
+      const baseHz = 587.33 * Math.pow(2, semitone / 12);
+      this.playFilteredTone(
+        ctx,
+        ui,
+        "triangle",
+        baseHz,
+        baseHz * 1.015,
+        0.2,
+        0.145,
+        "lowpass",
+        3400,
+        1800,
+        1.2,
+        now,
+      );
+      if (comboLevel >= 2) {
+        this.playFilteredTone(
+          ctx,
+          ui,
+          "sine",
+          baseHz * 1.498,
+          baseHz * 1.505,
+          0.22,
+          0.085,
+          "lowpass",
+          4200,
+          2100,
+          1.1,
+          now + 0.028,
+        );
+      }
+      if (comboLevel >= 3) {
+        this.playFilteredTone(
+          ctx,
+          ui,
+          "triangle",
+          baseHz * 2.0,
+          baseHz * 2.01,
+          0.26,
+          0.072,
+          "lowpass",
+          4800,
+          2400,
+          1.2,
+          now + 0.056,
+        );
+      }
+      return;
+    }
+
+    // talent / bounty crisp major-9th chime
+    const notes = kind === "bounty" ? [523.25, 659.25, 783.99, 1046.5] : [440.0, 554.37, 659.25, 880.0];
+    notes.forEach((hz, idx) => {
+      this.playFilteredTone(
+        ctx,
+        ui,
+        "sine",
+        hz,
+        hz,
+        0.24,
+        0.13,
+        "lowpass",
+        2800,
+        1400,
+        1.1,
+        now + idx * 0.048,
+      );
+    });
+  }
+
+  /**
+   * Play a rolling stormfront distant thunder rumble synchronized to lightning flashes.
+   */
+  public playStormThunder(intensity = 0.85): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, world } = ready;
+    const now = getSafeCurrentTime(ctx);
+    const scale = clamp(Number.isFinite(intensity) ? intensity : 0.85, 0.2, 1.0);
+    // Initial distant sky crackle followed by deep rolling sub-bass cloud rumble
+    this.playFilteredNoise(ctx, world, "bandpass", 620, 140, 0.32, 0.14 * scale, 1.4, now);
+    this.playFilteredNoise(ctx, world, "lowpass", 190, 58, 1.65, 0.22 * scale, 0.9, now + 0.08);
+    this.playFilteredTone(ctx, world, "sine", 68, 36, 1.15, 0.15 * scale, "lowpass", 140, 62, 1.0, now + 0.06);
+  }
+
+  /**
+   * Play an ultra-subtle warm wood-ember hearth crackle for the Lobby Campfire Diorama.
+   */
+  public playHearthCrackle(): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, world } = ready;
+    const now = getSafeCurrentTime(ctx);
+    const freqJitter =
+      2150 * (1 + deterministicJitter(0x48454152, this.sfxVariationSeq++, 0.34));
+    this.playFilteredNoise(
+      ctx,
+      world,
+      "bandpass",
+      freqJitter,
+      freqJitter * 0.65,
+      0.036,
+      0.032,
+      5.2,
+      now,
+    );
+  }
+
+  /**
+   * Play a crisp diegetic walkie-talkie squelch + species radio chirp when a story character
+   * speaks on the Campaign Radio Comlink (distinguishing Vanguard allies vs intercepted Ironback channels).
+   */
+  public playRadioTransmission(species: SpeciesId, isEnemy = false): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, ui } = ready;
+    const now = getSafeCurrentTime(ctx);
+
+    // Brief walkie-talkie static squelch transient
+    this.playFilteredNoise(
+      ctx,
+      ui,
+      "bandpass",
+      isEnemy ? 1650 : 2350,
+      isEnemy ? 920 : 1450,
+      0.038,
+      0.055,
+      3.4,
+      now,
+    );
+    if (isEnemy) {
+      // Intercepted enemy Ironback minor descending alert chirp
+      this.playTone(ctx, ui, "sawtooth", 523.25, 493.88, 0.055, 0.055, now + 0.014);
+      this.playTone(ctx, ui, "triangle", 392.0, 349.23, 0.075, 0.06, now + 0.064);
+    } else {
+      // Friendly Vanguard ascending brass comlink chirp
+      this.playTone(ctx, ui, "triangle", 783.99, 880.0, 0.048, 0.055, now + 0.012);
+      this.playTone(ctx, ui, "sine", 1046.5, 1174.66, 0.062, 0.05, now + 0.055);
+    }
+    this.playSpeciesBark(species, isEnemy ? "emote" : "turn");
+  }
+
+  /**
+   * Play a monumental Ironback Dreadnought brass & tectonic war-horn stinger when
+   * a boss shifts into Phase 2 or Phase 3 Maximum Overdrive.
+   */
+  public playBossPhaseHorn(phase: number): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, world } = ready;
+    const now = getSafeCurrentTime(ctx);
+    const isOverdrive = phase >= 3;
+    const rootHz = isOverdrive ? 65.41 : 73.42; // C2 (Phase 3) vs D2 (Phase 2)
+
+    // Layered detuned heavy brass war-horn blast
+    this.playFilteredTone(
+      ctx,
+      world,
+      "sawtooth",
+      rootHz,
+      rootHz * 0.96,
+      isOverdrive ? 1.15 : 0.88,
+      isOverdrive ? 0.22 : 0.17,
+      "lowpass",
+      isOverdrive ? 640 : 480,
+      190,
+      1.6,
+      now,
+    );
+    this.playFilteredTone(
+      ctx,
+      world,
+      "sawtooth",
+      rootHz * 1.503,
+      rootHz * 1.46,
+      isOverdrive ? 1.05 : 0.82,
+      isOverdrive ? 0.14 : 0.11,
+      "lowpass",
+      980,
+      280,
+      1.4,
+      now + 0.03,
+    );
+    // Deep sub-octave pressure drop + metallic iron anvil resonance
+    this.playTone(ctx, world, "sine", rootHz * 0.5, rootHz * 0.42, 0.95, 0.24, now);
+    this.playFilteredNoise(
+      ctx,
+      world,
+      "bandpass",
+      isOverdrive ? 1280 : 940,
+      360,
+      0.24,
+      0.16,
+      4.2,
+      now,
+    );
+  }
+
+  /**
+   * Play a natural diegetic island breeze swell when crosswind shifts notably between turns,
+   * giving players instant auditory awareness of fresh wind conditions.
+   */
+  public playWindShiftBreeze(windSpeed: number): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, world } = ready;
+    const now = getSafeCurrentTime(ctx);
+    const norm = clamp(Number.isFinite(windSpeed) ? windSpeed / 4.0 : 0.4, 0.15, 1.0);
+    const peakHz = 420 + norm * 520;
+    this.playFilteredNoise(
+      ctx,
+      world,
+      "bandpass",
+      peakHz * 0.55,
+      peakHz,
+      0.34,
+      0.042 + norm * 0.045,
+      2.6,
+      now,
+    );
+    this.playFilteredNoise(
+      ctx,
+      world,
+      "bandpass",
+      peakHz,
+      peakHz * 0.45,
+      0.42,
+      0.032 + norm * 0.035,
+      2.2,
+      now + 0.24,
+    );
+  }
+
+  /**
+   * Play a crisp two-partial crystalline brass bell ping when a player's charge gauge
+   * enters the golden 82%-90% Sweet-Spot Launch Window (+10% DMG), enabling timing by ear.
+   */
+  public playSweetSpotPing(): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, ui } = ready;
+    const now = getSafeCurrentTime(ctx);
+    this.playFilteredTone(
+      ctx,
+      ui,
+      "sine",
+      1046.5,
+      1056.0,
+      0.16,
+      0.095,
+      "lowpass",
+      3200,
+      1800,
+      1.1,
+      now,
+    );
+    this.playFilteredTone(
+      ctx,
+      ui,
+      "triangle",
+      1567.98,
+      1575.0,
+      0.14,
+      0.052,
+      "lowpass",
+      3600,
+      2000,
+      1.2,
+      now + 0.018,
+    );
+  }
+
+  /**
+   * Play a subtle warm twin heartbeat pulse when a player's turn begins at critical vitality
+   * (<= 30% HP), heightening clutch comeback tension without fatiguing the ear.
+   */
+  public playCriticalVitalityPulse(): void {
+    const ready = this.ensureReady();
+    if (!ready) return;
+    const { ctx, ui } = ready;
+    const now = getSafeCurrentTime(ctx);
+    // First beat ("lub")
+    this.playFilteredTone(
+      ctx,
+      ui,
+      "sine",
+      66,
+      44,
+      0.13,
+      0.115,
+      "lowpass",
+      220,
+      110,
+      1.4,
+      now,
+    );
+    // Second beat ("dub")
+    this.playFilteredTone(
+      ctx,
+      ui,
+      "sine",
+      56,
+      38,
+      0.15,
+      0.088,
+      "lowpass",
+      195,
+      95,
+      1.3,
+      now + 0.175,
+    );
   }
 }

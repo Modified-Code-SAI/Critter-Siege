@@ -477,6 +477,18 @@ export class CameraRig {
     const prevMode = this.lastUpdatedMode ?? this.mode;
     this.mode = this.resolveMode(ctx);
 
+    // Gentle celebratory victory orbit around the liberated island & hero on MATCH_OVER
+    // (automatically suppressed when Reduced Motion zeroes shakeScale)
+    if (
+      ctx.phase === "MATCH_OVER" &&
+      this.mode !== "shot_cam" &&
+      this.mode !== "flood_cam" &&
+      this.shakeScale > 0 &&
+      safeDt > 0
+    ) {
+      this.tabletopYaw += safeDt * 0.22;
+    }
+
     const snapImmediate = !this.initialized;
     if (snapImmediate) {
       this.smoothedTabletopYaw = this.tabletopYaw;

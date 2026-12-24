@@ -821,7 +821,8 @@ export class FoliageCardField {
 uniform float uWindTime;
 uniform vec2 uWindVec;
 uniform vec2 uCardSway;
-varying float vCardHeightT;`,
+varying float vCardHeightT;
+varying float vCardGustLight;`,
         )
         .replace(
           "#include <begin_vertex>",
@@ -835,9 +836,11 @@ float cardWindSpeed = length( uWindVec );
 vec2 cardWindDir = cardWindSpeed > 0.001 ? ( uWindVec / max( cardWindSpeed, 1e-4 ) ) : vec2( 0.86, 0.51 );
 float cardWindMag = clamp( 0.48 + cardWindSpeed * 0.16, 0.35, 1.75 );
 float cardPhase = uWindTime * uCardSway.y + cardAnchor.x * 0.33 + cardAnchor.z * 0.29;
-float cardGust = sin( cardPhase ) + 0.38 * sin( cardPhase * 2.17 + cardAnchor.x * 0.14 );
+float travelingWave = smoothstep( 0.18, 0.88, sin( dot( cardAnchor.xz, cardWindDir ) * 0.22 - uWindTime * 1.85 ) * 0.5 + 0.5 );
+float cardGust = sin( cardPhase ) + 0.38 * sin( cardPhase * 2.17 + cardAnchor.x * 0.14 ) + travelingWave * 0.58;
 float swayFactor = uv.y * uv.y;
 vCardHeightT = uv.y;
+vCardGustLight = travelingWave;
 vec2 cardSwayXZ = ( cardWindDir * ( 0.30 + cardGust * 0.70 ) + vec2( -cardWindDir.y, cardWindDir.x ) * cos( cardPhase * 0.9 ) * 0.22 ) * ( uCardSway.x * cardWindMag * swayFactor );
 #ifdef USE_INSTANCING
   float cardRLen = length( instanceMatrix[0].xyz );
@@ -858,7 +861,8 @@ vec2 cardSwayXZ = ( cardWindDir * ( 0.30 + cardGust * 0.70 ) + vec2( -cardWindDi
           "#include <common>",
           `#include <common>
 uniform vec3 uFoliageSunDir;
-varying float vCardHeightT;`,
+varying float vCardHeightT;
+varying float vCardGustLight;`,
         )
         .replace(
           "#include <opaque_fragment>",
@@ -867,7 +871,7 @@ vec3 cardSunView = normalize( ( viewMatrix * vec4( uFoliageSunDir, 0.0 ) ).xyz )
 float cardBack = pow( max( 1e-4, clamp( dot( cardViewN, -cardSunView ), 0.0, 1.0 ) ), 2.4 );
 float cardRim = pow( max( 1e-4, 1.0 - abs( dot( normalize( normal ), cardViewN ) ) ), 2.0 );
 float cardSss = ( cardBack * 0.46 + cardRim * 0.16 ) * ( 0.25 + 0.75 * vCardHeightT );
-outgoingLight += diffuseColor.rgb * vec3( 1.18, 1.20, 0.74 ) * cardSss;
+outgoingLight += diffuseColor.rgb * vec3( 1.18, 1.20, 0.74 ) * ( cardSss + vCardGustLight * vCardHeightT * 0.16 );
 #include <opaque_fragment>`,
         );
     };

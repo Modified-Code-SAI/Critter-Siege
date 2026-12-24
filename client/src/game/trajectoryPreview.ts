@@ -52,10 +52,14 @@ export interface TrajectoryPreviewParams {
   minDotDistanceM?: number;
   /** True while holding Fire to stretch the full live wind-curved trajectory arc & landing ring. */
   charging?: boolean;
+  /** True when the player's current LMB charge power sits inside the [0.82, 0.90] Perfect Launch Sweet Spot. */
+  inSweetSpot?: boolean;
   /** Exact 3D world impact point from the player's previous turn shot (anchors Last-Shot Crater Flag). */
   lastShotImpact?: Vec3 | null;
   /** Optional 3D Tabletop cursor hover point for rendering an idle ground/rival/pod reticle. */
   cursorTarget?: TrajectoryCursorTarget | null;
+  /** Optional PvE Siege Forge mark (2–5) to subtly tint the ballistic arc with the weapon's rune aura (strictly 1 in Online PvP). */
+  forgeTier?: number;
 }
 
 const MAX_ARC_DOTS = 64;
@@ -262,6 +266,7 @@ export class TrajectoryPreview {
   private readonly ghostRingGeometry: THREE.TorusGeometry;
   private readonly ghostRingMaterial: THREE.MeshBasicMaterial;
   private readonly ghostLandingRing: THREE.Mesh;
+  private readonly scratchForgeColor = new THREE.Color();
 
   // Persistent world-space Last-Shot Crater Flag (ring + pole + triangular pennant)
   private readonly lastShotFlagGroup: THREE.Group;
@@ -1346,11 +1351,30 @@ export class TrajectoryPreview {
       params.gadgetId === "seeker_firefly" &&
       params.droneTarget !== undefined;
 
+    const sweetSpotFlare =
+      isFullArc && Boolean(params.inSweetSpot) && !landsInWater && !targetLocked;
+
+    const forgeTier = Math.max(1, Math.min(5, Math.floor(params.forgeTier ?? 1)));
+    const forgeRuneHex =
+      forgeTier >= 5
+        ? 0xf5c469
+        : forgeTier === 4
+          ? 0xc084fc
+          : forgeTier === 3
+            ? 0x38bdf8
+            : forgeTier === 2
+              ? 0x34d399
+              : null;
+
     // Pick vibrant start->end gradient colors per mode (keeps per-dot luminance punchy over green grass)
     if (!isFullArc) {
       if (isOverdrive) {
         this.arcColorStart.setHex(0xfde047);
         this.arcColorEnd.setHex(0xf97316);
+      } else if (forgeRuneHex !== null) {
+        this.scratchForgeColor.setHex(forgeRuneHex);
+        this.arcColorStart.setHex(0xe2f8ff).lerp(this.scratchForgeColor, 0.52);
+        this.arcColorEnd.setHex(forgeRuneHex);
       } else {
         this.arcColorStart.setHex(0x67f8ff);
         this.arcColorEnd.setHex(0x0ea5e9);
@@ -1361,6 +1385,10 @@ export class TrajectoryPreview {
     } else if (landsInWater) {
       this.arcColorStart.setHex(0xfdba74);
       this.arcColorEnd.setHex(0xf43f5e);
+    } else if (sweetSpotFlare) {
+      // Tactile solar-gold flare celebrating exact [82%–90%] Perfect Launch charge timing (honest physics, no oracle!)
+      this.arcColorStart.setHex(0xfef08a);
+      this.arcColorEnd.setHex(0xf59e0b);
     } else if (isOverdrive) {
       this.arcColorStart.setHex(0xfef08a);
       this.arcColorEnd.setHex(0xf97316);
@@ -1369,6 +1397,10 @@ export class TrajectoryPreview {
       const warmT = clamp((params.power - 0.55) / 0.45, 0, 1);
       this.arcColorStart.copy(this.arcColorLow).lerp(this.arcColorHigh, warmT * 0.32);
       this.arcColorEnd.setHex(0xfbbf24).lerp(this.arcColorLow, (1 - warmT) * 0.45);
+      if (forgeRuneHex !== null) {
+        this.scratchForgeColor.setHex(forgeRuneHex);
+        this.arcColorStart.lerp(this.scratchForgeColor, 0.42);
+      }
     }
 
     const minDotDist = Math.max(0, params.minDotDistanceM ?? 0);
@@ -1519,6 +1551,8 @@ export class TrajectoryPreview {
         this.ringMaterial.color.setHex(0xfb7185);
       } else if (landsInWater) {
         this.ringMaterial.color.setHex(0xfb923c);
+      } else if (sweetSpotFlare) {
+        this.ringMaterial.color.setHex(0xfde047);
       } else if (isOverdrive) {
         this.ringMaterial.color.setHex(0xfbbf24);
       } else {
@@ -1527,19 +1561,24 @@ export class TrajectoryPreview {
 
       const ringPulse = targetLocked
         ? 1.0 + Math.sin(elapsedSec * 9.5) * 0.08
-        : 1.0 + Math.sin(elapsedSec * 4.5) * 0.035;
+        : sweetSpotFlare
+          ? 1.0 + Math.sin(elapsedSec * 12.0) * 0.065
+          : 1.0 + Math.sin(elapsedSec * 4.5) * 0.035;
       this.blastRingMaterial.color.setHex(
         targetLocked
           ? 0xfb7185
-          : isOverdrive
-            ? 0xfb7185
-            : landsInWater
-              ? 0xfb923c
-              : 0xfbbf24,
+          : sweetSpotFlare
+            ? 0xfef08a
+            : isOverdrive
+              ? 0xfb7185
+              : landsInWater
+                ? 0xfb923c
+                : 0xfbbf24,
       );
-      this.blastRingMaterial.opacity = targetLocked
-        ? 0.96
-        : 0.86 + scaleNorm * 0.12;
+      this.blastRingMaterial.opacity =
+        targetLocked || sweetSpotFlare
+          ? 0.96
+          : 0.86 + scaleNorm * 0.12;
       this.blastRing.position.copy(this.landingRing.position);
       this.blastRing.quaternion.copy(this.landingRing.quaternion);
       this.blastRing.scale.set(
@@ -1561,7 +1600,7 @@ export class TrajectoryPreview {
       this.targetBeaconMaterial.color.setHex(
         targetLocked
           ? 0xfb7185
-          : isOverdrive
+          : sweetSpotFlare || isOverdrive
             ? 0xfde047
             : landsInWater
               ? 0xfb923c

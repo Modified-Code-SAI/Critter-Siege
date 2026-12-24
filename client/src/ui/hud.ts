@@ -11,8 +11,18 @@ import {
   SPECIES_CATALOG,
   SPECIES_SKILL_CATALOG,
   STANDARD_GADGET_IDS,
+  computeCommanderLevel,
+  computeCommanderPowerRating,
+  computePlayerCombatBonuses,
+  getForgeBonusForTier,
+  getRelicDefinition,
+  resolveActiveRelicSynergies,
   type BallisticArcMode,
   type BotDifficulty,
+  type CampaignDifficulty,
+  type CampaignDialogueLine,
+  type CampaignMissionSpec,
+  type CampaignMissionTelemetry,
   type CritterState,
   type EmoteId,
   type GadgetId,
@@ -27,9 +37,12 @@ import {
   type RoundCountChoice,
   type SpeciesId,
   type StandardGadgetId,
+  type TalentNodeId,
   type TeamId,
   type ThemeId,
   type TurnPhase,
+  type WarChestRollResult,
+  type WarChestTier,
   type WindDriftReadout,
   type WindDriftZone,
 } from "@critter/shared";
@@ -63,6 +76,11 @@ import {
   type KeybindMap,
 } from "../profile/settingsStore.js";
 import { CodexDialog, type CodexTabId } from "./codexDialog.js";
+import { WarRoomDialog, type WarRoomTabId } from "./warRoomDialog.js";
+import {
+  CampaignOverlayController,
+  type CampaignVictorySummary,
+} from "./campaignOverlay.js";
 import {
   ContextPromptController,
   countVisibleGameplayHudWords,
@@ -108,10 +126,12 @@ import {
 import { t } from "../i18n/index.js";
 
 export type {
+  CampaignVictorySummary,
   CodexTabId,
   GauntletStageClearedSummary,
   OnboardingBeatId,
   OnboardingCoachState,
+  WarRoomTabId,
 };
 
 /** Default balanced starting 3-ability kit (cost 55, 45 Siege Coins remaining). */
@@ -142,6 +162,12 @@ export interface MatchEssenceBreakdown {
   totalEarned: number;
   newBalance: number;
   bonusEssence?: number;
+  alloyEarned?: number;
+  newAlloyBalance?: number;
+  chestsEarned?: readonly WarChestTier[];
+  styleGradeId?: string;
+  stylePoints?: number;
+  newBestStyle?: boolean;
   xpEarned?: number;
   rankBefore?: PlayerRankInfo;
   rankAfter?: PlayerRankInfo;
@@ -275,6 +301,65 @@ export interface HudCallbacks {
   onQuickMatch?: (mode?: GameMode) => void;
   onPlayDailyPuzzle?: () => void;
   onOpenCodex?: () => void;
+  onGetProfile?: () => PlayerProfile;
+  onDeployCampaignMission?: (
+    missionId: string,
+    difficulty: CampaignDifficulty,
+  ) => void;
+  onSetCampaignDifficulty?: (difficulty: CampaignDifficulty) => void;
+  onInvestTalent?: (nodeId: TalentNodeId) => { ok: boolean; reason?: string };
+  onRespecTalents?: () => void;
+  onUpgradeForge?: (
+    gadgetId: StandardGadgetId,
+  ) => { ok: boolean; reason?: string; newTier?: number };
+  onToggleRelic?: (
+    relicId: string,
+  ) => { ok: boolean; equipped?: boolean; reason?: string };
+  onAutoEquipRelics?: () => {
+    ok: boolean;
+    equippedIds: string[];
+    reason?: string;
+  };
+  onOpenWarChest?: (
+    tier: WarChestTier,
+  ) => { ok: boolean; reason?: string; result?: WarChestRollResult };
+  onClaimBounty?: (
+    bountyId: string,
+  ) => { ok: boolean; reason?: string; rewardChest?: WarChestTier | null };
+  onRerollBounties?: () => {
+    ok: boolean;
+    rerolledCount: number;
+    reason?: string;
+  };
+  onClaimStarMilestone?: (
+    starsRequired: number,
+  ) => { ok: boolean; reason?: string; rewardChest?: WarChestTier | null };
+  onClaimDailySupply?: () => {
+    ok: boolean;
+    reason?: string;
+    day: number;
+    essenceEarned: number;
+    alloyEarned: number;
+    rewardChest?: WarChestTier | null;
+  };
+  onClaimAllRewards?: () => {
+    ok: boolean;
+    claimedCount: number;
+    totalEssence: number;
+    totalAlloy: number;
+    totalXp: number;
+    chestsGranted: WarChestTier[];
+  };
+  onPlayDopamineFanfare?: (
+    kind: "forge" | "chest" | "talent" | "bounty" | "star" | "levelup" | "combo",
+    level?: number,
+  ) => void;
+  onPlayRadioChirp?: (species: SpeciesId, isEnemy: boolean) => void;
+  onStarObjectiveCompleted?: (objectiveLabel: string) => void;
+  onStartBriefedCampaignMission?: () => void;
+  onNextCampaignMission?: (missionId: string) => void;
+  onReplayCampaignMission?: (missionId: string) => void;
+  onReturnToLobbyFromCampaign?: () => void;
   onExportProfileCode?: () => string;
   onImportProfileCode?: (code: string) => void;
   onCreateRoom: () => void;
@@ -405,6 +490,8 @@ export interface HudFrameState {
   shapeCodedMarkers?: boolean;
   gauntletStageCleared?: boolean;
   isOnlineHost?: boolean;
+  isOnline?: boolean;
+  suppressMatchOverModal?: boolean;
 }
 
 /** Local lobby selection state managed between HudController and main.ts. */
@@ -549,7 +636,7 @@ interface DroneMarkerCacheEntry {
   lastSig: string;
 }
 
-const COMPASS_STRIP_HALF_TRAVEL_PX = 104.16;
+const COMPASS_STRIP_HALF_TRAVEL_PX = 76;
 
 const VALID_TUTORIAL_COMMANDS: ReadonlySet<string> = new Set<TutorialBannerCommand>([
   "pick_nearest_enemy",
@@ -656,6 +743,8 @@ export class HudController {
   private readonly blEvoTextEl: HTMLSpanElement;
   private readonly blHardpointsEl: HTMLDivElement;
   private readonly blApexEl: HTMLDivElement;
+  private readonly blSynergyEl: HTMLDivElement;
+  private lastBlSynergySig = "";
 
   private readonly lookHintEl: HTMLDivElement;
   private readonly powerBarWrapEl: HTMLDivElement;
@@ -663,6 +752,7 @@ export class HudController {
   private readonly powerBarFillEl: HTMLDivElement;
   private readonly powerLastTickEl: HTMLDivElement;
   private readonly powerBracketChipEl: HTMLSpanElement;
+  private readonly powerForgeChipEl: HTMLSpanElement;
   private readonly powerWindRelEl: HTMLSpanElement;
   private readonly powerWindArrowEl: HTMLSpanElement;
   private readonly powerWindTextEl: HTMLSpanElement;
@@ -674,6 +764,7 @@ export class HudController {
   private lastArcMode: BallisticArcMode | null = null;
   private lastShotTickLeft = "";
   private lastBracketChipSig = "";
+  private lastPowerForgeSig = "";
   private lastWindRelSig = "";
   private readonly quickStartEl: HTMLDivElement;
   private readonly hotbarListEl: HTMLDivElement;
@@ -696,6 +787,11 @@ export class HudController {
   private readonly onboardingCoach: OnboardingCoach;
   private readonly contextPrompt: ContextPromptController;
   private readonly codexDialog: CodexDialog;
+  private readonly warRoomDialog: WarRoomDialog;
+  private readonly campaignOverlay: CampaignOverlayController;
+  private latestLobbyProfile: PlayerProfile | null = null;
+  private lastLobbySelection: LobbySelectionState | null = null;
+  private lastOnlineLobby: LobbyViewState | null = null;
   private readonly focusManager: LayerAndFocusManager;
   private readonly detachFocusManager: (() => void) | null = null;
 
@@ -787,6 +883,7 @@ export class HudController {
   private lastTimerIsFlood: boolean | null = null;
   private lastHardpointSig = "";
   private lastHotbarSig = "";
+  private activePvEForgeLevels: Readonly<Partial<Record<StandardGadgetId, number>>> | null = null;
   private lastStandingsSig = "";
   private lastDraftSig = "";
   private lastArmorySig = "";
@@ -1274,6 +1371,7 @@ export class HudController {
       </div>
       <div class="cs-hardpoints-row" data-ref="bl-hardpoints"></div>
       <div class="cs-apex-badge cs-hidden" data-ref="bl-apex"></div>
+      <div class="cs-synergy-hud-pill cs-hidden" data-ref="bl-synergy"></div>
     `;
     this.gameLayer.appendChild(bottomLeft);
     this.blAvatarEl = bottomLeft.querySelector('[data-ref="bl-avatar"]') as HTMLImageElement;
@@ -1298,6 +1396,7 @@ export class HudController {
       '[data-ref="bl-hardpoints"]',
     ) as HTMLDivElement;
     this.blApexEl = bottomLeft.querySelector('[data-ref="bl-apex"]') as HTMLDivElement;
+    this.blSynergyEl = bottomLeft.querySelector('[data-ref="bl-synergy"]') as HTMLDivElement;
 
     // Live Sports-Broadcast Lower-Third Ticker (cleanly above the bottom dock)
     this.broadcastTickerEl = document.createElement("div");
@@ -1339,6 +1438,7 @@ export class HudController {
             <span class="cs-power-bar-label" data-ref="power-bar-label">HOLD LMB · FIRE</span>
           </div>
           <div class="cs-power-right">
+            <span class="cs-power-forge-chip cs-hidden" data-ref="power-forge-chip"></span>
             <span class="cs-power-bracket-chip cs-hidden" data-ref="power-bracket-chip"></span>
             <button type="button" tabindex="-1" class="cs-arc-mode-btn" data-ref="arc-mode-btn" aria-pressed="false" title="Switch Flat Direct vs High Lob Arc (Press C or Middle-Click)">FLAT · C</button>
             <span class="cs-power-bar-pct" data-ref="power-bar-pct">READY</span>
@@ -1348,6 +1448,7 @@ export class HudController {
           <div class="cs-power-tick" style="left:25%" aria-hidden="true"></div>
           <div class="cs-power-tick" style="left:50%" aria-hidden="true"></div>
           <div class="cs-power-tick" style="left:75%" aria-hidden="true"></div>
+          <div class="cs-power-sweet-zone" aria-hidden="true" title="Sweet Spot (82%–90%): +10% Precision Power"></div>
           <div class="cs-power-bar-fill" data-ref="power-bar-fill"></div>
           <div class="cs-power-last-tick cs-hidden" data-ref="power-last-tick"></div>
         </div>
@@ -1396,6 +1497,9 @@ export class HudController {
     ) as HTMLDivElement;
     this.powerBracketChipEl = bottomCenter.querySelector(
       '[data-ref="power-bracket-chip"]',
+    ) as HTMLSpanElement;
+    this.powerForgeChipEl = bottomCenter.querySelector(
+      '[data-ref="power-forge-chip"]',
     ) as HTMLSpanElement;
     this.powerWindRelEl = bottomCenter.querySelector(
       '[data-ref="power-wind-rel"]',
@@ -1628,6 +1732,131 @@ export class HudController {
     // 7.5. Optional Native <dialog> Shattered Archipelago Guild Codex (non-.cs-modal-backdrop)
     this.codexDialog = new CodexDialog(this.root, {
       onPlayUiClick: () => this.callbacks.onUiTabSwitch?.(),
+      getSpeciesPortraitUrl: (sp) => getSpeciesPortraitUrl(sp),
+      getProfile: () =>
+        this.callbacks.onGetProfile?.() ??
+        this.latestLobbyProfile ?? {
+          displayName: "Critter",
+          essence: 0,
+          unlockedSpecies: ["mole", "norway_rat", "badger", "glider_squirrel"],
+          unlockedBonusGadgets: [],
+          unlockedCosmetics: [],
+          selectedSpecies: "mole",
+          selectedColor: "#f97316",
+          matchesPlayed: 0,
+          wins: 0,
+        },
+    });
+
+    // 7.6. Campaign World Map & War Room Command Headquarters (<dialog>)
+    this.warRoomDialog = new WarRoomDialog(this.root, {
+      getProfile: () =>
+        this.callbacks.onGetProfile?.() ??
+        this.latestLobbyProfile ?? {
+          displayName: "Critter",
+          essence: 0,
+          unlockedSpecies: ["mole", "norway_rat", "badger", "glider_squirrel"],
+          unlockedBonusGadgets: [],
+          unlockedCosmetics: [],
+          selectedSpecies: "mole",
+          selectedColor: "#f97316",
+          matchesPlayed: 0,
+          wins: 0,
+        },
+      getSpeciesPortraitUrl: (sp) => getSpeciesPortraitUrl(sp as SpeciesId),
+      onDeployCampaignMission: (missionId, difficulty) => {
+        this.callbacks.onDeployCampaignMission?.(missionId, difficulty);
+      },
+      onSetCampaignDifficulty: (difficulty) => {
+        this.callbacks.onSetCampaignDifficulty?.(difficulty);
+      },
+      onInvestTalent: (nodeId) =>
+        this.callbacks.onInvestTalent?.(nodeId) ?? { ok: false, reason: "Unavailable" },
+      onRespecTalents: () => {
+        this.callbacks.onRespecTalents?.();
+      },
+      onUpgradeForge: (gid) =>
+        this.callbacks.onUpgradeForge?.(gid) ?? { ok: false, reason: "Unavailable" },
+      onToggleRelic: (rid) =>
+        this.callbacks.onToggleRelic?.(rid) ?? { ok: false, reason: "Unavailable" },
+      onAutoEquipRelics: () =>
+        this.callbacks.onAutoEquipRelics?.() ?? {
+          ok: false,
+          equippedIds: [],
+          reason: "Unavailable",
+        },
+      onOpenWarChest: (tier) =>
+        this.callbacks.onOpenWarChest?.(tier) ?? { ok: false, reason: "Unavailable" },
+      onClaimBounty: (bid) =>
+        this.callbacks.onClaimBounty?.(bid) ?? { ok: false, reason: "Unavailable" },
+      onRerollBounties: () =>
+        this.callbacks.onRerollBounties?.() ?? {
+          ok: false,
+          rerolledCount: 0,
+          reason: "Unavailable",
+        },
+      onClaimStarMilestone: (stars) =>
+        this.callbacks.onClaimStarMilestone?.(stars) ?? { ok: false, reason: "Unavailable" },
+      onClaimDailySupply: () =>
+        this.callbacks.onClaimDailySupply?.() ?? {
+          ok: false,
+          reason: "Unavailable",
+          day: 1,
+          essenceEarned: 0,
+          alloyEarned: 0,
+          rewardChest: null,
+        },
+      onClaimAllRewards: () =>
+        this.callbacks.onClaimAllRewards?.() ?? {
+          ok: false,
+          claimedCount: 0,
+          totalEssence: 0,
+          totalAlloy: 0,
+          totalXp: 0,
+          chestsGranted: [],
+        },
+      onSelectSpecies: (sp) => {
+        this.callbacks.onSelectSpecies(sp);
+      },
+      onExportProfileCode: () => this.callbacks.onExportProfileCode?.() ?? "",
+      onImportProfileCode: (code) => {
+        this.callbacks.onImportProfileCode?.(code);
+      },
+      onPlayUiClick: () => this.callbacks.onUiTabSwitch?.(),
+      onPlayFanfare: (kind, tier) =>
+        this.callbacks.onPlayDopamineFanfare?.(kind, tier),
+      onOpenChange: (open) => {
+        if (!open && this.latestLobbyProfile && this.lastLobbySelection) {
+          const fresh = this.callbacks.onGetProfile?.() ?? this.latestLobbyProfile;
+          this.lastLobbySig = "";
+          this.showLobby(fresh, this.lastLobbySelection, this.lastOnlineLobby);
+        }
+      },
+    });
+
+    // 7.7. Story Campaign Briefings, Non-Blocking Radio Comms, Live Style Meter & 3-Star Victory
+    this.campaignOverlay = new CampaignOverlayController(this.root, {
+      getSpeciesPortraitUrl: (sp) => getSpeciesPortraitUrl(sp),
+      onStartBriefedMission: () => {
+        this.callbacks.onStartBriefedCampaignMission?.();
+      },
+      onNextCampaignMission: (missionId) => {
+        this.callbacks.onNextCampaignMission?.(missionId);
+      },
+      onReplayCampaignMission: (missionId) => {
+        this.callbacks.onReplayCampaignMission?.(missionId);
+      },
+      onOpenWarRoom: (tab) => {
+        this.openWarRoom(tab ?? "campaign");
+      },
+      onReturnToLobby: () => {
+        this.callbacks.onReturnToLobbyFromCampaign?.();
+      },
+      onPlayUiClick: () => this.callbacks.onUiTabSwitch?.(),
+      onPlayRadioChirp: (species, isEnemy) =>
+        this.callbacks.onPlayRadioChirp?.(species, isEnemy),
+      onStarObjectiveCompleted: (label) =>
+        this.callbacks.onStarObjectiveCompleted?.(label),
     });
 
     // 8. Floating Toast Notification (kept outside inert modal layers for screen-reader live updates)
@@ -1982,6 +2211,7 @@ export class HudController {
     open: boolean,
     isOnline = false,
     tutorialEnabled?: boolean,
+    campaignBadge?: string | null,
   ): void {
     this.pauseOpen = open;
     if (tutorialEnabled !== undefined) {
@@ -2005,11 +2235,96 @@ export class HudController {
       : "Tutorial Coach: OFF (Turn On)";
     const pauseKey = escapeHtml(formatKeyCodeLabel(this.keybinds.pause));
     const armoryKey = escapeHtml(formatKeyCodeLabel(this.keybinds.openArmory));
+    let buildStripHtml = "";
+    if (!isOnline) {
+      const prof = this.callbacks.onGetProfile?.() ?? this.latestLobbyProfile;
+      if (prof) {
+        let totalStars = 0;
+        for (const rec of Object.values(prof.campaign?.completedMissions ?? {})) {
+          totalStars += Math.min(3, Math.max(0, rec.stars));
+        }
+        const cmdLv = computeCommanderLevel(prof.xp ?? 0, totalStars);
+        const pwr = computeCommanderPowerRating({
+          commanderLevel: cmdLv.level,
+          totalStars,
+          talentRanks: prof.talentRanks,
+          forgeLevels: prof.forgeLevels,
+          unlockedRelics: prof.unlockedRelics,
+          equippedRelics: prof.equippedRelics,
+        });
+        const bon = computePlayerCombatBonuses({
+          selectedSpecies: prof.selectedSpecies,
+          speciesXp: prof.speciesXp,
+          talentRanks: prof.talentRanks,
+          equippedRelics: prof.equippedRelics,
+          forgeLevels: prof.forgeLevels,
+        });
+        const eqNames = (prof.equippedRelics ?? [])
+          .map((id) => getRelicDefinition(id)?.name)
+          .filter((n): n is string => Boolean(n));
+        const syns = resolveActiveRelicSynergies(prof.equippedRelics ?? []);
+        const forgedCount = STANDARD_GADGET_IDS.reduce(
+          (sum, g) => sum + ((prof.forgeLevels?.[g] ?? 1) >= 2 ? 1 : 0),
+          0,
+        );
+        const statParts: string[] = [
+          `DMG +${Math.round(bon.damageBonusPct * 100)}%`,
+          `HP +${bon.bonusMaxHp}`,
+        ];
+        if (bon.firstHitArmorPct > 0) {
+          statParts.push(`Armor ${Math.round(bon.firstHitArmorPct * 100)}%`);
+        }
+        if (bon.windResistPct > 0) {
+          statParts.push(`Wind -${Math.round(bon.windResistPct * 100)}%`);
+        }
+        if (bon.braceHealHp > 0) {
+          statParts.push(`Brace +${bon.braceHealHp}`);
+        }
+        if (forgedCount > 0) {
+          statParts.push(`${forgedCount} Forged`);
+        }
+        buildStripHtml = `
+          <div class="cs-pause-build-strip" aria-label="Active Commander Build Summary">
+            <div class="cs-pause-build-head">
+              <strong>ACTIVE PVE BUILD · Lv.${cmdLv.level} ${escapeHtml(SPECIES_CATALOG[prof.selectedSpecies].name)}</strong>
+              <strong>PWR ${pwr}</strong>
+            </div>
+            <div class="cs-pause-build-stats">
+              ${statParts.map((p) => `<span>${escapeHtml(p)}</span>`).join("<span>·</span>")}
+            </div>
+            ${
+              eqNames.length > 0
+                ? `<div class="cs-pause-build-relics">Relics: ${escapeHtml(eqNames.join(", "))}${syns.length > 0 ? ` · ${escapeHtml(syns[0]?.name ?? "")}` : ""}</div>`
+                : ""
+            }
+          </div>
+        `;
+      }
+    } else {
+      buildStripHtml = `
+        <div class="cs-pause-build-strip" aria-label="Fair Online PvP Rules">
+          <div class="cs-pause-build-head">
+            <strong>FAIR ONLINE PVP · Equalized Stats</strong>
+            <strong>Protocol v3</strong>
+          </div>
+          <div class="cs-pause-build-stats">
+            <span>RPG Talents, Relics &amp; Forge Marks disabled in Online PvP for pure skill fairness.</span>
+          </div>
+        </div>
+      `;
+    }
+    const pauseBadgeText =
+      !isOnline && campaignBadge
+        ? campaignBadge
+        : isOnline
+          ? "MATCH MENU"
+          : "PAUSED";
     this.pauseModal.innerHTML = `
       <div class="cs-modal-card cs-glass cs-pause-modal">
-        <div class="cs-pause-badge">${isOnline ? "MATCH MENU" : "PAUSED"}</div>
+        <div class="cs-pause-badge">${escapeHtml(pauseBadgeText)}</div>
         <h2 id="cs-pause-title" class="cs-pause-title">${isOnline ? "Tactical Menu" : "Match Paused"}</h2>
         <p class="cs-pause-sub">${escapeHtml(subtitle)}</p>
+        ${buildStripHtml}
         <div class="cs-pause-actions">
           <button type="button" class="cs-btn cs-btn-primary cs-btn-full" data-pause-action="resume">Resume Battle</button>
           ${restartBtnHtml}
@@ -2019,7 +2334,7 @@ export class HudController {
           <button type="button" class="cs-btn cs-btn-secondary cs-btn-full" data-pause-action="help">Controls Quick Guide</button>
           <button type="button" class="cs-btn cs-btn-secondary cs-danger-pill cs-btn-full" data-pause-action="lobby">Return to Lobby</button>
         </div>
-        <div class="cs-pause-foot"><kbd>${pauseKey}</kbd> or <kbd>Esc</kbd> Resume · <kbd>T</kbd> Tutorial · <kbd>M</kbd> Mute · <kbd>${armoryKey}</kbd> Armory</div>
+        <div class="cs-pause-foot"><kbd>${pauseKey}</kbd>/<kbd>Esc</kbd> Resume · <kbd>T</kbd> Coach · <kbd>M</kbd> Mute · <kbd>${armoryKey}</kbd> Armory</div>
       </div>
     `;
     const resumeBtn = this.pauseModal.querySelector<HTMLButtonElement>('[data-pause-action="resume"]');
@@ -2069,9 +2384,93 @@ export class HudController {
     this.codexDialog.close();
   }
 
+  /** Return true when the Campaign Briefing or 3-Star Victory modal is currently visible. */
+  public isCampaignModalOpen(): boolean {
+    return this.campaignOverlay.isModalVisible();
+  }
+
   /** Return true when the Guild Codex `<dialog>` is open. */
   public isCodexOpen(): boolean {
     return this.codexDialog.isOpen();
+  }
+
+  /** Open the AAA Campaign World Map & War Room Command HQ `<dialog>`. */
+  public openWarRoom(initialTab: WarRoomTabId = "campaign", missionId?: string): void {
+    this.warRoomDialog.open(initialTab, missionId);
+  }
+
+  /** Close the Campaign & War Room `<dialog>`. */
+  public closeWarRoom(): void {
+    this.warRoomDialog.close();
+  }
+
+  /** Return true when the Campaign & War Room `<dialog>` is open. */
+  public isWarRoomOpen(): boolean {
+    return this.warRoomDialog.isOpen();
+  }
+
+  /** Show the Pre-Mission Campaign Story Briefing overlay. */
+  public showCampaignBriefing(
+    mission: CampaignMissionSpec,
+    difficulty: CampaignDifficulty = "normal",
+  ): void {
+    this.campaignOverlay.showBriefing(mission, difficulty);
+  }
+
+  /** Hide the Pre-Mission Campaign Story Briefing overlay. */
+  public hideCampaignBriefing(): void {
+    this.campaignOverlay.hideBriefing();
+  }
+
+  /** Show a non-blocking mid-battle Radio Comlink dialogue beat. */
+  public showCampaignRadio(
+    line: CampaignDialogueLine,
+    options?: { priority?: boolean; durationMs?: number },
+  ): void {
+    this.campaignOverlay.showRadioComm(line, options);
+  }
+
+  /** Update the live Combat Style & Combo Meter pill during active battles. */
+  public updateCombatStyleMeter(params: {
+    visible: boolean;
+    stylePoints: number;
+    comboStreak: number;
+    recentCallout?: string | null;
+  }): void {
+    this.campaignOverlay.updateStyleMeter(params);
+  }
+
+  /** Update the live non-blocking Campaign 3-Star Objectives Tracker during Story Campaign battles. */
+  public updateCampaignObjectives(
+    mission: CampaignMissionSpec | null,
+    telemetry: CampaignMissionTelemetry | null,
+    visible: boolean,
+    goldenCacheState: "none" | "active" | "salvaged" = "none",
+  ): void {
+    this.campaignOverlay.updateCampaignObjectives(
+      mission,
+      telemetry,
+      visible,
+      goldenCacheState,
+    );
+  }
+
+  /** Present the 3-Star Campaign Victory / Defeat celebration screen. */
+  public showCampaignVictory(summary: CampaignVictorySummary): void {
+    this.campaignOverlay.showVictorySummary(summary);
+  }
+
+  /** Set active PvE Forge Mk.I–V levels for live hotbar tier badges (`null` in Online PvP). */
+  public setActivePvEForgeLevels(
+    levels: Readonly<Partial<Record<StandardGadgetId, number>>> | null,
+  ): void {
+    this.activePvEForgeLevels = levels ? { ...levels } : null;
+    this.lastHotbarSig = "";
+  }
+
+  /** Reset all Campaign Briefing, Radio, Style Meter & Victory overlays. */
+  public resetCampaignOverlays(): void {
+    this.campaignOverlay.resetAll();
   }
 
   /** Toggle colorblind-safe shape-coded markers (`circle`, `triangle`, `diamond`, `square`) across HUD badges & markers. */
@@ -2707,6 +3106,7 @@ export class HudController {
     this.lastPowerPctText = "";
     this.lastShotTickLeft = "";
     this.lastBracketChipSig = "";
+    this.lastPowerForgeSig = "";
     this.lastWindRelSig = "";
     this.lastDroneBadgeText = "";
     this.lastTimerIsFlood = null;
@@ -2802,6 +3202,8 @@ export class HudController {
     this.contextPrompt.reset();
     this.retreatBraceBtnEl?.classList.add("cs-hidden");
     this.codexDialog.close();
+    this.warRoomDialog.close();
+    this.campaignOverlay.resetAll();
     this.setPauseOpen(false);
     this.lastArmoryPhase = null;
     this.lastArmoryRound = 0;
@@ -2819,6 +3221,10 @@ export class HudController {
     selection: LobbySelectionState,
     onlineLobby: LobbyViewState | null,
   ): void {
+    this.activePvEForgeLevels = null;
+    this.latestLobbyProfile = profile;
+    this.lastLobbySelection = selection;
+    this.lastOnlineLobby = onlineLobby;
     this.lobbyLayer.classList.remove("cs-hidden");
     this.gameLayer.classList.add("cs-hidden");
     this.resetMatchUi();
@@ -3090,24 +3496,34 @@ export class HudController {
     const showPowerBar = canFireNow && !isInstant;
     const waterWarningActive =
       isLmbCharging && !isSeekerLocked && Boolean(frame.aimLandsInWater);
+    const inSweetSpotActive =
+      isLmbCharging &&
+      !isSeekerLocked &&
+      !waterWarningActive &&
+      Boolean(frame.inSweetSpot);
 
     this.powerBarWrapEl.classList.toggle("cs-hidden", !showPowerBar);
     this.powerBarWrapEl.classList.toggle("cs-power-adjusting", isLmbCharging);
     this.powerBarWrapEl.classList.toggle("cs-power-lmb-charging", isLmbCharging);
+    this.powerBarWrapEl.classList.toggle("cs-power-sweetspot", inSweetSpotActive);
     if (showPowerBar) {
       const modeSig = waterWarningActive
         ? "water_charging"
-        : isLmbCharging
-          ? "charging"
-          : isSeekerSelected
-            ? isSeekerLocked
-              ? "seeker_locked"
-              : "seeker_idle"
-            : "idle";
+        : inSweetSpotActive
+          ? "sweetspot_charging"
+          : isLmbCharging
+            ? "charging"
+            : isSeekerSelected
+              ? isSeekerLocked
+                ? "seeker_locked"
+                : "seeker_idle"
+              : "idle";
       if (this.lastPowerBarModeSig !== modeSig) {
         this.lastPowerBarModeSig = modeSig;
         if (waterWarningActive) {
           this.powerBarLabelEl.textContent = "WATER SPLASH! · HIGH LOB";
+        } else if (inSweetSpotActive) {
+          this.powerBarLabelEl.textContent = "SWEET SPOT! · RELEASE TO FIRE";
         } else if (isLmbCharging) {
           this.powerBarLabelEl.textContent = "RELEASE TO FIRE";
         } else if (isSeekerSelected) {
@@ -3150,6 +3566,26 @@ export class HudController {
       }
       this.powerBarWrapEl.classList.toggle("cs-power-near-last", nearLastShot);
 
+      // Active Forged PvE Weapon Rune Badge (hidden in Fair Online PvP & un-forged Mk.1)
+      const forgeTier =
+        !frame.isOnline && this.activePvEForgeLevels
+          ? (this.activePvEForgeLevels[selectedGadget as StandardGadgetId] ?? 1)
+          : 1;
+      const forgeSig = forgeTier >= 2 ? `${selectedGadget}:mk${forgeTier}` : "";
+      if (forgeSig !== this.lastPowerForgeSig) {
+        this.lastPowerForgeSig = forgeSig;
+        if (forgeTier >= 2) {
+          const bonus = getForgeBonusForTier(forgeTier);
+          const dmgPct = Math.round(bonus.damageBonusPct * 100);
+          this.powerForgeChipEl.textContent = `Mk.${forgeTier} · +${dmgPct}%`;
+          this.powerForgeChipEl.dataset.mk = String(Math.min(5, forgeTier));
+          this.powerForgeChipEl.title = `${GADGET_CATALOG[selectedGadget].name} Forged Mk.${forgeTier} (+${dmgPct}% PvE Damage)`;
+          this.powerForgeChipEl.classList.remove("cs-hidden");
+        } else {
+          this.powerForgeChipEl.classList.add("cs-hidden");
+        }
+      }
+
       // Shooter-Relative Wind Arrow & Speed Pill
       const gadgetWindAffected = Boolean(
         GADGET_CATALOG[selectedGadget]?.windAffected,
@@ -3181,6 +3617,12 @@ export class HudController {
         );
         this.powerWindArrowEl.style.transform = `rotate(${unifiedDeg}deg)`;
         this.powerWindTextEl.textContent = windDirLabel;
+        const windTooltip = !gadgetWindAffected
+          ? `${GADGET_CATALOG[selectedGadget].name}: Wind-Immune (ignores island breeze)`
+          : windSpeed < 0.2
+            ? "Calm air — negligible ballistic wind drift"
+            : `Island breeze ${windSpeed.toFixed(1)} m/s (${windDirLabel}) — arcs drift with wind`;
+        this.powerWindRelEl.title = windTooltip;
       }
       this.windArrowEl.style.transform = `rotate(${unifiedDeg.toFixed(1)}deg)`;
 
@@ -3271,7 +3713,7 @@ export class HudController {
             : selectedGadget === "vine_grapple"
               ? "ZIP GRAPPLE"
               : selectedGadget === "mend_brew"
-                ? "HEAL +45 HP"
+                ? `HEAL +${Math.round((GADGET_CATALOG.mend_brew.healAmount ?? 45) * (1 + getForgeBonusForTier(this.activePvEForgeLevels?.mend_brew ?? 1).damageBonusPct))} HP`
                 : "HOLD FIRE";
       this.holdFireBtnEl.classList.toggle("cs-charging", isLmbCharging);
       this.holdFireBtnEl.classList.toggle("cs-overdrive-fire", isOverdriveSelected);
@@ -3318,7 +3760,7 @@ export class HudController {
         : Math.max(0, Math.min(1, localCritter.evoCharge / 100));
       const evoPctRound = Math.round(evoFrac * 100);
       const bracedActive = Boolean(localCritter.braced);
-      const statusSig = `${localCritter.species}|${localCritter.color}|${matchState.mode}|${localCritter.team ?? ""}|${hpCeil}|${hpPctFixed}|${localCritter.alive ? 1 : 0}|${movePctFixed}|${localCritter.pendingEvoDraft ? 1 : 0}|${evoPctRound}|b${bracedActive ? 1 : 0}|s${effectiveShapeMarkers ? 1 : 0}`;
+      const statusSig = `${localCritter.species}|${localCritter.color}|${matchState.mode}|${matchState.campaignMissionId ?? ""}|${localCritter.team ?? ""}|${hpCeil}|${hpPctFixed}|${localCritter.alive ? 1 : 0}|${movePctFixed}|${localCritter.pendingEvoDraft ? 1 : 0}|${evoPctRound}|b${bracedActive ? 1 : 0}|s${effectiveShapeMarkers ? 1 : 0}`;
 
       if (statusSig !== this.lastStatusSig) {
         this.lastStatusSig = statusSig;
@@ -3351,7 +3793,24 @@ export class HudController {
           (matchState.mode === "2v2" || matchState.mode === "gauntlet") &&
           localCritter.team
         ) {
-          this.blTeamEl.textContent = `TEAM ${localCritter.team}`;
+          const isStoryFaction =
+            matchState.mode === "gauntlet" ||
+            Boolean(matchState.campaignMissionId);
+          this.blTeamEl.textContent = isStoryFaction
+            ? localCritter.team === "A"
+              ? "ALLY"
+              : "FOE"
+            : `TEAM ${localCritter.team}`;
+          this.blTeamEl.title = isStoryFaction
+            ? localCritter.team === "A"
+              ? "Vanguard Alliance"
+              : "Ironback Dominion"
+            : `Team ${localCritter.team}`;
+          this.blTeamEl.dataset.faction = isStoryFaction
+            ? localCritter.team === "A"
+              ? "ally"
+              : "enemy"
+            : "";
           this.blTeamEl.classList.remove("cs-hidden");
         } else {
           this.blTeamEl.classList.add("cs-hidden");
@@ -3369,10 +3828,12 @@ export class HudController {
         this.blHpFillEl.dataset.tier =
           hpPct > 55 ? "high" : hpPct > 25 ? "mid" : "low";
         this.blHpTextEl.textContent = `${hpCeil}`;
+        const criticalHp = localCritter.alive && hpPct > 0 && hpPct <= 30;
         this.damageVignetteEl.classList.toggle(
           "cs-vignette-critical",
-          localCritter.alive && hpPct > 0 && hpPct <= 30,
+          criticalHp,
         );
+        this.bottomLeftEl.classList.toggle("cs-bl-critical", criticalHp);
 
         if (this.blMoveFillEl) {
           this.blMoveFillEl.style.width = `${movePctFixed}%`;
@@ -3388,6 +3849,7 @@ export class HudController {
       }
 
       this.syncHardpointsDom(localCritter);
+      this.syncActiveRelicSynergyDom(Boolean(frame.isOnline));
       this.syncHotbarDom(localCritter, selectedGadget, frame.dronePingActive);
     }
 
@@ -3517,6 +3979,7 @@ export class HudController {
         frame.essenceBreakdown,
         Boolean(frame.hasReplay),
         Boolean(frame.canRematchOnlineHost),
+        Boolean(frame.suppressMatchOverModal),
       );
     }
     this.syncArmoryModal(matchState, localCritter);
@@ -3898,6 +4361,8 @@ export class HudController {
     this.onboardingCoach.dispose();
     this.contextPrompt.dispose();
     this.codexDialog.dispose();
+    this.warRoomDialog.dispose();
+    this.campaignOverlay.dispose();
     this.detachFocusManager?.();
     this.focusManager.clear();
     this.droneMarkerEntries.clear();
@@ -3975,6 +4440,8 @@ export class HudController {
     const vh = typeof window !== "undefined" ? window.innerHeight : 900;
     const bossHudVisible = this.gauntletHud.isBossHudVisible();
     const stageHeaderVisible = this.gauntletHud.isStageHeaderVisible();
+    const objectivesVisible = this.campaignOverlay.isObjectivesVisible();
+    const radioVisible = this.campaignOverlay.isRadioVisible();
     const isNarrowMobile = vw <= 540;
     const safeMinY = bossHudVisible
       ? 268
@@ -4043,10 +4510,27 @@ export class HudController {
       const halfW = m.isLocal
         ? Math.max(112, Math.min(170, 56 + estChars * 4.5))
         : Math.max(132, Math.min(205, 58 + estChars * 4.7));
-      const rightPad = this.standingsOpen && m.screenY < 320 ? 396 : 168;
+      const baseRightPad = this.standingsOpen && m.screenY < 320 ? 396 : 168;
+      const objRightPad =
+        objectivesVisible && vw >= 900 && m.screenY < 355
+          ? 276 + halfW
+          : 0;
+      const rightPad = Math.max(baseRightPad, objRightPad);
       const safeMaxX = Math.max(safeMinX, vw - rightPad);
-      const drawX = Math.max(safeMinX, Math.min(safeMaxX, m.screenX));
+      let drawX = Math.max(safeMinX, Math.min(safeMaxX, m.screenX));
       let minY = safeMinY;
+      if (
+        radioVisible &&
+        vw >= 900 &&
+        drawX - halfW < 346 &&
+        m.screenY < 268
+      ) {
+        if (346 + halfW <= safeMaxX) {
+          drawX = Math.max(drawX, 346 + halfW);
+        } else {
+          minY = Math.max(minY, 272);
+        }
+      }
       if (
         bannerBounds &&
         drawX + halfW >= bannerBounds.left &&
@@ -4081,10 +4565,17 @@ export class HudController {
       if (topItems.length > 0) {
         const gapX = 12;
         const rowGapY = 54;
-        const rowLeft = Math.max(16, safeMinX - 110);
+        const rowLeft = Math.max(
+          16,
+          radioVisible && vw >= 900 ? 346 : safeMinX - 110,
+        );
+        const topRightReserve = Math.max(
+          this.standingsOpen ? 396 : 24,
+          objectivesVisible && vw >= 900 ? 286 : 24,
+        );
         const rowRight = Math.min(
           vw - 16,
-          Math.max(safeMinX + 240, vw - (this.standingsOpen ? 396 : 24)),
+          Math.max(rowLeft + 220, vw - topRightReserve),
         );
         const usableW = Math.max(240, rowRight - rowLeft);
 
@@ -4272,7 +4763,7 @@ export class HudController {
       const critterRef = matchState?.critters.find((c) => c.id === m.id);
       const isBraced = Boolean(critterRef?.braced);
       const hpVal = Math.max(0, Math.ceil(m.hp));
-      const sig = `${m.isLocal ? 1 : 0}|${m.isActiveTurn ? 1 : 0}|${m.openingGuarded ? 1 : 0}|${isBraced ? 1 : 0}|${shapeCodedMarkers ? 1 : 0}|${m.offscreen ? 1 : 0}|${isSpotlightRival ? spotlightLabel : ""}|${m.name}|${m.speciesName}|${hpVal}|${m.team ?? ""}|${m.distanceMeters ?? ""}|${m.bossPart ?? ""}`;
+      const sig = `${m.isLocal ? 1 : 0}|${m.isActiveTurn ? 1 : 0}|${m.openingGuarded ? 1 : 0}|${isBraced ? 1 : 0}|${shapeCodedMarkers ? 1 : 0}|${m.offscreen ? 1 : 0}|${isSpotlightRival ? spotlightLabel : ""}|${m.name}|${m.speciesName}|${hpVal}|${matchState?.mode ?? ""}|${matchState?.campaignMissionId ?? ""}|${m.team ?? ""}|${m.distanceMeters ?? ""}|${m.bossPart ?? ""}`;
       if (entry.lastSig !== sig) {
         entry.lastSig = sig;
         el.dataset.sig = sig;
@@ -4322,8 +4813,13 @@ export class HudController {
             ${indicator}
           `;
         } else {
+          const isStoryFaction =
+            matchState?.mode === "gauntlet" ||
+            Boolean(matchState?.campaignMissionId);
           const teamTag = m.team
-            ? `<span class="cs-dm-team">TEAM ${escapeHtml(m.team)}</span>`
+            ? isStoryFaction
+              ? `<span class="cs-dm-team ${m.team === "A" ? "cs-dm-team-ally" : "cs-dm-team-enemy"}">${m.team === "A" ? "VANGUARD" : "IRONBACK"}</span>`
+              : `<span class="cs-dm-team">TEAM ${escapeHtml(m.team)}</span>`
             : "";
           const distTag =
             m.distanceMeters !== null && !(m.isBoss && m.bossPart !== "carapace")
@@ -4363,17 +4859,46 @@ export class HudController {
     localPlayerId: string | null,
     shapeCodedMarkers = false,
   ): void {
-    let sig = `${state.round}/${state.maxRounds}|${state.mode}|${state.activePlayerId ?? ""}|${localPlayerId ?? ""}|s${shapeCodedMarkers ? 1 : 0}`;
+    let sig = `${state.round}/${state.maxRounds}|${state.mode}|${state.campaignMissionId ?? ""}|${state.activePlayerId ?? ""}|${localPlayerId ?? ""}|s${shapeCodedMarkers ? 1 : 0}|b:${state.boss ? `${Math.ceil(state.boss.hp)}/${state.boss.maxHp}:p${state.boss.phase}:${state.boss.alive ? 1 : 0}` : "none"}`;
     for (let i = 0; i < state.critters.length; i++) {
       const c = state.critters[i];
       if (!c) continue;
-      sig += `|${c.id}:${c.score}:${c.kills}:${Math.round(c.damageDealt)}:${Math.ceil(c.hp)}/${c.maxHp}:${c.alive ? 1 : 0}:${c.braced ? 1 : 0}:${c.color}`;
+      const mutCount = HARDPOINT_SLOTS.filter((s) => Boolean(c.equipped[s])).length;
+      sig += `|${c.id}:${c.species}:${c.score}:${c.kills}:${Math.round(c.damageDealt)}:${Math.ceil(c.hp)}/${c.maxHp}:${c.alive ? 1 : 0}:${c.braced ? 1 : 0}:m${mutCount}:${c.color}`;
     }
     if (sig === this.lastStandingsSig) {
       return;
     }
     this.lastStandingsSig = sig;
     this.standingsTitleEl.textContent = `R${state.round}/${state.maxRounds}`;
+
+    const bossRowHtml = state.boss
+      ? (() => {
+          const b = state.boss;
+          const bPct = b.alive
+            ? Math.max(0, Math.min(100, (b.hp / Math.max(1, b.maxHp)) * 100))
+            : 0;
+          return `
+            <div class="cs-standings-row cs-st-boss ${b.alive ? "" : "cs-st-ko"}">
+              <span class="cs-st-boss-pip" aria-hidden="true">!</span>
+              <div class="cs-st-main">
+                <div class="cs-st-name-line">
+                  <span class="cs-st-name">${escapeHtml(b.name)}</span>
+                  <span class="cs-st-boss-phase">P${b.phase}</span>
+                </div>
+                <div class="cs-standings-hp">
+                  ${
+                    b.alive
+                      ? `<div class="cs-standings-hp-fill" data-tier="boss" style="width:${bPct.toFixed(0)}%"></div>`
+                      : `<span class="cs-st-ko-tag">SHATTERED</span>`
+                  }
+                </div>
+              </div>
+              <strong class="cs-st-score" title="Boss Carapace HP">${b.alive ? `${Math.ceil(b.hp)}` : "0"}</strong>
+            </div>
+          `;
+        })()
+      : "";
 
     const sorted = [...state.critters].sort(
       (a, b) =>
@@ -4382,7 +4907,9 @@ export class HudController {
         b.damageDealt - a.damageDealt,
     );
 
-    this.standingsBodyEl.innerHTML = sorted
+    this.standingsBodyEl.innerHTML =
+      bossRowHtml +
+      sorted
       .map((c) => {
         const isActive = c.id === state.activePlayerId;
         const isLocal = localPlayerId !== null && c.id === localPlayerId;
@@ -4390,23 +4917,36 @@ export class HudController {
           ? Math.max(0, Math.min(100, (c.hp / Math.max(1, c.maxHp)) * 100))
           : 0;
         const tier = hpPct > 55 ? "high" : hpPct > 25 ? "mid" : "low";
+        const isStoryFaction =
+          state.mode === "gauntlet" || Boolean(state.campaignMissionId);
         const teamChip =
           (state.mode === "2v2" || state.mode === "gauntlet") && c.team
-            ? `<span class="cs-st-team">T${escapeHtml(c.team)}</span>`
+            ? isStoryFaction
+              ? `<span class="cs-st-team ${c.team === "A" ? "cs-st-team-ally" : "cs-st-team-enemy"}">${c.team === "A" ? "ALLY" : "FOE"}</span>`
+              : `<span class="cs-st-team">T${escapeHtml(c.team)}</span>`
             : "";
         const braceChip = c.braced
           ? `<span class="cs-st-brace" title="Braced">${getBraceSvgIcon(11)}</span>`
           : "";
-        const pipHtml = shapeCodedMarkers
+        const mutCount = HARDPOINT_SLOTS.filter((s) => Boolean(c.equipped[s])).length;
+        const mutChip =
+          mutCount >= 3
+            ? `<span class="cs-st-mut cs-st-apex" title="Apex Hybrid (+10% DMG)">APEX</span>`
+            : mutCount > 0
+              ? `<span class="cs-st-mut" title="${mutCount}/4 Evolution Mutations">${mutCount}/4</span>`
+              : "";
+        const portraitUrl = getSpeciesPortraitUrl(c.species);
+        const shapePinHtml = shapeCodedMarkers
           ? (() => {
               const info = resolveCritterShapeMarker(c, localPlayerId, state.mode);
-              return renderShapeMarkerBadgeHtml(info.shape, sanitizeCssColor(c.color), {
-                size: 11,
+              return `<span class="cs-st-shape-pin">${renderShapeMarkerBadgeHtml(info.shape, sanitizeCssColor(c.color), {
+                size: 10,
                 danger: info.danger,
                 title: info.label,
-              });
+              })}</span>`;
             })()
-          : `<span class="cs-st-pip" style="background:${sanitizeCssColor(c.color)}"></span>`;
+          : "";
+        const pipHtml = `<span class="cs-st-avatar-wrap"><img class="cs-st-avatar" src="${portraitUrl}" alt="" style="border-color:${sanitizeCssColor(c.color)}" />${shapePinHtml}</span>`;
         return `
           <div class="cs-standings-row ${isActive ? "cs-st-active" : ""} ${isLocal ? "cs-st-local" : ""} ${c.alive ? "" : "cs-st-ko"}">
             ${pipHtml}
@@ -4415,6 +4955,7 @@ export class HudController {
                 <span class="cs-st-name">${escapeHtml(c.name)}</span>
                 ${isLocal ? `<span class="cs-st-you">YOU</span>` : ""}
                 ${teamChip}
+                ${mutChip}
                 ${braceChip}
               </div>
               <div class="cs-standings-hp">
@@ -4505,7 +5046,8 @@ export class HudController {
           : "◆"
       : "";
 
-    const sig = `${rival ? `${Math.round(rivalNorm * 200)}:${rivalDist}:${rivalArrow}:${rivalColor}` : "x"}|${pod ? `${Math.round(podNorm * 200)}:${podDist}:${podArrow}` : "x"}`;
+    const podLabel = pod?.label === "CACHE" ? "CACHE" : "POD";
+    const sig = `${rival ? `${Math.round(rivalNorm * 200)}:${rivalDist}:${rivalArrow}:${rivalColor}` : "x"}|${pod ? `${Math.round(podNorm * 200)}:${podDist}:${podArrow}:${podLabel}` : "x"}`;
     if (sig === this.lastCompassSig) {
       return;
     }
@@ -4524,11 +5066,13 @@ export class HudController {
 
     if (pod) {
       this.compassPodEl.classList.remove("cs-hidden");
+      this.compassPodEl.classList.toggle("cs-compass-cache", podLabel === "CACHE");
       const offsetPx = podNorm * COMPASS_STRIP_HALF_TRAVEL_PX;
       this.compassPodEl.style.transform = `translateX(${offsetPx.toFixed(1)}px) translate(-50%, -50%)`;
-      this.compassPodEl.textContent = `${podArrow} POD ${podDist}m`;
+      this.compassPodEl.textContent = `${podArrow} ${podLabel} ${podDist}m`;
     } else {
       this.compassPodEl.classList.add("cs-hidden");
+      this.compassPodEl.classList.remove("cs-compass-cache");
     }
   }
 
@@ -4700,6 +5244,9 @@ export class HudController {
         onOpenCodexDialog: () => {
           this.openCodex();
         },
+        onOpenWarRoomDialog: (tab) => {
+          this.openWarRoom(tab ?? "campaign");
+        },
         onShowToast: (message, tone) => {
           this.showToast(message, tone);
         },
@@ -4746,6 +5293,38 @@ export class HudController {
     } else {
       this.blApexEl.classList.add("cs-hidden");
     }
+  }
+
+  private syncActiveRelicSynergyDom(isOnline: boolean): void {
+    if (isOnline) {
+      if (this.lastBlSynergySig !== "off") {
+        this.lastBlSynergySig = "off";
+        this.blSynergyEl.classList.add("cs-hidden");
+      }
+      return;
+    }
+    const prof = this.callbacks.onGetProfile?.() ?? this.latestLobbyProfile;
+    const eq = prof?.equippedRelics ?? [];
+    const sig = eq.join("|");
+    if (sig === this.lastBlSynergySig) {
+      return;
+    }
+    this.lastBlSynergySig = sig;
+    const syns = resolveActiveRelicSynergies(eq);
+    if (syns.length === 0) {
+      this.blSynergyEl.classList.add("cs-hidden");
+      return;
+    }
+    const topSyn = syns[0];
+    if (!topSyn) {
+      this.blSynergyEl.classList.add("cs-hidden");
+      return;
+    }
+    const tip = syns.map((s) => `${s.name}: ${s.summary}`).join(" · ");
+    this.blSynergyEl.style.setProperty("--syn-hud-color", topSyn.color);
+    this.blSynergyEl.title = `Active Relic Set Synergy — ${tip}`;
+    this.blSynergyEl.innerHTML = `<span class="cs-syn-hud-dot" aria-hidden="true">◆</span><span>${escapeHtml(topSyn.name.toUpperCase())}</span>`;
+    this.blSynergyEl.classList.remove("cs-hidden");
   }
 
   private syncSpeciesSkillDom(
@@ -4829,7 +5408,8 @@ export class HudController {
       const gid = ownedLoadout[i];
       if (!gid) continue;
       const ch = critter.gadgetCharges[gid];
-      sig += `|${gid}:${ch === null ? "i" : ch}`;
+      const mk = this.activePvEForgeLevels?.[gid as StandardGadgetId] ?? 1;
+      sig += `|${gid}:${ch === null ? "i" : ch}:m${mk}`;
     }
     if (sig === this.lastHotbarSig) {
       return;
@@ -4845,17 +5425,43 @@ export class HudController {
         const homingLocked = Boolean(def.requiresDronePing) && dronePingActive;
         const badgeText = charges === null ? "∞" : String(charges);
         const keyLabel = slotKeys[idx] ?? String(idx + 1);
+        const forgeTier = this.activePvEForgeLevels?.[gid as StandardGadgetId] ?? 1;
+        const forgeCls = forgeTier >= 2 ? `cs-slot-mk${Math.min(5, forgeTier)}` : "";
+        const forgePill =
+          forgeTier >= 2
+            ? `<span class="cs-slot-forge" aria-label="Forged Mark ${forgeTier}">Mk.${forgeTier}</span>`
+            : "";
+        let tooltipText = GADGET_SHORT_TOOLTIP[gid];
+        if (forgeTier >= 2) {
+          const fb = getForgeBonusForTier(forgeTier);
+          const dmgPct = Math.round(fb.damageBonusPct * 100);
+          const carvePct = Math.round(fb.carveBonusPct * 100);
+          const statParts: string[] = [];
+          if (gid === "mend_brew") {
+            if (dmgPct > 0) statParts.push(`+${dmgPct}% Heal`);
+          } else if (gid === "vine_grapple") {
+            if (carvePct > 0) statParts.push(`+${carvePct}% Reach`);
+          } else {
+            if (dmgPct > 0) statParts.push(`+${dmgPct}% DMG`);
+            if (carvePct > 0 && def.carveRadius > 0) {
+              statParts.push(`+${carvePct}% Blast`);
+            }
+          }
+          tooltipText = `${GADGET_SHORT_TOOLTIP[gid]} · ${fb.label}${statParts.length > 0 ? ` (${statParts.join(", ")})` : ""}`;
+        }
         return `
           <button
             type="button"
-            class="cs-dock-slot ${selected ? "cs-slot-active" : ""} ${depleted ? "cs-slot-empty" : ""}"
+            class="cs-dock-slot ${selected ? "cs-slot-active" : ""} ${depleted ? "cs-slot-empty" : ""} ${forgeCls}"
             style="--slot-accent:${GADGET_SLOT_ACCENT[gid]}"
             data-gadget="${gid}"
-            data-tooltip="${escapeHtml(GADGET_SHORT_TOOLTIP[gid])}"
+            data-tooltip="${escapeHtml(tooltipText)}"
+            title="${escapeHtml(tooltipText)}"
             aria-label="${escapeHtml(def.name)}"
             ${depleted ? "disabled" : ""}
           >
             <span class="cs-slot-key">${escapeHtml(keyLabel)}</span>
+            ${forgePill}
             <span class="cs-slot-charges ${homingLocked ? "cs-slot-ping" : ""}">${badgeText}</span>
             <span class="cs-slot-svg">${getGadgetSvgIcon(gid, 30)}</span>
             <span class="cs-slot-label">${escapeHtml(GADGET_SHORT_LABEL[gid])}</span>
@@ -5136,15 +5742,78 @@ export class HudController {
         `;
       }
 
+      const forgeTier = this.activePvEForgeLevels?.[gid as StandardGadgetId] ?? 1;
+      const forgeBonus = forgeTier >= 2 ? getForgeBonusForTier(forgeTier) : null;
+      const forgePillText = forgeBonus
+        ? gid === "mend_brew"
+          ? `Mk.${forgeTier} · +${Math.round(forgeBonus.damageBonusPct * 100)}% HEAL`
+          : gid === "vine_grapple"
+            ? `Mk.${forgeTier} · +${Math.round(forgeBonus.carveBonusPct * 100)}% REACH`
+            : `Mk.${forgeTier} · +${Math.round(forgeBonus.damageBonusPct * 100)}% DMG`
+        : "";
+      const forgePillHtml = forgePillText
+        ? `<span class="cs-armory-forge-pill cs-armory-mk${Math.min(5, forgeTier)}">${forgePillText}</span>`
+        : "";
+      const effDmg = Math.round(
+        def.baseDamage * (1 + (forgeBonus?.damageBonusPct ?? 0)),
+      );
+      const effCarve =
+        def.carveRadius > 0
+          ? (def.carveRadius * (1 + (forgeBonus?.carveBonusPct ?? 0))).toFixed(1)
+          : null;
+      const statChips: string[] = [];
+      if (gid === "mend_brew") {
+        const effHeal = Math.round(
+          (def.healAmount ?? 45) * (1 + (forgeBonus?.damageBonusPct ?? 0)),
+        );
+        statChips.push(
+          `<span class="${forgeBonus ? "cs-astat-forged" : "cs-astat-heal"}">Heal +${effHeal} HP</span>`,
+        );
+        statChips.push(`<span>Free Action</span>`);
+      } else if (gid === "vine_grapple") {
+        const effReach = (18 * (1 + (forgeBonus?.carveBonusPct ?? 0))).toFixed(
+          forgeBonus ? 1 : 0,
+        );
+        statChips.push(
+          `<span class="${forgeBonus ? "cs-astat-forged" : "cs-astat-util"}">Zip ${effReach}m / Pull Pod</span>`,
+        );
+        statChips.push(`<span>Free Action</span>`);
+      } else {
+        const dmgLabel =
+          def.subSporeCount && def.subSporeCount > 1
+            ? `${effDmg}×${def.subSporeCount} DMG`
+            : `${effDmg} DMG`;
+        statChips.push(
+          `<span class="${forgeBonus ? "cs-astat-forged" : ""}">${dmgLabel}</span>`,
+        );
+        if (effCarve) {
+          statChips.push(
+            `<span class="${forgeBonus ? "cs-astat-forged" : ""}">${effCarve}m Blast</span>`,
+          );
+        }
+        statChips.push(
+          `<span>${
+            def.requiresDronePing
+              ? "Homing"
+              : gid === "burrow_bore"
+                ? "Tunnel Drill"
+                : !def.windAffected
+                  ? "No Wind"
+                  : "Wind Arc"
+          }</span>`,
+        );
+      }
+
       return `
         <div class="cs-armory-card ${owned ? "cs-owned" : ""}">
           <div class="cs-armory-card-head">
             <span class="cs-armory-card-icon" style="--icon-accent:${GADGET_SLOT_ACCENT[gid]}">${getGadgetSvgIcon(gid, 28)}</span>
             <div class="cs-armory-card-titles">
-              <strong>${escapeHtml(def.name)}</strong>
+              <strong>${escapeHtml(def.name)} ${forgePillHtml}</strong>
               <span>${chargeMeta}</span>
             </div>
           </div>
+          <div class="cs-armory-stats">${statChips.join("")}</div>
           <div class="cs-armory-card-desc">${escapeHtml(def.description)}</div>
           <div class="cs-armory-card-foot">${footerHtml}</div>
         </div>
@@ -5348,10 +6017,22 @@ export class HudController {
         ? `<div class="cs-draft-hint">Press <kbd>1</kbd>–<kbd>${myDraft.cards.length}</kbd> to pick${myDraft.rerollsRemaining > 0 ? " · <kbd>R</kbd> Reroll" : ""}</div>`
         : "";
 
+    const localCritterForDraft = state.critters.find(
+      (c) => c.id === localPlayerId,
+    );
+    const equippedMutCount = localCritterForDraft
+      ? HARDPOINT_SLOTS.filter((s) => Boolean(localCritterForDraft.equipped[s])).length
+      : 0;
+    const apexDraftBanner =
+      equippedMutCount >= 3
+        ? `<div class="cs-draft-apex-strip cs-apex-lit">APEX HYBRID ACTIVE (${equippedMutCount}/4 Hardpoints · +10% Weapon Damage!)</div>`
+        : `<div class="cs-draft-apex-strip">Evolution Progress: ${equippedMutCount}/4 Hardpoints · Reach 3 for APEX HYBRID (+10% DMG)</div>`;
+
     this.draftModal.innerHTML = `
       <div class="cs-modal-card cs-glass">
         <div class="cs-kicker">${state.phase === "ROUND_DRAFT" ? "ROUND INTERMISSION · EVOLUTION & ARMORY" : "EVO POD"}</div>
         <h2>Pick 1 Mutation</h2>
+        ${apexDraftBanner}
         <div class="cs-draft-grid">${cardsHtml}</div>
         ${
           footerParts.length > 0
@@ -5393,8 +6074,9 @@ export class HudController {
     breakdown: MatchEssenceBreakdown | null,
     hasReplay = false,
     canRematchOnlineHost = false,
+    suppressForCampaign = false,
   ): void {
-    if (state.phase !== "MATCH_OVER") {
+    if (state.phase !== "MATCH_OVER" || suppressForCampaign || this.campaignOverlay.isModalVisible()) {
       if (!this.matchOverModal.classList.contains("cs-hidden")) {
         this.matchOverModal.classList.add("cs-hidden");
         this.syncModalFocusAndInert();
@@ -5576,6 +6258,28 @@ export class HudController {
               `<span class="cs-essence-chip cs-essence-chip-win">Achievements +${breakdown.bonusEssence}</span>`,
             );
           }
+          if (breakdown.alloyEarned && breakdown.alloyEarned > 0) {
+            chips.push(
+              `<span class="cs-essence-chip cs-essence-chip-alloy">+${breakdown.alloyEarned} Forge Alloy</span>`,
+            );
+          }
+          if (breakdown.chestsEarned && breakdown.chestsEarned.length > 0) {
+            for (const tier of breakdown.chestsEarned) {
+              chips.push(
+                `<span class="cs-essence-chip cs-essence-chip-chest">+1 ${escapeHtml(tier.toUpperCase())} CHEST</span>`,
+              );
+            }
+          }
+          if (breakdown.styleGradeId && (breakdown.stylePoints ?? 0) > 0) {
+            chips.push(
+              `<span class="cs-essence-chip cs-essence-chip-style">Style ${escapeHtml(breakdown.styleGradeId)} (${Math.round(breakdown.stylePoints ?? 0)} pts)</span>`,
+            );
+          }
+          if (breakdown.newBestStyle) {
+            chips.push(
+              `<span class="cs-essence-chip cs-essence-chip-record">NEW BEST STYLE!</span>`,
+            );
+          }
           const rankUp =
             breakdown.rankBefore &&
             breakdown.rankAfter &&
@@ -5648,10 +6352,26 @@ export class HudController {
               ? `<button type="button" class="cs-btn cs-btn-primary" data-action="rematch-lobby" data-start="true">Rematch in Lobby</button>`
               : `<button type="button" class="cs-btn cs-btn-primary" data-action="play-again" data-start="true">Play Again</button>`
           }
+          <button type="button" class="cs-btn cs-btn-secondary" data-action="open-warroom-after-match">${(breakdown?.chestsEarned?.length ?? 0) > 0 ? "Open War Chests!" : breakdown?.rankBefore && breakdown?.rankAfter && breakdown.rankAfter.level > breakdown.rankBefore.level ? "Spend Talent Point!" : "War Room & Forge"}</button>
           <button type="button" class="cs-btn cs-btn-secondary" data-action="back-lobby">Lobby</button>
         </div>
       </div>
     `;
+
+    this.matchOverModal
+      .querySelector('[data-action="open-warroom-after-match"]')
+      ?.addEventListener("click", () => {
+        const targetTab =
+          (breakdown?.chestsEarned?.length ?? 0) > 0
+            ? "relics"
+            : breakdown?.rankBefore &&
+                breakdown?.rankAfter &&
+                breakdown.rankAfter.level > breakdown.rankBefore.level
+              ? "talents"
+              : "forge";
+        this.callbacks.onBackToLobby();
+        this.openWarRoom(targetTab);
+      });
 
     this.matchOverModal
       .querySelector('[data-action="watch-replay"]')

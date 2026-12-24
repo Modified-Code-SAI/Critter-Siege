@@ -1,5 +1,11 @@
 import { OVERDRIVE_TRIGGER_CYCLE, clamp } from "@critter/shared";
-import type { CritterState, MatchState, ThemeId } from "@critter/shared";
+import type {
+  CritterState,
+  LightingMoodId,
+  MatchState,
+  ThemeId,
+  WeatherModeId,
+} from "@critter/shared";
 import type { CameraMode } from "../game/cameraRig.js";
 import type { BossPhase, MusicGameplayContext, MusicMood } from "./musicTypes.js";
 
@@ -18,6 +24,8 @@ export interface MusicContextInput {
   readonly bossPhase?: BossPhase;
   readonly isGauntlet?: boolean;
   readonly subterraneanEnclosed?: number;
+  readonly weatherMode?: WeatherModeId;
+  readonly lightingMood?: LightingMoodId | null;
 }
 
 /** Alias for {@link MusicContextInput} used by external callers. */
@@ -72,6 +80,8 @@ export function deriveMusicGameplayContext(
       waterLevel: 1.8,
       floodIntensity: 0,
       isShowdown: false,
+      ...(input.weatherMode !== undefined ? { weatherMode: input.weatherMode } : {}),
+      ...(input.lightingMood !== undefined ? { lightingMood: input.lightingMood } : {}),
     };
   }
 
@@ -256,6 +266,8 @@ export function deriveMusicGameplayContext(
     ...(bossPhase !== undefined ? { bossPhase } : {}),
     ...(isGauntlet ? { isGauntlet: true } : {}),
     ...(subterraneanEnclosed !== undefined ? { subterraneanEnclosed } : {}),
+    ...(input.weatherMode !== undefined ? { weatherMode: input.weatherMode } : {}),
+    ...(input.lightingMood !== undefined ? { lightingMood: input.lightingMood } : {}),
   };
 }
 

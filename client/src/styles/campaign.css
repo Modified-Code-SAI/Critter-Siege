@@ -1,0 +1,3196 @@
+/* Critter Siege — AAA Campaign World Map, War Room, Siege Forge, Talents, Relics & Chests */
+
+.cs-warroom-dialog {
+  pointer-events: auto;
+  width: min(1140px, calc(100vw - 28px));
+  max-width: 1140px;
+  max-height: min(90vh, 820px);
+  padding: 0;
+  border: 1.5px solid rgba(212, 161, 78, 0.58);
+  border-radius: 14px;
+  background: linear-gradient(165deg, rgba(16, 22, 36, 0.97) 0%, rgba(11, 15, 25, 0.98) 100%);
+  color: var(--cs-parchment);
+  box-shadow: 0 28px 80px rgba(4, 7, 15, 0.85), inset 0 1px 0 rgba(245, 196, 105, 0.28);
+  overflow: hidden;
+}
+
+.cs-warroom-dialog::backdrop {
+  background: rgba(8, 12, 22, 0.72);
+  backdrop-filter: blur(5px);
+}
+
+.cs-wr-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-height: min(90vh, 820px);
+}
+
+.cs-wr-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 20px;
+  border-bottom: 1px solid rgba(212, 161, 78, 0.3);
+  background: linear-gradient(90deg, rgba(28, 36, 56, 0.92), rgba(16, 22, 36, 0.92));
+}
+
+.cs-wr-kicker {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--cs-brass-bright);
+  text-transform: uppercase;
+}
+
+.cs-wr-title {
+  margin: 2px 0 0;
+  font-family: var(--font-display);
+  font-size: 24px;
+  line-height: 1.1;
+  color: var(--cs-parchment);
+}
+
+.cs-wr-currencies {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.cs-wr-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-family: var(--font-telemetry);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  background: rgba(14, 18, 27, 0.84);
+  border: 1px solid rgba(212, 161, 78, 0.35);
+  color: var(--cs-parchment);
+}
+
+.cs-wr-pill-alloy {
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fcd34d;
+}
+
+.cs-wr-pill-essence {
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #7dd3fc;
+}
+
+.cs-wr-pill-power {
+  border-color: rgba(192, 132, 252, 0.58);
+  background: rgba(88, 28, 135, 0.34);
+  color: #f3e8ff;
+}
+
+.cs-act-prog-chip.cs-act-complete {
+  border-color: var(--act-accent, #f5c469);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--act-accent, #f5c469) 25%, transparent);
+}
+
+/* Live In-Battle Forged Weapon Mk.II–Mk.V Badges on PvE Hotbar */
+.cs-slot-forge {
+  position: absolute;
+  top: -7px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.05;
+  background: #0f172a;
+  border: 1px solid #34d399;
+  color: #6ee7b7;
+  pointer-events: none;
+  z-index: 4;
+  white-space: nowrap;
+}
+
+.cs-dock-slot.cs-slot-mk2 {
+  box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.45);
+}
+
+.cs-dock-slot.cs-slot-mk3 {
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.55);
+}
+.cs-dock-slot.cs-slot-mk3 .cs-slot-forge {
+  border-color: #38bdf8;
+  color: #7dd3fc;
+}
+
+.cs-dock-slot.cs-slot-mk4 {
+  box-shadow: inset 0 0 0 1px rgba(192, 132, 252, 0.62);
+}
+.cs-dock-slot.cs-slot-mk4 .cs-slot-forge {
+  border-color: #c084fc;
+  color: #e9d5ff;
+}
+
+.cs-dock-slot.cs-slot-mk5 {
+  box-shadow: inset 0 0 0 1.5px rgba(245, 196, 105, 0.78), 0 0 14px rgba(245, 158, 11, 0.34);
+}
+.cs-dock-slot.cs-slot-mk5 .cs-slot-forge {
+  border-color: #f5c469;
+  background: linear-gradient(90deg, #78350f, #b45309);
+  color: #fef3c7;
+}
+
+.cs-armory-forge-pill {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  font-weight: 800;
+  vertical-align: middle;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid #34d399;
+  color: #6ee7b7;
+}
+
+.cs-armory-forge-pill.cs-armory-mk3 {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: #38bdf8;
+  color: #7dd3fc;
+}
+
+.cs-armory-forge-pill.cs-armory-mk4 {
+  background: rgba(192, 132, 252, 0.18);
+  border-color: #c084fc;
+  color: #e9d5ff;
+}
+
+.cs-armory-forge-pill.cs-armory-mk5 {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: #f5c469;
+  color: #fef3c7;
+}
+
+.cs-wr-tabs {
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
+  padding: 8px 20px 0;
+  border-bottom: 1px solid rgba(212, 161, 78, 0.25);
+  background: rgba(12, 17, 29, 0.85);
+  overflow-x: auto;
+}
+
+.cs-wr-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  color: var(--cs-parchment-muted);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 700;
+  padding: 9px 14px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.cs-wr-tab:hover {
+  color: var(--cs-parchment);
+  background: rgba(212, 161, 78, 0.08);
+}
+
+.cs-wr-tab.cs-active {
+  color: var(--cs-brass-bright);
+  background: rgba(26, 34, 52, 0.95);
+  border-color: rgba(212, 161, 78, 0.42);
+}
+
+.cs-wr-tab-meta {
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  opacity: 0.78;
+}
+
+.cs-wr-badge-alert {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #0e121b;
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.cs-wr-badge-alert.cs-wr-badge-forge {
+  background: #34d399;
+  color: #052e16;
+}
+
+.cs-wr-toast {
+  padding: 8px 20px;
+  font-size: 13px;
+  font-weight: 600;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.cs-wr-toast-ok {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+}
+
+.cs-wr-toast-err {
+  background: rgba(232, 75, 90, 0.2);
+  color: #fda4af;
+}
+
+.cs-wr-toast-info {
+  background: rgba(56, 189, 248, 0.18);
+  color: #bae6fd;
+}
+
+.cs-wr-body {
+  padding: 12px 18px 14px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+/* ── Tab 1: Campaign Sea Chart & Tactical Mission Dossier ── */
+.cs-campaign-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(300px, 0.92fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.cs-chart-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.cs-chart-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cs-wr-act-pill {
+  border: 1px solid rgba(212, 161, 78, 0.32);
+  background: rgba(16, 23, 38, 0.85);
+  color: var(--cs-parchment-muted);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cs-wr-act-pill.cs-active {
+  background: rgba(212, 161, 78, 0.22);
+  border-color: var(--act-accent, var(--cs-brass-bright));
+  color: var(--cs-parchment);
+}
+
+.cs-chart-progress-text {
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  color: var(--cs-brass-bright);
+  font-variant-numeric: tabular-nums;
+}
+
+.cs-sea-chart {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 7.8;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1.5px solid rgba(212, 161, 78, 0.45);
+  box-shadow: inset 0 0 36px rgba(5, 10, 20, 0.72);
+}
+
+.cs-sea-chart-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.cs-chart-region-label {
+  position: absolute;
+  bottom: 8px;
+  transform: translateX(-50%);
+  text-align: center;
+  pointer-events: none;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(10, 16, 28, 0.76);
+  border: 1px solid rgba(212, 161, 78, 0.28);
+}
+
+.cs-chart-region-label span {
+  display: block;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: var(--act-accent, var(--cs-brass-bright));
+}
+
+.cs-chart-region-label strong {
+  font-size: 12px;
+  color: var(--cs-parchment);
+  white-space: nowrap;
+}
+
+.cs-map-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  min-width: 34px;
+  min-height: 34px;
+  padding: 3px 6px;
+  border-radius: 999px;
+  border: 2px solid var(--pin-accent, #d4a14e);
+  background: rgba(14, 20, 34, 0.94);
+  color: var(--cs-parchment);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  transition: transform 140ms ease, box-shadow 140ms ease;
+  z-index: 2;
+}
+
+.cs-map-pin:hover {
+  transform: translate(-50%, -50%) scale(1.14);
+  z-index: 4;
+}
+
+.cs-map-pin.cs-pin-selected {
+  transform: translate(-50%, -50%) scale(1.2);
+  box-shadow: 0 0 0 3px rgba(245, 196, 105, 0.55), 0 0 18px var(--pin-accent, #f5c469);
+  background: #27324b;
+  z-index: 5;
+}
+
+.cs-map-pin.cs-pin-locked {
+  opacity: 0.48;
+  border-style: dashed;
+}
+
+.cs-map-pin.cs-pin-boss {
+  min-width: 38px;
+  min-height: 38px;
+  border-color: #f43f5e;
+  background: rgba(54, 14, 26, 0.95);
+}
+
+.cs-map-pin.cs-pin-vet {
+  box-shadow: 0 0 0 2px rgba(125, 211, 252, 0.65), 0 0 12px rgba(56, 189, 248, 0.35);
+}
+
+.cs-map-pin.cs-pin-mythic {
+  box-shadow: 0 0 0 2.5px rgba(192, 132, 252, 0.85), 0 0 18px rgba(245, 196, 105, 0.55);
+}
+
+.cs-mythic-count {
+  color: #e9d5ff;
+  font-weight: 800;
+}
+
+.cs-vet-count {
+  color: #7dd3fc;
+  font-weight: 800;
+}
+
+.cs-dossier-record {
+  display: inline-block;
+  margin-top: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.42);
+  color: #a7f3d0;
+}
+
+.cs-dossier-record.cs-rec-veteran {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.48);
+  color: #bae6fd;
+}
+
+.cs-dossier-record.cs-rec-mythic {
+  background: rgba(192, 132, 252, 0.2);
+  border-color: rgba(245, 196, 105, 0.65);
+  color: #f5d0fe;
+}
+
+.cs-pin-code {
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.cs-pin-stars {
+  display: inline-flex;
+  gap: 1px;
+}
+
+.cs-chart-act-lore {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(20, 28, 44, 0.72);
+  border: 1px solid rgba(212, 161, 78, 0.25);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--cs-parchment-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cs-chart-act-lore-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.cs-act-trophies {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.cs-trophy-medallion {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  font-weight: 800;
+  background: rgba(10, 15, 26, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(244, 239, 228, 0.56);
+  cursor: pointer;
+  transition: border-color 140ms ease, transform 140ms ease;
+}
+
+.cs-trophy-medallion:hover {
+  border-color: var(--act-accent, #f5c469);
+  color: var(--cs-parchment);
+  transform: translateY(-1px);
+}
+
+.cs-trophy-medallion.cs-trophy-won {
+  border-color: var(--act-accent, #f5c469);
+  background: rgba(245, 196, 105, 0.18);
+  color: #fde68a;
+  box-shadow: 0 0 12px rgba(245, 196, 105, 0.28);
+}
+
+.cs-trophy-medallion.cs-trophy-vet {
+  border-color: #a78bfa;
+  background: rgba(139, 92, 246, 0.24);
+  color: #ede9fe;
+  box-shadow: 0 0 12px rgba(139, 92, 246, 0.34);
+}
+
+.cs-trophy-medallion.cs-trophy-mythic {
+  border-color: #fb7185;
+  background: linear-gradient(135deg, rgba(244, 63, 94, 0.28), rgba(245, 158, 11, 0.24));
+  color: #fef08a;
+  box-shadow: 0 0 14px rgba(244, 63, 94, 0.38);
+}
+
+.cs-active-hero-mastery {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 5px;
+  border-radius: 8px;
+  background: rgba(11, 17, 29, 0.82);
+  border: 1px solid rgba(212, 161, 78, 0.34);
+}
+
+.cs-active-hero-mastery img {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--cs-brass-bright);
+}
+
+.cs-active-hero-mastery strong {
+  display: block;
+  font-size: 12px;
+  color: var(--cs-parchment);
+  margin-bottom: 3px;
+}
+
+.cs-forge-pips {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.cs-forge-pip {
+  width: 14px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.cs-forge-pip.cs-pip-lit {
+  background: linear-gradient(90deg, #f5c469, #f97316);
+  box-shadow: 0 0 8px rgba(245, 196, 105, 0.5);
+}
+
+.cs-forge-card.cs-forge-flash {
+  position: relative;
+  overflow: visible;
+  animation: csForgeFlash 620ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cs-forge-sparks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.cs-forge-spark {
+  position: absolute;
+  left: 50%;
+  top: 42%;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: radial-gradient(circle, #fffbeb 0%, #f59e0b 55%, #ea580c 100%);
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.9);
+  opacity: 0;
+  animation: csAnvilSpark 580ms cubic-bezier(0.16, 1, 0.3, 1) var(--spark-delay, 0ms) forwards;
+}
+
+@keyframes csAnvilSpark {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) rotate(var(--spark-deg, 0deg)) translateY(0) scale(1.2);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) rotate(var(--spark-deg, 0deg)) translateY(calc(var(--spark-dist, 44px) * -1)) scale(0.25);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cs-forge-spark {
+    display: none;
+  }
+}
+
+@keyframes csForgeFlash {
+  0% { box-shadow: 0 0 0 0 rgba(245, 196, 105, 0.85), inset 0 0 28px rgba(245, 196, 105, 0.55); transform: scale(1.02); }
+  100% { box-shadow: 0 0 0 14px rgba(245, 196, 105, 0), inset 0 0 0 rgba(245, 196, 105, 0); transform: scale(1); }
+}
+
+.cs-style-badge.cs-style-rankup {
+  animation: csStyleRankUp 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes csStyleRankUp {
+  0% { transform: scale(1.24); filter: brightness(1.4); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+
+.cs-chart-act-lore strong {
+  display: block;
+  color: var(--cs-brass-bright);
+  margin-bottom: 3px;
+}
+
+.cs-mission-dossier {
+  padding: 12px 15px;
+  border-radius: 12px;
+  background: rgba(20, 27, 42, 0.92);
+  border: 1px solid rgba(212, 161, 78, 0.36);
+  display: flex;
+  flex-direction: column;
+  gap: 8.5px;
+}
+
+.cs-dossier-kicker {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--cs-brass-bright);
+}
+
+.cs-dossier-title {
+  margin: 2px 0 0;
+  font-family: var(--font-display);
+  font-size: 22px;
+  color: var(--cs-parchment);
+}
+
+.cs-dossier-sub {
+  font-size: 13px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-dossier-synopsis {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #e4ded1;
+}
+
+.cs-dossier-cast-teaser {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: rgba(10, 16, 28, 0.72);
+  border-left: 3px solid var(--cast-accent, #f59e0b);
+}
+
+.cs-dossier-cast-teaser img {
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  object-fit: cover;
+  border: 1px solid var(--cast-accent, #f59e0b);
+  flex-shrink: 0;
+}
+
+.cs-dossier-cast-teaser strong {
+  display: block;
+  font-size: 12px;
+  color: var(--cast-accent, #fde68a);
+  letter-spacing: 0.04em;
+}
+
+.cs-dossier-cast-teaser span {
+  display: block;
+  font-size: 12px;
+  line-height: 1.3;
+  color: rgba(244, 239, 228, 0.85);
+}
+
+.cs-wr-sec-title {
+  margin: 14px 0 8px;
+  font-family: var(--font-display);
+  font-size: 15px;
+  letter-spacing: 0.04em;
+  color: var(--cs-brass-bright);
+}
+
+.cs-milestone-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.cs-ms-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(212, 161, 78, 0.28);
+  background: rgba(15, 22, 36, 0.88);
+}
+
+.cs-ms-card.cs-ms-ready {
+  border-color: #f5c469;
+  box-shadow: 0 0 18px rgba(245, 196, 105, 0.24);
+}
+
+.cs-ms-card.cs-ms-claimed {
+  opacity: 0.65;
+}
+
+.cs-ms-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cs-ms-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #fde68a;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.cs-ms-head strong {
+  font-family: var(--font-display);
+  font-size: 14px;
+  color: var(--cs-parchment);
+}
+
+.cs-style-bar {
+  width: 92px;
+  height: 4px;
+  margin-top: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.cs-style-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--style-color, #f59e0b);
+  transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cs-dossier-tags,
+.cs-dossier-mutators,
+.cs-dossier-rewards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cs-dossier-env-chip {
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(56, 189, 248, 0.15);
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  color: #bae6fd;
+}
+
+.cs-chip-ally {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #86efac;
+}
+
+.cs-chip-boss {
+  background: rgba(244, 63, 94, 0.2);
+  border-color: rgba(244, 63, 94, 0.55);
+  color: #fecdd3;
+}
+
+.cs-wr-mut-chip {
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid var(--mut-color, #f59e0b);
+  background: rgba(14, 18, 27, 0.78);
+  color: var(--cs-parchment);
+}
+
+.cs-dossier-label {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--cs-parchment-muted);
+  margin-bottom: 5px;
+}
+
+.cs-dossier-stars {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.cs-dossier-stars li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-dossier-stars li.cs-obj-done {
+  color: #fde68a;
+}
+
+.cs-dossier-diffs {
+  display: flex;
+  gap: 6px;
+}
+
+.cs-wr-diff-btn {
+  flex: 1;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(212, 161, 78, 0.3);
+  background: rgba(13, 18, 30, 0.86);
+  color: var(--cs-parchment-muted);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cs-wr-diff-btn.cs-active {
+  background: rgba(212, 161, 78, 0.24);
+  border-color: var(--cs-brass-bright);
+  color: var(--cs-parchment);
+}
+
+.cs-rew-chip {
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  color: #bae6fd;
+}
+
+.cs-rew-alloy {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+}
+
+.cs-rew-xp {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(34, 197, 94, 0.4);
+  color: #86efac;
+}
+
+.cs-rew-chest {
+  background: rgba(192, 132, 252, 0.2);
+  border-color: rgba(192, 132, 252, 0.55);
+  color: #f3e8ff;
+}
+
+.cs-rew-relic,
+.cs-rew-species {
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(244, 63, 94, 0.55);
+  color: #ffe4e6;
+}
+
+.cs-dossier-deploy-btn {
+  min-height: 44px;
+  font-size: 14px;
+  letter-spacing: 0.05em;
+}
+
+/* ── Tab 2: 18-Node Commander Talent Tree & Species Mastery ── */
+.cs-talents-topbar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(20, 28, 44, 0.85);
+  border: 1px solid rgba(212, 161, 78, 0.3);
+}
+
+.cs-talents-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 960px) {
+  .cs-talents-topbar {
+    flex-wrap: wrap;
+  }
+}
+
+.cs-tp-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.cs-tp-badge strong {
+  color: #f5c469;
+  font-family: var(--font-telemetry);
+  font-size: 16px;
+}
+
+.cs-tp-stat {
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-talent-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.cs-talent-branch {
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(16, 22, 36, 0.84);
+  border: 1px solid rgba(212, 161, 78, 0.25);
+}
+
+.cs-tb-head h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 16px;
+  color: var(--branch-accent);
+}
+
+.cs-tb-head span {
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-tb-nodes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.cs-talent-node {
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(14, 19, 30, 0.9);
+  border: 1.5px solid rgba(148, 163, 184, 0.28);
+  color: var(--cs-parchment);
+  cursor: pointer;
+  transition: transform 120ms ease, border-color 140ms ease;
+}
+
+.cs-talent-node:hover {
+  transform: translateY(-1px);
+}
+
+.cs-talent-node.cs-tn-locked {
+  opacity: 0.45;
+  border-style: dashed;
+}
+
+.cs-talent-node.cs-tn-unaffordable {
+  opacity: 0.72;
+}
+
+.cs-talent-node.cs-tn-unlockable {
+  border-color: var(--branch-accent);
+  box-shadow: 0 0 12px rgba(245, 196, 105, 0.18);
+}
+
+.cs-talent-node.cs-tn-active {
+  border-color: var(--branch-accent);
+  background: rgba(30, 42, 64, 0.92);
+}
+
+.cs-talent-node.cs-tn-maxed {
+  border: 2px solid #f5c469;
+  background: linear-gradient(135deg, rgba(46, 38, 20, 0.9), rgba(22, 30, 48, 0.95));
+}
+
+.cs-tn-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.cs-tn-tier {
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.cs-tn-rank {
+  margin-left: auto;
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  color: var(--cs-brass-bright);
+}
+
+.cs-tn-desc {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-mastery-strip-section {
+  margin-top: 16px;
+}
+
+.cs-mastery-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.cs-mastery-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(16, 23, 38, 0.85);
+  border: 1px solid rgba(212, 161, 78, 0.28);
+}
+
+.cs-mastery-card.cs-selected {
+  border-color: #f5c469;
+}
+
+.cs-mastery-card.cs-locked {
+  opacity: 0.55;
+}
+
+.cs-mastery-card img {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1.5px solid rgba(212, 161, 78, 0.5);
+}
+
+.cs-mastery-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.cs-mastery-top {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.cs-mastery-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  margin: 4px 0;
+  overflow: hidden;
+}
+
+.cs-mastery-bar span {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #38bdf8, #f5c469);
+}
+
+.cs-mastery-perk {
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+}
+
+/* ── Tab 3: Siege Forge ── */
+.cs-forge-intro {
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 9px;
+  background: rgba(22, 30, 48, 0.82);
+  border: 1px solid rgba(212, 161, 78, 0.28);
+  font-size: 13px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-forge-intro strong {
+  color: var(--cs-brass-bright);
+}
+
+.cs-forge-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.cs-forge-card {
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(17, 24, 39, 0.92);
+  border: 1.5px solid rgba(148, 163, 184, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cs-forge-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cs-forge-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(14, 18, 27, 0.9);
+  border: 1px solid rgba(212, 161, 78, 0.4);
+}
+
+.cs-forge-tier-pill {
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  color: var(--cs-brass-bright);
+  text-transform: uppercase;
+}
+
+.cs-forge-name {
+  margin: 0;
+  font-size: 15px;
+  font-family: var(--font-display);
+}
+
+.cs-forge-current {
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-forge-deltas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cs-delta-up {
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+}
+
+.cs-delta-max {
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  font-weight: 700;
+  color: #f5c469;
+}
+
+/* Rarity Border Palette */
+.cs-rar-common { border-color: rgba(148, 163, 184, 0.45); }
+.cs-rar-uncommon { border-color: rgba(34, 197, 94, 0.58); }
+.cs-rar-rare { border-color: rgba(56, 189, 248, 0.72); }
+.cs-rar-epic { border-color: rgba(192, 132, 252, 0.78); box-shadow: inset 0 0 18px rgba(192, 132, 252, 0.12); }
+.cs-rar-legendary { border-color: rgba(245, 196, 105, 0.92); box-shadow: inset 0 0 22px rgba(245, 196, 105, 0.18); }
+
+/* ── Tab 4: Vault, Relics & War Chests ── */
+.cs-vault-section {
+  margin-bottom: 18px;
+}
+
+.cs-vault-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.cs-vault-head h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 17px;
+  color: var(--cs-brass-bright);
+}
+
+.cs-pity-note {
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-chest-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.cs-chest-card {
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(17, 23, 38, 0.9);
+  border: 1.5px solid var(--chest-accent, #d4a14e);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.cs-chest-card.cs-chest-ready {
+  box-shadow: 0 0 20px rgba(245, 196, 105, 0.22);
+}
+
+.cs-chest-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.cs-chest-name {
+  font-family: var(--font-display);
+  font-size: 15px;
+  color: var(--chest-accent);
+}
+
+.cs-chest-count {
+  font-family: var(--font-telemetry);
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.cs-chest-sub {
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+  flex: 1;
+}
+
+.cs-equipped-slots {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.cs-relic-slot {
+  padding: 10px 12px;
+  border-radius: 9px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: rgba(14, 19, 30, 0.88);
+  border: 1.5px dashed rgba(212, 161, 78, 0.35);
+  color: var(--cs-parchment-muted);
+}
+
+.cs-relic-slot.cs-slot-filled {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+  border-style: solid;
+  color: var(--cs-parchment);
+  cursor: pointer;
+}
+
+.cs-relic-slot.cs-slot-filled > span:last-child {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-relic-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.cs-relic-card {
+  text-align: left;
+  padding: 10px;
+  border-radius: 9px;
+  background: rgba(16, 22, 36, 0.92);
+  border: 1.5px solid rgba(148, 163, 184, 0.36);
+  color: var(--cs-parchment);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cs-relic-card.cs-relic-locked {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.cs-relic-card.cs-relic-equipped {
+  background: rgba(34, 46, 70, 0.96);
+  box-shadow: 0 0 16px rgba(245, 196, 105, 0.25);
+}
+
+.cs-relic-top {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+}
+
+.cs-relic-eq-pill {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f59e0b;
+  color: #0e121b;
+  font-weight: 800;
+}
+
+.cs-relic-eq-pill.cs-owned {
+  background: rgba(56, 189, 248, 0.25);
+  color: #bae6fd;
+}
+
+.cs-relic-eq-pill.cs-locked-tag {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--cs-parchment-muted);
+}
+
+.cs-relic-name {
+  font-size: 13px;
+}
+
+.cs-relic-summary {
+  font-size: 12px;
+  color: #fde68a;
+  line-height: 1.35;
+}
+
+.cs-relic-lore {
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+  font-style: italic;
+}
+
+/* ── Chest Reveal Dopamine Overlay ── */
+.cs-chest-reveal-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(7, 11, 20, 0.9);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 20;
+  padding: 20px;
+}
+
+.cs-chest-reveal-box {
+  width: min(760px, 100%);
+  padding: 24px;
+  border-radius: 14px;
+  text-align: center;
+  background: radial-gradient(circle at 50% 0%, rgba(245, 196, 105, 0.24), rgba(15, 21, 35, 0.98) 65%);
+  border: 2px solid var(--chest-accent, #f5c469);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.8);
+}
+
+.cs-reveal-kicker {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  color: var(--cs-brass-bright);
+}
+
+.cs-reveal-heading {
+  margin: 6px 0 18px;
+  font-family: var(--font-display);
+  font-size: 28px;
+}
+
+.cs-reveal-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.cs-reveal-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 16px 12px;
+  border-radius: 11px;
+  background: rgba(19, 27, 44, 0.96);
+  border: 2px solid rgba(212, 161, 78, 0.65);
+  animation: csCardPop 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: var(--card-delay, 0ms);
+}
+
+.cs-reveal-emblem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin: 8px 0 8px;
+  border-radius: 11px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(212, 161, 78, 0.35);
+}
+
+.cs-reveal-emblem.cs-emblem-essence {
+  border-color: rgba(56, 189, 248, 0.52);
+  color: #38bdf8;
+}
+
+.cs-reveal-emblem.cs-emblem-alloy {
+  border-color: rgba(245, 158, 11, 0.56);
+}
+
+.cs-reveal-emblem.cs-emblem-relic {
+  border-color: var(--emblem-color, #f5c469);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--emblem-color, #f5c469) 28%, transparent);
+}
+
+.cs-reveal-keyhint {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+  opacity: 0.78;
+}
+
+@keyframes csCardPop {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.cs-reveal-rarity {
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  color: var(--cs-brass-bright);
+}
+
+.cs-reveal-title {
+  margin-top: 8px;
+  font-family: var(--font-display);
+  font-size: 17px;
+  color: var(--cs-parchment);
+}
+
+.cs-reveal-sub {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+}
+
+/* ── Tab 5: Bounty Contracts & 72-Star Milestones ── */
+.cs-bounty-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.cs-bounty-card {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: rgba(17, 24, 39, 0.92);
+  border: 1.5px solid rgba(212, 161, 78, 0.3);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cs-bounty-card.cs-bounty-ready {
+  border-color: #22c55e;
+  box-shadow: 0 0 22px rgba(34, 197, 94, 0.2);
+}
+
+.cs-bounty-card.cs-bounty-claimed {
+  opacity: 0.55;
+}
+
+.cs-bounty-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.cs-bounty-top h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 17px;
+}
+
+.cs-bounty-top p {
+  margin: 3px 0 0;
+  font-size: 13px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-bounty-count {
+  font-family: var(--font-telemetry);
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--cs-brass-bright);
+}
+
+.cs-bounty-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.cs-bounty-bar span {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #38bdf8, #22c55e);
+}
+
+.cs-bounty-foot {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+/* ── Campaign Story Briefing, Non-Blocking Radio Comms, Style Meter & Victory Celebration ── */
+/* Keep wrapper non-fixed so it does NOT create a z-index:0 stacking context trapping modals below .cs-game-layer! */
+.cs-campaign-overlay-root {
+  position: static;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.cs-story-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: auto;
+  background: rgba(8, 12, 22, 0.78);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.cs-briefing-card,
+.cs-victory-card {
+  width: min(640px, 100%);
+  padding: 22px 24px;
+  border-radius: 14px;
+  border: 1.5px solid rgba(212, 161, 78, 0.62);
+  background: linear-gradient(160deg, rgba(18, 25, 42, 0.97), rgba(11, 15, 26, 0.98));
+  color: var(--cs-parchment);
+  box-shadow: 0 24px 68px rgba(0, 0, 0, 0.78);
+}
+
+.cs-briefing-kicker {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: var(--cs-brass-bright);
+}
+
+.cs-briefing-title,
+.cs-victory-title {
+  margin: 4px 0 8px;
+  font-family: var(--font-display);
+  font-size: 28px;
+  line-height: 1.08;
+}
+
+.cs-vic-win { color: #f5c469; }
+.cs-vic-loss { color: #fda4af; }
+
+.cs-briefing-muts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.cs-briefing-dialogue {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 12px 0 18px;
+}
+
+.cs-dialogue-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(13, 18, 30, 0.88);
+  border-left: 3px solid var(--speaker-accent, #d4a14e);
+}
+
+.cs-dialogue-row.cs-dialogue-enemy {
+  background: linear-gradient(90deg, rgba(64, 16, 26, 0.72), rgba(18, 16, 28, 0.92));
+  border-left: 3px solid #f43f5e;
+  box-shadow: inset 0 0 0 1px rgba(244, 63, 94, 0.28);
+}
+
+.cs-dialogue-faction-tag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #fecdd3;
+  background: rgba(244, 63, 94, 0.24);
+  border: 1px solid rgba(244, 63, 94, 0.55);
+}
+
+.cs-dialogue-avatar {
+  width: 48px;
+  height: 48px;
+  border-radius: 9px;
+  object-fit: cover;
+  border: 1.5px solid var(--speaker-accent, #d4a14e);
+  flex-shrink: 0;
+}
+
+.cs-dialogue-name {
+  font-size: 13px;
+  margin-bottom: 3px;
+}
+
+.cs-dialogue-name span {
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+  margin-left: 6px;
+}
+
+.cs-dialogue-body p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #efe8da;
+}
+
+.cs-briefing-actions,
+.cs-vic-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+/* Zero-Interruption Diegetic Radio Comlink */
+.cs-radio-comlink {
+  position: fixed;
+  top: 108px;
+  left: 16px;
+  z-index: 22;
+  width: min(322px, calc(100vw - 32px));
+  padding: 9px 12px;
+  border-radius: 11px;
+  border: 1.5px solid rgba(212, 161, 78, 0.55);
+  background: rgba(13, 18, 30, 0.92);
+  pointer-events: none;
+  animation: csRadioSlide 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: top 160ms ease, opacity 140ms ease;
+}
+
+.cs-radio-comlink.cs-radio-enemy {
+  border-color: rgba(244, 63, 94, 0.78);
+  background: linear-gradient(135deg, rgba(46, 12, 22, 0.94), rgba(16, 14, 24, 0.95));
+  box-shadow: 0 0 20px rgba(244, 63, 94, 0.28), inset 0 0 0 1px rgba(251, 191, 36, 0.22);
+}
+
+.cs-radio-intercept-tag {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #fda4af;
+  margin-bottom: 5px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(244, 63, 94, 0.34);
+}
+
+body:has(.cs-compass-strip:not(.cs-hidden)) .cs-radio-comlink {
+  top: 136px;
+}
+
+body:has(.cs-onboarding-coach.cs-hidden):not(:has(.cs-compass-strip:not(.cs-hidden))) .cs-radio-comlink {
+  top: 66px;
+}
+
+body:has(.cs-onboarding-coach.cs-hidden):has(.cs-compass-strip:not(.cs-hidden)) .cs-radio-comlink {
+  top: 94px;
+}
+
+@keyframes csRadioSlide {
+  from { opacity: 0; transform: translateX(-18px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.cs-radio-inner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cs-radio-portrait {
+  width: 42px;
+  height: 42px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 2px solid var(--radio-accent, #f5c469);
+}
+
+.cs-radio-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  row-gap: 1px;
+  font-size: 12px;
+}
+
+.cs-radio-head strong {
+  color: var(--radio-accent, #f5c469);
+  white-space: nowrap;
+}
+.cs-radio-head span { font-size: 12px; color: var(--cs-parchment-muted); text-transform: uppercase; }
+.cs-radio-text { margin: 2px 0 0; font-size: 12px; line-height: 1.35; color: var(--cs-parchment); }
+
+/* Live Combat Style & Combo Meter */
+.cs-style-meter {
+  position: fixed;
+  top: 108px;
+  right: 16px;
+  z-index: 22;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(212, 161, 78, 0.45);
+  background: rgba(13, 18, 30, 0.9);
+  pointer-events: none;
+  text-align: right;
+  transition: opacity 140ms ease;
+}
+
+/* Live Non-Blocking Campaign 3-Star Objectives Tracker */
+.cs-camp-obj-tracker {
+  position: fixed;
+  top: 112px;
+  right: 16px;
+  z-index: 22;
+  width: 238px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(212, 161, 78, 0.36);
+  background: rgba(13, 18, 30, 0.84);
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: top 160ms ease, opacity 140ms ease;
+}
+
+/* Push Star Objectives smoothly beneath live Style & Combo Meter whenever active (zero overlap!) */
+body:has(.cs-style-meter:not(.cs-hidden)) .cs-camp-obj-tracker {
+  top: 212px;
+}
+
+/* Step aside cleanly whenever an in-match modal (Armory [B], Pause, Settings, Help, Codex)
+   or expanded right-rail popover ([L] Battle Standings, [?] Help, [H] Emotes) is open */
+body:has(.cs-modal-backdrop:not(.cs-hidden)) .cs-radio-comlink,
+body:has(.cs-modal-backdrop:not(.cs-hidden)) .cs-camp-obj-tracker,
+body:has(.cs-modal-backdrop:not(.cs-hidden)) .cs-style-meter,
+body:has(.cs-standings-panel:not(.cs-standings-collapsed)) .cs-camp-obj-tracker,
+body:has(.cs-standings-panel:not(.cs-standings-collapsed)) .cs-style-meter,
+body:has(.cs-help-card:not(.cs-hidden)) .cs-camp-obj-tracker,
+body:has(.cs-emote-bar:not(.cs-hidden)) .cs-camp-obj-tracker {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.cs-vic-records {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: -2px;
+}
+
+.cs-vic-record-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(217, 119, 6, 0.34), rgba(250, 204, 21, 0.24));
+  border: 1px solid rgba(250, 204, 21, 0.72);
+  color: #fef08a;
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  box-shadow: 0 0 14px rgba(250, 204, 21, 0.22);
+}
+
+.cs-chart-compass-star {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: csCompassSway 9s ease-in-out infinite;
+}
+
+.cs-relic-card.cs-relic-synergy-ready {
+  border-color: rgba(250, 204, 21, 0.62);
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.16);
+}
+
+.cs-relic-eq-pill.cs-synergy-add {
+  background: linear-gradient(135deg, rgba(217, 119, 6, 0.36), rgba(250, 204, 21, 0.28));
+  border: 1px solid rgba(250, 204, 21, 0.72);
+  color: #fef08a;
+}
+
+.cs-briefing-diff-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-family: var(--font-telemetry);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.cs-briefing-diff-badge.cs-diff-veteran {
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.72);
+  color: #fde68a;
+}
+
+.cs-briefing-diff-badge.cs-diff-mythic {
+  background: linear-gradient(135deg, rgba(168, 85, 247, 0.28), rgba(244, 114, 182, 0.24));
+  border: 1px solid rgba(216, 180, 254, 0.78);
+  color: #f3e8ff;
+}
+
+.cs-briefing-objs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cs-briefing-obj-pill {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(250, 204, 21, 0.08);
+  border: 1px solid rgba(250, 204, 21, 0.26);
+  color: #fde68a;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+@keyframes csCompassSway {
+  0%, 100% { transform: rotate(-6deg); }
+  50% { transform: rotate(7deg); }
+}
+
+@keyframes csStarObjPop {
+  0% {
+    background: rgba(250, 204, 21, 0.34);
+    transform: translateX(-3px) scale(1.03);
+  }
+  100% {
+    background: transparent;
+    transform: translateX(0) scale(1);
+  }
+}
+
+.cs-obj-track-row.cs-obj-just-lit {
+  border-radius: 5px;
+  padding: 1px 4px;
+  margin: -1px -4px;
+  animation: csStarObjPop 720ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cs-chart-compass-star,
+  .cs-obj-track-row.cs-obj-just-lit {
+    animation: none;
+  }
+}
+
+.cs-obj-track-head {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: var(--cs-brass-bright);
+  margin-bottom: 2px;
+}
+
+.cs-obj-track-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.25;
+  color: rgba(244, 239, 228, 0.72);
+}
+
+.cs-obj-track-row.cs-obj-track-done {
+  color: #fde68a;
+  font-weight: 700;
+}
+
+.cs-obj-track-cache {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(212, 161, 78, 0.25);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.cs-obj-track-cache.cs-cache-live {
+  color: #fde047;
+}
+
+.cs-obj-track-cache.cs-cache-done {
+  color: #6ee7b7;
+}
+
+.cs-obj-track-muts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.cs-obj-mut-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #f8fafc;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid var(--mut-color, #d4a14e);
+}
+
+.cs-forge-intro-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.cs-forge-mastery-box {
+  flex-shrink: 0;
+  min-width: 150px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(11, 16, 28, 0.85);
+  border: 1px solid rgba(212, 161, 78, 0.36);
+}
+
+.cs-forge-mastery-box span {
+  display: block;
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-forge-mastery-box strong {
+  display: block;
+  font-family: var(--font-telemetry);
+  font-size: 14px;
+  color: var(--cs-brass-bright);
+  margin-bottom: 4px;
+}
+
+.cs-style-badge {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.cs-style-grade {
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--style-color, #f5c469);
+  text-shadow: 0 0 14px var(--style-color, #f5c469);
+}
+
+.cs-style-meta strong {
+  display: block;
+  font-size: 12px;
+  color: var(--cs-parchment);
+}
+
+.cs-style-meta span {
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-style-callout {
+  margin-top: 4px;
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  font-weight: 800;
+  color: #fde68a;
+  letter-spacing: 0.04em;
+}
+
+/* Victory Celebration */
+.cs-victory-sub {
+  font-size: 14px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-vic-highlights {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.cs-vic-hl-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #e2e8f0;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(212, 161, 78, 0.32);
+}
+
+.cs-vic-star-row {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.cs-vic-star-lit {
+  display: inline-block;
+  animation: csStarSlam 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: var(--star-delay, 0ms);
+}
+
+@keyframes csStarSlam {
+  from { opacity: 0; transform: scale(2.1) rotate(-18deg); }
+  to { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+
+.cs-vic-levelup {
+  padding: 9px 12px;
+  margin: 10px 0;
+  border-radius: 8px;
+  background: linear-gradient(90deg, rgba(245, 196, 105, 0.24), rgba(56, 189, 248, 0.2));
+  border: 1px solid #f5c469;
+  font-size: 13px;
+  color: #fef3c7;
+  text-align: center;
+}
+
+.cs-vic-xp-wrap {
+  padding: 8px 12px;
+  margin: 8px 0;
+  border-radius: 8px;
+  background: rgba(14, 20, 34, 0.85);
+  border: 1px solid rgba(212, 161, 78, 0.34);
+}
+
+.cs-vic-xp-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  margin-bottom: 5px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-vic-xp-head strong {
+  color: var(--cs-brass-bright);
+}
+
+.cs-vic-xp-bar {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.cs-vic-xp-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8, #f5c469);
+  box-shadow: 0 0 10px rgba(245, 196, 105, 0.55);
+}
+
+.cs-vic-unlocks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.cs-vic-unlock-pill {
+  padding: 7px 11px;
+  border-radius: 8px;
+  background: rgba(192, 132, 252, 0.2);
+  border: 1px solid rgba(192, 132, 252, 0.65);
+  color: #f3e8ff;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.cs-vic-loot-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.cs-vic-objectives {
+  list-style: none;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(14, 19, 30, 0.78);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+}
+
+.cs-vic-objectives li {
+  display: flex;
+  gap: 8px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-vic-objectives li.cs-obj-done {
+  color: #86efac;
+}
+
+.cs-vic-epilogue {
+  margin-top: 10px;
+}
+
+.cs-codex-cast-section {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(212, 161, 78, 0.28);
+}
+
+.cs-codex-cast-title {
+  margin: 0 0 10px;
+  font-family: var(--font-display);
+  font-size: 16px;
+  color: var(--cs-brass-bright);
+}
+
+.cs-codex-cast-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cs-codex-cast-card {
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: rgba(14, 20, 34, 0.88);
+  border-left: 3px solid var(--cast-accent, #f5c469);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.cs-codex-cast-portrait {
+  width: 46px;
+  height: 46px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1.5px solid var(--cast-accent, #f5c469);
+  flex-shrink: 0;
+}
+
+.cs-codex-cast-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.cs-codex-cast-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cs-codex-cast-card strong {
+  font-size: 13px;
+  color: var(--cs-parchment);
+}
+
+.cs-codex-cast-faction {
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.cs-codex-cast-faction.cs-fac-vanguard {
+  color: #a7f3d0;
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.44);
+}
+
+.cs-codex-cast-faction.cs-fac-ironback {
+  color: #fecdd3;
+  background: rgba(244, 63, 94, 0.22);
+  border: 1px solid rgba(244, 63, 94, 0.48);
+}
+
+.cs-codex-cast-card span {
+  font-size: 12px;
+  color: var(--cast-accent, #fde68a);
+}
+
+.cs-codex-cast-card small {
+  font-size: 12px;
+  line-height: 1.38;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-honor-banner {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.cs-claim-all-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, rgba(245, 196, 105, 0.2), rgba(56, 189, 248, 0.14));
+  border: 1.5px solid rgba(245, 196, 105, 0.68);
+  box-shadow: 0 0 18px rgba(245, 196, 105, 0.16);
+}
+
+.cs-claim-all-banner strong {
+  display: block;
+  font-size: 14px;
+  color: #fef3c7;
+}
+
+.cs-claim-all-banner span {
+  display: block;
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-honor-stat {
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: rgba(14, 20, 34, 0.88);
+  border: 1px solid rgba(212, 161, 78, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cs-honor-stat span {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--cs-parchment-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.cs-honor-stat strong {
+  font-family: var(--font-telemetry);
+  font-size: 16px;
+  color: var(--cs-brass-bright);
+}
+
+.cs-daily-supply-box {
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(24, 34, 56, 0.92), rgba(14, 20, 34, 0.94));
+  border: 1px solid rgba(212, 161, 78, 0.42);
+}
+
+.cs-daily-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.cs-daily-head strong {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 15px;
+  color: var(--cs-brass-bright);
+}
+
+.cs-daily-head span {
+  display: block;
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-daily-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.cs-daily-day {
+  padding: 7px 6px;
+  border-radius: 8px;
+  background: rgba(10, 15, 26, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cs-daily-kicker {
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-daily-day strong {
+  font-size: 12px;
+  color: var(--cs-parchment);
+}
+
+.cs-daily-day span:last-child {
+  font-size: 12px;
+  color: #fcd34d;
+}
+
+.cs-daily-day.cs-day-ready {
+  border-color: #f5c469;
+  background: rgba(245, 196, 105, 0.16);
+  box-shadow: 0 0 16px rgba(245, 196, 105, 0.28);
+}
+
+.cs-daily-day.cs-day-done {
+  border-color: rgba(16, 185, 129, 0.45);
+  opacity: 0.65;
+}
+
+.cs-mastery-card-btn {
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, transform 140ms ease;
+}
+
+.cs-mastery-card-btn:not(:disabled):hover {
+  border-color: var(--cs-brass-bright);
+  transform: translateY(-1px);
+}
+
+.cs-mastery-perks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.cs-perk-chip {
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(244, 239, 228, 0.56);
+}
+
+.cs-perk-chip.cs-perk-on {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.48);
+  color: #a7f3d0;
+}
+
+.cs-vault-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.cs-build-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border-radius: 9px;
+  background: rgba(15, 22, 36, 0.88);
+  border: 1px solid rgba(212, 161, 78, 0.34);
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-build-summary-strip strong {
+  color: #fde68a;
+  margin-left: 3px;
+}
+
+.cs-act-progress-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.cs-act-prog-chip {
+  appearance: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(14, 21, 35, 0.84);
+  border: 1px solid rgba(212, 161, 78, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 120ms ease;
+}
+
+.cs-act-prog-chip:hover,
+.cs-act-prog-chip:focus-visible {
+  border-color: var(--act-accent, #f5c469);
+  background: rgba(24, 34, 54, 0.92);
+  transform: translateY(-1px);
+  outline: none;
+}
+
+.cs-act-prog-chip.cs-act-selected {
+  border-color: var(--act-accent, #f5c469);
+  box-shadow: 0 0 12px rgba(245, 196, 105, 0.24);
+}
+
+.cs-act-prog-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-act-prog-head strong {
+  color: var(--act-accent, var(--cs-brass-bright));
+}
+
+.cs-act-prog-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.cs-act-prog-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--act-accent, #f5c469);
+}
+
+.cs-talent-node.cs-tn-unlockable {
+  border-color: var(--branch-accent, #f5c469);
+  box-shadow: 0 0 14px rgba(245, 196, 105, 0.24);
+}
+
+.cs-set-tag {
+  font-family: var(--font-telemetry);
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--set-color, #f5c469);
+  letter-spacing: 0.05em;
+  margin-left: auto;
+  margin-right: 6px;
+}
+
+.cs-synergy-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.cs-synergy-pill {
+  padding: 6px 11px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: rgba(16, 24, 40, 0.92);
+  border: 1.5px solid var(--syn-color, #f5c469);
+  color: var(--cs-parchment);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--syn-color, #f5c469) 28%, transparent);
+}
+
+.cs-synergy-pill strong {
+  color: var(--syn-color, #f5c469);
+}
+
+.cs-synergy-hint {
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+  margin-bottom: 9px;
+}
+
+.cs-reveal-card.cs-rar-rare {
+  box-shadow: 0 0 22px rgba(56, 189, 248, 0.34);
+}
+
+.cs-reveal-card.cs-rar-epic {
+  box-shadow: 0 0 26px rgba(192, 132, 252, 0.42);
+}
+
+.cs-reveal-card.cs-rar-legendary {
+  box-shadow: 0 0 32px rgba(245, 196, 105, 0.58);
+}
+
+/* Responsive adjustments */
+@media (max-width: 920px) {
+  .cs-campaign-layout,
+  .cs-talent-grid,
+  .cs-forge-grid,
+  .cs-mastery-grid,
+  .cs-bounty-list,
+  .cs-milestone-grid,
+  .cs-codex-cast-grid {
+    grid-template-columns: 1fr;
+  }
+  .cs-honor-banner {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cs-chest-grid,
+  .cs-relic-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cs-reveal-cards {
+    grid-template-columns: 1fr;
+  }
+  .cs-camp-obj-tracker {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .cs-warroom-dialog {
+    width: calc(100vw - 14px);
+    max-height: 94vh;
+    border-radius: 11px;
+  }
+  .cs-wr-header {
+    position: relative;
+    flex-wrap: wrap;
+    padding: 11px 48px 11px 13px;
+    gap: 8px;
+  }
+  .cs-wr-header .cs-close-btn {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+  }
+  .cs-wr-title {
+    font-size: 20px;
+  }
+  .cs-wr-tabs {
+    padding: 6px 10px 0;
+    gap: 2px;
+  }
+  .cs-wr-tab {
+    padding: 8px 10px;
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+  .cs-wr-tabs {
+    padding-bottom: 4px;
+    min-height: 42px;
+  }
+  .cs-wr-body {
+    padding: 12px;
+  }
+  .cs-chart-region-label {
+    display: none;
+  }
+  .cs-sea-chart {
+    aspect-ratio: 16 / 9.2;
+  }
+  .cs-map-pin {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 2px 3px;
+  }
+  .cs-map-pin.cs-pin-boss {
+    min-width: 28px;
+    min-height: 28px;
+  }
+  .cs-chart-act-lore {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .cs-act-trophies {
+    flex-wrap: wrap;
+  }
+  .cs-act-progress-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cs-forge-intro-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .cs-daily-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .cs-daily-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cs-save-vault-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+/* ── Cycle 16: Random Trial Button, Act Story Chronicle Drawer & Commander Save Vault ── */
+.cs-chart-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cs-wr-quick-trial-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 196, 105, 0.56);
+  background: linear-gradient(180deg, rgba(161, 98, 7, 0.38), rgba(113, 63, 18, 0.44));
+  color: #fef3c7;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: transform 120ms ease, border-color 140ms ease, background 140ms ease;
+}
+
+.cs-wr-quick-trial-btn:hover {
+  border-color: #fde68a;
+  background: linear-gradient(180deg, rgba(202, 138, 4, 0.52), rgba(133, 77, 14, 0.58));
+  transform: translateY(-1px);
+}
+
+.cs-wr-quick-trial-btn.cs-wr-frontier-btn {
+  border-color: rgba(56, 189, 248, 0.62);
+  background: linear-gradient(180deg, rgba(14, 116, 144, 0.42), rgba(15, 23, 42, 0.72));
+  color: #e0f2fe;
+}
+
+.cs-wr-quick-trial-btn.cs-wr-frontier-btn:hover {
+  border-color: #7dd3fc;
+  background: linear-gradient(180deg, rgba(14, 116, 144, 0.62), rgba(15, 23, 42, 0.85));
+}
+
+.cs-chronicle-toggle {
+  margin-top: 6px;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(212, 161, 78, 0.34);
+  background: rgba(15, 23, 42, 0.72);
+  color: #fde68a;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cs-chronicle-toggle:hover {
+  border-color: rgba(245, 196, 105, 0.72);
+  background: rgba(30, 41, 59, 0.85);
+}
+
+.cs-chronicle-drawer {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(212, 161, 78, 0.32);
+  background: rgba(9, 14, 26, 0.9);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.42;
+  color: var(--cs-parchment);
+}
+
+.cs-chronicle-boss-box {
+  padding: 7px 9px;
+  border-radius: 7px;
+  border-left: 3px solid var(--act-accent, #f59e0b);
+  background: rgba(245, 158, 11, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cs-chronicle-boss-box strong {
+  color: #fde68a;
+  font-size: 12px;
+}
+
+.cs-chronicle-beat {
+  color: rgba(244, 239, 228, 0.86);
+}
+
+.cs-chronicle-beat strong {
+  color: #93c5fd;
+}
+
+.cs-save-vault-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(13, 19, 32, 0.82);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cs-save-vault-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cs-save-vault-head strong {
+  font-size: 13px;
+  color: var(--cs-parchment);
+}
+
+.cs-save-vault-head span {
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-save-vault-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cs-save-code-input {
+  flex: 1 1 220px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(212, 161, 78, 0.34);
+  background: rgba(8, 13, 24, 0.92);
+  color: #f8fafc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
+/* ── Cycle 21: Actionable Siege Forge READY badges, Unlockable Talent Pulse & Act Liberated Crest ── */
+.cs-forge-card.cs-forge-ready {
+  border-color: rgba(52, 211, 153, 0.65);
+  box-shadow: 0 0 18px rgba(16, 185, 129, 0.16);
+}
+
+.cs-forge-head-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cs-forge-tier-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cs-forge-ready-tag,
+.cs-forge-ready-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #d1fae5;
+  background: rgba(6, 95, 70, 0.82);
+  border: 1px solid rgba(52, 211, 153, 0.72);
+}
+
+.cs-talent-node.cs-tn-unlockable {
+  border-color: rgba(245, 196, 105, 0.72);
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.18);
+}
+
+.cs-vic-act-crest {
+  margin: 8px 0 6px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(251, 191, 36, 0.78);
+  background: linear-gradient(90deg, rgba(161, 98, 7, 0.42), rgba(217, 119, 6, 0.34), rgba(161, 98, 7, 0.42));
+  color: #fef3c7;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-align: center;
+}
+
+.cs-bounty-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cs-bounty-sec-head .cs-wr-sec-title {
+  margin-bottom: 0;
+}
+
+.cs-pity-meters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cs-pity-gauge {
+  min-width: 132px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(12, 18, 30, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.cs-pity-gauge-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--cs-parchment-muted);
+  margin-bottom: 3px;
+}
+
+.cs-pity-epic .cs-pity-gauge-top strong { color: #d8b4fe; }
+.cs-pity-leg .cs-pity-gauge-top strong { color: #fde047; }
+
+.cs-pity-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.cs-pity-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 260ms ease;
+}
+
+.cs-pity-epic .cs-pity-bar span {
+  background: linear-gradient(90deg, #9333ea, #d8b4fe);
+}
+
+.cs-pity-leg .cs-pity-bar span {
+  background: linear-gradient(90deg, #d97706, #fde047);
+}
+
+.cs-slot-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+.cs-pause-build-strip {
+  margin: 4px 0 6px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(212, 161, 78, 0.34);
+  background: rgba(12, 18, 30, 0.86);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--cs-parchment);
+}
+
+.cs-pause-build-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cs-pause-build-head strong {
+  color: #fde68a;
+  font-size: 12px;
+}
+
+.cs-pause-build-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--cs-parchment-muted);
+}
+
+.cs-pause-build-relics {
+  color: #93c5fd;
+  font-weight: 700;
+}
+
+.cs-dossier-epilogue {
+  border-color: rgba(250, 204, 21, 0.52);
+  background: linear-gradient(135deg, rgba(46, 34, 12, 0.72), rgba(16, 22, 36, 0.88));
+}
+
+.cs-dossier-epilogue strong {
+  color: #fde68a;
+}
+
+.cs-chronicle-epilogue-tag {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(250, 204, 21, 0.35);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #fde68a;
+}
+
+.cs-chronicle-beat-epilogue {
+  color: #fef3c7;
+}
+
+.cs-completion-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cs-comp-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: rgba(15, 24, 42, 0.74);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  font-size: 12px;
+}
+
+.cs-comp-pill span {
+  color: var(--cs-parchment-muted);
+  font-weight: 600;
+}
+
+.cs-comp-pill strong {
+  color: #fde68a;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.cs-forge-rune-chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+
+.cs-rune-mk2 {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.16);
+}
+
+.cs-rune-mk3 {
+  color: #7dd3fc;
+  background: rgba(14, 165, 233, 0.18);
+}
+
+.cs-rune-mk4 {
+  color: #d8b4fe;
+  background: rgba(168, 85, 247, 0.2);
+}
+
+.cs-rune-mk5 {
+  color: #fef08a;
+  background: rgba(250, 204, 21, 0.22);
+}
+
+.cs-act-lore-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.cs-act-bonus-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--bonus-col, #fde68a);
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid color-mix(in srgb, var(--bonus-col, #fde68a) 55%, transparent);
+}
+
+.cs-act-bonus-pill.cs-act-bonus-done {
+  color: #6ee7b7;
+  border-color: rgba(52, 211, 153, 0.52);
+  background: rgba(16, 185, 129, 0.14);
+}
+
+.cs-reveal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.cs-reveal-next-btn {
+  border-color: rgba(245, 196, 105, 0.56);
+  color: #fde68a;
+}
+
+.cs-active-perk-next {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  color: #bae6fd;
+}
+
+@media (max-width: 720px) {
+  .cs-completion-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.cs-map-pin.cs-pin-frontier::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: 999px;
+  border: 2px solid rgba(250, 204, 21, 0.72);
+  pointer-events: none;
+  animation: csFrontierPulse 2.1s ease-out infinite;
+}
+
+@keyframes csFrontierPulse {
+  0% { transform: scale(0.92); opacity: 0.85; }
+  70% { transform: scale(1.28); opacity: 0; }
+  100% { transform: scale(1.28); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cs-reveal-card,
+  .cs-radio-comlink,
+  .cs-vic-star-lit,
+  .cs-map-pin.cs-pin-frontier::after {
+    animation: none !important;
+  }
+}

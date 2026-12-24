@@ -58,9 +58,11 @@ export interface CritterRigFrameParams {
   aimPower: number;
   chargePower: number;
   charging: boolean;
+  inSweetSpot?: boolean;
   distanceAdjustDir: -1 | 0 | 1;
   selectedGadget: GadgetId;
   gadgetColor: number;
+  localForgeTier?: number;
   outLivePositions: Map<string, Vec3>;
   outDroneBeacons: DroneBeaconInput[];
 }
@@ -416,6 +418,9 @@ export class CritterRigSync {
       const aimPitch = isLocalControlled ? movePitch : c.pitch;
       const isRigActive =
         c.id === state.activePlayerId && state.phase === "ACTIVE";
+      if (typeof rig.setForgeTierVisual === "function") {
+        rig.setForgeTierVisual(isLocalControlled ? (params.localForgeTier ?? 1) : 1);
+      }
       if (isRigActive && visual.alive) {
         if (isLocalControlled) {
           rig.setEquippedGadget(selectedGadget);
@@ -428,8 +433,10 @@ export class CritterRigSync {
               : charging
                 ? 0.45 + chargePower * 0.55
                 : 0.24;
-          rig.setChargeGlow(glowLevel, gadgetColor);
-          rig.setChargeState(isStretching, activePower, gadgetColor);
+          const isSweetSpot = Boolean(charging && params.inSweetSpot);
+          const activeGlowColor = isSweetSpot ? 0xfde047 : gadgetColor;
+          rig.setChargeGlow(isSweetSpot ? 1.0 : glowLevel, activeGlowColor);
+          rig.setChargeState(isStretching, activePower, activeGlowColor);
         } else {
           rig.setChargeGlow(0.46, 0xff9d38);
           rig.setChargeState(false, 0, 0xff9d38);

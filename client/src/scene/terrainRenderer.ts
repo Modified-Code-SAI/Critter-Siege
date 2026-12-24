@@ -2004,6 +2004,15 @@ export class TerrainRenderer {
     value: DEFAULT_SUN_DIR.clone(),
   };
   private readonly timeUniform: { value: number } = { value: 0 };
+  private readonly windVecUniform: { value: THREE.Vector2 } = {
+    value: new THREE.Vector2(1.8, 0.8),
+  };
+  private readonly cloudShadowStrengthUniform: { value: number } = {
+    value: 0.24,
+  };
+  private readonly surfaceWetnessUniform: { value: number } = {
+    value: 0.0,
+  };
   private readonly camPosUniform: { value: THREE.Vector3 } = {
     value: new THREE.Vector3(),
   };
@@ -2074,6 +2083,9 @@ export class TerrainRenderer {
       shader.uniforms.uWaterLevel = this.waterLevelUniform;
       shader.uniforms.uSunDir = this.sunDirUniform;
       shader.uniforms.uTime = this.timeUniform;
+      shader.uniforms.uWindVec = this.windVecUniform;
+      shader.uniforms.uCloudShadowStrength = this.cloudShadowStrengthUniform;
+      shader.uniforms.uSurfaceWetness = this.surfaceWetnessUniform;
       shader.uniforms.uCamPos = this.camPosUniform;
       shader.uniforms.uFocusPos = this.focusPosUniform;
       shader.uniforms.uOccludeEnabled = this.occludeEnabledUniform;
@@ -2115,6 +2127,9 @@ uniform vec3 uGrassMeanLinear;
 uniform float uWaterLevel;
 uniform vec3 uSunDir;
 uniform float uTime;
+uniform vec2 uWindVec;
+uniform float uCloudShadowStrength;
+uniform float uSurfaceWetness;
 uniform vec3 uCamPos;
 uniform vec3 uFocusPos;
 uniform float uOccludeEnabled;
@@ -2357,15 +2372,65 @@ float creviceCool = 1.0 - smoothstep( 0.20, 0.52, rawVertexLum );
 float coolShadowWeight = clamp( max( overhangCool * 0.84, creviceCool * 0.68 ), 0.0, 1.0 );
 diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.76, 0.88, 1.04 ), coolShadowWeight * 0.72 );
 float sunlitCrest = grassMask * smoothstep( 0.34, 0.90, sunFacing ) * ( 1.0 - snowMask * 0.6 );
-diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 1.06, 1.04, 0.90 ), sunlitCrest );
+diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 1.12, 1.08, 0.86 ), sunlitCrest );
+// Subtle sunlit botanical rim-lip sheen where meadow turf crowns steep rocky overhangs
+float rimGrass = grassMask * smoothstep( 0.35, 0.72, triN.y ) * ( 1.0 - smoothstep( 0.72, 0.96, triN.y ) ) * sunFacing;
+diffuseColor.rgb += vec3( 0.045, 0.06, 0.015 ) * rimGrass * ( 1.0 - snowMask );
 
-// Wet coastal shoreline band (uWaterLevel - 0.35 .. uWaterLevel + 0.95) darkens rock ~22%
+// Drifting world-space cloud shadows gliding naturally across island meadows & cliffs
+if ( uCloudShadowStrength > 0.01 ) {
+  vec2 cloudDrift = uWindVec * ( uTime * 0.085 );
+  vec2 csUv = vTerrainWorldPos.xz * 0.048 - cloudDrift;
+  float csA = sin( csUv.x * 1.45 + cos( csUv.y * 1.15 ) * 1.35 );
+  float csB = cos( csUv.y * 1.35 - sin( csUv.x * 1.25 ) * 1.2 );
+  float cloudMask = smoothstep( 0.14, 0.78, ( csA * csB ) * 0.5 + 0.5 );
+  float shadowAmt = clamp( uCloudShadowStrength, 0.0, 0.42 ) * cloudMask * ( 0.45 + 0.55 * sunFacing );
+  diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 0.74, 0.82, 0.94 ), shadowAmt );
+}
+
+// Wet coastal shoreline band (uWaterLevel - 0.35 .. uWaterLevel + 0.95) + storm rain surface wetness
 float wetBand =
   smoothstep( uWaterLevel - 0.35, uWaterLevel + 0.05, vTerrainWorldPos.y ) *
   ( 1.0 - smoothstep( uWaterLevel + 0.25, uWaterLevel + 0.95, vTerrainWorldPos.y ) );
 float submergedWet = 1.0 - smoothstep( uWaterLevel - 0.35, uWaterLevel + 0.05, vTerrainWorldPos.y );
-float wetness = clamp( max( wetBand, submergedWet * 0.95 ), 0.0, 1.0 );
-diffuseColor.rgb *= mix( 1.0, 0.78, wetness );
+float stormRainWet = clamp( uSurfaceWetness * smoothstep( 0.15, 0.85, triN.y ), 0.0, 0.85 );
+float wetness = clamp( max( max( wetBand, submergedWet * 0.95 ), stormRainWet ), 0.0, 1.0 );
+diffuseColor.rgb *= mix( 1.0, 0.76, wetness );
+// Subtle rain-slicked sky glint & animated micro-puddle ripples on flat wet stone/terraces during stormfront squalls
+if ( uSurfaceWetness > 0.08 ) {
+  vec3 viewDirW = normalize( uCamPos - vTerrainWorldPos );
+  vec3 halfSky = normalize( viewDirW + normalize( uSunDir * 0.35 + vec3( 0.0, 1.0, 0.0 ) ) );
+  float wetGlint = pow( max( 1e-4, max( dot( triN, halfSky ), 0.0 ) ), 24.0 ) * uSurfaceWetness;
+  diffuseColor.rgb += vec3( 0.14, 0.20, 0.28 ) * wetGlint * ( 0.45 + 0.55 * wetness );
+  if ( groundFlatMask > 0.45 && snowMask < 0.2 ) {
+    vec2 pCell = floor( vTerrainWorldPos.xz * 0.72 );
+    vec2 pLoc = fract( vTerrainWorldPos.xz * 0.72 ) - 0.5;
+    float pHash = fract( sin( dot( pCell, vec2( 127.1, 311.7 ) ) ) * 43758.5453 );
+    float pPhase = fract( uTime * 1.45 + pHash * 6.2831 );
+    float pDist = length( pLoc );
+    float pRing = ( 1.0 - smoothstep( 0.018, 0.065, abs( pDist - pPhase * 0.38 ) ) ) * ( 1.0 - pPhase );
+    float pFade = smoothstep( 0.45, 0.78, groundFlatMask ) * ( 1.0 - snowMask ) * uSurfaceWetness;
+    diffuseColor.rgb += vec3( 0.22, 0.34, 0.46 ) * pRing * pFade * 0.42;
+  }
+}
+
+// Micro-crystalline alpine snow diamond glints & warm sunlit canyon cliff strata rim bounce
+if ( snowMask > 0.14 || cliffMask > 0.24 ) {
+  vec3 viewW = normalize( uCamPos - vTerrainWorldPos );
+  if ( snowMask > 0.14 ) {
+    vec2 snowGrid = floor( vTerrainWorldPos.xz * 3.8 + vec2( vTerrainWorldPos.y * 2.1 ) );
+    float snowHash = fract( sin( dot( snowGrid, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 );
+    vec3 snowHalf = normalize( viewW + normalize( uSunDir ) );
+    float snowSpec = pow( max( 1e-4, max( dot( triN, snowHalf ), 0.0 ) ), 28.0 );
+    float glintMask = smoothstep( 0.86, 0.99, snowHash ) * snowSpec * ( 1.0 - wetness * 0.6 );
+    diffuseColor.rgb += vec3( 0.42, 0.50, 0.62 ) * glintMask * snowMask;
+  }
+  if ( cliffMask > 0.24 ) {
+    float rimGraz = pow( max( 1e-4, 1.0 - max( dot( triN, viewW ), 0.0 ) ), 2.6 );
+    float warmStrata = rimGraz * sunFacing * cliffMask * ( 1.0 - snowMask ) * 0.16;
+    diffuseColor.rgb += vec3( 0.32, 0.22, 0.14 ) * warmStrata;
+  }
+}
 
 // Animated underwater sunlight caustics shimmering across shallow submerged sandy coves & reef rock
 float subDepth = uWaterLevel + 0.30 - vTerrainWorldPos.y;
@@ -2392,11 +2457,12 @@ roughnessFactor = clamp( mix( biomeRough, 0.24, wetness ), 0.18, 0.98 );`,
           "#include <emissivemap_fragment>",
           `#include <emissivemap_fragment>
 if ( freshCraterEmber > 0.01 ) {
-  float veinPattern = smoothstep( 0.38, 0.86, 1.0 - triCliffHeight ) *
-    ( 0.55 + 0.45 * sin( vTerrainWorldPos.x * 2.4 + vTerrainWorldPos.z * 2.1 - uTime * 2.6 ) );
-  float pulse = 0.78 + 0.22 * sin( uTime * 4.2 + vTerrainWorldPos.x * 0.7 );
-  vec3 emberCol = mix( vec3( 1.15, 0.24, 0.03 ), vec3( 1.85, 0.78, 0.16 ), veinPattern );
-  totalEmissiveRadiance += emberCol * freshCraterEmber * ( 0.28 + veinPattern * 0.95 ) * pulse * ( 1.0 - wetness );
+  float veinPattern = smoothstep( 0.34, 0.84, 1.0 - triCliffHeight ) *
+    ( 0.58 + 0.42 * sin( vTerrainWorldPos.x * 2.6 + vTerrainWorldPos.z * 2.2 - uTime * 2.8 ) );
+  float crackLine = pow( max( 1e-4, veinPattern ), 1.65 );
+  float pulse = 0.80 + 0.20 * sin( uTime * 4.5 + vTerrainWorldPos.x * 0.7 );
+  vec3 emberCol = mix( vec3( 1.25, 0.28, 0.04 ), vec3( 2.15, 0.92, 0.22 ), crackLine );
+  totalEmissiveRadiance += emberCol * freshCraterEmber * ( 0.34 + crackLine * 1.15 ) * pulse * ( 1.0 - wetness * 0.65 );
 }`,
         )
         .replace(
@@ -2437,6 +2503,30 @@ if ( freshCraterEmber > 0.01 ) {
         );
     };
     this.rebuildAll(world);
+  }
+
+  /** Sync drifting cloud shadow wind/strength and storm rain surface wetness into terrain shader. */
+  public setWeatherAtmosphere(
+    windX: number,
+    windZ: number,
+    cloudShadowStrength: number,
+    surfaceWetness: number,
+  ): void {
+    if (Number.isFinite(windX) && Number.isFinite(windZ)) {
+      this.windVecUniform.value.set(windX, windZ);
+    }
+    if (Number.isFinite(cloudShadowStrength)) {
+      this.cloudShadowStrengthUniform.value = Math.max(
+        0,
+        Math.min(0.45, cloudShadowStrength),
+      );
+    }
+    if (Number.isFinite(surfaceWetness)) {
+      this.surfaceWetnessUniform.value = Math.max(
+        0,
+        Math.min(1, surfaceWetness),
+      );
+    }
   }
 
   /** Advance animated underwater seabed caustics, smooth cave-roof cutaway fade, and recent crater ember cooling. */
